@@ -629,7 +629,7 @@ npx tylix make:queue-retries && npx tylix migrate                     # once: th
 # Contributing
 
 ```bash
-git clone https://github.com/Mbiyrukzz/tylix.git
+git clone https://github.com/tylixjs/tylix.git
 cd tylix
 npm install
 npm test

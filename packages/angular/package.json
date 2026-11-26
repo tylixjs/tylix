@@ -13,14 +13,14 @@
     "ssr",
     "vite"
   ],
-  "homepage": "https://github.com/Mbiyrukzz/tylix/tree/main/packages/angular#readme",
+  "homepage": "https://github.com/tylixjs/tylix/tree/main/packages/angular#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Mbiyrukzz/tylix.git",
+    "url": "git+https://github.com/tylixjs/tylix.git",
     "directory": "packages/angular"
   },
   "bugs": {
-    "url": "https://github.com/Mbiyrukzz/tylix/issues"
+    "url": "https://github.com/tylixjs/tylix/issues"
   },
   "engines": {
     "node": ">=22.13"

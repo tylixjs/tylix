@@ -14,14 +14,14 @@
     "schema",
     "migrations"
   ],
-  "homepage": "https://github.com/Mbiyrukzz/tylix/tree/main/packages/shared#readme",
+  "homepage": "https://github.com/tylixjs/tylix/tree/main/packages/shared#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Mbiyrukzz/tylix.git",
+    "url": "git+https://github.com/tylixjs/tylix.git",
     "directory": "packages/shared"
   },
   "bugs": {
-    "url": "https://github.com/Mbiyrukzz/tylix/issues"
+    "url": "https://github.com/tylixjs/tylix/issues"
   },
   "engines": {
     "node": ">=22.13"

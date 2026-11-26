@@ -26,15 +26,15 @@ Tylix DevTools adds a **Tylix** panel to Chrome's developer tools for apps built
 
 The panel connects to apps served by `tylix dev`, which exposes the app's state to it. It reads nothing from other sites, has no content scripts, and asks for no permissions.
 
-Open source: https://github.com/Mbiyrukzz/tylix
+Open source: https://github.com/tylixjs/tylix
 
 **Graphic assets**:
 - Store icon (128×128): `dist/icons/icon-128.png`
 - Screenshot (1280×800): `store/screenshot-1.png`
 - Small promo tile (440×280): `store/promo-small-440x280.png`
 
-**Homepage URL**: https://github.com/Mbiyrukzz/tylix/tree/main/devtools/extension
-**Support URL**: https://github.com/Mbiyrukzz/tylix/issues
+**Homepage URL**: https://github.com/tylixjs/tylix/tree/main/devtools/extension
+**Support URL**: https://github.com/tylixjs/tylix/issues
 
 ## Privacy practices tab
 
@@ -50,7 +50,7 @@ Developer tool that shows and edits the state of Tylix web apps in a Chrome DevT
 Certify the three disclosures (no selling or transferring data, no unrelated use, no creditworthiness use).
 
 **Privacy policy URL**: not required when no user data is collected. If the form insists, use
-https://github.com/Mbiyrukzz/tylix/tree/main/devtools/extension#privacy
+https://github.com/tylixjs/tylix/tree/main/devtools/extension#privacy
 
 ## Distribution tab
 

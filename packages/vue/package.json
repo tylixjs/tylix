@@ -13,14 +13,14 @@
     "ssr",
     "vite"
   ],
-  "homepage": "https://github.com/Mbiyrukzz/tylix/tree/main/packages/vue#readme",
+  "homepage": "https://github.com/tylixjs/tylix/tree/main/packages/vue#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Mbiyrukzz/tylix.git",
+    "url": "git+https://github.com/tylixjs/tylix.git",
     "directory": "packages/vue"
   },
   "bugs": {
-    "url": "https://github.com/Mbiyrukzz/tylix/issues"
+    "url": "https://github.com/tylixjs/tylix/issues"
   },
   "engines": {
     "node": ">=22.13"

@@ -9,11 +9,11 @@
   "author": "Mbiyrukzz",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Mbiyrukzz/tylix.git",
+    "url": "git+https://github.com/tylixjs/tylix.git",
     "directory": "editors/vscode"
   },
   "bugs": {
-    "url": "https://github.com/Mbiyrukzz/tylix/issues"
+    "url": "https://github.com/tylixjs/tylix/issues"
   },
   "engines": {
     "vscode": "^1.91.0"
@@ -160,6 +160,6 @@
     "color": "#17121F",
     "theme": "dark"
   },
-  "homepage": "https://github.com/Mbiyrukzz/tylix/tree/main/editors/vscode#readme",
+  "homepage": "https://github.com/tylixjs/tylix/tree/main/editors/vscode#readme",
   "pricing": "Free"
 }

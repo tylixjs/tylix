@@ -21,13 +21,13 @@
     "plugins",
     "ssg"
   ],
-  "homepage": "https://github.com/Mbiyrukzz/tylix#readme",
+  "homepage": "https://github.com/tylixjs/tylix#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Mbiyrukzz/tylix.git"
+    "url": "git+https://github.com/tylixjs/tylix.git"
   },
   "bugs": {
-    "url": "https://github.com/Mbiyrukzz/tylix/issues"
+    "url": "https://github.com/tylixjs/tylix/issues"
   },
   "engines": {
     "node": ">=22.13"

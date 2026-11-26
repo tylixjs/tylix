@@ -17,14 +17,14 @@
     "html-to-pdf",
     "tylix"
   ],
-  "homepage": "https://github.com/Mbiyrukzz/tylix/tree/main/packages/pdf#readme",
+  "homepage": "https://github.com/tylixjs/tylix/tree/main/packages/pdf#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Mbiyrukzz/tylix.git",
+    "url": "git+https://github.com/tylixjs/tylix.git",
     "directory": "packages/pdf"
   },
   "bugs": {
-    "url": "https://github.com/Mbiyrukzz/tylix/issues"
+    "url": "https://github.com/tylixjs/tylix/issues"
   },
   "engines": {
     "node": ">=18"
