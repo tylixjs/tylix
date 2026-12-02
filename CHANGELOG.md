@@ -4,6 +4,42 @@ All Tylix packages share one version number and are released together.
 
 ## Unreleased
 
+### The Rust backend: `backend: 'rust'` (RFC 0001, steps R2-R4)
+An app can now run its API in Rust: `create-tylix my-app --backend rust`
+writes `backend/` (a Cargo crate on the new `tylix` crate) and sets
+`backend: "rust"` in `tylix.config`. Pages, migrations, the database, the
+auth tables and cookies, and the CLI stay the same.
+- `tylix dev` builds `backend/` with cargo, runs it next to the page server
+  and proxies the API to it. Saving a `.rs` file rebuilds and restarts it
+  and reloads the browser; a compile error is printed and returned by API
+  calls (`502`) until it is fixed.
+- `tylix build` compiles the pages, then `cargo build --release`, which
+  embeds the pages and `public/` in the binary. `tylix start` runs it.
+- The typed client (`app/types/api.d.ts`) includes the Rust routes with
+  their types: an `AuthUser` argument marks a route as signed-in only, a
+  `Body<T>`/`Json<T>` argument is its body, a `Json<T>` return its response,
+  and `#[derive(Api)]` describes `T` in TypeScript (following serde's
+  renames). `tylix routes:types` works for Rust apps too.
+- The built-in auth routes (register, verify-email, login, refresh, logout,
+  logout-all, me, sessions, change-password) use the same tables, tokens,
+  cookies and rate-limit counters as the Node AuthController: a session
+  started on a Node server refreshes on a Rust one, and the other way round.
+- Proven by `contract/http/run.mjs` (77 cases: the Rust server's responses
+  equal Node's byte for byte), `contract/auth/run.mjs` (56 steps equal on
+  both, plus 26 steps using both servers on one database) and
+  `e2e/rust-backend.mjs` (the starter on Rust in dev and production).
+- For now: SQLite only, native `.tyx` pages only (no React/Vue/Svelte/
+  Angular), no forgot/reset password or other mail (the log driver prints
+  the verification link), no social sign-in, and the binary reads `.env`
+  and the environment but not `tylix.config`. The crates are not on
+  crates.io yet; the scaffold depends on them by git.
+- `tylix build` also writes the PWA manifest, service worker and offline
+  page into `.tylix/pages/_pwa`, so a server without Node can serve them.
+- `POST` (or any write) to a `public/` file path is now a `404`, like any
+  unknown route, instead of serving the file.
+- The HTTP conformance runner sent `Content-Length` together with
+  `Transfer-Encoding: chunked`; it no longer does.
+
 ### Precompiled pages: `tylix build` writes `.tylix/pages`
 `tylix build` now compiles every native page, `_not-found` page and error
 page into `.tylix/pages`: each page's finished HTML with a slot for its

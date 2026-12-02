@@ -150,9 +150,9 @@ each step is done when its contract module passes.
 
 - [x] **R0** Rust toolchain in CI, `crates/` workspace, `tylix-auth` (scrypt hashes, HKDF keyring, HS256 tokens, refresh hashes, cookies) passing `contract/auth/vectors.json`, and the reverse check (Rust-made hashes and tokens accepted by `@tylix/auth`). Done 2026-12-02
 - [x] **R1** Page bundle: `tylix build` writes `.tylix/pages` (pages, `_not-found`, `errors/`, manifest, props slot); `tylix start` serves from it. Format: `contract/pages/README.md`, props vectors `contract/pages/props.json`. On Tylix Flux (123 pages) all 127 routes answer byte-identical to compiling, a page takes ~5 ms instead of ~100 ms, and a bundle older than the sources is never served. Done 2026-12-02
-- [ ] **R2** `tylix-http` + `tylix-pages`: pages, error pages, `public/`, security headers, same-origin write check, body limits
-- [ ] **R3** `tylix-db` and the auth endpoints on the shared tables (log in on Node, refresh on Rust)
-- [ ] **R4** `tylix dev` with `backend: 'rust'` (proxy + cargo rebuild), `create-tylix --backend rust`, typed client from `#[derive(Api)]`
+- [x] **R2** `tylix-http` + `tylix-pages`: pages, error pages, `public/`, security headers, same-origin write check, body limits, JSON compression, PWA files, `/health` and `/ready`. `contract/http/run.mjs`: 77 cases, Rust (from disk and from an embedded pack) matches Node byte for byte on all of them. Done 2026-12-02
+- [x] **R3** `tylix-db` (SQLite first) and the auth endpoints on the shared tables: register, verify-email, login (shared throttle), refresh (rotation, grace, reuse detection), logout, logout-all, me, sessions, change-password. `contract/auth/run.mjs`: 56 steps match Node after normalizing tokens/ids/times, plus 26 cross-backend steps (log in on Node, refresh on Rust, and back). Done 2026-12-02
+- [x] **R4** `tylix dev` with `backend: 'rust'` (proxy + cargo rebuild), `create-tylix --backend rust`, typed client from `#[derive(Api)]`. `e2e/rust-backend.mjs` scaffolds the starter on Rust and runs it in dev and production. Done 2026-12-02
 - [ ] **R5** Mail, queue, cache, channels on the shared tables
 - [ ] **R6** Deployer site type "Tylix (Rust)", signed release binaries
 

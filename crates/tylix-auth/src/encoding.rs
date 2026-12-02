@@ -17,6 +17,11 @@ pub fn random_token(bytes: usize) -> String {
     base64url_encode(random_bytes(bytes))
 }
 
+/// `bytes` random bytes as lowercase hex (`crypto.randomBytes(n).toString("hex")`).
+pub fn random_hex(bytes: usize) -> String {
+    hex::encode(random_bytes(bytes))
+}
+
 pub(crate) fn random_bytes(len: usize) -> Vec<u8> {
     let mut buf = vec![0u8; len];
     // The OS RNG failing is unrecoverable: there is nothing safe to fall back to.

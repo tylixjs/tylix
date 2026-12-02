@@ -1,0 +1,711 @@
+// The HTTP conformance module (`http.*`, rfcs/0001-rust-backend.md step R2).
+//
+// Black-box cases for what every Tylix backend must answer the same way:
+// pages from the page bundle, not-found and error pages, public/ files,
+// security headers, cross-site write checks, request bodies, JSON
+// compression, the PWA files and /health. Each case states what the
+// response must be; on top of that, every backend's response must match
+// the Node backend's (status, headers, body) byte for byte.
+//
+//   node contract/http/run.mjs                    build the fixture, serve it with Node
+//                                                 and Rust (from disk and from a pack),
+//                                                 run every case on each
+//   node contract/http/run.mjs --only node        one backend (node | rust | rust-pack)
+//   node contract/http/run.mjs --base <url>       only the cases' own checks, against a
+//                                                 server already serving the fixture
+//   --keep                                        leave the work folder (path printed)
+//
+// The fixture is contract/http/fixture; its routes are app/routes/
+// conformance.js for Node and crates/tylix-http/examples/conformance.rs
+// for Rust.
+
+import { spawn, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import zlib from 'node:zlib'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+const fixture = path.join(root, 'contract', 'http', 'fixture')
+const args = process.argv.slice(2)
+const flag = (name) => args.includes(name)
+const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null)
+
+// ---- Requests ------------------------------------------------------------
+
+const HTML = { accept: 'text/html,application/xhtml+xml' }
+const NAV = { accept: 'text/html', 'sec-fetch-dest': 'document', 'sec-fetch-mode': 'navigate' }
+const JSON_ACCEPT = { accept: 'application/json' }
+
+let counter = 0
+
+// One request on a fresh connection, exactly as given (node:http adds only
+// Host). Bodies are decoded per Content-Encoding.
+function send(base, { method = 'GET', path: urlPath, headers = {}, body, requestId }) {
+  const url = new URL(base)
+  const id = requestId === undefined ? `conformance-${++counter}` : requestId
+  const allHeaders = { ...(id ? { 'x-request-id': id } : {}), ...headers }
+  const named = (h) => Object.keys(allHeaders).some((k) => k.toLowerCase() === h)
+  if (body !== undefined && !named('content-length') && !named('transfer-encoding')) {
+    allHeaders['content-length'] = Buffer.byteLength(body)
+  }
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: url.hostname, port: url.port, method, path: urlPath, headers: allHeaders, agent: false },
+      (res) => {
+        const chunks = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () => {
+          let raw = Buffer.concat(chunks)
+          const encoding = res.headers['content-encoding']
+          if (encoding === 'br') raw = zlib.brotliDecompressSync(raw)
+          else if (encoding === 'gzip') raw = zlib.gunzipSync(raw)
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: raw,
+            text: raw.toString('utf8'),
+            json() {
+              return JSON.parse(raw.toString('utf8'))
+            },
+          })
+        })
+        res.on('error', reject)
+      },
+    )
+    req.on('error', reject)
+    if (body !== undefined) req.write(body)
+    req.end()
+  })
+}
+
+// ---- Checks --------------------------------------------------------------
+
+class Failed extends Error {}
+function check(condition, message) {
+  if (!condition) throw new Failed(message)
+}
+function eq(actual, expected, what) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Failed(`${what}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
+  }
+}
+const SECURITY = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'x-frame-options': 'DENY',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+  'cross-origin-opener-policy': 'same-origin-allow-popups',
+}
+function secured(r) {
+  for (const [name, value] of Object.entries(SECURITY)) eq(r.headers[name], value, name)
+  check(r.headers['content-security-policy']?.includes("frame-ancestors 'none'"), 'CSP (CSP_MODE=enforce) missing')
+  check(!('strict-transport-security' in r.headers), 'HSTS on a plain HTTP request')
+}
+function page(r, { status = 200, contentType = 'text/html', contains = [], props, noStore = false }) {
+  eq(r.status, status, 'status')
+  eq(r.headers['content-type'], contentType, 'content-type')
+  check(r.text.startsWith('<!DOCTYPE html>'), 'not an HTML document')
+  check(r.text.trimEnd().endsWith('</html>'), 'document not complete')
+  for (const text of contains) check(r.text.includes(text), `page lacks ${JSON.stringify(text)}`)
+  if (props !== undefined) check(r.text.includes(props), `page props are not ${props}`)
+  check(!r.text.includes('/*__TYLIX_PROPS__*/{};'), 'props slot left unfilled')
+  if (noStore) eq(r.headers['cache-control'], 'no-store', 'cache-control')
+  secured(r)
+}
+function builtIn(r, { status, code, title }) {
+  eq(r.status, status, 'status')
+  check(r.text.includes('<div class="card tone-'), 'not the built-in status page')
+  check(r.text.includes(`<p class="code">${code}</p>`), `built-in page lacks code ${code}`)
+  check(r.text.includes(`<h1>${title}</h1>`), `built-in page lacks title ${title}`)
+  secured(r)
+}
+function json(r, status, body) {
+  eq(r.status, status, 'status')
+  eq(r.headers['content-type'], 'application/json', 'content-type')
+  eq(r.json(), body, 'body')
+  secured(r)
+}
+function file(r, contentType, bytes) {
+  eq(r.status, 200, 'status')
+  eq(r.headers['content-type'], contentType, 'content-type')
+  eq(r.headers['cache-control'], 'public, max-age=3600', 'cache-control (production)')
+  if (bytes !== undefined) check(r.body.equals(Buffer.from(bytes)), 'file bytes differ from public/')
+  secured(r)
+}
+const fixtureFile = (rel) => fs.readFileSync(path.join(fixture, 'public', rel))
+
+// ---- Cases ---------------------------------------------------------------
+// id, request, expect(response). `parity` (default 'full') says how the
+// response is compared with Node's: 'full', 'status' (only status and
+// content-type, for bodies with timings), or a function normalizing the body.
+
+const errorProps = (status, title, message, requestId, p) =>
+  JSON.stringify({ status, code: String(status), title, message, requestId, path: p })
+const NOT_FOUND_MESSAGE = "The page you're looking for doesn't exist or has been moved."
+
+const CASES = [
+  // Pages
+  { id: 'http.pages.root', req: { path: '/', headers: HTML }, expect: (r) => page(r, { contains: ['<title>Home</title>'], props: '{}' }) },
+  { id: 'http.pages.static-route', req: { path: '/about', headers: HTML }, expect: (r) => page(r, { contains: ['<title>About</title>'] }) },
+  { id: 'http.pages.index-route', req: { path: '/posts', headers: HTML }, expect: (r) => page(r, { contains: ['<title>Posts</title>'] }) },
+  { id: 'http.pages.param', req: { path: '/posts/42', headers: HTML }, expect: (r) => page(r, { contains: ['<title>Post</title>'], props: '{"id":"42"}' }) },
+  { id: 'http.pages.static-beats-param', req: { path: '/posts/new', headers: HTML }, expect: (r) => page(r, { contains: ['<title>New post</title>'], props: '{}' }) },
+  { id: 'http.pages.two-params', req: { path: '/teams/core/members/7', headers: HTML }, expect: (r) => page(r, { props: '{"team":"core","id":"7"}' }) },
+  {
+    id: 'http.pages.param-decoded-and-escaped',
+    req: { path: '/posts/a%20b%3C%2Fscript%3E%3C!--', headers: HTML },
+    expect: (r) => page(r, { props: '{"id":"a b<\\/script><\\!--"}' }),
+  },
+  { id: 'http.pages.unicode-param', req: { path: '/posts/%C3%BC%F0%9F%98%80', headers: HTML }, expect: (r) => page(r, { props: '{"id":"ü😀"}' }) },
+  {
+    id: 'http.pages.slot-by-offset',
+    req: { path: '/marker', headers: HTML },
+    // Pages render in the browser: the marker the page prints is a text
+    // node in its script, after the real slot, and must survive.
+    expect: (r) => page(r, { contains: ['new Marker({})', 'createTextNode("/*__TYLIX_PROPS__*/{}")'] }),
+  },
+  { id: 'http.pages.any-get', req: { path: '/posts/42' }, expect: (r) => page(r, { props: '{"id":"42"}' }) },
+  { id: 'http.pages.json-accept', req: { path: '/about', headers: JSON_ACCEPT }, expect: (r) => page(r, {}) },
+  {
+    id: 'http.pages.head',
+    req: { method: 'HEAD', path: '/posts/42', headers: HTML },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.headers['content-type'], 'text/html', 'content-type')
+      eq(r.body.length, 0, 'HEAD body length')
+      secured(r)
+    },
+  },
+  { id: 'http.pages.post-is-not-a-page', req: { method: 'POST', path: '/posts/42', headers: HTML, body: '' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+  { id: 'http.pages.trailing-slash', req: { path: '/posts/', headers: HTML }, expect: (r) => page(r, { status: 404, contains: ['<title>Not found</title>'] }) },
+  { id: 'http.pages.case-sensitive', req: { path: '/Posts/1', headers: HTML }, expect: (r) => page(r, { status: 404, contains: ['<title>Not found</title>'] }) },
+  { id: 'http.pages.query-ignored', req: { path: '/posts/9?tab=x&y=%ZZ', headers: HTML }, expect: (r) => page(r, { props: '{"id":"9"}' }) },
+  {
+    id: 'http.pages.bad-escape-page',
+    req: { path: '/posts/%E0%A4%A', headers: NAV },
+    expect: (r) => {
+      builtIn(r, { status: 400, code: '400', title: 'Bad request' })
+      eq(r.headers['content-type'], 'text/html; charset=utf-8', 'content-type')
+      eq(r.headers['cache-control'], 'no-store', 'cache-control')
+    },
+  },
+  { id: 'http.pages.bad-escape-json', req: { path: '/posts/%E0%A4%A' }, expect: (r) => json(r, 400, { error: 'Bad request' }) },
+
+  // Not found
+  { id: 'http.not-found.folder', req: { path: '/docs/nope', headers: NAV }, expect: (r) => page(r, { status: 404, contains: ['<title>No such doc</title>'], props: '{}' }) },
+  { id: 'http.not-found.lowercased', req: { path: '/DOCS/Nope', headers: NAV }, expect: (r) => page(r, { status: 404, contains: ['<title>No such doc</title>'] }) },
+  {
+    id: 'http.not-found.param-folder',
+    req: { path: '/teams/core/nope', headers: NAV },
+    expect: (r) => page(r, { status: 404, contains: ['<title>No such team page</title>'] }),
+  },
+  {
+    id: 'http.not-found.error-page',
+    req: { path: '/nope', headers: NAV },
+    expect: (r) => page(r, { status: 404, contains: ['<title>Not found</title>'], props: errorProps(404, 'Page not found', NOT_FOUND_MESSAGE, '', '/nope') }),
+  },
+  {
+    id: 'http.not-found.bad-escape',
+    req: { path: '/%E0%A4%A', headers: NAV },
+    expect: (r) => page(r, { status: 404, props: errorProps(404, 'Page not found', NOT_FOUND_MESSAGE, '', '/%E0%A4%A') }),
+  },
+  { id: 'http.not-found.json', req: { path: '/nope', headers: JSON_ACCEPT }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+  { id: 'http.not-found.api', req: { path: '/api/nope', headers: HTML }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+  {
+    id: 'http.not-found.api-navigation',
+    req: { path: '/api/nope', headers: NAV },
+    expect: (r) => {
+      page(r, { status: 404, contentType: 'text/html; charset=utf-8', noStore: true, props: errorProps(404, 'Page not found', NOT_FOUND_MESSAGE, '', '/api/nope') })
+    },
+  },
+  {
+    id: 'http.not-found.head',
+    req: { method: 'HEAD', path: '/nope', headers: HTML },
+    expect: (r) => {
+      eq(r.status, 404, 'status')
+      eq(r.headers['content-type'], 'application/json', 'content-type')
+    },
+  },
+
+  // Error statuses from routes
+  {
+    id: 'http.errors.4xx-built-in-page',
+    req: { path: '/conformance/forbidden', headers: NAV },
+    expect: (r) => {
+      builtIn(r, { status: 403, code: '403', title: 'Access denied' })
+      check(r.text.includes('CONFORMANCE_FORBIDDEN'), 'the 4xx message is shown')
+      check(!r.text.includes('Reference'), 'a 4xx page shows no reference')
+    },
+  },
+  { id: 'http.errors.4xx-json', req: { path: '/conformance/forbidden' }, expect: (r) => json(r, 403, { error: 'CONFORMANCE_FORBIDDEN' }) },
+  {
+    id: 'http.errors.5xx-app-page',
+    req: { path: '/conformance/maintenance', headers: NAV, requestId: 'conformance-maintenance' },
+    expect: (r) => {
+      page(r, {
+        status: 503,
+        contentType: 'text/html; charset=utf-8',
+        noStore: true,
+        contains: ['<title>Server error</title>'],
+        props: errorProps(503, 'Service unavailable', "We're down for maintenance or overloaded. Please try again shortly.", 'conformance-maintenance', '/conformance/maintenance'),
+      })
+      eq(r.headers['retry-after'], '120', 'retry-after')
+    },
+  },
+  {
+    id: 'http.errors.5xx-json',
+    req: { path: '/conformance/maintenance' },
+    expect: (r) => {
+      json(r, 503, { error: 'Service unavailable' })
+      eq(r.headers['retry-after'], '120', 'retry-after')
+    },
+  },
+  {
+    id: 'http.errors.crash-page',
+    req: { path: '/conformance/boom?x=1', headers: NAV, requestId: 'conformance-boom' },
+    expect: (r) => {
+      page(r, {
+        status: 500,
+        contentType: 'text/html; charset=utf-8',
+        noStore: true,
+        props: errorProps(500, 'Something went wrong', 'The server hit an unexpected error. Please try again in a moment.', 'conformance-boom', '/conformance/boom'),
+      })
+      check(!r.text.includes('CONFORMANCE_BOOM'), 'production page leaks the error')
+    },
+  },
+  { id: 'http.errors.crash-json', req: { path: '/conformance/boom' }, expect: (r) => json(r, 500, { error: 'Internal server error' }) },
+
+  // public/
+  { id: 'http.static.css', req: { path: '/tailwind.css' }, expect: (r) => file(r, 'text/css', fixtureFile('tailwind.css')) },
+  { id: 'http.static.versioned', req: { path: '/styles.css?v=1132a8dfa9' }, expect: (r) => file(r, 'text/css', fixtureFile('styles.css')) },
+  { id: 'http.static.nested', req: { path: '/nested/data.json' }, expect: (r) => file(r, 'application/json', fixtureFile('nested/data.json')) },
+  { id: 'http.static.encoded-name', req: { path: '/with%20space.txt' }, expect: (r) => file(r, 'text/plain', fixtureFile('with space.txt')) },
+  { id: 'http.static.unknown-type', req: { path: '/blob.bin' }, expect: (r) => file(r, 'application/octet-stream', fixtureFile('blob.bin')) },
+  { id: 'http.static.svg', req: { path: '/logo.svg', headers: HTML }, expect: (r) => file(r, 'image/svg+xml', fixtureFile('logo.svg')) },
+  { id: 'http.static.png', req: { path: '/pwa-192.png' }, expect: (r) => file(r, 'image/png', fixtureFile('pwa-192.png')) },
+  {
+    id: 'http.static.head',
+    req: { method: 'HEAD', path: '/robots.txt' },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.headers['content-type'], 'text/plain', 'content-type')
+      eq(r.body.length, 0, 'HEAD body length')
+    },
+  },
+  { id: 'http.static.folder', req: { path: '/nested' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+  { id: 'http.static.trailing-slash', req: { path: '/robots.txt/' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+  { id: 'http.static.traversal', req: { path: '/%2e%2e/package.json' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+  { id: 'http.static.traversal-encoded-slash', req: { path: '/..%2Fpackage.json' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+  { id: 'http.static.no-writes', req: { method: 'POST', path: '/robots.txt', body: '' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+  {
+    id: 'http.static.package-folder',
+    req: { path: '/_tylix/charts/index.js' },
+    expect: (r) => {
+      file(r, 'application/javascript', fs.readFileSync(path.join(root, 'packages', 'charts', 'src', 'index.js')))
+    },
+  },
+  { id: 'http.static.package-traversal', req: { path: '/_tylix/charts/..%2F..%2Fpackage.json' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+
+  // Headers
+  {
+    id: 'http.headers.request-id-kept',
+    req: { path: '/api/conformance/small', requestId: 'abc.DEF_1:2-3' },
+    expect: (r) => eq(r.headers['x-request-id'], 'abc.DEF_1:2-3', 'x-request-id'),
+  },
+  {
+    id: 'http.headers.request-id-replaced',
+    req: { path: '/api/conformance/small', requestId: 'not valid!' },
+    expect: (r) => check(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(r.headers['x-request-id']), `x-request-id ${r.headers['x-request-id']}`),
+    parity: 'status',
+  },
+  {
+    id: 'http.headers.request-id-made',
+    req: { path: '/health', requestId: null },
+    expect: (r) => check(/^[0-9a-f-]{36}$/.test(r.headers['x-request-id'] ?? ''), 'no x-request-id'),
+    parity: 'status',
+  },
+  {
+    id: 'http.headers.api-no-store',
+    req: { path: '/api/conformance/small' },
+    expect: (r) => {
+      json(r, 200, { ok: true })
+      eq(r.headers['cache-control'], 'no-store', 'cache-control')
+    },
+  },
+  {
+    id: 'http.headers.no-hsts-without-trust-proxy',
+    req: { path: '/api/conformance/small', headers: { 'x-forwarded-proto': 'https' } },
+    expect: (r) => secured(r),
+  },
+
+  // Cross-site writes
+  {
+    id: 'http.csrf.cross-origin-write',
+    req: { method: 'POST', path: '/api/conformance/echo', headers: { origin: 'https://evil.example', 'content-type': 'application/json' }, body: '{}' },
+    expect: (r) => json(r, 403, { error: 'Cross-site request blocked.' }),
+  },
+  {
+    id: 'http.csrf.cross-site-without-origin',
+    req: { method: 'DELETE', path: '/api/conformance/echo', headers: { 'sec-fetch-site': 'cross-site' } },
+    expect: (r) => json(r, 403, { error: 'Cross-site request blocked.' }),
+  },
+  {
+    id: 'http.csrf.same-origin',
+    req: { method: 'POST', path: '/api/conformance/echo', headers: { 'sec-fetch-site': 'same-origin', origin: 'https://evil.example' }, body: '' },
+    expect: (r) => json(r, 200, { body: {}, raw: '' }),
+  },
+  {
+    id: 'http.csrf.own-host',
+    req: { method: 'POST', path: '/api/conformance/echo', headers: { host: 'conformance.example:8080', origin: 'http://conformance.example:8080' }, body: '' },
+    expect: (r) => json(r, 200, { body: {}, raw: '' }),
+  },
+  {
+    id: 'http.csrf.trusted-origin',
+    req: { method: 'POST', path: '/api/conformance/echo', headers: { origin: 'https://trusted.example' }, body: '' },
+    expect: (r) => json(r, 200, { body: {}, raw: '' }),
+  },
+  {
+    id: 'http.csrf.app-url',
+    req: { method: 'POST', path: '/api/conformance/echo', headers: { origin: 'http://conformance.test', 'sec-fetch-site': 'cross-site' }, body: '' },
+    expect: (r) => json(r, 200, { body: {}, raw: '' }),
+  },
+  { id: 'http.csrf.reads-pass', req: { path: '/api/conformance/small', headers: { origin: 'https://evil.example' } }, expect: (r) => json(r, 200, { ok: true }) },
+
+  // Bodies
+  {
+    id: 'http.body.json',
+    req: { method: 'POST', path: '/api/conformance/echo', headers: { 'content-type': 'application/json; charset=utf-8' }, body: '{"b":2,"a":[1,"ü"]}' },
+    expect: (r) => json(r, 200, { body: { b: 2, a: [1, 'ü'] }, raw: '{"b":2,"a":[1,"ü"]}' }),
+  },
+  {
+    id: 'http.body.plus-json',
+    req: { method: 'POST', path: '/api/conformance/echo', headers: { 'content-type': 'application/vnd.api+json' }, body: '{"x":1}' },
+    expect: (r) => json(r, 200, { body: { x: 1 }, raw: '{"x":1}' }),
+  },
+  {
+    id: 'http.body.invalid-json',
+    req: { method: 'POST', path: '/api/conformance/echo', headers: { 'content-type': 'application/json' }, body: '{"a":' },
+    expect: (r) => json(r, 400, { error: 'Invalid JSON body' }),
+  },
+  {
+    id: 'http.body.not-json',
+    req: { method: 'POST', path: '/api/conformance/echo', headers: { 'content-type': 'text/plain' }, body: 'hello {' },
+    expect: (r) => json(r, 200, { body: {}, raw: 'hello {' }),
+  },
+  {
+    id: 'http.body.too-large-declared',
+    req: { method: 'POST', path: '/api/conformance/echo', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ x: 'y'.repeat(3000) }) },
+    expect: (r) => {
+      json(r, 413, { error: 'Request body too large' })
+      eq(r.headers.connection, 'close', 'connection')
+    },
+  },
+  {
+    id: 'http.body.too-large-chunked',
+    req: { method: 'POST', path: '/api/conformance/echo', headers: { 'content-type': 'text/plain', 'transfer-encoding': 'chunked' }, body: 'z'.repeat(5000) },
+    expect: (r) => {
+      json(r, 413, { error: 'Request body too large' })
+      eq(r.headers.connection, 'close', 'connection')
+    },
+  },
+  {
+    id: 'http.body.unmatched-route-first',
+    req: { method: 'POST', path: '/api/nope', headers: { 'content-type': 'application/json' }, body: 'x'.repeat(3000) },
+    expect: (r) => json(r, 404, { error: 'Not found' }),
+  },
+
+  // JSON compression
+  {
+    id: 'http.compression.br',
+    req: { path: '/api/conformance/big', headers: { 'accept-encoding': 'gzip, deflate, br' } },
+    expect: (r) => {
+      eq(r.headers['content-encoding'], 'br', 'content-encoding')
+      eq(r.headers.vary, 'Accept-Encoding', 'vary')
+      eq(r.json().items.length, 200, 'items')
+    },
+  },
+  {
+    id: 'http.compression.gzip',
+    req: { path: '/api/conformance/big', headers: { 'accept-encoding': 'gzip' } },
+    expect: (r) => {
+      eq(r.headers['content-encoding'], 'gzip', 'content-encoding')
+      eq(r.json().items[199], { i: 199, text: 'conformance' }, 'last item')
+    },
+  },
+  {
+    id: 'http.compression.none-accepted',
+    req: { path: '/api/conformance/big', headers: { 'accept-encoding': 'identity, brotli' } },
+    expect: (r) => {
+      check(!r.headers['content-encoding'], 'compressed without being asked')
+      eq(r.headers.vary, 'Accept-Encoding', 'vary')
+    },
+  },
+  {
+    id: 'http.compression.small',
+    req: { path: '/api/conformance/small', headers: { 'accept-encoding': 'br' } },
+    expect: (r) => {
+      check(!r.headers['content-encoding'] && !r.headers.vary, 'a small body is sent as it is')
+    },
+  },
+
+  // PWA
+  {
+    id: 'http.pwa.manifest',
+    req: { path: '/manifest.webmanifest' },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.headers['content-type'], 'application/manifest+json; charset=utf-8', 'content-type')
+      eq(r.headers['cache-control'], 'public, max-age=3600', 'cache-control')
+      eq(r.json().name, 'Conformance', 'name')
+    },
+  },
+  {
+    id: 'http.pwa.worker',
+    req: { path: '/sw.js' },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.headers['content-type'], 'text/javascript; charset=utf-8', 'content-type')
+      eq(r.headers['cache-control'], 'no-cache, no-store, must-revalidate', 'cache-control')
+      eq(r.headers['service-worker-allowed'], '/', 'service-worker-allowed')
+      check(r.text.includes('/tailwind.css?v='), 'the worker precaches the versioned stylesheet')
+    },
+  },
+  {
+    id: 'http.pwa.offline',
+    req: { path: '/_tylix/offline' },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.headers['content-type'], 'text/html; charset=utf-8', 'content-type')
+    },
+  },
+  { id: 'http.pwa.head-tags', req: { path: '/about', headers: HTML }, expect: (r) => page(r, { contains: ['rel="manifest"', '/manifest.webmanifest'] }) },
+
+  // Operations
+  {
+    id: 'http.ops.health',
+    req: { path: '/health' },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.json().status, 'ok', 'status field')
+      check(Number.isInteger(r.json().uptime), 'uptime')
+      eq(r.headers['cache-control'], 'no-store', 'cache-control')
+    },
+    parity: 'status',
+  },
+  {
+    id: 'http.ops.ready',
+    req: { path: '/ready' },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.json().status, 'ready', 'status field')
+      check(typeof r.json().checks === 'object', 'checks')
+    },
+    // Node also checks its database here; the Rust server in R2 has none.
+    parity: 'status',
+  },
+]
+
+// What a backend's response must share with Node's.
+const COMPARED_HEADERS = [
+  'content-type',
+  'cache-control',
+  'content-encoding',
+  'vary',
+  'retry-after',
+  'service-worker-allowed',
+  'x-request-id',
+  'connection',
+  ...Object.keys(SECURITY),
+  'content-security-policy',
+  'content-security-policy-report-only',
+  'strict-transport-security',
+]
+
+function differences(reference, other, parity) {
+  const out = []
+  if (reference.status !== other.status) out.push(`status ${other.status}, Node ${reference.status}`)
+  const headers = parity === 'status' ? ['content-type'] : COMPARED_HEADERS
+  for (const name of headers) {
+    // Node closes after every response on these fresh connections; only
+    // "close" is part of the contract.
+    const value = (r) => (name === 'connection' && r.headers[name] !== 'close' ? undefined : r.headers[name])
+    if (value(reference) !== value(other)) out.push(`${name}: ${JSON.stringify(value(other))}, Node ${JSON.stringify(value(reference))}`)
+  }
+  if (parity !== 'status' && !reference.body.equals(other.body)) {
+    let at = 0
+    while (at < reference.body.length && reference.body[at] === other.body[at]) at++
+    const around = (b) => JSON.stringify(b.subarray(Math.max(0, at - 40), at + 40).toString('utf8'))
+    out.push(`body differs at byte ${at} (${other.body.length} vs Node ${reference.body.length} bytes):\n        got  ${around(other.body)}\n        Node ${around(reference.body)}`)
+  }
+  return out
+}
+
+// ---- Servers ---------------------------------------------------------------
+
+const ENV = {
+  AUTH_SECRET: 'conformance-secret-not-for-production-0123456789abcdef',
+  DATABASE_DRIVER: 'sqlite',
+  DATABASE_FILENAME: 'storage/conformance.sqlite',
+  MAX_BODY_BYTES: '2048',
+  APP_URL: 'http://conformance.test',
+  TRUSTED_ORIGINS: 'https://trusted.example',
+  CSP_MODE: 'enforce',
+  APP_DEBUG: 'false',
+  TRUST_PROXY: 'false',
+  AUTO_PORT: 'false',
+  LOG_LEVEL: 'error',
+  WORKERS: '1',
+  METRICS: 'false',
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer()
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      server.close(() => resolve(port))
+    })
+    server.on('error', reject)
+  })
+}
+
+function run(cmd, cmdArgs, opts) {
+  const result = spawnSync(cmd, cmdArgs, { stdio: 'pipe', encoding: 'utf8', ...opts })
+  if (result.status !== 0) {
+    throw new Error(`${cmd} ${cmdArgs.join(' ')} failed (${result.status}):\n${result.stdout}\n${result.stderr}`)
+  }
+  return result.stdout
+}
+
+function prepare(dir) {
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.cpSync(fixture, dir, { recursive: true })
+  fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir')
+  fs.mkdirSync(path.join(dir, 'storage'), { recursive: true })
+  fs.writeFileSync(path.join(dir, '.env'), Object.entries(ENV).map(([k, v]) => `${k}=${v}`).join('\n') + '\n')
+  run(process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'build'], {
+    cwd: dir,
+    env: { ...process.env, NODE_ENV: 'production' },
+  })
+}
+
+function cargo() {
+  const home = path.join(os.homedir(), '.cargo', 'bin', 'cargo')
+  return spawnSync('cargo', ['--version']).status === 0 ? 'cargo' : home
+}
+
+function buildRust(dir) {
+  const manifest = path.join(root, 'crates', 'Cargo.toml')
+  run(cargo(), ['build', '-q', '--manifest-path', manifest, '-p', 'tylix-http', '--example', 'conformance', '-p', 'tylix-pages', '--example', 'pack'])
+  const bin = (name) => path.join(root, 'crates', 'target', 'debug', 'examples', name)
+  run(bin('pack'), [dir, path.join(dir, 'conformance.pack'), '3'])
+  return bin('conformance')
+}
+
+async function waitUntilUp(base, child, label) {
+  const started = Date.now()
+  while (Date.now() - started < 60000) {
+    if (child.exitCode !== null) throw new Error(`${label} exited with ${child.exitCode}:\n${child.output}`)
+    try {
+      const r = await send(base, { path: '/health', requestId: null })
+      if (r.status === 200) return
+    } catch {}
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  throw new Error(`${label} did not answer /health within 60 s:\n${child.output}`)
+}
+
+function startServer(label, cmd, cmdArgs, { cwd, port }) {
+  const child = spawn(cmd, cmdArgs, {
+    cwd,
+    env: { ...process.env, ...ENV, NODE_ENV: 'production', PORT: String(port) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  child.output = ''
+  child.stdout.on('data', (d) => (child.output += d))
+  child.stderr.on('data', (d) => (child.output += d))
+  return { label, base: `http://127.0.0.1:${port}`, child }
+}
+
+// ---- Main ----------------------------------------------------------------
+
+async function runCases(target) {
+  // Request ids restart for every backend, so their responses compare.
+  counter = 0
+  const results = new Map()
+  let failed = 0
+  for (const c of CASES) {
+    let response
+    try {
+      response = await send(target.base, c.req)
+      c.expect(response)
+      results.set(c.id, response)
+    } catch (err) {
+      failed++
+      results.set(c.id, response ?? null)
+      console.log(`  ✘ ${c.id}: ${err instanceof Failed ? err.message : err.stack}`)
+    }
+  }
+  console.log(`${failed === 0 ? '✔' : '✘'} ${target.label}: ${CASES.length - failed}/${CASES.length} cases`)
+  return { results, failed }
+}
+
+const base = option('--base')
+if (base) {
+  const { failed } = await runCases({ label: base, base })
+  process.exit(failed === 0 ? 0 : 1)
+}
+
+const only = option('--only')
+const dir = process.env.TYLIX_HTTP_DIR ?? fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-http-'))
+const targets = []
+let exitCode = 0
+try {
+  console.log(`HTTP conformance (contract/http), fixture built in ${dir}`)
+  prepare(dir)
+  const wanted = (name) => !only || only === name || name === 'node'
+  targets.push(startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: dir, port: await freePort() }))
+  if (wanted('rust') || wanted('rust-pack')) {
+    const bin = buildRust(dir)
+    if (wanted('rust')) targets.push(startServer('rust', bin, ['--app', dir], { cwd: dir, port: await freePort() }))
+    if (wanted('rust-pack')) {
+      targets.push(startServer('rust-pack', bin, ['--app', dir, '--pack', path.join(dir, 'conformance.pack')], { cwd: dir, port: await freePort() }))
+    }
+  }
+  for (const t of targets) await waitUntilUp(t.base, t.child, t.label)
+
+  const runs = []
+  for (const t of targets) runs.push({ target: t, ...(await runCases(t)) })
+  for (const r of runs) if (r.failed > 0) exitCode = 1
+
+  // Every backend against Node.
+  const node = runs.find((r) => r.target.label === 'node')
+  for (const r of runs) {
+    if (r === node) continue
+    let differ = 0
+    for (const c of CASES) {
+      const reference = node.results.get(c.id)
+      const other = r.results.get(c.id)
+      if (!reference || !other) continue
+      const diffs = differences(reference, other, c.parity ?? 'full')
+      if (diffs.length > 0) {
+        differ++
+        console.log(`  ✘ ${c.id} (${r.target.label} vs node):\n      ${diffs.join('\n      ')}`)
+      }
+    }
+    console.log(`${differ === 0 ? '✔' : '✘'} ${r.target.label} matches node on ${CASES.length - differ}/${CASES.length} cases`)
+    if (differ > 0) exitCode = 1
+  }
+} catch (err) {
+  console.error(err)
+  exitCode = 1
+} finally {
+  for (const t of targets) t.child.kill('SIGTERM')
+  if (flag('--keep') || process.env.TYLIX_HTTP_DIR) console.log(`Kept ${dir}`)
+  else fs.rmSync(dir, { recursive: true, force: true })
+}
+process.exit(exitCode)

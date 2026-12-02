@@ -1,0 +1,5 @@
+{
+  "name": "tylix-auth-conformance-fixture",
+  "private": true,
+  "type": "module"
+}

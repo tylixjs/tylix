@@ -45,6 +45,7 @@ import { runMigrations } from './steps/runMigrations.js'
 import { writeCapabilities } from './steps/writeCapabilities.js'
 import { writeFrontend } from './steps/writeFrontend.js'
 import { writeBackendStructure } from './steps/writeBackendStructure.js'
+import { writeRustBackend } from './steps/writeRustBackend.js'
 import { initGit } from './steps/initGit.js'
 
 // Values and links in the brand blue; commands keep cyan so they read as
@@ -195,6 +196,10 @@ async function runWizard(initialProjectName, options = {}) {
     )
   }
 
+  // The API server: Node (default) or Rust (--backend rust; only from the
+  // command line while it is new).
+  const backend = options.backend ?? 'node'
+
   // Every project is a full Starter App, so authentication (login,
   // register, dashboard, posts) is always included. The steps still read
   // config.authEnabled, so it stays on the config.
@@ -255,6 +260,7 @@ async function runWizard(initialProjectName, options = {}) {
     console.log(`Database User     ${accent(databaseUser)}`)
   }
   console.log(`Authentication    ${green('Included')}`)
+  if (backend === 'rust') console.log(`Backend           ${accent('Rust')} ${dim('(backend/)')}`)
   console.log(`Styling           ${accent(styling)}`)
   console.log(`PWA               ${pwa ? green('Yes') : dim('No')}`)
   console.log(`Package Manager   ${accent(packageManager)}`)
@@ -292,6 +298,7 @@ async function runWizard(initialProjectName, options = {}) {
     gitInit,
     installNow,
     pwa,
+    backend,
   }
 }
 
@@ -399,6 +406,9 @@ async function runBuildSteps(config) {
   }
   steps.push({ label: 'Creating API routes', fn: () => writeApiRoutes(config) })
   steps.push({ label: 'Creating backend folders and tests', fn: () => writeBackendStructure(config) })
+  if (config.backend === 'rust') {
+    steps.push({ label: 'Creating the Rust backend', fn: () => writeRustBackend(config) })
+  }
 
   if (config.authEnabled) {
     steps.push(

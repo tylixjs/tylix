@@ -1,0 +1,258 @@
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::fs;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::manifest::{BUNDLE_VERSION, Manifest};
+use crate::pack::Pack;
+use crate::props::{Props, serialize_props};
+use crate::routes::{
+    CompiledNotFound, CompiledRoute, PageMatch, RouteError, compile_not_found, compile_routes, match_page,
+    pick_not_found,
+};
+
+/// How much page HTML a bundle keeps in memory (as `tylix start` does).
+const CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Why a bundle can't be used.
+#[derive(Debug)]
+pub enum BundleError {
+    Io(io::Error),
+    /// The manifest isn't valid JSON or isn't a bundle manifest.
+    Manifest(String),
+    /// A format version this crate doesn't read.
+    Version(u64),
+    /// A file has no props slot where the manifest says.
+    Slot {
+        file: String,
+        offset: usize,
+    },
+    /// A file the manifest names isn't in the bundle.
+    Missing(String),
+}
+
+impl fmt::Display for BundleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BundleError::Io(e) => write!(f, "{e}"),
+            BundleError::Manifest(e) => write!(f, ".tylix/pages/manifest.json: {e}. Run `tylix build` again."),
+            BundleError::Version(v) => write!(
+                f,
+                "the page bundle is format version {v}, this server reads {BUNDLE_VERSION}"
+            ),
+            BundleError::Slot { file, offset } => {
+                write!(
+                    f,
+                    ".tylix/pages/{file} has no props slot at byte {offset}. Run `tylix build` again."
+                )
+            }
+            BundleError::Missing(file) => write!(f, ".tylix/pages/{file} is missing. Run `tylix build` again."),
+        }
+    }
+}
+
+impl std::error::Error for BundleError {}
+
+impl From<io::Error> for BundleError {
+    fn from(e: io::Error) -> Self {
+        BundleError::Io(e)
+    }
+}
+
+enum Source {
+    Dir(PathBuf),
+    Pack(Arc<Pack>),
+}
+
+#[derive(Default)]
+struct Cache {
+    pages: HashMap<String, Arc<Vec<u8>>>,
+    order: VecDeque<String>,
+    bytes: usize,
+}
+
+/// A page bundle, ready to serve.
+pub struct Bundle {
+    manifest: Manifest,
+    routes: Vec<CompiledRoute>,
+    not_found: Vec<CompiledNotFound>,
+    source: Source,
+    cache: Mutex<Cache>,
+}
+
+impl fmt::Debug for Bundle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Bundle")
+            .field("pages", &self.manifest.pages.len())
+            .finish()
+    }
+}
+
+// A bundle file name from the manifest, as a path inside the bundle. Names
+// that would leave it are refused.
+fn safe_name(name: &str) -> Option<PathBuf> {
+    let path = Path::new(name);
+    path.components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        .then(|| path.to_path_buf())
+}
+
+impl Bundle {
+    /// Reads `.tylix/pages` from disk. Every file's slot is checked now, so
+    /// a broken bundle fails at startup, not on some later request.
+    pub fn from_dir(dir: impl AsRef<Path>) -> Result<Self, BundleError> {
+        let dir = dir.as_ref().to_path_buf();
+        let manifest = parse_manifest(&fs::read(dir.join("manifest.json"))?)?;
+        let slot = manifest.slot.as_bytes();
+        for (name, entry) in &manifest.files {
+            let path = safe_name(name).ok_or_else(|| BundleError::Manifest(format!("bad file name {name:?}")))?;
+            let mut file = fs::File::open(dir.join(path)).map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => BundleError::Missing(name.clone()),
+                _ => BundleError::Io(e),
+            })?;
+            let mut found = vec![0u8; slot.len()];
+            let ok = file.seek(SeekFrom::Start(entry.slot as u64)).is_ok() && file.read_exact(&mut found).is_ok();
+            if !ok || found != slot {
+                return Err(BundleError::Slot {
+                    file: name.clone(),
+                    offset: entry.slot,
+                });
+            }
+        }
+        Ok(Self::new(manifest, Source::Dir(dir)))
+    }
+
+    /// Reads the bundle in a pack, or `None` when the pack has no pages.
+    pub fn from_pack(pack: Arc<Pack>) -> Result<Option<Self>, BundleError> {
+        let Some(text) = pack.read("pages/manifest.json")? else {
+            return Ok(None);
+        };
+        let manifest = parse_manifest(&text)?;
+        for name in manifest.files.keys() {
+            if !pack.contains(&format!("pages/{name}")) {
+                return Err(BundleError::Missing(name.clone()));
+            }
+        }
+        Ok(Some(Self::new(manifest, Source::Pack(pack))))
+    }
+
+    fn new(manifest: Manifest, source: Source) -> Self {
+        Self {
+            routes: compile_routes(&manifest.pages),
+            not_found: compile_not_found(&manifest.not_found),
+            manifest,
+            source,
+            cache: Mutex::new(Cache::default()),
+        }
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// The page for a request path (no query string): the first route that
+    /// matches, with its params. `Err` when a param has a bad `%` escape.
+    pub fn match_page(&self, path: &str) -> Result<Option<PageMatch>, RouteError> {
+        match_page(&self.routes, path)
+    }
+
+    /// The closest `_not-found` page for a path, if any.
+    pub fn not_found_for(&self, path: &str) -> Option<&str> {
+        pick_not_found(&self.not_found, path)
+    }
+
+    /// The error page for a status: `errors/<status>`, then `errors/<N>xx`.
+    pub fn error_page_for(&self, status: u16) -> Option<&str> {
+        let status = status.to_string();
+        let family = format!("{}xx", &status[..1]);
+        self.manifest
+            .errors
+            .get(&status)
+            .or_else(|| self.manifest.errors.get(&family))
+            .map(String::as_str)
+    }
+
+    /// Any file in the bundle as it is (the PWA files, say).
+    pub fn read_file(&self, name: &str) -> Result<Option<Vec<u8>>, BundleError> {
+        match &self.source {
+            Source::Dir(dir) => {
+                let Some(path) = safe_name(name) else { return Ok(None) };
+                match fs::read(dir.join(path)) {
+                    Ok(bytes) => Ok(Some(bytes)),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e.into()),
+                }
+            }
+            Source::Pack(pack) => Ok(pack.read(&format!("pages/{name}"))?),
+        }
+    }
+
+    fn page_html(&self, name: &str) -> Result<Arc<Vec<u8>>, BundleError> {
+        if let Ok(mut cache) = self.cache.lock()
+            && let Some(html) = cache.pages.get(name).cloned()
+        {
+            if let Some(at) = cache.order.iter().position(|n| n == name) {
+                let n = cache.order.remove(at).unwrap_or_default();
+                cache.order.push_back(n);
+            }
+            return Ok(html);
+        }
+        let entry = self
+            .manifest
+            .files
+            .get(name)
+            .ok_or_else(|| BundleError::Missing(name.to_string()))?;
+        let html = self
+            .read_file(name)?
+            .ok_or_else(|| BundleError::Missing(name.to_string()))?;
+        let slot = self.manifest.slot.as_bytes();
+        if html.get(entry.slot..entry.slot + slot.len()) != Some(slot) {
+            return Err(BundleError::Slot {
+                file: name.to_string(),
+                offset: entry.slot,
+            });
+        }
+        let html = Arc::new(html);
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.bytes += html.len();
+            cache.pages.insert(name.to_string(), html.clone());
+            cache.order.push_back(name.to_string());
+            // The least recently used pages go first; the newest one stays.
+            while cache.bytes > CACHE_BYTES && cache.order.len() > 1 {
+                if let Some(old) = cache.order.pop_front()
+                    && let Some(gone) = cache.pages.remove(&old)
+                {
+                    cache.bytes -= gone.len();
+                }
+            }
+        }
+        Ok(html)
+    }
+
+    /// The page `file` with `props` in its slot: byte for byte the page the
+    /// compiler makes for those props.
+    pub fn render(&self, file: &str, props: &Props) -> Result<Vec<u8>, BundleError> {
+        let html = self.page_html(file)?;
+        let at = self.manifest.files[file].slot;
+        let serialized = serialize_props(props);
+        let mut out = Vec::with_capacity(html.len() + serialized.len());
+        out.extend_from_slice(&html[..at]);
+        out.extend_from_slice(serialized.as_bytes());
+        out.extend_from_slice(&html[at + self.manifest.slot.len()..]);
+        Ok(out)
+    }
+}
+
+fn parse_manifest(bytes: &[u8]) -> Result<Manifest, BundleError> {
+    #[derive(serde::Deserialize)]
+    struct Version {
+        version: u64,
+    }
+    let version: Version = serde_json::from_slice(bytes).map_err(|e| BundleError::Manifest(e.to_string()))?;
+    if version.version != BUNDLE_VERSION {
+        return Err(BundleError::Version(version.version));
+    }
+    serde_json::from_slice(bytes).map_err(|e| BundleError::Manifest(e.to_string()))
+}

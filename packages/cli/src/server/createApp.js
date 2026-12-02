@@ -24,6 +24,7 @@ import { HMR_CLIENT_SCRIPT } from '../hotReload.js'
 import { renderErrorPage } from '../utils/error-page.js'
 import { locateCompileError } from './locateError.js'
 import { renderStatusPage, wantsHtml } from '../utils/status-page.js'
+import { createRustSupervisor } from './rustBackend.js'
 import { createRouteRecorder } from './routeRecorder.js'
 import { MIME_TYPES } from '../utils/mime.js'
 import {
@@ -122,6 +123,9 @@ async function resolvePackageAssetPath(baseDir, urlPath) {
 // path rather than a router registration, since static filenames
 // aren't known ahead of time the way feature/page routes are.
 async function serveStaticAsset(req, res, baseDir, { production }) {
+  // Files are read, never written: POST /logo.png is a 404 like any other
+  // unknown route (the Rust backend answers the same).
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false
   const publicDir = path.join(baseDir, 'public')
   const urlPath = req.url.split('?')[0]
 
@@ -740,6 +744,15 @@ export async function createApp(
   const features = await discoverFeatures(baseDir)
   const router = new Router()
 
+  // backend: 'rust' in development: the API is the app's backend/ crate,
+  // built and run by cargo; Node keeps the pages and the dev tools.
+  // (Production runs the Rust binary alone: see `tylix start`.)
+  const rust = config.backend === 'rust' && !production && frontend && !staticExport ? createRustSupervisor(baseDir) : null
+  if (rust) {
+    console.log('  Building the Rust backend (cargo build; the first build takes a while)...')
+    await rust.start()
+  }
+
   // Routes registered through `recorded` are logged for the dev banner.
   // The real `router` is what the server uses.
   const recorder = createRouteRecorder(router)
@@ -760,22 +773,31 @@ export async function createApp(
   recorder.setSource('plugin')
   await plugins.runWith('register', (plugin) => [pluginContext(plugin)])
 
-  recorder.setSource('routes')
-  await loadCustomRoutes(recorded, baseDir, {
-    secret: config.auth?.secret,
-    hydrate: config.auth?.hydrate,
-  })
+  if (rust) {
+    // The Rust routes take priority over pages, as in the Rust server.
+    // Other /api/ requests reach the binary through notFoundHandler.
+    recorder.setSource('rust')
+    for (const route of rust.routes) {
+      recorded[route.method.toLowerCase()]?.(route.pattern, (req, res) => rust.forward(req, res, { body: req.rawBody, renderStatusPage }))
+    }
+  } else {
+    recorder.setSource('routes')
+    await loadCustomRoutes(recorded, baseDir, {
+      secret: config.auth?.secret,
+      hydrate: config.auth?.hydrate,
+    })
 
-  await registerRouteFiles(recorded, baseDir, {
-    secret: config.auth?.secret,
-    hydrate: config.auth?.hydrate,
-  })
+    await registerRouteFiles(recorded, baseDir, {
+      secret: config.auth?.secret,
+      hydrate: config.auth?.hydrate,
+    })
 
-  recorder.setSource('feature')
-  registerFeatureRoutes(recorded, features, {
-    secret: config.auth?.secret,
-    hydrate: config.auth?.hydrate,
-  })
+    recorder.setSource('feature')
+    registerFeatureRoutes(recorded, features, {
+      secret: config.auth?.secret,
+      hydrate: config.auth?.hydrate,
+    })
+  }
 
    // Lists table names, so it is a dev tool like the mail routes below.
   if (!production) {
@@ -818,13 +840,9 @@ export async function createApp(
   }
 
   recorder.setSource('auth')
-  const authEnabled = await registerAuthRoutes(
-    recorded,
-    baseDir,
-    config.auth,
-    config.mail,
-    config.app?.url,
-  )
+  const authEnabled = rust
+    ? rust.routes.some((r) => r.method === 'GET' && r.pattern === '/api/me')
+    : await registerAuthRoutes(recorded, baseDir, config.auth, config.mail, config.app?.url)
 
   // Plugin routes come after the app's own API routes (the first match
   // wins, so the app can override a plugin) and before pages.
@@ -954,7 +972,16 @@ export async function createApp(
     pageRoutes,
     // true when `tylix start` serves the precompiled .tylix/pages bundle.
     pagesFromBundle: Boolean(pages?.fromBundle),
-    routes: recorder.routes,
+    // With the Rust backend, its routes (with their types) as the binary
+    // describes them now: they change when it is rebuilt.
+    get routes() {
+      return rust ? [...recorder.routes.filter((r) => r.source !== 'rust'), ...rust.routes] : recorder.routes
+    },
+    // TypeScript declarations the routes' types refer to (Rust backend).
+    get apiDefinitions() {
+      return rust?.description.definitions ?? []
+    },
+    rust,
     authEnabled,
     frontend: {
       driver: frontendDriver,
@@ -972,12 +999,19 @@ export async function createApp(
       return pages?.prewarm?.()
     },
     async close() {
+      await rust?.close()
       await pages?.close?.()
       await plugins.close()
       await frontendHost?.close()
       await store.close()
     },
     notFoundHandler: async (req, res) => {
+      // Every API route the Rust binary has, including ones added since
+      // this process started.
+      if (rust && String(req.url).startsWith('/api/') && !String(req.url).startsWith('/api/_tylix/')) {
+        await rust.forward(req, res, { renderStatusPage })
+        return true
+      }
       if (await serveStaticAsset(req, res, baseDir, { production })) return true
 
       // A hosted frontend gets everything that isn't the API: its modules

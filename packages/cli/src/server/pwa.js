@@ -112,6 +112,15 @@ export async function createPwa(baseDir, config, { production }) {
     options,
     head,
     precache,
+    // What `tylix build` writes into the page bundle (.tylix/pages/_pwa),
+    // so a server without Node (the Rust backend) serves the same files.
+    bundleFiles: {
+      manifest: manifestJson,
+      worker,
+      workerUrl: options.swUrl,
+      scope: options.scope,
+      offline: offline ? null : offlinePage(options),
+    },
     // Registered on the router before pages, so these paths are never
     // taken by a page or the frontend.
     routes(router) {

@@ -20,7 +20,7 @@ pub mod password;
 pub mod refresh;
 mod token;
 
-pub use encoding::{base64url_decode, base64url_encode, random_token};
+pub use encoding::{base64url_decode, base64url_encode, random_hex, random_token};
 pub use keyring::{Keyring, KeyringError, MIN_SECRET_LENGTH, parse_duration};
 pub use token::{SignOptions, TokenError, TokenSigner, VerifyOptions};
 

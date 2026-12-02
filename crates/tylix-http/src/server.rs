@@ -1,0 +1,739 @@
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::ops::Deref;
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use futures_util::FutureExt;
+use serde_json::{Map, Value, json};
+use tylix_core::{Env, describe_status};
+use tylix_pages::{Assets, Bundle, Pack, Props};
+
+use crate::body::read_body;
+use crate::compress::compress_json;
+use crate::config::{AccessLog, CspMode, ServerConfig, origin_of};
+use crate::error::{Failure, failure_response};
+use crate::request::{RequestInfo, request_host, request_info};
+use crate::router::Router;
+use crate::status_page::{StatusPage, Tone};
+
+type CheckFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+type Check = Arc<dyn Fn() -> CheckFuture + Send + Sync>;
+type Layer = Box<dyn FnOnce(axum::Router) -> axum::Router + Send>;
+
+pub(crate) struct Inner {
+    pub(crate) config: ServerConfig,
+    pages: Option<Bundle>,
+    assets: Assets,
+    checks: Vec<(String, Check)>,
+    started: Instant,
+}
+
+/// What every request shares.
+#[derive(Clone)]
+pub(crate) struct Shared(Arc<Inner>);
+
+impl Deref for Shared {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+/// A Tylix app: its routes, pages and static files, served the way the
+/// Node server serves them.
+///
+/// ```ignore
+/// static PACK: &[u8] = tylix_pages::include_pack!();
+///
+/// fn main() {
+///     tylix_http::App::new()
+///         .pack(PACK)
+///         .routes(|r| { r.get("/api/hello", hello); })
+///         .run();
+/// }
+/// ```
+pub struct App {
+    env: Env,
+    config: ServerConfig,
+    router: Router,
+    pages: Option<Bundle>,
+    assets: Assets,
+    checks: Vec<(String, Check)>,
+    layers: Vec<Layer>,
+    errors: Vec<String>,
+}
+
+fn json_response(status: StatusCode, body: Value) -> Response {
+    (status, axum::Json(body)).into_response()
+}
+
+fn html_response(status: StatusCode, content_type: &'static str, html: impl Into<Body>) -> Response {
+    let mut res = Response::new(html.into());
+    *res.status_mut() = status;
+    res.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    res
+}
+
+fn set_if_absent(headers: &mut HeaderMap, name: &'static str, value: &str) {
+    if !headers.contains_key(name)
+        && let Ok(value) = HeaderValue::from_str(value)
+    {
+        headers.insert(name, value);
+    }
+}
+
+// The request's own path, for a "try again" link: anything that isn't a
+// plain same-site path goes to the home page instead.
+fn same_page_path(url: &str) -> &str {
+    if url.starts_with('/') && !url.starts_with("//") && !url.starts_with("/\\") {
+        url
+    } else {
+        "/"
+    }
+}
+
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".to_string())
+}
+
+impl Inner {
+    // Browsers label cross-origin requests (Sec-Fetch-Site / Origin), so a
+    // browser write from another site is refused. Requests with neither
+    // header (curl, webhooks) are not browser CSRF and pass.
+    fn is_cross_site_write(&self, method: &Method, headers: &HeaderMap) -> bool {
+        if !matches!(*method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE) {
+            return false;
+        }
+        let get = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| !v.is_empty())
+        };
+        let site = get("sec-fetch-site");
+        let origin = get("origin");
+        if site.is_none() && origin.is_none() {
+            return false;
+        }
+        if matches!(site, Some("same-origin" | "none")) {
+            return false;
+        }
+        let Some(origin) = origin else { return true };
+        let Some(parsed) = origin_of(origin) else { return true };
+        if self.config.trusted_origins.contains(&parsed) {
+            return false;
+        }
+        let host = parsed.split_once("://").map_or("", |(_, h)| h);
+        host != request_host(headers, self.config.trust_proxy)
+    }
+
+    fn apply_security_headers(&self, info: &RequestInfo, headers: &mut HeaderMap) {
+        set_if_absent(headers, "x-request-id", &info.id);
+        set_if_absent(headers, "x-content-type-options", "nosniff");
+        set_if_absent(headers, "referrer-policy", "strict-origin-when-cross-origin");
+        set_if_absent(headers, "x-frame-options", "DENY");
+        set_if_absent(
+            headers,
+            "permissions-policy",
+            "camera=(), microphone=(), geolocation=()",
+        );
+        // allow-popups keeps OAuth and payment popups working.
+        set_if_absent(headers, "cross-origin-opener-policy", "same-origin-allow-popups");
+        if info.secure {
+            set_if_absent(headers, "strict-transport-security", "max-age=31536000");
+        }
+        match self.config.csp_mode {
+            CspMode::Enforce => set_if_absent(headers, "content-security-policy", &self.config.csp),
+            CspMode::ReportOnly => set_if_absent(headers, "content-security-policy-report-only", &self.config.csp),
+            CspMode::Off => {}
+        }
+        // API responses carry private data: never cached.
+        if info.url.starts_with("/api/") {
+            set_if_absent(headers, "cache-control", "no-store");
+        }
+    }
+
+    // A page from the bundle with `props` in its slot, or `None` (logged)
+    // when it can't be read.
+    fn render_page(&self, file: &str, props: &Props, info: &RequestInfo) -> Option<Vec<u8>> {
+        let pages = self.pages.as_ref()?;
+        match pages.render(file, props) {
+            Ok(html) => Some(html),
+            Err(err) => {
+                tracing::error!(request_id = %info.id, file, "Page failed to render: {err}");
+                None
+            }
+        }
+    }
+
+    // The app's errors/<status> page with the six error props, or None.
+    fn app_error_page(&self, info: &RequestInfo, status: u16, page: &StatusPage) -> Option<Vec<u8>> {
+        let file = self.pages.as_ref()?.error_page_for(status)?.to_string();
+        let mut props = Map::new();
+        props.insert("status".into(), json!(status));
+        props.insert(
+            "code".into(),
+            json!(page.code.clone().unwrap_or_else(|| status.to_string())),
+        );
+        props.insert("title".into(), json!(page.title));
+        props.insert("message".into(), json!(page.message));
+        props.insert("requestId".into(), json!(page.request_id.clone().unwrap_or_default()));
+        props.insert("path".into(), json!(info.path));
+        self.render_page(&file, &props, info)
+    }
+
+    // sendStatusPage: the app's error page for the status, else the
+    // built-in one. Never cached.
+    fn status_page(&self, info: &RequestInfo, status: u16, page: StatusPage) -> Response {
+        let html = self
+            .app_error_page(info, status, &page)
+            .unwrap_or_else(|| page.render().into_bytes());
+        let mut res = html_response(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            "text/html; charset=utf-8",
+            html,
+        );
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        res
+    }
+
+    fn render_failure(&self, info: &RequestInfo, failure: Failure) -> Response {
+        match failure {
+            Failure::Http(err) => {
+                let status = err.status();
+                if status >= 500 {
+                    tracing::error!(request_id = %info.id, method = %info.method, path = %info.path, "{} {} failed: {err}", info.method, info.path);
+                }
+                let shown = err.shown_message();
+                let mut res = if info.wants_html {
+                    let (title, message) = describe_status(status, shown);
+                    let mut page = StatusPage::new(title, message);
+                    page.tone = if status == 404 { Tone::NotFound } else { Tone::Error };
+                    page.code = Some(status.to_string());
+                    page.request_id = (status >= 500).then(|| info.id.clone());
+                    self.status_page(info, status, page)
+                } else {
+                    let title = describe_status(status, None).0;
+                    json_response(
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                        json!({ "error": shown.map_or(title, String::from) }),
+                    )
+                };
+                // Set before the page in Node, so the page's own
+                // Content-Type and Cache-Control win.
+                for (name, value) in err.headers() {
+                    if let (Ok(name), Ok(value)) = (HeaderName::try_from(name.as_str()), HeaderValue::from_str(value))
+                        && !res.headers().contains_key(&name)
+                    {
+                        res.headers_mut().insert(name, value);
+                    }
+                }
+                res
+            }
+            Failure::BadRequest => {
+                if info.wants_html {
+                    let mut page = StatusPage::new(
+                        "Bad request",
+                        "The address of this page isn't valid. Check the link and try again.",
+                    );
+                    page.code = Some("400".into());
+                    self.status_page(info, 400, page)
+                } else {
+                    json_response(StatusCode::BAD_REQUEST, json!({ "error": "Bad request" }))
+                }
+            }
+            Failure::Json(status, body) => json_response(
+                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                body,
+            ),
+            Failure::Internal(message) => {
+                tracing::error!(request_id = %info.id, method = %info.method, path = %info.path, "{} {} failed: {message}", info.method, info.path);
+                if info.wants_html {
+                    let mut page = StatusPage::new(
+                        "Something went wrong",
+                        if self.config.debug {
+                            message.clone()
+                        } else {
+                            "The server hit an unexpected error. Please try again in a moment.".into()
+                        },
+                    );
+                    page.code = Some("500".into());
+                    page.request_id = Some(info.id.clone());
+                    page.actions = vec![
+                        ("Try again".into(), same_page_path(&info.url).into()),
+                        ("Go home".into(), "/".into()),
+                    ];
+                    self.status_page(info, 500, page)
+                } else {
+                    let shown = if self.config.production && !self.config.debug {
+                        "Internal server error".into()
+                    } else {
+                        message
+                    };
+                    json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": shown }))
+                }
+            }
+        }
+    }
+
+    fn pwa_file(&self, path: &str) -> Option<Response> {
+        let pages = self.pages.as_ref()?;
+        let pwa = pages.manifest().pwa.as_ref()?;
+        let (file, content_type, cache) = if path == "/manifest.webmanifest" {
+            let cache = if self.config.production {
+                "public, max-age=3600"
+            } else {
+                "no-cache"
+            };
+            (&pwa.manifest, "application/manifest+json; charset=utf-8", cache)
+        } else if path == pwa.worker_url {
+            (
+                &pwa.worker,
+                "text/javascript; charset=utf-8",
+                "no-cache, no-store, must-revalidate",
+            )
+        } else if path == "/_tylix/offline" {
+            (pwa.offline.as_ref()?, "text/html; charset=utf-8", "")
+        } else {
+            return None;
+        };
+        let bytes = pages.read_file(file).ok().flatten()?;
+        let mut res = html_response(StatusCode::OK, content_type, bytes);
+        if !cache.is_empty() {
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+        }
+        if path == pwa.worker_url
+            && let Ok(scope) = HeaderValue::from_str(&pwa.scope)
+        {
+            res.headers_mut().insert("service-worker-allowed", scope);
+        }
+        Some(res)
+    }
+
+    async fn ready(&self) -> Response {
+        let results = futures_util::future::join_all(self.checks.iter().map(|(name, check)| async move {
+            let started = Instant::now();
+            let outcome = match tokio::time::timeout(Duration::from_millis(2000), check()).await {
+                Ok(result) => result,
+                Err(_) => Err("timed out after 2000ms".to_string()),
+            };
+            let ms = started.elapsed().as_millis() as u64;
+            let value = match outcome {
+                Ok(()) => json!({ "ok": true, "ms": ms }),
+                Err(error) => json!({ "ok": false, "ms": ms, "error": error }),
+            };
+            (name.clone(), value)
+        }))
+        .await;
+        let ok = results.iter().all(|(_, v)| v["ok"] == true);
+        let checks: Map<String, Value> = results.into_iter().collect();
+        let mut res = json_response(
+            if ok {
+                StatusCode::OK
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            },
+            json!({ "status": if ok { "ready" } else { "unavailable" }, "checks": checks }),
+        );
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        res
+    }
+
+    // Everything no app route took: PWA files, pages, /health and /ready,
+    // public/ files, then a 404 (the closest _not-found page, the app's
+    // 404 page or the built-in one for browsers; JSON for the rest).
+    async fn fallback(&self, info: &RequestInfo) -> Response {
+        if matches!(info.method, Method::GET | Method::HEAD) {
+            if let Some(res) = self.pwa_file(&info.path) {
+                return res;
+            }
+            if let Some(pages) = &self.pages {
+                match pages.match_page(&info.path) {
+                    Err(_) => return failure_response(Failure::BadRequest),
+                    Ok(Some(page)) => {
+                        return match self.render_page(&page.file, &page.props, info) {
+                            Some(html) => html_response(StatusCode::OK, "text/html", html),
+                            None => failure_response(Failure::Internal(format!("page {} failed to render", page.file))),
+                        };
+                    }
+                    Ok(None) => {}
+                }
+            }
+            if info.path == "/health" {
+                let mut res = json_response(
+                    StatusCode::OK,
+                    json!({ "status": "ok", "uptime": self.started.elapsed().as_secs_f64().round() as u64 }),
+                );
+                res.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return res;
+            }
+            if info.path == "/ready" {
+                return self.ready().await;
+            }
+            if let Some(asset) = self.assets.get(&info.path) {
+                let mut res = html_response(StatusCode::OK, asset.content_type, asset.bytes);
+                if self.config.production {
+                    res.headers_mut()
+                        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
+                }
+                return res;
+            }
+        }
+
+        if info.wants_html && !info.path.starts_with("/api/") {
+            if let Some(pages) = &self.pages {
+                if let Some(file) = pages.not_found_for(&info.path) {
+                    let file = file.to_string();
+                    return match self.render_page(&file, &Props::new(), info) {
+                        Some(html) => html_response(StatusCode::NOT_FOUND, "text/html", html),
+                        None => failure_response(Failure::Internal(format!("page {file} failed to render"))),
+                    };
+                }
+                let (title, message) = describe_status(404, None);
+                if let Some(html) = self.app_error_page(info, 404, &StatusPage::new(title, message)) {
+                    return html_response(StatusCode::NOT_FOUND, "text/html", html);
+                }
+            }
+            let mut page = StatusPage::new(
+                "Page not found",
+                "The page you're looking for doesn't exist or has been moved.",
+            );
+            page.tone = Tone::NotFound;
+            page.code = Some("404".into());
+            return html_response(StatusCode::NOT_FOUND, "text/html", page.render());
+        }
+
+        if info.wants_html {
+            let mut page = StatusPage::new(
+                "Page not found",
+                "The page you're looking for doesn't exist or has been moved.",
+            );
+            page.tone = Tone::NotFound;
+            page.code = Some("404".into());
+            return self.status_page(info, 404, page);
+        }
+        json_response(StatusCode::NOT_FOUND, json!({ "error": "Not found" }))
+    }
+
+    fn log_request(&self, info: &RequestInfo, status: StatusCode, elapsed: Duration) {
+        let ms = elapsed.as_millis() as u64;
+        if self.config.slow_request_ms > 0 && ms > self.config.slow_request_ms {
+            tracing::warn!(method = %info.method, path = %info.path, status = status.as_u16(), ms, request_id = %info.id, "Slow request");
+            return;
+        }
+        if matches!(info.path.as_str(), "/health" | "/ready" | "/metrics") {
+            return;
+        }
+        let log = match self.config.access_log {
+            AccessLog::All => true,
+            AccessLog::Api => info.path.starts_with("/api/"),
+            AccessLog::Off => false,
+        };
+        if log {
+            tracing::info!(request_id = %info.id, "{} {} {} {ms}ms", info.method, info.path, status.as_u16());
+        }
+    }
+}
+
+async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) -> Response {
+    let started = Instant::now();
+    let info = request_info(&req, shared.config.trust_proxy);
+    req.extensions_mut().insert(info.clone());
+    let request_headers = req.headers().clone();
+
+    let mut res = if shared.is_cross_site_write(req.method(), req.headers()) {
+        json_response(StatusCode::FORBIDDEN, json!({ "error": "Cross-site request blocked." }))
+    } else {
+        match AssertUnwindSafe(next.run(req)).catch_unwind().await {
+            Ok(res) => res,
+            Err(panic) => failure_response(Failure::Internal(panic_message(panic.as_ref()))),
+        }
+    };
+    if let Some(failure) = res.extensions_mut().remove::<Failure>() {
+        res = shared.render_failure(&info, failure);
+    }
+    shared.apply_security_headers(&info, res.headers_mut());
+    let res = compress_json(res, &request_headers, shared.config.compress_min_bytes).await;
+    shared.log_request(&info, res.status(), started.elapsed());
+    res
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl App {
+    /// An app configured from the environment and the `.env` files in the
+    /// current folder. A release build runs in production unless
+    /// `NODE_ENV` says otherwise.
+    pub fn new() -> Self {
+        let default_mode = if cfg!(debug_assertions) {
+            "development"
+        } else {
+            "production"
+        };
+        match Env::load(Path::new("."), default_mode) {
+            Ok(env) => Self::with_env(env),
+            Err(err) => {
+                let mut app = Self::with_env(Env::from_map(Default::default()));
+                app.errors.push(format!("Reading .env: {err}"));
+                app
+            }
+        }
+    }
+
+    /// An app configured from `env`.
+    pub fn with_env(env: Env) -> Self {
+        let mut config = ServerConfig::from_env(&env);
+        if env.get_non_empty("NODE_ENV").is_none() && !cfg!(debug_assertions) {
+            config = ServerConfig::from_env(&env.clone().with_default("NODE_ENV", "production"));
+        }
+        Self {
+            env,
+            config,
+            router: Router::new(),
+            pages: None,
+            assets: Assets::none(),
+            checks: Vec::new(),
+            layers: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    pub fn env(&self) -> &Env {
+        &self.env
+    }
+
+    pub fn config(&self) -> &ServerConfig {
+        &self.config
+    }
+
+    /// Changes the server settings.
+    pub fn configure(mut self, f: impl FnOnce(&mut ServerConfig)) -> Self {
+        f(&mut self.config);
+        self
+    }
+
+    /// Serves the pages and files in a pack embedded with
+    /// [`tylix_pages::include_pack!`], then `public/` on disk for files the
+    /// app writes at runtime.
+    pub fn pack(self, bytes: &'static [u8]) -> Self {
+        self.with_pack(Pack::from_static(bytes), PathBuf::from("public"))
+    }
+
+    /// [`App::pack`] for a pack read at runtime.
+    pub fn pack_file(self, file: impl AsRef<Path>, public_dir: impl Into<PathBuf>) -> Self {
+        let pack = std::fs::read(file.as_ref()).and_then(Pack::from_vec);
+        self.with_pack(pack, public_dir.into())
+    }
+
+    fn with_pack(mut self, pack: io::Result<Arc<Pack>>, public_dir: PathBuf) -> Self {
+        match pack {
+            Ok(pack) => {
+                match Bundle::from_pack(pack.clone()) {
+                    Ok(pages) => self.pages = pages,
+                    Err(err) => self.errors.push(err.to_string()),
+                }
+                self.assets = Assets::from_pack(pack, Some(public_dir));
+            }
+            Err(err) => self.errors.push(format!("The embedded pack can't be read: {err}")),
+        }
+        self
+    }
+
+    /// Serves an app folder from disk: its `.tylix/pages` (when built) and
+    /// `public/`.
+    pub fn app_dir(mut self, dir: impl AsRef<Path>) -> Self {
+        let dir = dir.as_ref();
+        let pages = dir.join(".tylix").join("pages");
+        if pages.join("manifest.json").exists() {
+            match Bundle::from_dir(&pages) {
+                Ok(bundle) => self.pages = Some(bundle),
+                Err(err) => self.errors.push(err.to_string()),
+            }
+        }
+        self.assets = Assets::from_app_dir(dir);
+        self
+    }
+
+    /// Adds routes. App routes are matched before pages and files.
+    pub fn routes(mut self, f: impl FnOnce(&mut Router)) -> Self {
+        f(&mut self.router);
+        self
+    }
+
+    /// A check `/ready` runs: it passes by returning `Ok` within 2 s.
+    pub fn readiness_check<F, Fut>(mut self, name: &str, check: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        let check: Check = Arc::new(move || Box::pin(check()) as CheckFuture);
+        self.checks.push((name.to_string(), check));
+        self
+    }
+
+    /// Shares `value` with every handler, which reads it with
+    /// `axum::Extension<T>` (or from the request's extensions).
+    pub fn extension<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.layers.push(Box::new(move |router: axum::Router| {
+            router.layer(axum::Extension(value))
+        }));
+        self
+    }
+
+    /// Records a problem that stops the server from starting (reported by
+    /// [`App::into_router`] and [`App::run`]).
+    pub fn fail(mut self, error: impl Into<String>) -> Self {
+        self.errors.push(error.into());
+        self
+    }
+
+    /// The finished router (for tests, or to serve it yourself).
+    pub fn into_router(self) -> io::Result<axum::Router> {
+        if !self.errors.is_empty() {
+            return Err(io::Error::other(self.errors.join("\n")));
+        }
+        let shared = Shared(Arc::new(Inner {
+            config: self.config,
+            pages: self.pages,
+            assets: self.assets,
+            checks: self.checks,
+            started: Instant::now(),
+        }));
+        let fallback = {
+            let shared = shared.clone();
+            move |req: Request| {
+                let shared = shared.clone();
+                async move {
+                    let info = req
+                        .extensions()
+                        .get::<RequestInfo>()
+                        .cloned()
+                        .unwrap_or_else(|| request_info(&req, false));
+                    shared.fallback(&info).await
+                }
+            }
+        };
+        let mut router = self
+            .router
+            .inner
+            .route_layer(from_fn_with_state(shared.clone(), read_body))
+            .fallback(fallback.clone())
+            .method_not_allowed_fallback(fallback);
+        for layer in self.layers {
+            router = layer(router);
+        }
+        Ok(router.layer(from_fn_with_state(shared, pipeline)))
+    }
+
+    /// Listens on `PORT` (the next free one with `AUTO_PORT`) until
+    /// SIGINT/SIGTERM. `on_listen` gets the port actually bound.
+    pub async fn serve_with(self, on_listen: impl FnOnce(u16)) -> io::Result<()> {
+        let config = self.config.clone();
+        let router = self.into_router()?;
+        let mut port = config.port;
+        let mut attempts = 0;
+        let listener = loop {
+            let bound = match tokio::net::TcpListener::bind(("::", port)).await {
+                Err(err) if err.kind() != io::ErrorKind::AddrInUse => {
+                    tokio::net::TcpListener::bind(("0.0.0.0", port)).await
+                }
+                other => other,
+            };
+            match bound {
+                Ok(listener) => break listener,
+                Err(err)
+                    if err.kind() == io::ErrorKind::AddrInUse
+                        && config.auto_port
+                        && port != 0
+                        && attempts < config.port_attempts =>
+                {
+                    tracing::warn!("Port {port} is already in use, trying {}...", port + 1);
+                    attempts += 1;
+                    port += 1;
+                }
+                Err(err) => {
+                    let hint = if err.kind() == io::ErrorKind::AddrInUse && !config.auto_port {
+                        " Set AUTO_PORT=true to use the next free port, or change PORT."
+                    } else {
+                        ""
+                    };
+                    return Err(io::Error::new(err.kind(), format!("Port {port}: {err}.{hint}")));
+                }
+            }
+        };
+        on_listen(listener.local_addr()?.port());
+        axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+    }
+
+    /// [`App::serve_with`], printing where it listens.
+    pub async fn serve(self) -> io::Result<()> {
+        let production = self.config.production;
+        self.serve_with(|port| {
+            println!(
+                "Tylix (Rust) {} server listening on http://localhost:{port}",
+                if production { "production" } else { "development" }
+            );
+        })
+        .await
+    }
+
+    /// Sets up logging, starts a Tokio runtime and serves until stopped.
+    /// Exits the process with status 1 if the server can't start.
+    pub fn run(self) {
+        crate::logging::init(&self.env, self.config.production);
+        let result = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .and_then(|rt| rt.block_on(self.serve()));
+        if let Err(err) = result {
+            eprintln!("✘ Failed to start: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+}

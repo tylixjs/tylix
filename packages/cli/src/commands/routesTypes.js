@@ -25,7 +25,7 @@ export async function routeClientTargets(baseDir, { hosted, language }) {
 export async function writeRouteClient(baseDir, app, { check = false } = {}) {
   const language = await detectLanguage(baseDir)
   const hosted = app.frontend?.driver !== undefined && app.frontend.driver !== 'tylix'
-  const generated = generateRouteClient({ routes: app.routes, features: app.features })
+  const generated = generateRouteClient({ routes: app.routes, features: app.features, definitions: app.apiDefinitions ?? [] })
   const changed = []
   for (const target of await routeClientTargets(baseDir, { hosted, language })) {
     const content = generated[target.kind]
@@ -39,12 +39,24 @@ export async function writeRouteClient(baseDir, app, { check = false } = {}) {
   return { changed, routes: generated.routes }
 }
 
+// The Rust backend's routes, from a fresh `cargo build` of backend/.
+async function rustApp(baseDir) {
+  const { cargoBuild, compileErrors, describeRust, rustRoutes } = await import('../server/rustBackend.js')
+  const built = await cargoBuild(baseDir)
+  if (!built.ok) throw new Error(`The Rust backend failed to compile:\n${compileErrors(built.output)}`)
+  const description = await describeRust(baseDir)
+  return { routes: rustRoutes(description), apiDefinitions: description.definitions, features: [], frontend: {}, close: async () => {} }
+}
+
 // tylix routes:types [--check]
 export async function routesTypes({ check = false } = {}) {
   const baseDir = process.cwd()
+  const { loadEnv, loadConfig } = await import('@tylix/shared')
+  await loadEnv(baseDir)
+  const config = await loadConfig(baseDir, await detectLanguage(baseDir))
   const { createApp } = await import('../server/createApp.js')
   // The real app, without its frontend: every API route, as registered.
-  const app = await createApp(baseDir, { frontend: false })
+  const app = config.backend === 'rust' ? await rustApp(baseDir) : await createApp(baseDir, { frontend: false })
   try {
     const { changed, routes } = await writeRouteClient(baseDir, app, { check })
     if (check) {

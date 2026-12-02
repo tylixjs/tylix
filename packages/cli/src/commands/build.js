@@ -13,6 +13,8 @@ import { runCheck } from './check.js'
 import { BUNDLE_DIR, PageBundleError, buildPageBundle, pageRenderSettings } from '../server/pageBundle.js'
 import { createPwa } from '../server/pwa.js'
 import { preparePlugins } from '../server/plugins.js'
+import { binaryPath, cargoBuild, compileErrors, describeRust, rustRoutes } from '../server/rustBackend.js'
+import { writeRouteClient } from './routesTypes.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -116,7 +118,7 @@ async function bundlePages(baseDir, config) {
     await plugins.close()
     const pwa = await createPwa(baseDir, config, { production: true })
     const settings = await pageRenderSettings(baseDir, config, { extraHead: pwa?.head ?? '' })
-    const { manifest } = await buildPageBundle(baseDir, { settings })
+    const { manifest } = await buildPageBundle(baseDir, { settings, pwa })
     const count = Object.keys(manifest.files).length
     console.log(`✔ ${count} page file(s) compiled to ${BUNDLE_DIR}.`)
     return true
@@ -129,6 +131,36 @@ async function bundlePages(baseDir, config) {
       console.log(`✘ ${path.relative(baseDir, file)}: ${error.message}`)
     }
     console.log(`${err.failures.length} page(s) failed to compile; ${BUNDLE_DIR} was left as it was.`)
+    return false
+  }
+}
+
+// backend: 'rust': `cargo build --release` of backend/, whose build.rs
+// embeds .tylix/pages and public/ in the binary (so it runs after
+// bundlePages). Also refreshes the typed client from the binary's routes.
+async function buildRust(baseDir, config) {
+  console.log('\nBuilding the Rust backend (cargo build --release)...')
+  try {
+    const result = await cargoBuild(baseDir, { release: true })
+    if (!result.ok) {
+      console.log(`✘ The Rust backend failed to compile:\n\n${compileErrors(result.output)}`)
+      return false
+    }
+    for (const line of result.output.split('\n')) {
+      const embedded = /warning: .*?(Embedded .*)$/.exec(line)?.[1]
+      if (embedded) console.log(`  ${embedded}`)
+    }
+    const bin = await binaryPath(baseDir, { release: true })
+    console.log(`✔ ${path.relative(baseDir, bin)} built (pages and public/ inside).`)
+    if (config.typedRoutes !== false) {
+      const description = await describeRust(baseDir, { release: true })
+      const app = { routes: rustRoutes(description), apiDefinitions: description.definitions, features: [], frontend: {} }
+      const { changed } = await writeRouteClient(baseDir, app)
+      if (changed.length) console.log(`✔ Typed API client updated: ${changed.join(', ')}`)
+    }
+    return true
+  } catch (err) {
+    console.log(`✘ ${err.message}`)
     return false
   }
 }
@@ -212,7 +244,14 @@ export async function build() {
     if (!results.includes(false) && config) {
       results.push(await bundlePages(baseDir, config))
     }
+    if (!results.includes(false) && config?.backend === 'rust') {
+      results.push(await buildRust(baseDir, config))
+    }
   } else {
+    if (config?.backend === 'rust') {
+      console.log('✘ backend: "rust" serves native .tyx pages; a hosted frontend (React, Vue, ...) needs the Node backend for now.')
+      results.push(false)
+    }
     if (language === 'typescript') {
       results.push(await typecheckFrontend(baseDir, driver))
     }

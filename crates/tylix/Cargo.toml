@@ -1,0 +1,26 @@
+[package]
+name = "tylix"
+description = "Tylix for Rust: the backend a Tylix app runs when tylix.config sets backend: 'rust'. Serves the app's pages, routes, database and auth the way the Node backend does."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tylix-core.workspace = true
+tylix-http.workspace = true
+tylix-auth.workspace = true
+tylix-db.workspace = true
+tylix-pages.workspace = true
+tylix-macros.workspace = true
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+page Member
+
+title "Member"
+
+props
+  team: string
+  id: string
+
+template
+  <main>
+    <h1>{{ team }} / {{ id }}</h1>
+  </main>

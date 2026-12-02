@@ -1,0 +1,8 @@
+page DocsNotFound
+
+title "No such doc"
+
+template
+  <main>
+    <h1>No such doc</h1>
+  </main>

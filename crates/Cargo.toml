@@ -2,7 +2,7 @@
 # pass the contract in ../contract before it is used by an app.
 [workspace]
 resolver = "3"
-members = ["tylix-auth"]
+members = ["tylix-auth", "tylix-core", "tylix-pages", "tylix-http", "tylix-db", "tylix-macros", "tylix"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +22,24 @@ subtle = "2"
 getrandom = "0.3"
 unicode-normalization = "0.1"
 hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+zstd = "0.13"
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "json", "query"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs"] }
+http-body-util = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+uuid = { version = "1", features = ["v4"] }
+flate2 = "1"
+brotli = "8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+tylix-core = { path = "tylix-core" }
+tylix-pages = { path = "tylix-pages" }
+tylix-http = { path = "tylix-http" }
+tylix-auth = { path = "tylix-auth" }
+tylix-db = { path = "tylix-db" }
+tylix-macros = { path = "tylix-macros" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

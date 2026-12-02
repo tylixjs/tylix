@@ -1,0 +1,11 @@
+page Marker
+
+// Prints the props slot marker itself: servers must find the slot by its
+// byte offset, not by searching for this text.
+
+title "Marker"
+
+template
+  <main>
+    <p>/*__TYLIX_PROPS__*/{}</p>
+  </main>

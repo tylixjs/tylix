@@ -163,7 +163,9 @@ export class PageBundleError extends Error {
 // Compiles every page, not-found page and error page into
 // <baseDir>/.tylix/pages. Throws PageBundleError listing every page that
 // failed; the previous bundle is then left as it was.
-export async function buildPageBundle(baseDir, { settings }) {
+// `pwa` is createPwa()'s result (or null): its manifest, service worker
+// and offline page go into _pwa/, for servers that can't make them.
+export async function buildPageBundle(baseDir, { settings, pwa = null }) {
   const compiler = await import('@tylix/compiler')
   const { extractImports, resolveImportedComponents, renderPageBundleEntry, transpileTsToJs, PROPS_SLOT } = compiler
   const pagesDir = path.join(baseDir, 'app', 'pages')
@@ -241,6 +243,22 @@ export async function buildPageBundle(baseDir, { settings }) {
     }
     if (failures.length > 0) throw new PageBundleError(failures)
 
+    let pwaFiles
+    if (pwa?.bundleFiles) {
+      const { manifest: manifestJson, worker, workerUrl, scope, offline } = pwa.bundleFiles
+      await fs.mkdir(path.join(tmpDir, '_pwa'), { recursive: true })
+      await fs.writeFile(path.join(tmpDir, '_pwa', 'manifest.webmanifest'), manifestJson)
+      await fs.writeFile(path.join(tmpDir, '_pwa', 'sw.js'), worker)
+      if (offline !== null) await fs.writeFile(path.join(tmpDir, '_pwa', 'offline.html'), offline)
+      pwaFiles = {
+        manifest: '_pwa/manifest.webmanifest',
+        worker: '_pwa/sw.js',
+        workerUrl,
+        scope,
+        offline: offline === null ? null : '_pwa/offline.html',
+      }
+    }
+
     const versions = await builtWith()
     const manifest = {
       version: BUNDLE_VERSION,
@@ -266,6 +284,7 @@ export async function buildPageBundle(baseDir, { settings }) {
       files: Object.fromEntries([...files].sort(([a], [b]) => (a < b ? -1 : 1))),
       inputs,
       extraInputs,
+      ...(pwaFiles ? { pwa: pwaFiles } : {}),
     }
     await fs.writeFile(path.join(tmpDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
     // Build output, never source: keep it out of git even without a

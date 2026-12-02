@@ -1,0 +1,8 @@
+page Home
+
+title "Home"
+
+template
+  <main>
+    <h1>Conformance home</h1>
+  </main>

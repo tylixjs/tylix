@@ -27,6 +27,7 @@ const CHOICES = {
   },
   frontend: { tylix: 'tylix', react: 'react', svelte: 'svelte', vue: 'vue', angular: 'angular' },
   'package-manager': { npm: 'npm', pnpm: 'pnpm' },
+  backend: { node: 'node', rust: 'rust' },
 }
 
 function fail(message) {
@@ -54,6 +55,7 @@ function parseCli(argv) {
         'no-git': { type: 'boolean' },
         'no-install': { type: 'boolean' },
         pwa: { type: 'boolean' },
+        backend: { type: 'string' },
       },
     })
   } catch (err) {
@@ -95,6 +97,14 @@ function parseCli(argv) {
 
   const nonInteractive = Boolean(values.yes)
   if (nonInteractive && !projectName) fail('--yes requires a project name.')
+  // The Rust backend (rfcs/0001-rust-backend.md) serves native .tyx pages
+  // and, for now, SQLite.
+  if (resolved.backend === 'rust') {
+    if (resolved.frontend && resolved.frontend !== 'tylix') fail('--backend rust works with the native .tyx frontend for now. Drop --frontend or use --frontend tylix.')
+    if (resolved.database && resolved.database !== 'sqlite') fail('--backend rust supports SQLite for now. Drop --database or use --database sqlite.')
+    resolved.frontend = 'tylix'
+    resolved.database = 'sqlite'
+  }
   if (resolved.frontend === 'angular' && resolved.language === 'javascript') {
     fail('Angular projects are TypeScript-only (components need decorators). Drop --language or use --language ts.')
   }
@@ -113,6 +123,7 @@ function parseCli(argv) {
     gitInit: values['no-git'] ? false : undefined,
     installNow: values['no-install'] ? false : undefined,
     pwa: values.pwa ? true : undefined,
+    backend: resolved.backend,
   }
 
   return { projectName, options }

@@ -430,6 +430,20 @@ async function runServer({ port } = {}) {
 
   hmr = createHmrChannel(app.router)
 
+  // backend: 'rust': after every rebuild of backend/, the typed client
+  // follows the new routes and the open tabs reload.
+  app.rust?.onRestarted(async (state) => {
+    if (state.status === 'ready' && app.config.typedRoutes !== false) {
+      try {
+        const { changed } = await writeRouteClient(baseDir, app)
+        if (changed.length) console.log(`  Typed API client updated: ${changed.join(', ')}`)
+      } catch (err) {
+        console.warn(`⚠ Could not write the typed API client: ${err.message}`)
+      }
+    }
+    hmr.notify(['backend'])
+  })
+
   // A page rendered before its type check finished, and the check found
   // errors: reload, and the page now shows them.
   app.events?.on('page-errors', (file) => {

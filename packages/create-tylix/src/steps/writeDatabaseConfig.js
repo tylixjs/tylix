@@ -35,7 +35,7 @@ const FRONTEND_BLOCK = {
 const TYLIX_CONFIG = `import { defineConfig } from "@tylix/shared";
 
 export default defineConfig({
-__FRONTEND__  auth: {
+__BACKEND____FRONTEND__  auth: {
     // Lifetime of an access token, in seconds. Kept short on purpose: the
     // refresh session (rotated on every use, 30 days) keeps people signed
     // in, and ending it (logout, password reset) applies at once.
@@ -69,6 +69,11 @@ export async function writeDatabaseConfig(config) {
   const frontend = FRONTEND_BLOCK[config.frontend] ?? ''
   await fs.writeFile(
     path.join(targetDir, `tylix.config.${ext}`),
-    TYLIX_CONFIG.replace('__FRONTEND__', frontend),
+    TYLIX_CONFIG.replace('__FRONTEND__', frontend).replace(
+      '__BACKEND__',
+      config.backend === 'rust'
+        ? '  // The API runs in Rust: backend/ (tylix dev builds and runs it; tylix\n  // build makes one binary with the pages inside; tylix start runs it).\n  backend: "rust",\n'
+        : '',
+    ),
   )
 }

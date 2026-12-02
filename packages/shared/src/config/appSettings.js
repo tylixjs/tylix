@@ -74,6 +74,11 @@ const parsers = {
     if (String(value).trim().toLowerCase() === 'api') return 'api'
     return parsers.boolean(value, label)
   },
+  backend(value, label) {
+    const backend = String(value).trim().toLowerCase()
+    if (!['node', 'rust'].includes(backend)) throw invalid(label, 'node or rust', value)
+    return backend
+  },
   storeDriver(value, label) {
     const driver = String(value).trim().toLowerCase()
     if (!['memory', 'database', 'redis'].includes(driver)) throw invalid(label, 'memory, database or redis', value)
@@ -272,7 +277,12 @@ export function resolveAppSettings(userConfig = {}, sources = {}) {
     port: setting(sources, 'channels.port', { env: 'CHANNELS_PORT', fileValue: channels.port, fallback: 6001, type: 'port' }),
   }
 
+  // Which server runs the API: "node" (the default) or "rust", the app's
+  // backend/ crate (rfcs/0001-rust-backend.md). Pages are the same either way.
+  const backend = setting(sources, 'backend', { env: 'TYLIX_BACKEND', fileValue: userConfig.backend, fallback: 'node', type: 'backend' })
+
   return {
+    backend,
     app: resolvedApp,
     server: resolvedServer,
     channels: resolvedChannels,

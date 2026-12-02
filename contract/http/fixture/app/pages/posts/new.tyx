@@ -1,0 +1,8 @@
+page NewPost
+
+title "New post"
+
+template
+  <main>
+    <h1>New post</h1>
+  </main>

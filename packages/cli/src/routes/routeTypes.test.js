@@ -132,3 +132,19 @@ test('createRouteClient: params, body, query and $request', async () => {
   ])
   assert.throws(() => buildPath('/api/posts/:id', {}), /needs "id"/)
 })
+
+test('generateRouteClient: Rust routes bring their own types and declarations', () => {
+  const { dts } = generateRouteClient({
+    routes: [
+      r('GET', '/api/hello', { source: 'rust', response: 'Hello' }),
+      r('POST', '/api/posts', { source: 'rust', auth: true, body: 'PostInput', response: 'Post' }),
+      // Built-in auth routes come without types: the auth tables fill them.
+      r('POST', '/api/login', { source: 'rust' }),
+    ],
+    definitions: ['export interface Hello {\n  message: string\n}', 'export interface Post {\n  id: number\n}', 'export interface PostInput {\n  title: string\n}'],
+  })
+  assert.match(dts, /export interface Hello \{\n {2}message: string\n\}/)
+  assert.match(dts, /"GET \/api\/hello": \{\n {4}params: Record<string, never>\n {4}query: [^\n]+\n {4}body: undefined\n {4}response: Hello\n {4}auth: false/)
+  assert.match(dts, /"POST \/api\/posts": \{[^}]*body: PostInput\n {4}response: Post\n {4}auth: true/)
+  assert.match(dts, /"POST \/api\/login": \{[^}]*body: \{ email: string; password: string; remember\?: boolean \}/)
+})

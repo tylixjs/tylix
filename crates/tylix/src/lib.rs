@@ -1,0 +1,68 @@
+//! Tylix for Rust: what an app depends on when `tylix.config` sets
+//! `backend: 'rust'` (`rfcs/0001-rust-backend.md`).
+//!
+//! The app keeps its `.tyx` pages, `.env`, migrations and database; this
+//! crate serves them the way the Node backend does, with the app's own
+//! routes written in Rust:
+//!
+//! ```ignore
+//! use tylix::prelude::*;
+//!
+//! static PACK: &[u8] = tylix::include_pack!();
+//!
+//! async fn posts(ctx: Ctx) -> Result<Json<Vec<Row>>, Error> {
+//!     Ok(Json(ctx.db()?.table("posts").order_by("id", Direction::Desc).get().await?))
+//! }
+//!
+//! async fn mine(ctx: Ctx, user: AuthUser) -> Result<Json<Vec<Row>>, Error> {
+//!     Ok(Json(ctx.db()?.table("posts").where_eq("user_id", user.user_id).get().await?))
+//! }
+//!
+//! fn main() {
+//!     App::new()
+//!         .pack(PACK)
+//!         .auth()
+//!         .routes(|r| {
+//!             r.get("/api/posts", posts);
+//!             r.get("/api/posts/mine", mine);
+//!         })
+//!         .run();
+//! }
+//! ```
+
+// derive(Api) names `::tylix::api`, which must resolve in this crate too.
+extern crate self as tylix;
+
+pub mod api;
+mod app;
+pub mod auth;
+mod ctx;
+pub mod ratelimit;
+mod shared;
+pub mod store;
+
+pub use api::{Body, Router};
+pub use app::App;
+pub use auth::AuthUser;
+pub use ctx::Ctx;
+pub use tylix_auth as auth_core;
+pub use tylix_auth::{random_hex, random_token};
+pub use tylix_core as core;
+pub use tylix_db as db;
+pub use tylix_http as http;
+pub use tylix_macros::Api;
+pub use tylix_pages as pages;
+pub use tylix_pages::include_pack;
+
+/// What a route file needs.
+pub mod prelude {
+    pub use crate::{Api, App, AuthUser, Body, Ctx, Router};
+    pub use axum::Json;
+    pub use axum::extract::{Path, Query};
+    pub use axum::http::StatusCode;
+    pub use serde::{Deserialize, Serialize};
+    pub use serde_json::{Value, json};
+    pub use tylix_core::{HttpError, abort};
+    pub use tylix_db::{Db, Direction, Row, from_row, row};
+    pub use tylix_http::{Error, JsonBody, RawBody, RequestInfo};
+}

@@ -1,0 +1,5 @@
+{
+  "name": "tylix-http-conformance-fixture",
+  "private": true,
+  "type": "module"
+}

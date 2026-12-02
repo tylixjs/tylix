@@ -1,0 +1,11 @@
+page Post
+
+title "Post"
+
+props
+  id: string
+
+template
+  <main>
+    <h1>Post {{ id }}</h1>
+  </main>

@@ -1,0 +1,20 @@
+page Error5XX
+
+title "Server error"
+
+props
+  status: number
+  code: string
+  title: string
+  message: string
+  requestId: string
+  path: string
+
+template
+  <main data-testid="http-error-page">
+    <h1>{{ code }} {{ title }}</h1>
+    <p>{{ message }}</p>
+    {{#if requestId}}
+      <p>Reference {{ requestId }}</p>
+    {{/if}}
+  </main>

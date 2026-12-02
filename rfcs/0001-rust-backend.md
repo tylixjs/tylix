@@ -1,9 +1,10 @@
 # RFC 0001: The Rust backend (`tylix-rs`)
 
-- Status: accepted (owner decision, 2026-12-02). R0 and R1 done (2026-12-02).
+- Status: accepted (owner decision, 2026-12-02). R0 to R4 done (2026-12-02).
 - Supersedes: decision gate G2 in `docs/ROADMAP.md` ("proceed with Rust?").
 - Contract so far: `contract/auth/vectors.json`, `contract/pages/README.md`
-  and `contract/pages/props.json` (`npm run test:contract`).
+  and `contract/pages/props.json` (`npm run test:contract`), and the
+  black-box modules `contract/http/run.mjs` and `contract/auth/run.mjs`.
 
 ## Summary
 
@@ -240,11 +241,55 @@ code existing.
 |---|---|---|
 | R0 | Toolchain in CI, `crates/` workspace, `tylix-auth` primitives | `cargo test` passes `contract/auth/vectors.json` |
 | R1 | Page bundle: `tylix build` writes `.tylix/pages`; `tylix start` serves from it | Node e2e tests unchanged; bundle responses byte-identical to compiled ones (done 2026-12-02) |
-| R2 | `tylix-http` + `tylix-pages`: serve pages, error pages, `public/`, security headers | HTTP conformance module `http.*` |
-| R3 | `tylix-db` + auth endpoints (register, login, refresh, logout, me, sessions) on the shared tables | `auth.core`, `auth.sessions` modules; log in on Node, refresh on Rust |
-| R4 | `tylix dev` / `create-tylix --backend rust`, typed client from Rust | scaffold-and-run test |
+| R2 | `tylix-http` + `tylix-pages`: serve pages, error pages, `public/`, security headers | HTTP conformance module `http.*` (done 2026-12-02: 77 cases, Rust = Node byte for byte, from disk and from a pack) |
+| R3 | `tylix-db` + auth endpoints (register, login, refresh, logout, me, sessions) on the shared tables | `auth.core`, `auth.sessions` modules; log in on Node, refresh on Rust (done 2026-12-02: 56 steps equal after normalizing, 26 `auth.mixed` steps) |
+| R4 | `tylix dev` / `create-tylix --backend rust`, typed client from Rust | scaffold-and-run test (done 2026-12-02: `e2e/rust-backend.mjs`) |
 | R5 | Mail, queue, cache, channels | their conformance modules |
 | R6 | Deployer site type, release binaries | deploy + rollback a Rust app from the deployer |
+
+## Status notes (R2-R4, 2026-12-02)
+
+What exists, and where it falls short of the design above:
+
+- **Routes.** `tylix::Router` registers handlers as in Node (`/posts/:id`)
+  and learns each route's types from the handler's signature (`AuthUser`:
+  signed in; `axum::Json<T>` or `Body<T>`: the request body; `Json<T>`:
+  the response). `#[derive(Api)]` (crate `tylix-macros`) writes the
+  TypeScript; serde's renames are followed. The binary prints the routes
+  with `TYLIX_DESCRIBE=1`, and the Node CLI's existing client generator
+  writes `app/types/api.d.ts` from them. `.auth()`/`.permission()` on a
+  route and `Valid<T>` are not built: an `AuthUser` argument is the guard,
+  and validation is by hand (`Error::validation`).
+- **Database.** `tylix-db` speaks SQLite (sqlx) with rows as JSON objects
+  in column order, a small query builder (`where_eq`, `order_by`,
+  `create`, `touch_update`, ...) and `from_row`/`get_as` into structs. No
+  `#[derive(Model)]` yet; MySQL, MariaDB and Postgres come next.
+- **Auth.** The generated AuthController's endpoints, on the same tables,
+  cookies, tokens, rate-limit keys and store table (`tylix_store`). Not
+  yet: forgot/reset password and resending verification (they need mail,
+  R5; the log driver prints the verification link), social sign-in,
+  roles and permissions on `/api/me`, the breached-password check, legacy
+  two-part tokens.
+- **Development.** `tylix dev` builds `backend/` with cargo, runs it on a
+  private port and proxies the API (the described routes, and any other
+  `/api/*` request) to it; Node keeps the pages and `/api/_tylix/*`. A
+  saved `.rs` file rebuilds and restarts it, refreshes the typed client and
+  reloads the open tabs. A compile error is printed and answers API calls
+  with `502` and the compiler output; it is not yet shown in the page
+  overlay with file and line.
+- **Production.** `tylix build` compiles the pages, then `cargo build
+  --release`, whose `build.rs` packs `.tylix/pages` and `public/` into the
+  binary (zstd with the largest page as dictionary); `tylix start` runs the
+  binary. Files written at runtime (uploads) are served from `public/` on
+  disk.
+- **Settings.** The binary reads `.env` and the environment with the Node
+  names; values only in `tylix.config` (for example
+  `auth.tokenExpiresInSeconds`) are not seen by it yet.
+- **Scaffold.** `create-tylix --backend rust` is the full starter app
+  (native pages, SQLite) with `backend/` serving auth, posts and uploads.
+  Hosted frontends (React, Vue, Svelte, Angular) still need the Node
+  backend. The crates are not on crates.io: the scaffold depends on them by
+  git (or by path from a checkout).
 
 ## Risks
 

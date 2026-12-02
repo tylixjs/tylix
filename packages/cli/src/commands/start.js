@@ -8,8 +8,12 @@ import {
   loadConfig,
   detectLanguage,
 } from '@tylix/shared'
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
 import { Server } from '@tylix/core'
 import { createApp } from '../server/createApp.js'
+import { binaryPath } from '../server/rustBackend.js'
 
 const DRIVER_LABELS = {
   sqlite: 'SQLite',
@@ -77,6 +81,21 @@ function runPrimary(count, config) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => shutdown(signal))
 }
 
+// backend: 'rust': the release binary `tylix build` made, with the pages
+// and public/ inside it. One process (it is multi-threaded); signals are
+// passed on, and its exit code is ours.
+async function runRust(baseDir, { port }) {
+  const bin = await binaryPath(baseDir, { release: true })
+  if (!existsSync(bin)) {
+    throw new Error(`${path.relative(baseDir, bin)} doesn't exist yet. Run "tylix build" first.`)
+  }
+  const env = { ...process.env, NODE_ENV: 'production' }
+  if (port) env.PORT = String(port)
+  const child = spawn(bin, [], { cwd: baseDir, env, stdio: 'inherit' })
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal))
+  child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)))
+}
+
 // Production server: no file watching, no hot reload, no dev-only
 // routes, generic error pages. Pages come from the bundle `tylix build`
 // wrote to .tylix/pages; without one (or when the app changed since),
@@ -92,6 +111,7 @@ export async function start({ port, workers } = {}) {
     let count
     try {
       const config = await loadConfig(baseDir, await detectLanguage(baseDir))
+      if (config.backend === 'rust') return runRust(baseDir, { port })
       count = workerCount(workers, config.server.workers)
       if (count > 1) {
         if (port) config.server.port = port

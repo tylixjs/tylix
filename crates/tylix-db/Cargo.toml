@@ -1,0 +1,20 @@
+[package]
+name = "tylix-db"
+description = "The Tylix database layer for Rust: the app's database (same .env settings and tables as @tylix/orm), rows as JSON objects, and a small query builder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tylix-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

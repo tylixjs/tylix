@@ -1,0 +1,8 @@
+page About
+
+title "About"
+
+template
+  <main>
+    <h1>About</h1>
+  </main>

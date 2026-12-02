@@ -1,0 +1,34 @@
+# The app's API in Rust (backend: "rust" in tylix.config). `tylix dev`
+# builds and runs it next to the page server; `tylix build` makes the
+# release binary with the pages and public/ inside; `tylix start` runs it.
+[package]
+name = "__CRATE__"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, even inside another Cargo project.
+[workspace]
+
+[dependencies]
+tylix = __TYLIX__
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+
+[build-dependencies]
+tylix-pages = __TYLIX_PAGES__
+
+[profile.release]
+lto = "thin"
+
+# Password hashing (scrypt) is ~50x slower unoptimised: keep it fast in
+# `tylix dev` builds too, so a login doesn't take seconds.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3

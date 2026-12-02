@@ -43,6 +43,38 @@ jobs:
         working-directory: crates
       # The other direction: hashes and tokens made in Rust pass the JS code.
       - run: cargo run -q --example emit_vectors --manifest-path crates/Cargo.toml | node scripts/auth-vectors.mjs --verify-rust
+      # The black-box modules: Node and Rust serve the same fixture and must
+      # answer the same (contract/http: pages, errors, files, headers;
+      # contract/auth: sign-up, sessions, and both servers on one database).
+      - run: npm ci
+      - run: node contract/http/run.mjs
+      - run: node contract/auth/run.mjs
+
+  rust-e2e:
+    name: E2E (Rust backend)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ runner.temp }}/tylix-e2e/rust-app/backend -> ${{ runner.temp }}/tylix-e2e/rust-target
+      - run: npm ci
+      # create-tylix --backend rust, then the starter in tylix dev and
+      # tylix build + tylix start.
+      - run: node e2e/rust-backend.mjs
+        env:
+          TYLIX_E2E_DIR: ${{ runner.temp }}/tylix-e2e
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-rust-backend-log
+          path: ${{ runner.temp }}/tylix-e2e/rust-app.log
 
   editor:
     name: Editor tooling

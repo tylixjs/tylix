@@ -1,0 +1,8 @@
+page Home
+
+title "Home"
+
+template
+  <main>
+    <h1>Auth conformance</h1>
+  </main>

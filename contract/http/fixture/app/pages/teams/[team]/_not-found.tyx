@@ -1,0 +1,8 @@
+page TeamNotFound
+
+title "No such team page"
+
+template
+  <main>
+    <h1>No such team page</h1>
+  </main>

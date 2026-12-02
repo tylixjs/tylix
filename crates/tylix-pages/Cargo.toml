@@ -1,0 +1,16 @@
+[package]
+name = "tylix-pages"
+description = "Serves a Tylix page bundle (.tylix/pages) and public/ files, from disk or embedded in the binary."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+zstd.workspace = true
+
+[lints]
+workspace = true
