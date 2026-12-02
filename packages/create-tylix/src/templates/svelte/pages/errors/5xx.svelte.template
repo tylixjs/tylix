@@ -1,0 +1,33 @@
+<script__LANG__>
+  // @if ts
+  import type { HttpErrorInfo } from '@tylix/svelte'
+  // @endif
+
+  // Shown when the server answers this page with a 5xx status
+  // (a crash, maintenance, ...). Every prop comes from the server; message is
+  // abort()'s message or a default for the status. pages/errors/<status>.svelte
+  // (e.g. 503.svelte) wins over this file for that one status.
+  // @if ts
+  let { code, title, message, requestId = '', path = '/' }: HttpErrorInfo = $props()
+  // @endif
+  // @if !ts
+  let { code, title, message, requestId = '', path = '/' } = $props()
+  // @endif
+</script>
+
+<div data-testid="http-error-page" class="min-h-[70vh] flex flex-col items-center justify-center text-center px-6 py-16">
+  <p class="font-mono text-6xl font-semibold tracking-tight text-coral mb-3">{code}</p>
+  <h1 class="mt-2 text-3xl font-semibold text-ink">{title}</h1>
+  <p class="mt-3 max-w-md text-muted">{message}</p>
+  {#if requestId}
+    <p class="mt-4 font-mono text-xs text-muted">Reference {requestId}</p>
+  {/if}
+  <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
+    <a href={path} class="px-5 py-2 rounded-full border border-line-strong text-soft font-semibold hover:bg-raised transition-colors">
+      Try again
+    </a>
+    <a href="/" class="px-5 py-2 rounded-full bg-brand text-white font-semibold hover:bg-brand-hover transition-colors">
+      Go home
+    </a>
+  </div>
+</div>

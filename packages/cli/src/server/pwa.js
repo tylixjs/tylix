@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { devServiceWorker, headTags, manifest, offlinePage, resolveOptions, serviceWorker } from '@tylix/pwa'
+import { STYLESHEET_CANDIDATES, fileVersion } from './assetVersion.js'
 
 // Installable app and offline support, from `pwa` in tylix.config:
 //
@@ -52,7 +53,9 @@ async function precacheList(baseDir, { production }) {
       const stat = await fs.stat(file)
       if (stat.size > MAX_FILE) continue
       const rel = path.relative(dir, file).split(path.sep).join('/')
-      out.push({ url: `${prefix ?? ''}/${rel}`, size: stat.size, mtime: stat.mtimeMs })
+      // Stylesheets are cached under the versioned URL pages link to.
+      const version = !prefix && STYLESHEET_CANDIDATES.includes(rel) ? `?v=${await fileVersion(file)}` : ''
+      out.push({ url: `${prefix ?? ''}/${rel}${version}`, size: stat.size, mtime: stat.mtimeMs })
       if (out.length >= MAX_PRECACHE) return out
     }
   }

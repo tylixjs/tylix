@@ -1,6 +1,8 @@
 import type { ApiOptions, ApiResult, TylixUser } from '@tylix/client'
 
 export { api, auth } from '@tylix/client'
+export { httpError, pickErrorPage, notFoundError } from '@tylix/client'
+export type { HttpErrorInfo } from '@tylix/client'
 export type { ApiOptions, ApiResult, TylixUser } from '@tylix/client'
 
 /** Svelte's store contract, so $-syntax works on every store here. */
@@ -69,3 +71,6 @@ export function useChannel<T = unknown>(
 
 /** False on the server and during hydration, true once mounted. */
 export function useHydrated(): Readable<boolean>
+
+/** The error status the server sent with this page, or null, as a store. */
+export function useHttpError(): { subscribe(run: (value: import('@tylix/client').HttpErrorInfo | null) => void): () => void }

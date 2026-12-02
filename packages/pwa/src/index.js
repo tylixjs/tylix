@@ -331,7 +331,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(navigate(request));
     return;
   }
-  if (CONFIG.precache.includes(url.pathname) || url.pathname.startsWith('/assets/')) {
+  if (CONFIG.precache.includes(url.pathname + url.search) || CONFIG.precache.includes(url.pathname) || url.pathname.startsWith('/assets/')) {
     event.respondWith(cacheFirst(request, url.pathname.startsWith('/assets/') ? RUNTIME : STATIC));
     return;
   }

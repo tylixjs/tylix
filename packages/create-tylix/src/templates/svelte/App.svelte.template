@@ -1,5 +1,5 @@
 <script__LANG__>
-  import { matchPath, useRoute } from '@tylix/svelte'
+  import { matchPath, useHttpError, useRoute } from '@tylix/svelte'
   // @if auth
   import { navigate, useServerContext, useSession } from '@tylix/svelte'
   import { nextPath } from './lib/next'
@@ -22,6 +22,7 @@
   // tylix:imports (make:page adds page imports above this line)
   import NotFound from './pages/NotFound.svelte'
   import ErrorPage from './pages/ErrorPage.svelte'
+  import HttpErrorPage from './components/HttpErrorPage.svelte'
 
   // Frontend routes only. Tylix serves the API (/api/*) itself, so those
   // requests never reach this router. The first matching path wins.
@@ -53,6 +54,9 @@
 
   // The request's location and session during SSR, the browser's otherwise.
   const route = useRoute()
+  // An error status the server sent with this page (abort(403), a crash,
+  // maintenance) shows its page from pages/errors/ instead of the route.
+  const httpError = useHttpError()
   // @if auth
   const session = useSession()
   const server = useServerContext()
@@ -97,6 +101,9 @@
   <main class="flex-1">
     <!-- A page that throws shows ErrorPage instead of a blank screen. Keyed
          on the URL, so going to another page clears the error. -->
+    {#if $httpError}
+      <HttpErrorPage error={$httpError} />
+    {:else}
     {#key $route.path}
       <svelte:boundary>
         {#if !current}
@@ -111,6 +118,7 @@
         {/snippet}
       </svelte:boundary>
     {/key}
+    {/if}
   </main>
   <footer class="border-t border-line">
     <div class="max-w-6xl mx-auto px-6 py-8 text-sm text-muted">Built with Tylix and Svelte.</div>

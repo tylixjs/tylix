@@ -1,0 +1,26 @@
+<script__LANG__>
+  import { pickErrorPage } from '@tylix/svelte'
+  // @if ts
+  import type { Component } from 'svelte'
+  import type { HttpErrorInfo } from '@tylix/svelte'
+  // @endif
+
+  // The page for an error status the server sent with this page
+  // (abort(403), maintenance, a crash): pages/errors/<status>.svelte first
+  // (404.svelte, 503.svelte), then 4xx.svelte / 5xx.svelte. Add a file
+  // there to give one status its own page.
+  const pages = import.meta.glob('../pages/errors/*.svelte', { eager: true })
+
+  // @if ts
+  let { error }: { error: HttpErrorInfo } = $props()
+  const Page = $derived(pickErrorPage<Component<HttpErrorInfo>>(pages, error.status))
+  // @endif
+  // @if !ts
+  let { error } = $props()
+  const Page = $derived(pickErrorPage(pages, error.status))
+  // @endif
+</script>
+
+{#if Page}
+  <Page {...error} />
+{/if}

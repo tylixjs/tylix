@@ -1,7 +1,8 @@
 import { Component, inject, signal } from '@angular/core'
 import { NavigationCancel, NavigationEnd, NavigationError, Router as AppRouter, RouterOutlet } from '@angular/router'
-import { injectAppError } from '@tylix/angular'
+import { injectAppError, injectHttpError } from '@tylix/angular'
 import { ErrorPage } from './pages/error-page'
+import { HttpErrorPage } from './components/http-error-page'
 // @if auth
 import { effect, untracked } from '@angular/core'
 import { Router, type ActivatedRouteSnapshot } from '@angular/router'
@@ -12,14 +13,18 @@ import { PageLoading } from './components/page-loading'
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, Navbar, ErrorPage, PageLoading],
+  imports: [RouterOutlet, Navbar, ErrorPage, HttpErrorPage, PageLoading],
   template: `
     <div class="tx-shell">
       <app-navbar />
       <main class="flex-1">
         <!-- An error Angular could not handle shows the error page instead
              of a half-rendered view. A new navigation clears it. -->
-        @if (appError.error(); as error) {
+        <!-- An error status the server sent with this page (abort(403), a
+             crash, maintenance) shows its page from pages/errors/. -->
+        @if (httpError(); as httpError) {
+          <app-http-error-page [error]="httpError" />
+        } @else if (appError.error(); as error) {
           <app-error-page [error]="error" (retry)="appError.clear()" />
         } @else {
           @if (!settled()) {
@@ -36,6 +41,7 @@ import { PageLoading } from './components/page-loading'
 })
 export class App {
   protected readonly appError = injectAppError()
+  protected readonly httpError = injectHttpError()
 
   // The first page can wait on the session (a guarded route); the loader
   // shows until that navigation settles. Server-rendered pages already

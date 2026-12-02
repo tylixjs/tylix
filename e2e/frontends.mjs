@@ -129,6 +129,24 @@ async function scaffold(frontend, name, log) {
   ]
   const code = await run(process.execPath, args, { cwd: WORK, env: { TYLIX_LOCAL: '1' }, log })
   if (code !== 0) throw new Error(`scaffolding failed (see ${log})`)
+  linkSafeTypes(path.join(WORK, name))
+}
+
+// The @tylix packages are linked from this checkout, so TypeScript follows
+// the link and resolves "vue" or "@angular/core" in their .d.ts files from
+// the checkout's node_modules, not the app's. When the two installs differ
+// by a patch release, the frontend type check fails on types that are the
+// same in reality. preserveSymlinks makes it resolve them from the app, as
+// an app installed from npm does.
+function linkSafeTypes(appDir) {
+  const file = path.join(appDir, 'app', 'views', 'tsconfig.json')
+  if (!fs.existsSync(file)) return
+  // Edited as text: some starters' tsconfig has comments (not JSON).
+  const text = fs.readFileSync(file, 'utf8')
+  if (text.includes('preserveSymlinks')) return
+  const next = text.replace(/"compilerOptions"\s*:\s*\{/, (open) => `${open}\n    "preserveSymlinks": true,`)
+  if (next === text) throw new Error(`no compilerOptions in ${file}`)
+  fs.writeFileSync(file, next)
 }
 
 const summary = []
@@ -154,6 +172,7 @@ async function runFrontend(frontend, index) {
     console.log('  scaffolding and installing...')
     await scaffold(frontend, name, log)
   }
+  linkSafeTypes(appDir)
 
   // Dev ------------------------------------------------------------------
   let account = null
@@ -166,8 +185,9 @@ async function runFrontend(frontend, index) {
       account = /account: (\S+)/.exec(parity.output)?.[1] ?? null
     }
     record('dev hot reload', (await check('hot-reload.mjs', [appDir, base(devPort)], { log })).ok)
-    // --keep: the throwing page stays, so the production build has it.
-    const keep = hosted && !skipProduction ? ['--keep'] : []
+    // --keep: the throwing page and the abort() route file stay, so the
+    // production build has them.
+    const keep = !skipProduction ? ['--keep'] : []
     record('dev error pages', (await check('error-pages.mjs', [appDir, base(devPort), ...keep], { log })).ok)
     if (!hosted) record('dev tooling', (await check('dev-tools.mjs', [appDir, base(devPort)], { log })).ok)
   } finally {

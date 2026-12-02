@@ -83,7 +83,8 @@ test('createPwa: production serves a real worker with a precache; dev serves one
     assert.equal(await createPwa(dir, {}, { production: true }), null)
     const prod = await createPwa(dir, { app: { name: 'Acme' }, pwa: true }, { production: true })
     assert.deepEqual(prod.options.icons.map((i) => i.src), ['/pwa-192.png', '/pwa-512.png'])
-    assert.ok(prod.precache.includes('/styles.css'))
+    // Stylesheets are precached under the versioned URL pages link to.
+    assert.ok(prod.precache.some((p) => /^\/styles\.css\?v=[0-9a-f]{10}$/.test(p)))
     assert.ok(prod.precache.includes('/assets/index-abc.js'))
     assert.ok(!prod.precache.some((p) => p.endsWith('.map')))
     const sw = await serve(prod, '/sw.js')

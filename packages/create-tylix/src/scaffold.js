@@ -359,6 +359,13 @@ async function runBuildSteps(config) {
       label: 'Creating Not Found page',
       fn: () => writePage(config, '_not_found'),
     })
+    steps.push({
+      label: 'Creating error pages',
+      fn: async () => {
+        await writePage(config, 'errors/4xx')
+        await writePage(config, 'errors/5xx')
+      },
+    })
   }
 
   if (!hosted && config.authEnabled) {

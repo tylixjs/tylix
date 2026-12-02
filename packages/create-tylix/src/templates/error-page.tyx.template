@@ -1,0 +1,39 @@
+page ErrorPage
+
+// Shown for browser requests that end in an error status (see
+// app/pages/errors/ in the Tylix docs). errors/<status>.tyx wins over this
+// file for that one status, e.g. errors/503.tyx for maintenance.
+//
+// Every prop is filled in by the server:
+//   status     the HTTP status, e.g. 403
+//   code       the same as text, "403"
+//   title      a short title for the status ("Access denied")
+//   message    what to tell the visitor: abort(403, "...")'s message, or
+//              a sensible default for the status
+//   requestId  set for server errors; quote it when reporting a problem
+//              (the same id is on the server's log line)
+//   path       the address that failed
+
+title "__TITLE__"
+
+props
+  status: number
+  code: string
+  title: string
+  message: string
+  requestId: string
+  path: string
+
+template
+  <main data-testid="http-error-page" class="min-h-[70vh] flex flex-col items-center justify-center text-center px-6">
+    <p class="font-mono text-6xl font-semibold tracking-tight text-ink">{{ code }}</p>
+    <h1 class="mt-4 text-2xl font-semibold text-ink">{{ title }}</h1>
+    <p class="mt-3 max-w-md text-muted">{{ message }}</p>
+    {{#if requestId}}
+      <p class="mt-4 font-mono text-xs text-muted">Reference {{ requestId }}</p>
+    {{/if}}
+    <div class="mt-8 flex flex-wrap justify-center gap-3">
+      <a href="{{ path }}" class="px-5 py-2 rounded-full border border-line text-ink font-semibold">Try again</a>
+      <a href="/" class="px-5 py-2 rounded-full bg-brand hover:bg-brand-hover text-white font-semibold">Go home</a>
+    </div>
+  </main>

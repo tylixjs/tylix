@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { ApiResult, TylixUser } from '@tylix/client'
+import type { ApiResult, HttpErrorInfo, TylixUser } from '@tylix/client'
 
 export interface RenderOptions {
   /** The visitor's session, as the Tylix host passes it. */
@@ -8,6 +8,8 @@ export interface RenderOptions {
   load?: (url: string) => Promise<{ status: number; data: unknown }>
   /** Render passes at most; each pass can load more data. Default 4. */
   maxPasses?: number
+  /** The error status the server chose for this request; read it with the error hook. */
+  error?: HttpErrorInfo | null
 }
 
 export interface RenderResult {

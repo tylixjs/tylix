@@ -1,5 +1,5 @@
 import type { App } from 'vue'
-import type { ApiResult, TylixUser } from '@tylix/client'
+import type { ApiResult, TylixUser, HttpErrorInfo } from '@tylix/client'
 
 export interface ServerContext {
   authState: { status: 'authenticated'; user: TylixUser } | { status: 'guest'; user: null }
@@ -12,6 +12,8 @@ export interface ServerContext {
 export function createServerContext(options?: {
   session?: { user: TylixUser | null } | null
   load?: (url: string) => Promise<{ status: number; data: unknown }>
+  /** The error status the server chose for this request; read it with the error hook. */
+  error?: HttpErrorInfo | null
 }): ServerContext
 
 export interface RenderResult {

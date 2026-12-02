@@ -20,7 +20,7 @@ import { ServerContext } from './index.js'
 // A component can change the response through useServerContext():
 //   server.status = 404           e.g. a not-found page
 //   server.redirect = '/login'    sent as a 302, nothing rendered
-export async function renderWithData(render, { session = null, load, maxPasses = 4 } = {}) {
+export async function renderWithData(render, { session = null, load, maxPasses = 4, error = null } = {}) {
   const context = {
     authState: session?.user
       ? { status: 'authenticated', user: session.user }
@@ -29,6 +29,8 @@ export async function renderWithData(render, { session = null, load, maxPasses =
     pending: new Set(),
     status: 200,
     redirect: null,
+    // The error status the server chose for this request (useHttpError).
+    error,
   }
 
   let html = ''

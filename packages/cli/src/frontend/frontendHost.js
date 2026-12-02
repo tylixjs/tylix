@@ -7,7 +7,7 @@ import { buildDebugPayload, renderDebugPage } from '@tylix/core'
 import { FRONTEND_DRIVERS, resolveFrontendConfig, resolveViewsDir } from '@tylix/shared'
 import { MIME_TYPES } from '../utils/mime.js'
 import { createProjectImporter, resolveFromProject } from './importFromProject.js'
-import { injectChannelsPort, injectServerRender, injectSession } from './session.js'
+import { injectChannelsPort, injectHttpError, injectServerRender, injectSession } from './session.js'
 
 // Hosts a third-party frontend (React today) inside the Tylix server.
 //
@@ -77,15 +77,21 @@ function ssrEnabled(config, adapter) {
 // rendered: SSR off, or a render that failed. Usually nothing (the outlet
 // sits inside the root element), but Angular renders <app-root> itself, so
 // its outlet replaces that element and the fallback puts it back.
-async function renderDocument(template, { render, url, session, load, onRenderError, fallback = '', channelsPort, extraHead = '', loadingScreen = true }) {
+// `error` (an error status the server chose, see injectHttpError) is passed
+// to the render and put in the page, so the app shows its error page; the
+// response status is the error's, whatever the render says.
+async function renderDocument(template, { render, url, session, load, onRenderError, fallback = '', channelsPort, extraHead = '', loadingScreen = true, error = null }) {
   let html = template.replace(SSR_OUTLET, fallback)
   let rendered = false
   let status = 200
   let renderError = null
   if (render) {
     try {
-      const out = await render({ url, session, load })
-      if (out?.redirect) return { redirect: out.redirect }
+      const out = await render(error ? { url, session, load, error } : { url, session, load })
+      if (out?.redirect && !error) return { redirect: out.redirect }
+      // An error page never redirects (a guard on the failed URL): the
+      // browser renders it from the embedded error instead.
+      if (out?.redirect) throw Object.assign(new Error('render redirected an error page'), { quiet: true })
       html = template.replace(SSR_OUTLET, out?.html ?? '')
       // Head content the render produced (Svelte's <svelte:head>, Angular's
       // component styles) goes at the end of <head>.
@@ -94,9 +100,11 @@ async function renderDocument(template, { render, url, session, load, onRenderEr
       status = out?.status ?? 200
       rendered = true
     } catch (err) {
-      onRenderError?.(err)
-      console.error(`[tylix] Server rendering failed for ${url}; sending the client-rendered page instead.`, err)
-      renderError = err
+      if (!err?.quiet) {
+        onRenderError?.(err)
+        console.error(`[tylix] Server rendering failed for ${url}; sending the client-rendered page instead.`, err)
+        renderError = err
+      }
     }
   }
   // PWA tags and such, from the server.
@@ -107,7 +115,8 @@ async function renderDocument(template, { render, url, session, load, onRenderEr
     const screen = loadingScreenHtml({ root: '#root, #app, app-root' })
     html = /<body[^>]*>/i.test(html) ? html.replace(/<body[^>]*>/i, (open) => `${open}\n  ${screen}`) : screen + html
   }
-  return { html: injectChannelsPort(injectSession(html, session), channelsPort), status, renderError }
+  html = injectChannelsPort(injectSession(injectHttpError(html, error), session), channelsPort)
+  return { html, status: error ? error.status : status, renderError }
 }
 
 // Dev only: when server rendering failed, the page still works (the
@@ -127,6 +136,19 @@ export function injectSsrErrorOverlay(html, err) {
     `<script type="module">import { ErrorOverlay } from '/@vite/client';` +
     `document.body.appendChild(new ErrorOverlay(${json}))</script>`
   return html.includes('</body>') ? html.replace('</body>', `${script}</body>`) : html + script
+}
+
+// The URL an error page renders for. A malformed one (the very reason for
+// a 400) can't be decoded by Vite or a router, so the page renders as "/"
+// and shows the error from __TYLIX_ERROR__ (its path is checked against
+// location.pathname, which the browser keeps as sent).
+function errorDocumentUrl(url) {
+  try {
+    decodeURI(String(url))
+    return url
+  } catch {
+    return '/'
+  }
 }
 
 function sendDocument(res, result) {
@@ -285,8 +307,40 @@ async function createDevHost(baseDir, options) {
   }
   if (serverEntry) keepSsrModulesFresh(server)
 
+  async function devDocument(req, { session, load, error = null, url = req.url }) {
+    const raw = await fs.readFile(indexFile, 'utf-8')
+    const template = await server.transformIndexHtml(url, raw)
+    let render = null
+    if (serverEntry) {
+      warnMissingOutlet(template, 'index.html')
+      // Loaded per request, so edits to the app show up on reload.
+      const entry = await server.ssrLoadModule(serverEntry)
+      render = entry.render
+    }
+    const result = await renderDocument(template, {
+      render,
+      url,
+      session,
+      load,
+      error,
+      fallback: options.adapter.ssrFallback,
+      channelsPort: options.channelsPort,
+      extraHead: options.extraHead,
+      loadingScreen: options.loadingScreen,
+      onRenderError: (err) => server.ssrFixStacktrace(err),
+    })
+    if (result.renderError) result.html = injectSsrErrorOverlay(result.html, result.renderError)
+    return result
+  }
+
   return {
     mode: 'dev',
+    // The app's own page for an error status (see renderDocument). Throws
+    // if index.html can't be prepared; the server then sends its built-in
+    // page.
+    async renderErrorDocument(req, { error, session = null, load } = {}) {
+      return (await devDocument(req, { session, load, error, url: errorDocumentUrl(req.url) })).html
+    },
     vite: server,
     ssr: Boolean(serverEntry),
     // Modules, CSS and Vite's own client. Resolves false when Vite
@@ -306,28 +360,7 @@ async function createDevHost(baseDir, options) {
     },
     async serveHtml(req, res, { session = null, load } = {}) {
       try {
-        const raw = await fs.readFile(indexFile, 'utf-8')
-        const template = await server.transformIndexHtml(req.url, raw)
-        let render = null
-        if (serverEntry) {
-          warnMissingOutlet(template, 'index.html')
-          // Loaded per request, so edits to the app show up on reload.
-          const entry = await server.ssrLoadModule(serverEntry)
-          render = entry.render
-        }
-        const result = await renderDocument(template, {
-          render,
-          url: req.url,
-          session,
-          load,
-          fallback: options.adapter.ssrFallback,
-          channelsPort: options.channelsPort,
-          extraHead: options.extraHead,
-          loadingScreen: options.loadingScreen,
-          onRenderError: (err) => server.ssrFixStacktrace(err),
-        })
-        if (result.renderError) result.html = injectSsrErrorOverlay(result.html, result.renderError)
-        sendDocument(res, result)
+        sendDocument(res, await devDocument(req, { session, load }))
       } catch (err) {
         // index.html itself could not be prepared (a broken entry-server
         // import, a Vite plugin error): there is no page to fall back to,
@@ -434,6 +467,10 @@ async function createProductionHost(baseDir, { ssr = false, fallback = '', chann
     },
     async serveHtml(req, res, { session = null, load } = {}) {
       sendDocument(res, await renderDocument(html, { render, url: req.url, session, load, fallback, channelsPort, extraHead, loadingScreen }))
+    },
+    async renderErrorDocument(req, { error, session = null, load } = {}) {
+      const result = await renderDocument(html, { render, url: errorDocumentUrl(req.url), session, load, error, fallback, channelsPort, extraHead, loadingScreen })
+      return result.html
     },
     ssr: Boolean(render),
     reload() {},

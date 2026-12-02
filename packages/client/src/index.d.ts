@@ -128,6 +128,7 @@ declare global {
   // Set by the server when it already knows the session at page load.
   // eslint-disable-next-line no-var
   var __TYLIX_SESSION__: { user: TylixUser | null } | undefined
+  var __TYLIX_ERROR__: HttpErrorInfo | undefined
   // Set when the server rendered the page (SSR): hydrate instead of render.
   // eslint-disable-next-line no-var
   var __TYLIX_SSR__: boolean | undefined
@@ -144,3 +145,25 @@ export type RouteTable = { [name: string]: [method: string, pattern: string] | R
 export function createRouteClient(api: Api, table: RouteTable): any
 /** "/api/posts/:id" + { id: 7 } + { page: 2 } -> "/api/posts/7?page=2". Throws when a param is missing. */
 export function buildPath(pattern: string, params?: Record<string, string | number>, query?: Record<string, unknown>): string
+
+/** An error status the server chose for a browser navigation. */
+export interface HttpErrorInfo {
+  status: number
+  code: string
+  title: string
+  message: string
+  requestId: string
+  path: string
+}
+
+/** The error the server sent with this page, or null (also after navigating away). */
+export declare function httpError(location?: { pathname: string }): HttpErrorInfo | null
+
+/**
+ * The page for `status` from import.meta.glob('./pages/errors/*', { eager: true }):
+ * "<status>" first, then "4xx" / "5xx". null when there is none.
+ */
+export declare function pickErrorPage<T = unknown>(modules: Record<string, unknown>, status: number): T | null
+
+/** A 404 error for client-side routes that match nothing. */
+export declare function notFoundError(path?: string): HttpErrorInfo

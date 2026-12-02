@@ -29,6 +29,9 @@ export const FRONTENDS = {
       'pages/Home.jsx',
       'pages/NotFound.jsx',
       'pages/ErrorPage.jsx',
+      'components/HttpErrorPage.jsx',
+      'pages/errors/4xx.jsx',
+      'pages/errors/5xx.jsx',
     ],
     auth: [
       'components/Redirects.jsx',
@@ -58,6 +61,9 @@ export const FRONTENDS = {
       'pages/Home.svelte',
       'pages/NotFound.svelte',
       'pages/ErrorPage.svelte',
+      'components/HttpErrorPage.svelte',
+      'pages/errors/4xx.svelte',
+      'pages/errors/5xx.svelte',
     ],
     auth: [
       'lib/next.js',
@@ -88,6 +94,9 @@ export const FRONTENDS = {
       'pages/Home.vue',
       'pages/NotFound.vue',
       'pages/ErrorPage.vue',
+      'components/HttpErrorPage.vue',
+      'pages/errors/4xx.vue',
+      'pages/errors/5xx.vue',
     ],
     auth: [
       'lib/next.js',
@@ -119,6 +128,9 @@ export const FRONTENDS = {
       'pages/home.ts',
       'pages/not-found.ts',
       'pages/error-page.ts',
+      'components/http-error-page.ts',
+      'pages/errors/4xx.ts',
+      'pages/errors/5xx.ts',
     ],
     auth: [
       'components/oauth-buttons.ts',

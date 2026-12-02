@@ -24,10 +24,11 @@ import {
   createHmrChannel,
   createSaveTracker,
 } from '../hotReload.js'
-import { createApp } from '../server/createApp.js'
+import { createApp, isErrorPageFile } from '../server/createApp.js'
 import { writeRouteClient } from './routesTypes.js'
 import { getTylixVersion } from '../utils/version.js'
 import { freePort } from '../frontend/frontendHost.js'
+import { startTailwindWatcher } from '../frontend/tailwindWatcher.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -200,6 +201,9 @@ function printBanner({
 // restart the server.
 export function isFrontendChange(baseDir, file) {
   if (FRONTEND_EXTENSIONS.includes(path.extname(file))) return true
+  // Type declarations never run. app/types/api.d.ts is rewritten by the
+  // server itself when routes change, which used to restart it twice.
+  if (file.endsWith('.d.ts')) return true
   const relative = path.relative(path.join(baseDir, 'app'), file)
   if (FRONTEND_ROOT_FILES.includes(relative)) return true
   const topFolder = relative.split(path.sep)[0]
@@ -218,6 +222,8 @@ export function isPageRouteChange(baseDir, { file, kind }) {
   if (relative.startsWith('..') || path.isAbsolute(relative)) return false
   const parts = relative.split(path.sep)
   if (parts[0] === 'components') return false
+  // errors/404.tyx and friends are looked up when needed, not routed.
+  if (isErrorPageFile(path.join(baseDir, 'app', 'pages'), file)) return false
   return !path.basename(file).startsWith('_')
 }
 
@@ -376,6 +382,20 @@ async function runServer({ port } = {}) {
 
   const hotReloadCompiler = process.env.TYLIX_HOT_RELOAD_COMPILER === 'true'
 
+  // Tailwind runs in watch mode for the whole session (see
+  // tailwindWatcher.js). It starts now, so its first build overlaps
+  // createApp. `hmr` is created further down; builds that finish before
+  // then have no browser to tell.
+  let hmr = null
+  // Saves waiting on a build. Their full reload brings the new CSS, so a
+  // stylesheet swap would be wasted.
+  let reloadsPending = 0
+  let tailwind = startTailwindWatcher(baseDir, {
+    onBuilt: () => {
+      if (reloadsPending === 0) hmr?.notifyCss('/tailwind.css')
+    },
+  })
+
   const app = await createApp(baseDir, { production: false, hotReloadCompiler })
 
   // Keep the typed API client in step with the routes (typedRoutes: false
@@ -398,10 +418,23 @@ async function runServer({ port } = {}) {
   const hostedFrontend = app.frontend.host
 
   // A hosted frontend runs Tailwind through Vite's PostCSS, so the
-  // Tailwind CLI build is only for native .tyx pages.
-  if (!hostedFrontend) await buildTailwindCss(baseDir)
+  // Tailwind CLI is only for native .tyx pages. An existing tailwind.css
+  // is served while the first build runs (it is replaced in place when the
+  // build lands); only a project without one waits for it.
+  if (hostedFrontend) {
+    tailwind?.close()
+    tailwind = null
+  } else if (tailwind && !tailwind.hasOutput) {
+    await tailwind.ready()
+  }
 
-  const hmr = createHmrChannel(app.router)
+  hmr = createHmrChannel(app.router)
+
+  // A page rendered before its type check finished, and the check found
+  // errors: reload, and the page now shows them.
+  app.events?.on('page-errors', (file) => {
+    hmr.notify([path.relative(baseDir, file)])
+  })
 
   // Under the supervisor, backend changes restart the whole process, so
   // this process only watches what the browser needs. Without it, the
@@ -440,6 +473,9 @@ async function runServer({ port } = {}) {
     watchDirectoryTree(
       dir,
       async (_last, changed, events = []) => {
+        // Any save can change what a page renders (components, layouts,
+        // useApi helpers, head.html), so cached renders go first.
+        app.invalidatePages?.()
         // A page added or removed: the supervisor restarts the server for
         // the new routes, and the browser reloads when it reconnects.
         // Reloading now would only show the old server's 404.
@@ -450,7 +486,15 @@ async function runServer({ port } = {}) {
           hostedFrontend.reload()
           return
         }
-        await buildTailwindCss(baseDir)
+        // Let the running Tailwind watcher finish the build this save
+        // started; fall back to a one-off build if it died.
+        reloadsPending++
+        try {
+          if (tailwind?.alive) await tailwind.settle()
+          else await buildTailwindCss(baseDir)
+        } finally {
+          reloadsPending--
+        }
         hmr.notify(files.map((f) => path.relative(baseDir, f)))
       },
       { tracker },
@@ -459,6 +503,7 @@ async function runServer({ port } = {}) {
 
   if (!underSupervisor) {
     process.on('SIGINT', async () => {
+      tailwind?.close()
       watchers.forEach((w) => w.close())
       hmr.close()
       await app.close().catch(() => {})
@@ -469,6 +514,7 @@ async function runServer({ port } = {}) {
     // The supervisor stops this child with SIGTERM on every restart. Close
     // Vite first so its HMR port is free for the next child.
     process.on('SIGTERM', async () => {
+      tailwind?.close()
       await app.close().catch(() => {})
       process.exit(0)
     })
@@ -493,6 +539,8 @@ async function runServer({ port } = {}) {
   // `port` when that one was taken and AUTO_PORT moved us to the next.
   server.listen(port, (actualPort = port) => {
     const readyMs = Math.round(performance.now() - startedAt)
+    // Compile the shared components now, not on the first visit.
+    setTimeout(() => app.prewarmPages?.(), 50)
 
     if (wasRestarted) {
       console.log(

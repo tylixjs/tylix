@@ -187,6 +187,15 @@ export function injectSession(html, session) {
   return insertHeadScript(html, `window.__TYLIX_SESSION__=${serializeForScript(session)}`)
 }
 
+// An error status the server decided for this navigation (abort(403), a
+// crash, maintenance): { status, code, title, message, requestId, path }.
+// @tylix/client's httpError() reads it, and the app renders its page from
+// pages/errors/ (the same names as app/pages/errors/ in .tyx apps).
+export function injectHttpError(html, error) {
+  if (!error) return html
+  return insertHeadScript(html, `window.__TYLIX_ERROR__=${serializeForScript(error)}`)
+}
+
 // Tells @tylix/client which port the channel server ("tylix channels:work")
 // listens on, so channel()/useChannel connect without configuration.
 export function injectChannelsPort(html, port = Number(process.env.CHANNELS_PORT) || 6001) {

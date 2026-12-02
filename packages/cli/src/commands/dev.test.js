@@ -39,6 +39,13 @@ test('only an added or removed page changes the routes', () => {
   assert.equal(isPageRouteChange(base, { file: app('pages', '_layout.tyx'), kind: 'created' }), false)
   assert.equal(isPageRouteChange(base, { file: app('pages', '_not-found.tyx'), kind: 'removed' }), false)
   assert.equal(isPageRouteChange(base, { file: app('loading.tyx'), kind: 'created' }), false)
+  // Type declarations never run, so they never restart the server.
+  assert.equal(isFrontendChange(base, app('types', 'api.d.ts')), true)
+  assert.equal(isFrontendChange(base, app('services', 'Billing.ts')), false)
+  // Error pages are looked up by status, never routed.
+  assert.equal(isPageRouteChange(base, { file: app('pages', 'errors', '404.tyx'), kind: 'created' }), false)
+  assert.equal(isPageRouteChange(base, { file: app('pages', 'errors', '5xx.tyx'), kind: 'removed' }), false)
+  assert.equal(isPageRouteChange(base, { file: app('pages', 'errors', 'Help.tyx'), kind: 'created' }), true)
 })
 
 test('the directory watcher reports what kind of change each file had', async () => {

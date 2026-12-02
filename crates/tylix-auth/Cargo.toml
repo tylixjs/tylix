@@ -1,0 +1,23 @@
+[package]
+name = "tylix-auth"
+description = "Tylix authentication: password hashes, signing keys, tokens and refresh sessions, byte-compatible with @tylix/auth."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+scrypt.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+getrandom.workspace = true
+unicode-normalization.workspace = true
+hex.workspace = true
+
+[lints]
+workspace = true

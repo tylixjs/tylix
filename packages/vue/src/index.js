@@ -16,9 +16,9 @@ import {
   toValue,
   watch,
 } from 'vue'
-import { api, auth, lazyChannel, resultFromResponse } from '@tylix/client'
+import { api, auth, httpError, lazyChannel, notFoundError, pickErrorPage, resultFromResponse } from '@tylix/client'
 
-export { api, auth }
+export { api, auth, httpError, notFoundError, pickErrorPage }
 
 // Provided to the app only while a page renders on the server (see
 // ./server.js): that request's session and loader, the data loaded so far,
@@ -31,6 +31,21 @@ export const serverContextKey = Symbol('tylix:server')
 // Always null in the browser.
 export function useServerContext() {
   return getCurrentInstance() ? inject(serverContextKey, null) : null
+}
+
+// The error status the server sent with this page (abort(403), a crash,
+// maintenance), or null: { status, code, title, message, requestId, path }.
+// Show the page for it from pages/errors/ with pickErrorPage(). It belongs
+// to the URL it came with, so after navigating away it is null again.
+// Returns a computed; pass a getter for the current path (() => route.path)
+// so it updates when the app navigates.
+export function useHttpError(path = null) {
+  const server = useServerContext()
+  if (server) return computed(() => server.error ?? null)
+  return computed(() => {
+    const pathname = typeof path === 'function' ? path() : null
+    return httpError(pathname ? { pathname } : undefined)
+  })
 }
 
 // One Vue-reactive mirror of the session, shared by every useAuth() call in

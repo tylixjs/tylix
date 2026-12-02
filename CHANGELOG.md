@@ -4,7 +4,69 @@ All Tylix packages share one version number and are released together.
 
 ## 2.1.2
 
+### Faster `tylix dev`
+Measured on a 123-page app (Tylix Flux): ready in 1.5 s instead of 4.2 s, a
+page you already opened in ~30 ms instead of ~0.7 s, a page opened for the
+first time in ~0.2 s instead of ~0.8 s, and a saved page reloads with its new
+Tailwind classes in ~0.3 s instead of 3+ s.
+- Tailwind runs once in `--watch` mode for the whole session and rebuilds
+  only what a save changed. The server no longer waits for a full build
+  before it listens (an existing `public/tailwind.css` is served meanwhile),
+  and a rebuild that lands after a reload swaps the stylesheet in place.
+- Pages are type-checked on a worker thread instead of inside the request,
+  and each result is cached until the page or `app/useApi` changes. A page
+  with type errors still shows the error page: it renders, the check finds
+  the errors, and the browser reloads into them.
+- Rendered pages and the compiled components they share are cached until
+  the next save under `app/`.
+- The CLI loads only the command it runs, the ORM only the database driver
+  in use, and the compiler loads TypeScript only when it checks something.
+  `app/useApi` helpers are transpiled once and cached in
+  `node_modules/.cache/tylix`.
+- `app/types/api.d.ts`, which the server rewrites when routes change, no
+  longer restarts it (no `.d.ts` file does: they never run). Adding a route
+  used to restart the server twice.
+
+### Error pages: `app/pages/errors/<status>.tyx`
+- Add `app/pages/errors/404.tyx`, `403.tyx`, `501.tyx`, `503.tyx`, ... and
+  browsers get that page for that status. `errors/4xx.tyx` and
+  `errors/5xx.tyx` cover every status without a page of its own. The page
+  receives `status`, `code`, `title`, `message`, `requestId` and `path` as
+  props. Files in `errors/` named this way are never routes.
+- Used for unknown URLs (after any matching `_not-found.tyx`), `abort()`,
+  and crashes in production. With `APP_DEBUG=true`, crashes keep the debug
+  page. If an error page itself fails in production, the built-in page is
+  sent instead.
+- `tylix make:error-page [status ...]` writes them (no status: `4xx` and
+  `5xx`). New projects get `errors/4xx.tyx` and `errors/5xx.tyx`. In a
+  React, Vue, Svelte or Angular app it copies the app's own `4xx` / `5xx`
+  page as the new status's page.
+- React, Vue, Svelte and Angular apps get the same: an error status on a
+  browser navigation sends the app's own `index.html` (server-rendered when
+  SSR is on) with the error embedded, at the error's status, and the app
+  shows `app/views/pages/errors/<status>` or `4xx` / `5xx` (`.jsx`/`.tsx`,
+  `.vue`, `.svelte`, Angular `.ts` with the component as default export).
+  New: `httpError()`, `pickErrorPage()` and `notFoundError()` in
+  `@tylix/client`; `useHttpError()` in `@tylix/react`, `@tylix/vue` and
+  `@tylix/svelte`; `injectHttpError()` in `@tylix/angular`. SSR entries
+  receive `error` in `render()` and pass it to `renderWithData`. New
+  starters ship `pages/errors/4xx` and `5xx` and show them from the
+  layout; leaving the page with the app's router clears the error. Apps
+  without an `app/views/pages/errors/` folder keep the built-in page, so
+  existing apps behave as before until they add one.
+- `abort(status, message?, { headers, expose })` and `HttpError` in
+  `@tylix/core`: stop a request with a status. API calls get
+  `{ "error": message }`, browsers get the error page. 4xx messages are
+  shown; 5xx messages only with `expose: true`. 4xx aborts are not logged
+  as failures.
+
 ### Fixes
+- Pages link `public/tailwind.css` and `public/styles.css` with `?v=<hash of
+  the file>`. After a deploy that changed the CSS, visitors could get the new
+  page with the old stylesheet (unstyled markup) for hours: the URL never
+  changed, so the browser cache, a CDN, or the PWA service worker (which
+  serves top-level `public/` files cache first) kept the old copy. A changed
+  file now has a new URL. The service worker precaches the versioned URLs.
 - `tylix tinker`: `routes()` and `pages()` keep the folder of nested pages.
   `docs/[slug].tyx` is listed as `/docs/:slug` (it was `/:slug`), and files in
   `app/pages/components` are no longer shown as page routes.

@@ -1,9 +1,11 @@
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   Router,
+  describeStatus,
   addReadinessCheck,
   logger,
   discoverFeatures,
@@ -13,7 +15,7 @@ import {
   loadCustomRoutes,
 } from '@tylix/core'
 import { MailLog } from '@tylix/mail'
-import { loadConfig, loadEnv, detectLanguage, exists as pathExists, pascalCase } from '@tylix/shared'
+import { loadConfig, loadEnv, detectLanguage, exists as pathExists, pascalCase, resolveViewsDir } from '@tylix/shared'
 import { bootstrapDatabase } from '../bootstrap.js'
 import { configureObservability, registerOperationsRoutes } from './observability.js'
 import { openStore } from './store.js'
@@ -32,6 +34,8 @@ import {
 } from '../frontend/frontendHost.js'
 import { hasAppPermissions, loadAppPermissions, withAccess } from './permissions.js'
 import { createPwa } from './pwa.js'
+import { resolveStylesheets } from './assetVersion.js'
+import { createPageTypechecker } from './pageTypechecker.js'
 import {
   createInternalFetch,
   createSessionResolver,
@@ -42,26 +46,30 @@ import {
 
 const DEV_AUTH_SECRET = 'tylix-dev-secret-change-me'
 
-// Stylesheets a project may have in public/, in link order. tailwind.css
-// comes from the Tailwind build; styles.css is the project's own file
-// (or the precompiled starter styles for non-Tailwind projects). Listing
-// styles.css last lets a project override Tailwind output.
-const STYLESHEET_CANDIDATES = ['tailwind.css', 'styles.css']
-
 // Special page file. The closest one to the requested URL renders with a
 // 404 status. It is never a route itself.
 const NOT_FOUND_FILE = '_not-found.tyx'
 
+// Error pages: app/pages/errors/<status>.tyx (404.tyx, 503.tyx, ...), with
+// errors/4xx.tyx and errors/5xx.tyx as the fallback for their family.
+// They render for browser navigations that end in that status: an
+// unknown URL, abort(403) in a route, a crash in production. They are
+// never routes themselves. See errorPageFiles() below.
+const ERRORS_DIR = 'errors'
+const ERROR_PAGE_NAME = /^(\d{3}|[45]xx)\.tyx$/
 
-async function resolveStylesheets(baseDir) {
-  const found = []
-  for (const file of STYLESHEET_CANDIDATES) {
-    if (await pathExists(path.join(baseDir, 'public', file))) {
-      found.push(`/${file}`)
-    }
-  }
-  return found
+export function isErrorPageFile(pagesDir, filePath) {
+  return (
+    path.dirname(filePath) === path.join(pagesDir, ERRORS_DIR) &&
+    ERROR_PAGE_NAME.test(path.basename(filePath))
+  )
 }
+
+// Where to look for a status's page, most specific first.
+export function errorPageCandidates(status) {
+  return [`${status}.tyx`, `${String(status)[0]}xx.tyx`]
+}
+
 
 async function resolveCompilerEntryUrl(baseDir) {
   const pkgDir = path.join(baseDir, 'node_modules', '@tylix', 'compiler')
@@ -592,14 +600,46 @@ function pickNotFound(found, urlPath) {
 async function registerPageRoutes(
   router,
   baseDir,
-  { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true },
+  { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, events },
 ) {
   const pagesDir = path.join(baseDir, 'app', 'pages')
   if (!(await pathExists(pagesDir))) {
     return { routes: [], renderNotFound: null }
   }
 
-  const files = await walkPagesDir(pagesDir)
+  // ---- Dev caches ---------------------------------------------------
+  // Dev used to type-check, re-parse every component and recompile the
+  // page on every request (~0.8 s a page on a large app). Now:
+  //   - rendered HTML is cached per page and params until the dev server's
+  //     file watcher calls invalidate() (any save under app/), or the
+  //     page file itself changed;
+  //   - type checks run on a worker thread (pageTypechecker.js). A page
+  //     renders at once; if its check finds errors, its cache entry is
+  //     dropped and the browser reloads into the error page.
+  let generation = 0
+  const htmlCache = new Map() // `${file}\0${params}` -> { html, generation, mtimeMs, stylesheets }
+  let componentsCache = null // { generation, value }
+  const devTypecheck = !production && (await detectLanguage(baseDir)) === 'typescript'
+  const typechecker = devTypecheck
+    ? createPageTypechecker({
+        entryUrl: () => (compilerEntryUrlForWorker ? `${compilerEntryUrlForWorker}?g=${generation}` : null),
+        onErrors(file) {
+          for (const key of htmlCache.keys()) {
+            if (key.startsWith(file + '\0')) htmlCache.delete(key)
+          }
+          events?.emit('page-errors', file)
+        },
+      })
+    : null
+  let compilerEntryUrlForWorker = null
+
+  function invalidate() {
+    generation++
+    htmlCache.clear()
+    componentsCache = null
+  }
+
+  const files = (await walkPagesDir(pagesDir)).filter((f) => !isErrorPageFile(pagesDir, f))
 
   const staticCompiler = hotReloadCompiler
     ? null
@@ -608,6 +648,7 @@ async function registerPageRoutes(
   const compilerEntryUrl = hotReloadCompiler
     ? await resolveCompilerEntryUrl(baseDir)
     : null
+  compilerEntryUrlForWorker = compilerEntryUrl
 
   // Everything that doesn't depend on the request: the cleaned page
   // source, layout, components, API helpers, stylesheets. `ctx.source`
@@ -639,32 +680,33 @@ async function registerPageRoutes(
     ctx.source = source
 
     // Production skips this: `tylix build` already typechecked every
-    // page, and running the TypeScript checker is expensive.
-    if (!production) {
-      const projectLanguage = await detectLanguage(baseDir)
-      if (projectLanguage === 'typescript') {
+    // page. Dev parses the page here (~10 ms), so a syntax error shows at
+    // once, and runs the TypeScript check (~600 ms) on the worker, blocking
+    // only on a result it already has.
+    if (typechecker) {
+      let diagnostics = diagnoseTyx(rawSource, { language: compilerOptions, typecheck: false }).diagnostics
+      if (diagnostics.length === 0) {
         const apiHelpersSource = await loadApiHelpersForTypecheck(baseDir)
-        const { diagnostics } = diagnoseTyx(rawSource, {
+        diagnostics = typechecker.lookup(filePath, rawSource, {
           language: compilerOptions,
-          typecheck: true,
           apiHelpersSource,
         })
-        if (diagnostics.length > 0) {
-          const message = diagnostics
-            .map((d) => `Line ${d.line}: ${d.message}`)
-            .join('\n')
-          const kind = diagnostics.every((d) => d.origin === 'typecheck')
-            ? 'TypeScript errors'
-            : 'Compile errors'
-          const err = new Error(`${kind} in ${filePath}:\n${message}`)
-          // Already placed: the error page shows each one in its spot.
-          err.diagnostics = diagnostics.map((d) => ({
-            ...d,
-            file: filePath,
-            source: rawSource,
-          }))
-          throw err
-        }
+      }
+      if (diagnostics?.length > 0) {
+        const message = diagnostics
+          .map((d) => `Line ${d.line}: ${d.message}`)
+          .join('\n')
+        const kind = diagnostics.every((d) => d.origin === 'typecheck')
+          ? 'TypeScript errors'
+          : 'Compile errors'
+        const err = new Error(`${kind} in ${filePath}:\n${message}`)
+        // Already placed: the error page shows each one in its spot.
+        err.diagnostics = diagnostics.map((d) => ({
+          ...d,
+          file: filePath,
+          source: rawSource,
+        }))
+        throw err
       }
     }
 
@@ -710,12 +752,21 @@ async function registerPageRoutes(
       }
     }
 
+    // Every component under app/pages/components, parsed. Shared by all
+    // pages until the next save (dev) or for good (production prepares
+    // each page once anyway).
+    if (!componentsCache || componentsCache.generation !== generation) {
+      componentsCache = {
+        generation,
+        value: await loadComponents(pagesDir, {
+          baseDir,
+          extractImports,
+          resolveImportedComponents,
+        }),
+      }
+    }
     const { components: localComponents, imported: componentImported } =
-      await loadComponents(pagesDir, {
-        baseDir,
-        extractImports,
-        resolveImportedComponents,
-      })
+      componentsCache.value
 
     // Precedence, lowest to highest:
     //   1. things components import (packages / relative files)
@@ -763,8 +814,25 @@ async function registerPageRoutes(
     return promise
   }
 
-  async function renderFileSafely(filePath, params = {}, { requestId } = {}) {
+  async function renderFileSafely(filePath, params = {}, { requestId, path: urlPath = '/', errorPage = false } = {}) {
     const ctx = { source: null }
+    let cacheKey = null
+    let mtimeMs = 0
+    let stylesheets = null
+    // Error pages get per-request props (request id, path): never cached.
+    if (!production && !errorPage) {
+      cacheKey = `${filePath}\0${JSON.stringify(params)}`
+      try {
+        mtimeMs = (await fs.stat(filePath)).mtimeMs
+      } catch {}
+      // A Tailwind rebuild changes the stylesheet URLs, not the page.
+      stylesheets = (await resolveStylesheets(baseDir)).join(' ')
+      const hit = htmlCache.get(cacheKey)
+      if (hit && hit.generation === generation && hit.mtimeMs === mtimeMs && hit.stylesheets === stylesheets) {
+        return { html: hit.html, ok: true }
+      }
+    }
+    const startedAt = generation
     try {
       const prepared = await getPrepared(filePath, ctx)
       const html = await prepared.renderPageDocument(
@@ -783,14 +851,28 @@ async function registerPageRoutes(
           loadingScreen,
         },
       )
-      return { html: production ? html : injectHmrScript(html), ok: true }
+      if (production) return { html, ok: true }
+      const devHtml = injectHmrScript(html)
+      // Not cached if a save landed while it rendered.
+      if (cacheKey && startedAt === generation) {
+        if (htmlCache.size >= 500) htmlCache.delete(htmlCache.keys().next().value)
+        htmlCache.set(cacheKey, { html: devHtml, generation, mtimeMs, stylesheets })
+      }
+      return { html: devHtml, ok: true }
     } catch (err) {
       if (production) {
         console.error(
           `[tylix] Error rendering ${path.relative(baseDir, filePath)}${requestId ? ` (request ${requestId})` : ''}:`,
           err,
         )
-        return { html: renderProductionErrorPage(requestId), ok: false }
+        // The app's errors/500.tyx, unless that is the page that broke.
+        const custom = errorPage
+          ? null
+          : await renderAppErrorPage({ id: requestId, url: urlPath }, 500, {
+              ...describeStatus(500, "This page couldn't be displayed. Please try again in a moment."),
+              requestId,
+            })
+        return { html: custom ?? renderProductionErrorPage(requestId), ok: false }
       }
       const diagnostics = await locateCompileError(err, {
         baseDir,
@@ -824,7 +906,7 @@ async function registerPageRoutes(
   for (const { filePath, routePath } of entries) {
     router.get(routePath, async (req, res) => {
       res.setHeader('Content-Type', 'text/html')
-      const { html, ok } = await renderFileSafely(filePath, req.params, { requestId: req.id })
+      const { html, ok } = await renderFileSafely(filePath, req.params, { requestId: req.id, path: req.url })
       if (!ok) res.status(500)
       res.end(html)
     })
@@ -835,7 +917,7 @@ async function registerPageRoutes(
   if (files.includes(homeFile)) {
     router.get('/', async (req, res) => {
       res.setHeader('Content-Type', 'text/html')
-      const { html, ok } = await renderFileSafely(homeFile, req.params, { requestId: req.id })
+      const { html, ok } = await renderFileSafely(homeFile, req.params, { requestId: req.id, path: req.url })
       if (!ok) res.status(500)
       res.end(html)
     })
@@ -855,16 +937,87 @@ async function registerPageRoutes(
     }
 
     const file = pickNotFound(found, String(req.url).split('?')[0])
-    if (!file) return false
+    if (!file) {
+      // No _not-found.tyx for this URL: errors/404.tyx (or 4xx.tyx).
+      const html = await renderAppErrorPage(req, 404, describeStatus(404))
+      if (html === null) return false
+      res.status(404)
+      res.setHeader('Content-Type', 'text/html')
+      res.end(html)
+      return true
+    }
 
-    const { html, ok } = await renderFileSafely(file, {}, { requestId: req.id })
+    const { html, ok } = await renderFileSafely(file, {}, { requestId: req.id, path: req.url })
     res.status(ok ? 404 : 500)
     res.setHeader('Content-Type', 'text/html')
     res.end(html)
     return true
   }
 
-  return { routes: registered, renderNotFound }
+  // ---- Error pages ---------------------------------------------------
+  // Production looks each status up once; dev checks the disk every
+  // time, so adding errors/503.tyx needs no restart.
+  const errorPageLookups = new Map()
+  async function errorPageFor(status) {
+    if (production && errorPageLookups.has(status)) return errorPageLookups.get(status)
+    let found = null
+    for (const name of errorPageCandidates(status)) {
+      const file = path.join(pagesDir, ERRORS_DIR, name)
+      if (await pathExists(file)) {
+        found = file
+        break
+      }
+    }
+    if (production) errorPageLookups.set(status, found)
+    return found
+  }
+
+  // The HTML of the app's page for `status`, or null when it has none (or,
+  // in production, when that page itself fails: the caller then sends the
+  // built-in page). In dev a broken error page shows the dev error page,
+  // so it can be fixed.
+  //
+  // The page receives these props (declare the ones it uses):
+  //   status: number, code: string, title: string, message: string,
+  //   requestId: string, path: string
+  async function renderAppErrorPage(req, status, info = {}) {
+    const file = await errorPageFor(status)
+    if (!file) return null
+    const urlPath = String(req?.url ?? '/').split('?')[0]
+    const props = {
+      status,
+      code: info.code ?? String(status),
+      title: info.title ?? describeStatus(status).title,
+      message: info.message ?? describeStatus(status).message,
+      requestId: info.requestId ?? '',
+      path: info.path ?? urlPath,
+    }
+    const { html, ok } = await renderFileSafely(file, props, {
+      requestId: req?.id,
+      path: urlPath,
+      errorPage: true,
+    })
+    if (!ok && production) return null
+    return html
+  }
+
+  if (typechecker) typechecker.warm({ language: compilerOptions })
+
+  // Dev: render the home page (or the first page) once in the background,
+  // so the shared component compile is done before the first visit.
+  async function prewarm() {
+    const file = files.includes(homeFile) ? homeFile : entries[0]?.filePath
+    if (file) await renderFileSafely(file, {}).catch(() => {})
+  }
+
+  return {
+    routes: registered,
+    renderNotFound,
+    invalidate,
+    prewarm,
+    renderAppErrorPage,
+    close: () => typechecker?.close(),
+  }
 }
 
 // Refuses to run production with a missing or default auth secret --
@@ -1011,6 +1164,9 @@ export async function createApp(
   const frontendDriver = resolveFrontendDriver(config)
   let pageRoutes = []
   let renderNotFound = null
+  let pages = null
+  // 'page-errors' (file): a background type check found errors in a page.
+  const events = new EventEmitter()
   let frontendHost = null
   const resolveSession = createSessionResolver(router)
   const internalFetch = createInternalFetch(router)
@@ -1020,7 +1176,7 @@ export async function createApp(
   if (!frontend) {
     // API only: no page routes, no frontend host.
   } else if (frontendDriver === NATIVE_DRIVER) {
-    ;({ routes: pageRoutes, renderNotFound } = await registerPageRoutes(
+    pages = await registerPageRoutes(
       router,
       baseDir,
       {
@@ -1032,8 +1188,14 @@ export async function createApp(
         permissionsEnforced: await hasAppPermissions(baseDir),
         extraHead: pwa?.head ?? '',
         loadingScreen: config.loadingScreen !== false,
+        events,
       },
-    ))
+    )
+    pageRoutes = pages.routes
+    renderNotFound = pages.renderNotFound
+    // The Server renders app/pages/errors/<status>.tyx through this for
+    // its own error responses (404s, abort(), crashes).
+    if (pages.renderAppErrorPage) serverOptions.errorPage = pages.renderAppErrorPage
   } else {
     frontendHost = await createFrontendHost(baseDir, {
       driver: frontendDriver,
@@ -1041,6 +1203,25 @@ export async function createApp(
       config,
       extraHead: pwa?.head ?? '',
     })
+    // Error statuses on browser navigations (abort(403), a crash in
+    // production, ...) render the app's own pages/errors/ page: its
+    // index.html with the error embedded, at the error's status.
+    //
+    // Only for apps that have that folder (new starters do). An older app
+    // would ignore the embedded error and show its normal route at the
+    // error status, which is worse than the built-in page it gets instead.
+    const errorPagesDir = path.join(resolveViewsDir(baseDir), 'pages', 'errors')
+    let hasErrorPages = existsSync(errorPagesDir)
+    serverOptions.errorPage = async (req, status, info) => {
+      if (!production) hasErrorPages = existsSync(errorPagesDir)
+      if (!hasErrorPages) return null
+      const session = authEnabled ? ((await resolveSession(req).catch(() => null)) ?? { user: null }) : null
+      return frontendHost.renderErrorDocument(req, {
+        error: { ...info, status, requestId: info.requestId ?? '' },
+        session,
+        load: (url) => internalFetch(req, url),
+      })
+    }
   }
 
   if (!frontendHost && pageRoutes.length === 0 && features.length === 0) {
@@ -1089,7 +1270,16 @@ export async function createApp(
     },
     store,
     plugins,
+    events,
+    // Dev: drop cached page renders after a save (the file watcher calls it).
+    invalidatePages() {
+      pages?.invalidate?.()
+    },
+    prewarmPages() {
+      return pages?.prewarm?.()
+    },
     async close() {
+      await pages?.close?.()
       await plugins.close()
       await frontendHost?.close()
       await store.close()

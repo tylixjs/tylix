@@ -1,7 +1,7 @@
 <script setup__LANG__>
 import { ref } from 'vue'
 import { useRoute, useRouter as useAppRouter } from 'vue-router'
-import { ErrorBoundary } from '@tylix/vue'
+import { ErrorBoundary, useHttpError } from '@tylix/vue'
 // @if auth
 import { watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -11,8 +11,13 @@ import { nextPath } from './lib/next'
 import Navbar from './components/Navbar.vue'
 import PageLoading from './components/PageLoading.vue'
 import ErrorPage from './pages/ErrorPage.vue'
+import HttpErrorPage from './components/HttpErrorPage.vue'
 
 const route = useRoute()
+
+// An error status the server sent with this page (abort(403), a crash,
+// maintenance) shows its page from pages/errors/ instead of the route.
+const httpError = useHttpError(() => route.path)
 
 // The first page can wait on the session (a guarded route). Until then
 // the loader shows instead of an empty page. A server-rendered page
@@ -44,7 +49,8 @@ watch([isAuthenticated, loading], () => {
     <main class="flex-1">
       <!-- A page that throws shows ErrorPage instead of a blank screen.
            Keyed on the URL, so going to another page clears the error. -->
-      <ErrorBoundary :reset-key="route.path">
+      <HttpErrorPage v-if="httpError" :error="httpError" />
+      <ErrorBoundary v-else :reset-key="route.path">
         <PageLoading v-if="!settled" />
         <RouterView />
         <template #fallback="{ error, reset }">

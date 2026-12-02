@@ -294,16 +294,22 @@ export function createHmrChannel(
   }, heartbeatMs)
   heartbeat.unref?.()
 
-  return {
-    notify(files = []) {
-      const payload = JSON.stringify({ type: 'reload', files })
-      for (const res of clients) {
-        try {
-          res.write(`data: ${payload}\n\n`)
-        } catch {
-          clients.delete(res)
-        }
+  function notify(files = [], type = 'reload') {
+    const payload = JSON.stringify({ type, files })
+    for (const res of clients) {
+      try {
+        res.write(`data: ${payload}\n\n`)
+      } catch {
+        clients.delete(res)
       }
+    }
+  }
+
+  return {
+    notify,
+    // A rebuilt stylesheet: open pages swap it in place, no reload.
+    notifyCss(file) {
+      notify([file], 'css')
     },
     close() {
       clearInterval(heartbeat)
@@ -394,13 +400,34 @@ export const HMR_CLIENT_SCRIPT = `
 (function () {
   var wasDisconnected = false;
   var es = new EventSource("/__tylix/hmr");
+  // A "css" message names a rebuilt stylesheet (/tailwind.css): load the
+  // new copy next to the old one and drop the old one once it applied, so
+  // the page never flashes unstyled.
+  function swapCss(name) {
+    var links = document.querySelectorAll('link[rel="stylesheet"]');
+    var swapped = false;
+    for (var i = 0; i < links.length; i++) {
+      var old = links[i];
+      var url = new URL(old.href, location.href);
+      if (url.origin !== location.origin || url.pathname !== name) continue;
+      url.searchParams.set("v", String(Date.now()));
+      var next = old.cloneNode();
+      next.href = url.pathname + url.search;
+      next.onload = next.onerror = (function (o) { return function () { o.remove(); }; })(old);
+      old.after(next);
+      swapped = true;
+    }
+    return swapped;
+  }
   es.onmessage = function (e) {
-    try {
-      var msg = JSON.parse(e.data);
-      if (msg.files && msg.files.length) {
-        console.log("[tylix] reloading, changed:", msg.files.join(", "));
-      }
-    } catch (_) {}
+    var msg = {};
+    try { msg = JSON.parse(e.data) || {}; } catch (_) {}
+    if (msg.type === "css" && msg.files && msg.files.length) {
+      if (swapCss(msg.files[0])) return;
+    }
+    if (msg.files && msg.files.length) {
+      console.log("[tylix] reloading, changed:", msg.files.join(", "));
+    }
     location.reload();
   };
   es.onerror = function () { wasDisconnected = true; };

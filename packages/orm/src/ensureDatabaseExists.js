@@ -1,5 +1,8 @@
-import pg from 'pg'
-import mysql from 'mysql2/promise'
+// Database drivers are imported when they are first used, so an app only
+// loads the one it is configured for (loading pg, mysql2 and mongodb on
+// every boot cost ~300 ms of startup).
+const loadPg = async () => (await import('pg')).default
+const loadMysql = async () => (await import('mysql2/promise')).default
 
 export async function ensureDatabaseExists(databaseConfig) {
   const { driver } = databaseConfig
@@ -27,6 +30,7 @@ async function ensurePostgresDatabase({
   // safest to skip auto-create rather than guess at rewriting it.
   if (connectionString) return
 
+  const pg = await loadPg()
   const adminPool = new pg.Pool({
     host,
     port,
@@ -50,6 +54,7 @@ async function ensurePostgresDatabase({
 }
 
 async function ensureMysqlDatabase({ host, port, user, password, database }) {
+  const mysql = await loadMysql()
   const connection = await mysql.createConnection({
     host,
     port,
@@ -69,6 +74,7 @@ async function ensureMysqlDatabase({ host, port, user, password, database }) {
 // "defaultdb" to connect to first.
 async function ensureCockroachDatabase({ connectionString, host, port = 26257, user = 'root', password, database, ssl }) {
   if (connectionString || !database) return
+  const pg = await loadPg()
   const client = new pg.Client({ host, port, user, password, database: 'defaultdb', ...(ssl !== undefined ? { ssl } : {}) })
   await client.connect()
   try {

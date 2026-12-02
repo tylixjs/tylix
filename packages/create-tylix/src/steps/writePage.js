@@ -19,6 +19,15 @@ const STATIC_TEMPLATE_BY_PAGE = {
   'posts/Index': 'posts-index-page.tyx.template',
   'posts/[id]': 'posts-detail-page.tyx.template',
   _not_found: 'not-found-page.tyx.template',
+  // app/pages/errors/: the page for every 4xx / 5xx status a browser
+  // request ends in (abort(403), a production crash, ...).
+  'errors/4xx': 'error-page.tyx.template',
+  'errors/5xx': 'error-page.tyx.template',
+}
+
+const ERROR_PAGE_TITLES = {
+  'errors/4xx': 'Something is wrong with this request',
+  'errors/5xx': 'Something went wrong',
 }
 
 // Page keys whose file name differs from the key.
@@ -43,10 +52,15 @@ export async function writePage(config, pageName) {
     throw new Error(`No template registered for page "${pageName}"`)
   }
 
-  const content = await fs.readFile(
+  let content = await fs.readFile(
     path.join(PACKAGE_ROOT, 'src', 'templates', templateName),
     'utf-8',
   )
+  if (ERROR_PAGE_TITLES[pageName]) {
+    content = content
+      .replace('__TITLE__', ERROR_PAGE_TITLES[pageName])
+      .replace('page ErrorPage', `page Error${pageName.slice(-3).toUpperCase()}`)
+  }
 
   const outputPath = path.join(
     targetDir,

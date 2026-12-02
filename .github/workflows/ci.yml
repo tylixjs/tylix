@@ -18,6 +18,32 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  rust:
+    name: Rust backend (crates/)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The JS auth code must still produce the committed vectors; the Rust
+      # crates are then tested against the same file.
+      - run: node scripts/auth-vectors.mjs --check
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates
+      - run: cargo fmt --check
+        working-directory: crates
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: crates
+      - run: cargo test
+        working-directory: crates
+      # The other direction: hashes and tokens made in Rust pass the JS code.
+      - run: cargo run -q --example emit_vectors --manifest-path crates/Cargo.toml | node scripts/auth-vectors.mjs --verify-rust
+
   editor:
     name: Editor tooling
     runs-on: ubuntu-latest

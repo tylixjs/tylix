@@ -18,6 +18,8 @@ const serverConfig = mergeApplicationConfig(appConfig, {
 //   url      the requested path and query
 //   session  the visitor's session: { user } or { user: null }
 //   load     loads one /api/ URL in-process as this visitor
+//   error    set when the server answers with an error status (abort(403),
+//            a crash); App then shows its page from pages/errors/
 //
 // Every injectApi GET is loaded as a pending task before the HTML is
 // produced. Guards answer with a 302 on the server, and components can set

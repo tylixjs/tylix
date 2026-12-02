@@ -11,17 +11,19 @@ import { createAppRouter } from './router'
 //   url      the requested path and query
 //   session  the visitor's session: { user } or { user: null }
 //   load     loads one /api/ URL in-process as this visitor
+//   error    set when the server answers with an error status (abort(403),
+//            a crash); App then shows its page from pages/errors/
 //
 // Every useApi GET is loaded with onServerPrefetch before the HTML is
 // produced. Components can set the HTTP status or answer with a redirect
 // through useServerContext() (see NotFound).
 // @if ts
-export async function render({ url, session, load }: { url: string } & Parameters<typeof createServerContext>[0]) {
+export async function render({ url, session, load, error }: { url: string } & Parameters<typeof createServerContext>[0]) {
 // @endif
 // @if !ts
-export async function render({ url, session, load }) {
+export async function render({ url, session, load, error }) {
 // @endif
-  const server = createServerContext({ session, load })
+  const server = createServerContext({ session, load, error })
   const app = createSSRApp(App)
   const router = createAppRouter({
     history: createMemoryHistory(),
@@ -34,7 +36,7 @@ export async function render({ url, session, load }) {
 
   // A guard sent this visitor elsewhere: answer with a 302, not the page.
   const route = router.currentRoute.value
-  if (route.redirectedFrom) return { html: '', status: 302, redirect: route.fullPath, data: {} }
+  if (route.redirectedFrom && !error) return { html: '', status: 302, redirect: route.fullPath, data: {} }
 
   return renderWithData(app, server)
 }

@@ -10,7 +10,10 @@
 // development shows the error, production does not. The server must not
 // answer the page with a broken document.
 // Every app: unknown URLs and server errors reach a browser as pages, and
-// API clients keep JSON.
+// API clients keep JSON. A route file (app/routes/e2e-errors.ts) calls
+// abort(403), abort(503) and throws; each status must reach the browser as
+// the app's own page from pages/errors/ (4xx / 5xx: .tyx for native pages,
+// the framework's components for hosted ones) with the real HTTP status.
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -62,6 +65,20 @@ function makeCrashPage() {
   fs.writeFileSync(file, source)
 }
 
+const ROUTE_FILE = path.join(appDir, 'app', 'routes', 'e2e-errors.ts')
+const ROUTES = `import { abort } from '@tylix/core'
+import type { Router } from '@tylix/core'
+
+// Added by e2e/error-pages.mjs.
+export async function routes(router: Router) {
+  router.get('/e2e/forbidden', async () => abort(403, 'E2E_FORBIDDEN'))
+  router.get('/e2e/maintenance', async () => abort(503, undefined, { headers: { 'Retry-After': '120' } }))
+  router.get('/e2e/boom', async () => {
+    throw new Error('E2E_BOOM')
+  })
+}
+`
+
 const html = { headers: { Accept: 'text/html' } }
 const report = createReport(`Error pages against ${base} (${hosted ? 'hosted frontend' : 'native pages'}, ${production ? 'production' : 'dev'})`)
 const before = hosted ? snapshot(frontendDir) : null
@@ -84,6 +101,76 @@ try {
     if (res.status >= 500) throw new Error(`got ${res.status}`)
     if (!/text\/html/.test(res.headers.get('content-type') ?? '')) throw new Error(`content-type ${res.headers.get('content-type')}`)
   })
+
+  if (!production) {
+    await report.step('a route file with abort() is picked up', async () => {
+      // Rewriting an unchanged file (an app kept by --reuse) would only
+      // restart the server in the middle of the next steps.
+      const current = fs.existsSync(ROUTE_FILE) ? fs.readFileSync(ROUTE_FILE, 'utf8') : null
+      if (current !== ROUTES) fs.writeFileSync(ROUTE_FILE, ROUTES)
+      // A backend file: the dev server restarts to load it.
+      await waitFor(() => fetch(`${base}/e2e/forbidden`).then((r) => r.status === 403).catch(() => false), {
+        timeout: 60000,
+        what: '/e2e/forbidden to answer 403',
+      })
+    })
+  }
+
+  await report.step('abort(403) answers API clients with JSON', async () => {
+    const res = await fetch(`${base}/e2e/forbidden`)
+    if (res.status !== 403) throw new Error(`expected 403, got ${res.status}`)
+    const body = await res.json()
+    if (body.error !== 'E2E_FORBIDDEN') throw new Error(`body ${JSON.stringify(body)}`)
+  })
+
+  const errorPageShows = async (url, { status, texts = [], absent = [] }) => {
+    const res = await fetch(`${base}${url}`, html)
+    if (res.status !== status) throw new Error(`expected ${status}, got ${res.status}`)
+    if (!/text\/html/.test(res.headers.get('content-type') ?? '')) throw new Error(`content-type ${res.headers.get('content-type')}`)
+    const page = await browser.newPage()
+    try {
+      const response = await page.goto(`${base}${url}`)
+      if (response?.status() !== status) throw new Error(`browser got ${response?.status()}`)
+      if (!production) await page.keyboard.press('Escape').catch(() => {})
+      const shown = page.getByTestId('http-error-page')
+      await shown.waitFor({ timeout: 20000 })
+      const text = await shown.innerText()
+      for (const t of [String(status), ...texts]) if (!text.includes(t)) throw new Error(`page lacks "${t}": ${text}`)
+      for (const t of absent) if (text.includes(t)) throw new Error(`page shows "${t}"`)
+      return { res, page, text }
+    } catch (err) {
+      await page.close()
+      throw err
+    }
+  }
+
+  await report.step("abort(403) gives a browser the app's 4xx page", async () => {
+    const { page } = await errorPageShows('/e2e/forbidden', { status: 403, texts: ['E2E_FORBIDDEN'] })
+    try {
+      if (hosted) {
+        // A client-side navigation leaves the error behind.
+        await page.getByTestId('http-error-page').getByRole('link', { name: 'Go home' }).click()
+        await page.waitForURL(`${base}/`)
+        await page.getByRole('heading', { name: /ready/ }).first().waitFor()
+        if (await page.getByTestId('http-error-page').count()) throw new Error('error page still shown after navigating')
+      }
+    } finally {
+      await page.close()
+    }
+  })
+
+  await report.step('abort(503) keeps its status and Retry-After header', async () => {
+    const { res, page } = await errorPageShows('/e2e/maintenance', { status: 503 })
+    await page.close()
+    if (res.headers.get('retry-after') !== '120') throw new Error(`Retry-After ${res.headers.get('retry-after')}`)
+  })
+
+  if (production) {
+    await report.step("a crash gives a browser the app's 5xx page, without the error", async () => {
+      const { page } = await errorPageShows('/e2e/boom', { status: 500, texts: ['Reference'], absent: ['E2E_BOOM'] })
+      await page.close()
+    })
+  }
 
   if (hosted) {
     if (!production) {
@@ -158,6 +245,7 @@ try {
   }
 } finally {
   if (hosted && !keep && !production) restoreSnapshot(frontendDir, before)
+  if (!keep && !production) fs.rmSync(ROUTE_FILE, { force: true })
   await browser.close()
   report.print()
   process.exitCode = report.failed ? 1 : 0

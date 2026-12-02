@@ -1,4 +1,4 @@
-import pg from 'pg'
+// pg is imported on connect(), so apps on other drivers never load it.
 import { DatabaseAdapter } from './DatabaseAdapter.js'
 import { normalizeDatabaseError } from './DatabaseError.js'
 import { emitQuery, hasQueryListeners } from '../instrumentation.js'
@@ -57,6 +57,7 @@ export class PostgresAdapter extends DatabaseAdapter {
   onConnect() {}
 
   async connect() {
+    const { default: pg } = await import('pg')
     this.pool = new pg.Pool(this.config)
     this.pool.on('connect', (client) => {
       Promise.resolve(this.onConnect(client)).catch(() => {})

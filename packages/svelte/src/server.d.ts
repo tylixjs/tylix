@@ -1,5 +1,5 @@
 import type { Component } from 'svelte'
-import type { ApiResult, TylixUser } from '@tylix/client'
+import type { ApiResult, HttpErrorInfo, TylixUser } from '@tylix/client'
 
 export interface RenderOptions {
   /** The requested path and query. */
@@ -9,6 +9,8 @@ export interface RenderOptions {
   /** Loads one API url in-process for this visitor. */
   load?: (url: string) => Promise<{ status: number; data: unknown }>
   props?: Record<string, unknown>
+  /** The error status the server chose for this request; read it with the error hook. */
+  error?: HttpErrorInfo | null
   /** Render passes at most; each pass can load more data. Default 4. */
   maxPasses?: number
 }

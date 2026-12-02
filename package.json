@@ -41,6 +41,7 @@
     "test:e2e": "node e2e/parity.mjs",
     "test:e2e:frontends": "node e2e/frontends.mjs",
     "test:compat": "node scripts/compat-matrix.mjs",
+    "test:contract": "node scripts/auth-vectors.mjs --check",
     "verify": "npm test && npm run test:e2e:frontends",
     "bench": "cd bench && npm install --no-audit --no-fund && node run.mjs",
     "release": "node scripts/release.mjs",

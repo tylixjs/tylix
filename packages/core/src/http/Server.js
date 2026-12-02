@@ -11,6 +11,7 @@ import { parseCookies } from './parseCookies.js'
 import { buildDebugPayload } from './debug/buildDebugPayload.js'
 import { renderDebugPage } from './debug/renderDebugPage.js'
 import { renderStatusPage } from './statusPage.js'
+import { describeStatus, isHttpError } from './HttpError.js'
 
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024 // 1 MB
@@ -171,9 +172,14 @@ export class Server {
       slowRequestMs,
       metrics,
       compression,
+      errorPage,
     } = {},
   ) {
     this.router = router
+    // Renders the app's own page for an error status (app/pages/errors/
+    // <status>.tyx). Called as errorPage(req, status, info) and returns
+    // the HTML, or null to use the built-in status page.
+    this.errorPage = errorPage ?? null
     // Optional fallback called when no route matches, before the
     // default 404 JSON response -- e.g. tylix dev uses this to serve
     // static files from public/. Return true if it handled the
@@ -259,7 +265,7 @@ export class Server {
         try {
           await this.handle(req, res)
         } catch (err) {
-          this.fail(req, res, err)
+          await this.fail(req, res, err)
         }
       })
     }
@@ -355,7 +361,7 @@ export class Server {
         if (handled) return
       }
       if (wantsHtml(req)) {
-        this.sendStatusPage(res, 404, {
+        await this.sendStatusPage(req, res, 404, {
           tone: 'notfound',
           code: '404',
           title: 'Page not found',
@@ -435,20 +441,46 @@ export class Server {
     })
   }
 
-  fail(req, res, err) {
+  async fail(req, res, err) {
     // A malformed %-escape in the URL is the client's fault, not a crash.
     const badRequest = err instanceof URIError
+    // abort(403) and friends: a chosen status, not a crash. Only 5xx ones
+    // are logged.
+    const httpError = isHttpError(err) ? err : null
 
-    if (!badRequest) this.logFailure(req, err)
+    if (!badRequest && (!httpError || httpError.status >= 500)) this.logFailure(req, err)
 
     if (res.headersSent) {
       if (!res.writableEnded) res.end()
       return
     }
 
+    // Rendered even with APP_DEBUG on, like any deliberate response: the
+    // debug page is for crashes, and abort(503) during maintenance must
+    // look the same on every machine.
+    if (httpError) {
+      const { status } = httpError
+      for (const [name, value] of Object.entries(httpError.headers ?? {})) res.setHeader(name, value)
+      const shown = httpError.expose && httpError.hasCustomMessage ? httpError.message : undefined
+      if (wantsHtml(req)) {
+        const { title, message } = describeStatus(status, shown)
+        await this.sendStatusPage(req, res, status, {
+          tone: status === 404 ? 'notfound' : 'error',
+          code: String(status),
+          title,
+          message,
+          requestId: status >= 500 ? req.id : null,
+          actions: [{ label: 'Go home', href: '/' }],
+        })
+        return
+      }
+      res.status(status).json({ error: shown ?? describeStatus(status).title })
+      return
+    }
+
     if (badRequest) {
       if (wantsHtml(req)) {
-        this.sendStatusPage(res, 400, {
+        await this.sendStatusPage(req, res, 400, {
           code: '400',
           title: 'Bad request',
           message: "The address of this page isn't valid. Check the link and try again.",
@@ -472,7 +504,7 @@ export class Server {
     // A browser navigation gets a page, not JSON. The details stay in the
     // log; the page shows the request id to match it up.
     if (wantsHtml(req)) {
-      this.sendStatusPage(res, 500, {
+      await this.sendStatusPage(req, res, 500, {
         code: '500',
         title: 'Something went wrong',
         message: 'The server hit an unexpected error. Please try again in a moment.',
@@ -490,11 +522,30 @@ export class Server {
     })
   }
 
-  sendStatusPage(res, status, page) {
+  // The app's errors/<status>.tyx page when it has one, else the built-in
+  // page. A broken error page must never hide the original error, so any
+  // failure here falls back to the built-in one.
+  async sendStatusPage(req, res, status, page) {
+    let html = null
+    if (this.errorPage) {
+      try {
+        html = await this.errorPage(req, status, {
+          status,
+          code: page.code ?? String(status),
+          title: page.title,
+          message: page.message,
+          requestId: page.requestId ?? null,
+          path: pathOf(req.url),
+        })
+      } catch (err) {
+        this.logger.error('Error page failed to render', { status, requestId: req.id, error: err })
+      }
+    }
+    if (res.headersSent) return
     res.statusCode = status
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
     res.setHeader('Cache-Control', 'no-store')
-    res.end(renderStatusPage(page))
+    res.end(html ?? renderStatusPage(page))
   }
 
   // Starts listening on `port`. If that port is taken and autoPort is on,

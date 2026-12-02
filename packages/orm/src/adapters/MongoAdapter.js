@@ -1,4 +1,4 @@
-import { MongoClient } from 'mongodb'
+// mongodb is imported on connect(), so apps on other drivers never load it.
 import { DatabaseAdapter } from './DatabaseAdapter.js'
 import { normalizeDatabaseError } from './DatabaseError.js'
 
@@ -131,6 +131,7 @@ export class MongoAdapter extends DatabaseAdapter {
   }
 
   async connect() {
+    const { MongoClient } = await import('mongodb')
     try {
       // Fail after 5s instead of the driver's default 30s, so a stopped
       // MongoDB server shows up quickly.

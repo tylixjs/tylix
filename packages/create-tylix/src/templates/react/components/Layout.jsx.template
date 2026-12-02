@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
-import { ErrorBoundary } from '@tylix/react'
+import { ErrorBoundary, useHttpError } from '@tylix/react'
 import ErrorPage from '../pages/ErrorPage'
+import HttpErrorPage from './HttpErrorPage'
 // @if auth
 import { useNavigate } from 'react-router'
 import { useAuth } from '@tylix/react'
@@ -128,13 +129,20 @@ export default function Layout() {
   // A page that throws while rendering shows ErrorPage instead of a blank
   // screen. Keyed on the URL, so going to another page clears the error.
   const location = useLocation()
+  // An error status the server sent with this page (abort(403), a crash,
+  // maintenance) shows its page from pages/errors/ instead of the route.
+  const httpError = useHttpError(location.pathname)
   return (
     <div className="tx-shell">
       <Navbar />
       <main className="flex-1">
-        <ErrorBoundary resetKey={location.pathname} fallback={({ error, reset }) => <ErrorPage error={error} reset={reset} />}>
-          <Outlet />
-        </ErrorBoundary>
+        {httpError ? (
+          <HttpErrorPage error={httpError} />
+        ) : (
+          <ErrorBoundary resetKey={location.pathname} fallback={({ error, reset }) => <ErrorPage error={error} reset={reset} />}>
+            <Outlet />
+          </ErrorBoundary>
+        )}
       </main>
       <footer className="border-t border-line">
         <div className="max-w-6xl mx-auto px-6 py-8 text-sm text-muted">

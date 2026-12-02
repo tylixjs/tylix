@@ -16,9 +16,9 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { api, auth, lazyChannel } from '@tylix/client'
+import { api, auth, httpError, lazyChannel, notFoundError, pickErrorPage } from '@tylix/client'
 
-export { api, auth }
+export { api, auth, httpError, notFoundError, pickErrorPage }
 
 // Present only while a page renders on the server (see ./server.js). It
 // carries that request's session, the API data loaded so far, and what the
@@ -31,6 +31,18 @@ export const ServerContext = createContext(null)
 // Always null in the browser.
 export function useServerContext() {
   return useContext(ServerContext)
+}
+
+// The error status the server sent with this page (abort(403), a crash,
+// maintenance), or null: { status, code, title, message, requestId, path }.
+// Show the page for it from pages/errors/ with pickErrorPage(). It belongs
+// to the URL it came with, so after navigating away it is null again.
+// Pass the router's pathname (useLocation().pathname) so the component
+// re-renders, and the error clears, when the app navigates.
+export function useHttpError(pathname) {
+  const server = useContext(ServerContext)
+  if (server) return server.error ?? null
+  return httpError(pathname ? { pathname } : undefined)
 }
 
 // A live channel on the channel server ("tylix channels:work"):

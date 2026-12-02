@@ -12,15 +12,17 @@ import App from './App'
 //   url      the requested path and query
 //   session  the visitor's session: { user } or { user: null }
 //   load     loads one /api/ URL in-process as this visitor
+//   error    set when the server answers with an error status (abort(403),
+//            a crash); Layout then shows its page from pages/errors/
 //
 // renderWithData renders, loads what useApi asked for, and renders again
 // until the page has its data. Components can set the HTTP status or answer
 // with a redirect through useServerContext() (see NotFound, Redirects).
 // @if ts
-export function render({ url, session, load }: { url: string } & RenderOptions) {
+export function render({ url, session, load, error }: { url: string } & RenderOptions) {
 // @endif
 // @if !ts
-export function render({ url, session, load }) {
+export function render({ url, session, load, error }) {
 // @endif
   return renderWithData(
     () => (
@@ -28,6 +30,6 @@ export function render({ url, session, load }) {
         <App />
       </StaticRouter>
     ),
-    { session, load },
+    { session, load, error },
   )
 }

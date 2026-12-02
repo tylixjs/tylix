@@ -6,6 +6,15 @@ export type NotFoundHandler = (
   res: any,
 ) => boolean | void | Promise<boolean | void>
 
+export interface ErrorPageInfo {
+  status: number
+  code: string
+  title: string
+  message: string
+  requestId: string | null
+  path: string
+}
+
 export interface ServerOptions {
   /**
    * Called when no route matches, before the default 404 JSON response.
@@ -31,6 +40,12 @@ export interface ServerOptions {
   metrics?: boolean | import('../observability/index.js').MetricsRegistry
   /** Compress JSON responses of at least minBytes (default 1024) with Brotli or gzip; false turns it off. */
   compression?: false | { minBytes?: number }
+  /**
+   * Renders the app's own page for an error status (tylix dev/start pass
+   * one that uses app/pages/errors/<status>.tyx). Return the HTML, or
+   * null for the built-in status page.
+   */
+  errorPage?: (req: unknown, status: number, info: ErrorPageInfo) => Promise<string | null> | string | null
 
   /** Other origins allowed to send browser writes. Defaults to TRUSTED_ORIGINS. */
   trustedOrigins?: string[]

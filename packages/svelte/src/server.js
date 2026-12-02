@@ -17,7 +17,7 @@ import { serverContextKey } from './index.js'
 // A component can change the response through useServerContext():
 //   server.status = 404           e.g. a not-found page
 //   server.redirect = '/login'    sent as a 302 instead of the page
-export async function renderWithData(App, { url = '/', session = null, load, props = {}, maxPasses = 4 } = {}) {
+export async function renderWithData(App, { url = '/', session = null, load, props = {}, maxPasses = 4, error = null } = {}) {
   const location = new URL(url, 'http://tylix.local')
   const context = {
     authState: session?.user
@@ -28,6 +28,8 @@ export async function renderWithData(App, { url = '/', session = null, load, pro
     pending: new Set(),
     status: 200,
     redirect: null,
+    // The error status the server chose for this request (useHttpError).
+    error,
   }
 
   let output = { body: '', head: '' }

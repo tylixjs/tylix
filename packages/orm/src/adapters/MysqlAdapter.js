@@ -1,4 +1,4 @@
-import mysql from 'mysql2/promise'
+// mysql2 is imported on connect(), so apps on other drivers never load it.
 import { DatabaseAdapter } from './DatabaseAdapter.js'
 import { normalizeDatabaseError } from './DatabaseError.js'
 import { emitQuery, hasQueryListeners } from '../instrumentation.js'
@@ -43,6 +43,7 @@ export class MysqlAdapter extends DatabaseAdapter {
   }
 
   async connect() {
+    const { default: mysql } = await import('mysql2/promise')
     this.connection = mysql.createPool({
       ...this.config,
       waitForConnections: true,

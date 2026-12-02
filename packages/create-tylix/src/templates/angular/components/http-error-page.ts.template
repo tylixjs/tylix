@@ -1,0 +1,24 @@
+import { Component, computed, input, type Type } from '@angular/core'
+import { NgComponentOutlet } from '@angular/common'
+import { pickErrorPage, type HttpErrorInfo } from '@tylix/angular'
+
+// The page for an error status the server sent with this page (abort(403),
+// maintenance, a crash): pages/errors/<status>.ts first (404.ts, 503.ts),
+// then 4xx.ts / 5xx.ts. Add a file there (a component as its default
+// export, with the same inputs as 4xx.ts) to give one status its own page.
+const pages = import.meta.glob('../pages/errors/*.ts', { eager: true })
+
+@Component({
+  selector: 'app-http-error-page',
+  imports: [NgComponentOutlet],
+  template: `
+    @if (page(); as page) {
+      <ng-container *ngComponentOutlet="page; inputs: inputs()" />
+    }
+  `,
+})
+export class HttpErrorPage {
+  readonly error = input.required<HttpErrorInfo>()
+  protected readonly page = computed(() => pickErrorPage<Type<unknown>>(pages, this.error().status))
+  protected readonly inputs = computed(() => ({ ...this.error() }))
+}

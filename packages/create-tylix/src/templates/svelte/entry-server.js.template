@@ -11,16 +11,18 @@ import App from './App.svelte'
 //   url      the requested path and query
 //   session  the visitor's session: { user } or { user: null }
 //   load     loads one /api/ URL in-process as this visitor
+//   error    set when the server answers with an error status (abort(403),
+//            a crash); App then shows its page from pages/errors/
 //
 // renderWithData renders, loads what useApi asked for, and renders again
 // until the page has its data. Components read the request's state with
 // useRoute()/useSession(), and can set the HTTP status or answer with a
 // redirect through useServerContext() (see NotFound, App).
 // @if ts
-export function render({ url, session, load }: RenderOptions) {
+export function render({ url, session, load, error }: RenderOptions) {
 // @endif
 // @if !ts
-export function render({ url, session, load }) {
+export function render({ url, session, load, error }) {
 // @endif
-  return renderWithData(App, { url, session, load })
+  return renderWithData(App, { url, session, load, error })
 }

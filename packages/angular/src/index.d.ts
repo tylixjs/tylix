@@ -4,6 +4,8 @@ import type { HttpInterceptorFn } from '@angular/common/http'
 import type { ApiOptions, ApiResult, Auth, TylixUser } from '@tylix/client'
 
 export { api, auth } from '@tylix/client'
+export { httpError, pickErrorPage, notFoundError } from '@tylix/client'
+export type { HttpErrorInfo } from '@tylix/client'
 export type { ApiOptions, ApiResult, TylixUser } from '@tylix/client'
 
 export interface InjectedAuth {
@@ -83,3 +85,6 @@ export function provideAppErrorHandler(options?: { onError?: (error: unknown) =>
 
 /** The error caught by provideAppErrorHandler, or null. Injection context. */
 export function injectAppError(): { error: Signal<unknown>; clear(): void }
+
+/** The error status the server sent with this page, or null, as a signal. */
+export function injectHttpError(): Signal<import('@tylix/client').HttpErrorInfo | null>

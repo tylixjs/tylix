@@ -1,0 +1,27 @@
+<script setup__LANG__>
+import { computed } from 'vue'
+import { pickErrorPage } from '@tylix/vue'
+// @if ts
+import type { Component } from 'vue'
+import type { HttpErrorInfo } from '@tylix/vue'
+// @endif
+
+// The page for an error status the server sent with this page (abort(403),
+// maintenance, a crash): pages/errors/<status>.vue first (404.vue,
+// 503.vue), then 4xx.vue / 5xx.vue. Add a file there to give one status its
+// own page.
+const pages = import.meta.glob('../pages/errors/*.vue', { eager: true })
+
+// @if ts
+const props = defineProps<{ error: HttpErrorInfo }>()
+const page = computed(() => pickErrorPage<Component>(pages, props.error.status))
+// @endif
+// @if !ts
+const props = defineProps({ error: { type: Object, required: true } })
+const page = computed(() => pickErrorPage(pages, props.error.status))
+// @endif
+</script>
+
+<template>
+  <component :is="page" v-if="page" v-bind="error" />
+</template>

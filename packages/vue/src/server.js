@@ -22,7 +22,7 @@ export async function renderWithData(app, context) {
 
 // The per-request context, created before the app so router guards can
 // read the visitor's session (context.authState) too.
-export function createServerContext({ session = null, load } = {}) {
+export function createServerContext({ session = null, load, error = null } = {}) {
   return {
     authState: session?.user
       ? { status: 'authenticated', user: session.user }
@@ -31,5 +31,7 @@ export function createServerContext({ session = null, load } = {}) {
     data: {},
     status: 200,
     redirect: null,
+    // The error status the server chose for this request (useHttpError).
+    error,
   }
 }

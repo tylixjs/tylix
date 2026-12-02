@@ -2,6 +2,8 @@ import type { ComputedRef, InjectionKey, MaybeRefOrGetter, Ref, ShallowRef } fro
 import type { ApiOptions, ApiResult, Auth, TylixUser } from '@tylix/client'
 
 export { api, auth } from '@tylix/client'
+export { httpError, pickErrorPage, notFoundError } from '@tylix/client'
+export type { HttpErrorInfo } from '@tylix/client'
 export type { ApiOptions, ApiResult, TylixUser } from '@tylix/client'
 
 export interface UseAuth {
@@ -68,3 +70,6 @@ export const ErrorBoundary: import('vue').DefineComponent<{
   resetKey?: unknown
   onError?: (error: unknown, info: string) => void
 }>
+
+/** The error status the server sent with this page, or null. Pass () => route.path. */
+export function useHttpError(path?: () => string): ComputedRef<import('@tylix/client').HttpErrorInfo | null>

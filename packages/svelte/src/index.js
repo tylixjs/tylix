@@ -8,11 +8,11 @@
 // use*() functions below, which return the request's own state on the
 // server and the shared stores in the browser.
 import { getContext, onMount } from 'svelte'
-import { api, auth, lazyChannel } from '@tylix/client'
+import { api, auth, httpError, lazyChannel, notFoundError, pickErrorPage } from '@tylix/client'
 import { readable, writable } from './store.js'
 import { route } from './router.js'
 
-export { api, auth }
+export { api, auth, httpError, notFoundError, pickErrorPage }
 export { route, navigate, matchPath } from './router.js'
 
 // Set as context only while a page renders on the server (see ./server.js):
@@ -56,6 +56,17 @@ export const session = readable(toSession({ status: 'loading', user: null }), (s
 export function useSession() {
   const server = useServerContext()
   return server ? readable(toSession(server.authState)) : session
+}
+
+// The error status the server sent with this page (abort(403), a crash,
+// maintenance), or null: { status, code, title, message, requestId, path }.
+// Show the page for it from pages/errors/ with pickErrorPage(). It belongs
+// to the URL it came with, so after navigating away it is null again.
+// A store: $error in markup. Updates as the app navigates.
+export function useHttpError() {
+  const server = useServerContext()
+  if (server) return readable(server.error ?? null)
+  return readable(httpError(), (set) => route.subscribe((r) => set(httpError({ pathname: r.path }))))
 }
 
 // The current location for this component: the request's on the server,

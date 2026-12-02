@@ -290,7 +290,25 @@ return __Class;
 // `fallbackClassName` ALWAYS decides the class name -- for native
 // `component Card` files too -- so two files that both declare Card
 // can live in one page.
+// Every page compiles every component in the app (and the layout), and the
+// result only depends on these three inputs, so it is kept. A 120-page app
+// recompiled ~60 components per request before. Errors are not cached.
+const compiledComponents = new Map()
+const MAX_COMPILED = 2000
+
 function compileComponentSource(source, fallbackClassName, language) {
+  const key = `${fallbackClassName}\0${JSON.stringify(language)}\0${source}`
+  const hit = compiledComponents.get(key)
+  if (hit) return hit
+  const compiled = compileComponentSourceUncached(source, fallbackClassName, language)
+  if (compiledComponents.size >= MAX_COMPILED) {
+    compiledComponents.delete(compiledComponents.keys().next().value)
+  }
+  compiledComponents.set(key, Object.freeze(compiled))
+  return compiled
+}
+
+function compileComponentSourceUncached(source, fallbackClassName, language) {
   const isNativeComponent = /^\s*component\s+\w+/.test(source)
 
   if (isNativeComponent) {
@@ -330,6 +348,11 @@ function compileComponentSource(source, fallbackClassName, language) {
 
   return { classSource, code, rootVar, className: fallbackClassName }
 }
+
+// Generated script segments known to parse (see the check at the end of
+// renderPageDocument).
+const parsedSegments = new Set()
+const MAX_PARSED_SEGMENTS = 500
 
 function applyLineOffset(err, offset) {
   const match = /at line (\d+)/.exec(err.message)
@@ -673,8 +696,13 @@ ${layoutMountCode}
 
   for (const segment of scriptSegments) {
     if (!segment.code || segment.code.trim().length === 0) continue
+    // The runtime sources and most components are the same on every page;
+    // parsing them once is enough.
+    if (parsedSegments.has(segment.code)) continue
     try {
       new Function(segment.code)
+      if (parsedSegments.size >= MAX_PARSED_SEGMENTS) parsedSegments.clear()
+      parsedSegments.add(segment.code)
     } catch (err) {
       const genErr = new Error(
         `Generated JavaScript failed to parse in "${segment.name}": ${err.message}`,

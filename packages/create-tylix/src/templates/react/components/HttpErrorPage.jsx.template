@@ -1,0 +1,21 @@
+import { pickErrorPage } from '@tylix/react'
+// @if ts
+import type { ComponentType } from 'react'
+import type { HttpErrorInfo } from '@tylix/react'
+// @endif
+
+// The page for an error status the server sent with this page (abort(403),
+// maintenance, a crash): pages/errors/<status> first (404.jsx, 503.jsx),
+// then 4xx / 5xx. Add a file there to give one status its own page.
+const pages = import.meta.glob('../pages/errors/*.{jsx,tsx}', { eager: true })
+
+// @if ts
+export default function HttpErrorPage({ error }: { error: HttpErrorInfo }) {
+  const Page = pickErrorPage<ComponentType<HttpErrorInfo>>(pages, error.status)
+// @endif
+// @if !ts
+export default function HttpErrorPage({ error }) {
+  const Page = pickErrorPage(pages, error.status)
+// @endif
+  return Page ? <Page {...error} /> : null
+}

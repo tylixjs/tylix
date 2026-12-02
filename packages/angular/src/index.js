@@ -16,13 +16,13 @@ import {
   signal,
   untracked,
 } from '@angular/core'
-import { NavigationError, NavigationStart, Router } from '@angular/router'
+import { NavigationEnd, NavigationError, NavigationStart, Router } from '@angular/router'
 import { HttpErrorResponse } from '@angular/common/http'
 import { catchError, from, switchMap, throwError } from 'rxjs'
-import { api, auth, lazyChannel, refreshSession, resultFromResponse } from '@tylix/client'
+import { api, auth, httpError, lazyChannel, notFoundError, pickErrorPage, refreshSession, resultFromResponse } from '@tylix/client'
 import { canRefreshAfter401, decideAccess, nextPath } from './access.js'
 
-export { api, auth, nextPath, decideAccess }
+export { api, auth, nextPath, decideAccess, httpError, notFoundError, pickErrorPage }
 
 // Provided only while a page renders on the server (see ./server.js): that
 // request's session and loader, the data loaded so far, and what the render
@@ -39,6 +39,26 @@ export function useServerContext() {
   } catch {
     return null // not in an injection context
   }
+}
+
+// The error status the server sent with this page (abort(403), a crash,
+// maintenance), or null: { status, code, title, message, requestId, path }.
+// Show the page for it from pages/errors/ with pickErrorPage(). It belongs
+// to the URL it came with, so after navigating away it is null again.
+// A signal; call in an injection context (a component's field or
+// constructor). Updates as the router navigates.
+export function injectHttpError() {
+  const server = useServerContext()
+  if (server) return signal(server.error ?? null).asReadonly()
+  const state = signal(httpError())
+  const router = inject(Router, { optional: true })
+  if (router) {
+    const sub = router.events.subscribe((event) => {
+      if (event instanceof NavigationEnd) state.set(httpError())
+    })
+    inject(DestroyRef).onDestroy(() => sub.unsubscribe())
+  }
+  return state.asReadonly()
 }
 
 // One signal mirror of the session, shared by every injectAuth() call in

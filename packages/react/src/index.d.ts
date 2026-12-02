@@ -2,6 +2,8 @@ import type { Context, ErrorInfo, ReactNode } from 'react'
 import type { Api, ApiOptions, ApiResult, Auth, TylixUser } from '@tylix/client'
 
 export { api, auth } from '@tylix/client'
+export { httpError, pickErrorPage, notFoundError } from '@tylix/client'
+export type { HttpErrorInfo } from '@tylix/client'
 export type { ApiOptions, ApiResult, TylixUser } from '@tylix/client'
 
 export interface UseAuthResult {
@@ -98,3 +100,6 @@ export interface ErrorBoundaryProps {
  * type-checks even where React's own types don't resolve.)
  */
 export const ErrorBoundary: (props: ErrorBoundaryProps) => ReactNode
+
+/** The error status the server sent with this page, or null. Pass useLocation().pathname. */
+export function useHttpError(pathname?: string): import('@tylix/client').HttpErrorInfo | null

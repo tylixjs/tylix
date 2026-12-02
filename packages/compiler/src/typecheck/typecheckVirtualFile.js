@@ -1,4 +1,8 @@
-import ts from 'typescript'
+import { loadTypescript } from './loadTypescript.js'
+
+// Set by the first typecheckSource() call. TypeScript takes ~400 ms to load,
+// so a server that never type-checks a page never pays for it.
+let ts
 import { fileURLToPath } from 'node:url'
 
 const VIRTUAL_FILE_NAME = '__tylix_virtual_page.ts'
@@ -31,6 +35,7 @@ export function typecheckSource(
   apiHelpersSource = '',
   compilerOptions = {},
 ) {
+  ts ??= loadTypescript()
   const options = {
     strict: true,
     target: ts.ScriptTarget.ES2022,

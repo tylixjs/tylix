@@ -22,7 +22,7 @@ function between(html, open, close) {
 }
 
 // The per-request context, provided to the app as TYLIX_SERVER.
-export function createServerContext({ session = null, load } = {}) {
+export function createServerContext({ session = null, load, error = null } = {}) {
   return {
     authState: session?.user
       ? { status: 'authenticated', user: session.user }
@@ -31,6 +31,8 @@ export function createServerContext({ session = null, load } = {}) {
     data: {},
     status: 200,
     redirect: null,
+    // The error status the server chose for this request (injectHttpError).
+    error,
   }
 }
 
@@ -43,8 +45,8 @@ export function createServerContext({ session = null, load } = {}) {
 // is the <app-root> element plus Angular's hydration state script, head is
 // what Angular put in <head> (component styles), and data is embedded in
 // the page so the browser's first render reuses it.
-export async function renderWithData(bootstrap, { url = '/', session = null, load } = {}) {
-  const context = createServerContext({ session, load })
+export async function renderWithData(bootstrap, { url = '/', session = null, load, error = null } = {}) {
+  const context = createServerContext({ session, load, error })
   const document = await renderApplication(bootstrap, {
     document: DOCUMENT,
     url,
