@@ -15,7 +15,7 @@ import {
   loadCustomRoutes,
 } from '@tylix/core'
 import { MailLog } from '@tylix/mail'
-import { loadConfig, loadEnv, detectLanguage, exists as pathExists, pascalCase, resolveViewsDir } from '@tylix/shared'
+import { loadConfig, loadEnv, detectLanguage, exists as pathExists, resolveViewsDir } from '@tylix/shared'
 import { bootstrapDatabase } from '../bootstrap.js'
 import { configureObservability, registerOperationsRoutes } from './observability.js'
 import { openStore } from './store.js'
@@ -25,17 +25,31 @@ import { renderErrorPage } from '../utils/error-page.js'
 import { locateCompileError } from './locateError.js'
 import { renderStatusPage, wantsHtml } from '../utils/status-page.js'
 import { createRouteRecorder } from './routeRecorder.js'
-import { stripModuleSyntax } from './stripModuleSyntax.js'
 import { MIME_TYPES } from '../utils/mime.js'
 import {
   NATIVE_DRIVER,
   createFrontendHost,
   resolveFrontendDriver,
 } from '../frontend/frontendHost.js'
-import { hasAppPermissions, loadAppPermissions, withAccess } from './permissions.js'
+import { loadAppPermissions, withAccess } from './permissions.js'
 import { createPwa } from './pwa.js'
 import { resolveStylesheets } from './assetVersion.js'
 import { createPageTypechecker } from './pageTypechecker.js'
+import {
+  ERRORS_DIR,
+  assemblePage,
+  collectNotFoundFiles,
+  discoverPages,
+  errorPageCandidates,
+  labelError,
+  loadApiHelpers,
+  loadApiHelpersForTypecheck,
+  loadComponents,
+  pickNotFound,
+} from './pageSources.js'
+import { loadPageBundle, pageRenderSettings } from './pageBundle.js'
+
+export { errorPageCandidates, isErrorPageFile } from './pageSources.js'
 import {
   createInternalFetch,
   createSessionResolver,
@@ -46,30 +60,13 @@ import {
 
 const DEV_AUTH_SECRET = 'tylix-dev-secret-change-me'
 
-// Special page file. The closest one to the requested URL renders with a
-// 404 status. It is never a route itself.
-const NOT_FOUND_FILE = '_not-found.tyx'
-
-// Error pages: app/pages/errors/<status>.tyx (404.tyx, 503.tyx, ...), with
-// errors/4xx.tyx and errors/5xx.tyx as the fallback for their family.
-// They render for browser navigations that end in that status: an
-// unknown URL, abort(403) in a route, a crash in production. They are
-// never routes themselves. See errorPageFiles() below.
-const ERRORS_DIR = 'errors'
-const ERROR_PAGE_NAME = /^(\d{3}|[45]xx)\.tyx$/
-
-export function isErrorPageFile(pagesDir, filePath) {
-  return (
-    path.dirname(filePath) === path.join(pagesDir, ERRORS_DIR) &&
-    ERROR_PAGE_NAME.test(path.basename(filePath))
-  )
+// Every worker would print the same warning; once per process is enough.
+const warned = new Set()
+function warnOnce(message) {
+  if (warned.has(message)) return
+  warned.add(message)
+  console.warn(message)
 }
-
-// Where to look for a status's page, most specific first.
-export function errorPageCandidates(status) {
-  return [`${status}.tyx`, `${String(status)[0]}xx.tyx`]
-}
-
 
 async function resolveCompilerEntryUrl(baseDir) {
   const pkgDir = path.join(baseDir, 'node_modules', '@tylix', 'compiler')
@@ -77,41 +74,6 @@ async function resolveCompilerEntryUrl(baseDir) {
   return pathToFileURL(path.join(realPkgDir, 'src', 'index.js')).href
 }
 
-async function loadApiHelpers(baseDir, transpileTsToJs) {
-  const apiDir = path.join(baseDir, 'app', 'useApi')
-  if (!(await pathExists(apiDir))) return ''
-
-  const language = await detectLanguage(baseDir)
-  const ext = language === 'typescript' ? '.ts' : '.js'
-
-  const entries = await fs.readdir(apiDir, { withFileTypes: true })
-  const sources = []
-  for (const entry of entries) {
-    if (entry.isFile() && entry.name.endsWith(ext)) {
-      const raw = await fs.readFile(path.join(apiDir, entry.name), 'utf-8')
-      const stripped = stripModuleSyntax(raw)
-      sources.push(
-        language === 'typescript' ? transpileTsToJs(stripped) : stripped,
-      )
-    }
-  }
-  return sources.join('\n\n')
-}
-
-async function loadApiHelpersForTypecheck(baseDir) {
-  const apiDir = path.join(baseDir, 'app', 'useApi')
-  if (!(await pathExists(apiDir))) return ''
-
-  const entries = await fs.readdir(apiDir, { withFileTypes: true })
-  const sources = []
-  for (const entry of entries) {
-    if (entry.isFile() && entry.name.endsWith('.ts')) {
-      const raw = await fs.readFile(path.join(apiDir, entry.name), 'utf-8')
-      sources.push(stripModuleSyntax(raw))
-    }
-  }
-  return sources.join('\n\n')
-}
 
 // Package files the browser may import directly. Browsers can't resolve
 // bare names like "@tylix/charts", so the framework serves the package's
@@ -316,229 +278,6 @@ function injectHmrScript(html) {
   return withHook.replace('</body>', `${HMR_CLIENT_SCRIPT}</body>`)
 }
 
-async function walkPagesDir(dir) {
-  const entries = await fs.readdir(dir, { withFileTypes: true })
-  const files = []
-  for (const entry of entries) {
-    if (entry.isDirectory() && entry.name === 'components') continue
-    const fullPath = path.join(dir, entry.name)
-    if (entry.isDirectory()) {
-      files.push(...(await walkPagesDir(fullPath)))
-    } else if (
-      entry.name.endsWith('.tyx') &&
-      entry.name !== '_layout.tyx' &&
-      entry.name !== NOT_FOUND_FILE
-    ) {
-      files.push(fullPath)
-    }
-  }
-  return files
-}
-
-// posts/[id].tyx        -> /posts/:id
-// posts/Index.tyx        -> /posts
-// users/[id]/Profile.tyx -> /users/:id/profile
-// Home.tyx                -> /home (root "/" is handled separately below)
-function filePathToRoute(pagesDir, filePath) {
-  const relative = path.relative(pagesDir, filePath).replace(/\.tyx$/, '')
-  const segments = relative.split(path.sep)
-
-  const routeSegments = segments
-    .map((segment, i) => {
-      const isLast = i === segments.length - 1
-      if (isLast && segment === 'Index') return null
-
-      const dynamicMatch = /^\[(.+)\]$/.exec(segment)
-      if (dynamicMatch) return `:${dynamicMatch[1]}`
-
-      return segment.toLowerCase()
-    })
-    .filter((segment) => segment !== null)
-
-  const routePath = '/' + routeSegments.join('/')
-  return routePath.length > 1 ? routePath.replace(/\/$/, '') : routePath
-}
-
-// Registration order matters for Router.match() (first match wins), so
-// routes with fewer dynamic (":param") segments must register before
-// routes with more -- otherwise a dynamic segment like :id can shadow
-// a real static route (e.g. /posts/create being wrongly captured by
-// /posts/:id) purely based on filesystem read order.
-function bySpecificity(a, b) {
-  const dynamicCount = (routePath) => (routePath.match(/:/g) || []).length
-  return dynamicCount(a.routePath) - dynamicCount(b.routePath)
-}
-
-// Walks up from the page's own directory toward pagesDir looking for
-// the nearest _layout.tyx. Closest layout wins -- layouts do not
-// compose/nest, so a page under app/pages/admin/ uses only
-// app/pages/admin/_layout.tyx if present, never both that and the
-// root app/pages/_layout.tyx together.
-//
-// Returns { source, imports, file }. `file` is the layout's own path:
-// relative imports inside a layout resolve against ITS folder, not the
-// page's.
-async function findLayoutForFile(pagesDir, filePath, extractImports) {
-  let dir = path.dirname(filePath)
-  while (true) {
-    const layoutPath = path.join(dir, '_layout.tyx')
-    if (await pathExists(layoutPath)) {
-      const raw = await fs.readFile(layoutPath, 'utf-8')
-      const { imports, source } = extractImports(raw)
-      return { source, imports, file: layoutPath }
-    }
-    if (dir === pagesDir) return null
-    dir = path.dirname(dir)
-  }
-}
-
-// Adds "In <label>: " to an error message once, so a failure inside a
-// component or layout says which file it came from.
-function labelError(err, label) {
-  if (err && typeof err.message === 'string' && !err.message.startsWith('In ')) {
-    err.message = `In ${label}: ${err.message}`
-  }
-  return err
-}
-
-// Merges component sources into `target`. The registry is flat per
-// page, so one name can only mean one component: the same name backed
-// by different source text is a hard error, not a silent overwrite.
-function mergeComponents(target, owners, incoming, from) {
-  for (const [name, text] of Object.entries(incoming)) {
-    if (Object.hasOwn(target, name) && target[name] !== text) {
-      throw new Error(
-        `Component "${name}" is imported differently by ${owners[name]} and ${from}; give one of them another name ("import X as Y" for packages, a different local name for files)`,
-      )
-    }
-    target[name] = text
-    owners[name] = from
-  }
-}
-
-const warnedOnce = new Set()
-function warnOnce(message) {
-  if (warnedOnce.has(message)) return
-  warnedOnce.add(message)
-  console.warn(message)
-}
-
-// "admin-panel" / "admin_panel" -> "AdminPanel"
-const pascalSegment = pascalCase
-
-// Everything under app/pages/components/, at any depth.
-//
-// Tag names: a file's name is its tag (Card.tyx -> <Card>). When two
-// files share a name in different folders:
-//   - the shallowest one keeps the bare name, if it is unambiguous;
-//   - at equal depth NEITHER gets the bare name (a silent winner is how
-//     the wrong card ends up on a page) and a warning says so;
-//   - every file in the clashing group is also registered under a
-//     folder-qualified name: a/Card.tyx -> <ACard>, admin/forms/Input.tyx
-//     -> <AdminFormsInput>.
-// Names that are not clashing get no alias, because every registered
-// component is compiled into every page.
-//
-// Each component file's own imports (packages, relative files) are
-// resolved against that file's folder. Returns
-//   { components, imported }
-// where `imported` holds what those imports pulled in.
-async function loadComponents(
-  pagesDir,
-  { baseDir, extractImports, resolveImportedComponents },
-) {
-  const componentsDir = path.join(pagesDir, 'components')
-  if (!(await pathExists(componentsDir))) {
-    return { components: {}, imported: {} }
-  }
-
-  const files = []
-  async function walk(dir, segments) {
-    const entries = (await fs.readdir(dir, { withFileTypes: true })).sort(
-      (a, b) => a.name.localeCompare(b.name),
-    )
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name)
-      if (entry.isDirectory()) {
-        await walk(fullPath, [...segments, entry.name])
-      } else if (entry.name.endsWith('.tyx')) {
-        files.push({
-          fullPath,
-          segments,
-          base: entry.name.replace(/\.tyx$/, ''),
-          rel: path.relative(baseDir, fullPath),
-          source: '',
-        })
-      }
-    }
-  }
-  await walk(componentsDir, [])
-
-  const imported = {}
-  const importedFrom = {}
-
-  for (const f of files) {
-    const raw = await fs.readFile(f.fullPath, 'utf-8')
-    try {
-      // Import lines are blanked out (keeping line numbers) before the
-      // text ever reaches the Lexer/Parser.
-      const { imports, source } = extractImports(raw)
-      f.source = source
-      if (imports.length > 0) {
-        const resolved = await resolveImportedComponents(imports, {
-          baseDir,
-          fromFile: f.fullPath,
-        })
-        mergeComponents(imported, importedFrom, resolved, f.rel)
-      }
-    } catch (err) {
-      throw labelError(err, f.rel)
-    }
-  }
-
-  const byBase = new Map()
-  for (const f of files) {
-    if (!byBase.has(f.base)) byBase.set(f.base, [])
-    byBase.get(f.base).push(f)
-  }
-
-  const components = {}
-  for (const [base, group] of byBase) {
-    group.sort(
-      (a, b) =>
-        a.segments.length - b.segments.length ||
-        a.fullPath.localeCompare(b.fullPath),
-    )
-    const best = group[0]
-    const tied =
-      group.length > 1 && group[1].segments.length === best.segments.length
-
-    if (!tied) components[base] = best.source
-
-    if (group.length > 1) {
-      const aliases = group.map(
-        (f) => f.segments.map(pascalSegment).join('') + f.base,
-      )
-      warnOnce(
-        tied
-          ? `[tylix] Several components are named "${base}" (${group.map((f) => f.rel).join(', ')}). ` +
-              `"<${base}>" is not registered because it is ambiguous; use ${aliases.map((a) => `<${a}>`).join(' / ')} or import one explicitly.`
-          : `[tylix] "<${base}>" resolves to ${best.rel}; the other "${base}" components are available as ${aliases
-              .slice(1)
-              .map((a) => `<${a}>`)
-              .join(', ')}.`,
-      )
-      group.forEach((f, i) => {
-        const qualified = aliases[i]
-        if (f.segments.length > 0 && !Object.hasOwn(components, qualified)) {
-          components[qualified] = f.source
-        }
-      })
-    }
-  }
-
-  return { components, imported }
-}
 
 function renderProductionErrorPage(requestId) {
   return renderStatusPage({
@@ -550,54 +289,62 @@ function renderProductionErrorPage(requestId) {
   })
 }
 
-async function collectNotFoundFiles(dir, segments = [], found = []) {
-  const entries = await fs
-    .readdir(dir, { withFileTypes: true })
-    .catch(() => [])
-  for (const entry of entries) {
-    if (entry.isFile() && entry.name === NOT_FOUND_FILE) {
-      found.push({ segments, file: path.join(dir, entry.name) })
-    } else if (entry.isDirectory() && entry.name !== 'components') {
-      const dynamic = /^\[(.+)\]$/.exec(entry.name)
-      const segment = dynamic ? `:${dynamic[1]}` : entry.name.toLowerCase()
-      await collectNotFoundFiles(
-        path.join(dir, entry.name),
-        [...segments, segment],
-        found,
-      )
-    }
+
+// The props an error page receives (declare the ones it uses):
+//   status: number, code: string, title: string, message: string,
+//   requestId: string, path: string
+function errorPageProps(req, status, info = {}) {
+  return {
+    status,
+    code: info.code ?? String(status),
+    title: info.title ?? describeStatus(status).title,
+    message: info.message ?? describeStatus(status).message,
+    requestId: info.requestId ?? '',
+    path: info.path ?? String(req?.url ?? '/').split('?')[0],
   }
-  return found
 }
 
-// The deepest not-found file whose folder prefix matches the URL.
-function pickNotFound(found, urlPath) {
-  let decoded
-  try {
-    decoded = decodeURIComponent(urlPath)
-  } catch {
-    return null
+// Production pages from the bundle `tylix build` wrote (.tylix/pages, see
+// pageBundle.js): the routes, not-found pages and error pages
+// registerPageRoutes() would serve, already compiled, so a request only
+// puts its props into the page.
+export function registerBundleRoutes(router, bundle) {
+  const sendHtml = (res, status, html) => {
+    res.status(status)
+    res.setHeader('Content-Type', 'text/html')
+    res.end(html)
   }
-  const parts = decoded
-    .split('/')
-    .filter(Boolean)
-    .map((s) => s.toLowerCase())
 
-  let best = null
-  for (const item of found) {
-    const { segments } = item
-    if (segments.length > parts.length) continue
-    const matches = segments.every(
-      (seg, i) => seg.startsWith(':') || seg === parts[i],
-    )
-    if (matches && (!best || segments.length > best.segments.length)) {
-      best = item
-    }
+  const routes = []
+  for (const page of bundle.pages) {
+    router.get(page.route, async (req, res) => sendHtml(res, 200, await bundle.render(page.file, req.params)))
+    // Home.tyx at "/" is the second route of the same page.
+    if (!(page.route === '/' && page.file === 'Home.html')) routes.push(page.route)
   }
-  return best ? best.file : null
+
+  async function renderAppErrorPage(req, status, info = {}) {
+    const file = bundle.errorPageFor(status)
+    return file ? bundle.render(file, errorPageProps(req, status, info)) : null
+  }
+
+  async function renderNotFound(req, res) {
+    const file = bundle.notFoundFor(String(req.url).split('?')[0])
+    if (file) {
+      sendHtml(res, 404, await bundle.render(file, {}))
+      return true
+    }
+    // No _not-found page for this URL: errors/404 (or 4xx).
+    const html = await renderAppErrorPage(req, 404, describeStatus(404))
+    if (html === null) return false
+    sendHtml(res, 404, html)
+    return true
+  }
+
+  return { routes, renderNotFound, renderAppErrorPage, fromBundle: true }
 }
 
-async function registerPageRoutes(
+// Exported for tests (pageBundle.test.js compares it with the bundle).
+export async function registerPageRoutes(
   router,
   baseDir,
   { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, events },
@@ -639,7 +386,7 @@ async function registerPageRoutes(
     componentsCache = null
   }
 
-  const files = (await walkPagesDir(pagesDir)).filter((f) => !isErrorPageFile(pagesDir, f))
+  const discovered = await discoverPages(pagesDir)
 
   const staticCompiler = hotReloadCompiler
     ? null
@@ -710,48 +457,6 @@ async function registerPageRoutes(
       }
     }
 
-    let layoutResult
-    try {
-      layoutResult = await findLayoutForFile(pagesDir, filePath, extractImports)
-    } catch (err) {
-      throw labelError(err, `the layout for ${pageLabel}`)
-    }
-    const layout = layoutResult ? layoutResult.source : null
-
-    // Imports are resolved PER FILE: a relative path like "./a/Card"
-    // only means something relative to the file that wrote it.
-    const explicit = {}
-    const explicitFrom = {}
-    try {
-      mergeComponents(
-        explicit,
-        explicitFrom,
-        await resolveImportedComponents(pageImports, {
-          baseDir,
-          fromFile: filePath,
-        }),
-        pageLabel,
-      )
-    } catch (err) {
-      throw labelError(err, pageLabel)
-    }
-    if (layoutResult) {
-      const layoutLabel = path.relative(baseDir, layoutResult.file)
-      try {
-        mergeComponents(
-          explicit,
-          explicitFrom,
-          await resolveImportedComponents(layoutResult.imports, {
-            baseDir,
-            fromFile: layoutResult.file,
-          }),
-          layoutLabel,
-        )
-      } catch (err) {
-        throw labelError(err, layoutLabel)
-      }
-    }
-
     // Every component under app/pages/components, parsed. Shared by all
     // pages until the next save (dev) or for good (production prepares
     // each page once anyway).
@@ -765,20 +470,15 @@ async function registerPageRoutes(
         }),
       }
     }
-    const { components: localComponents, imported: componentImported } =
-      componentsCache.value
-
-    // Precedence, lowest to highest:
-    //   1. things components import (packages / relative files)
-    //   2. components discovered under app/pages/components/
-    //      (a project can always override a package component by adding
-    //      its own file)
-    //   3. what the page or its layout imports explicitly
-    const components = {
-      ...componentImported,
-      ...localComponents,
-      ...explicit,
-    }
+    const { layout, components } = await assemblePage({
+      baseDir,
+      pagesDir,
+      filePath,
+      pageImports,
+      loaded: componentsCache.value,
+      extractImports,
+      resolveImportedComponents,
+    })
 
     const apiHelpers = await loadApiHelpers(baseDir, transpileTsToJs)
 
@@ -849,6 +549,11 @@ async function registerPageRoutes(
           permissionsEnforced,
           extraHead,
           loadingScreen,
+          // The app's own files, wherever the process was started from.
+          capabilitiesDir: path.join(baseDir, 'app', 'capabilities'),
+          headFile: path.join(baseDir, 'app', 'head.html'),
+          shellFile: path.join(baseDir, 'app', 'index.html'),
+          loadingFile: path.join(baseDir, 'app', 'loading.tyx'),
         },
       )
       if (production) return { html, ok: true }
@@ -895,32 +600,17 @@ async function registerPageRoutes(
     }
   }
 
-  const entries = files
-    .map((filePath) => ({
-      filePath,
-      routePath: filePathToRoute(pagesDir, filePath),
-    }))
-    .sort(bySpecificity)
-
+  // discoverPages() lists them in registration order (the first match
+  // wins), with Home.tyx again at "/" last.
   const registered = []
-  for (const { filePath, routePath } of entries) {
+  for (const { filePath, routePath } of discovered.pages) {
     router.get(routePath, async (req, res) => {
       res.setHeader('Content-Type', 'text/html')
       const { html, ok } = await renderFileSafely(filePath, req.params, { requestId: req.id, path: req.url })
       if (!ok) res.status(500)
       res.end(html)
     })
-    registered.push(routePath)
-  }
-
-  const homeFile = path.join(pagesDir, 'Home.tyx')
-  if (files.includes(homeFile)) {
-    router.get('/', async (req, res) => {
-      res.setHeader('Content-Type', 'text/html')
-      const { html, ok } = await renderFileSafely(homeFile, req.params, { requestId: req.id, path: req.url })
-      if (!ok) res.status(500)
-      res.end(html)
-    })
+    if (routePath !== '/' || filePath !== discovered.homeFile) registered.push(routePath)
   }
 
   // Renders the closest _not-found.tyx for an unmatched URL, with status 404.
@@ -984,14 +674,7 @@ async function registerPageRoutes(
     const file = await errorPageFor(status)
     if (!file) return null
     const urlPath = String(req?.url ?? '/').split('?')[0]
-    const props = {
-      status,
-      code: info.code ?? String(status),
-      title: info.title ?? describeStatus(status).title,
-      message: info.message ?? describeStatus(status).message,
-      requestId: info.requestId ?? '',
-      path: info.path ?? urlPath,
-    }
+    const props = errorPageProps(req, status, info)
     const { html, ok } = await renderFileSafely(file, props, {
       requestId: req?.id,
       path: urlPath,
@@ -1006,7 +689,7 @@ async function registerPageRoutes(
   // Dev: render the home page (or the first page) once in the background,
   // so the shared component compile is done before the first visit.
   async function prewarm() {
-    const file = files.includes(homeFile) ? homeFile : entries[0]?.filePath
+    const file = discovered.homeFile ?? discovered.pages[0]?.filePath
     if (file) await renderFileSafely(file, {}).catch(() => {})
   }
 
@@ -1050,11 +733,6 @@ export async function createApp(
   const plugins = await preparePlugins(baseDir, config)
   if (production && !staticExport) assertProductionConfig(config)
   const serverOptions = configureObservability(config)
-
-  // Compiler switches from the project config, e.g. { not: 'loose' }.
-  // Omitted means legacy behaviour. Not to be confused with `language`
-  // above, which is 'typescript' | 'javascript'.
-  const compilerOptions = config.compiler ?? {}
 
   await bootstrapDatabase()
   const store = await openStore(config)
@@ -1176,21 +854,34 @@ export async function createApp(
   if (!frontend) {
     // API only: no page routes, no frontend host.
   } else if (frontendDriver === NATIVE_DRIVER) {
-    pages = await registerPageRoutes(
-      router,
-      baseDir,
-      {
-        hotReloadCompiler,
-        production,
-        compilerOptions,
-        loadingBar: config.loadingBar !== false,
-        channelsPort: config.channels.port,
-        permissionsEnforced: await hasAppPermissions(baseDir),
-        extraHead: pwa?.head ?? '',
-        loadingScreen: config.loadingScreen !== false,
-        events,
-      },
-    )
+    const settings = await pageRenderSettings(baseDir, config, { extraHead: pwa?.head ?? '' })
+    // Production serves the bundle `tylix build` compiled, when it matches
+    // the app as it is now. Otherwise each page is compiled on its first
+    // request, as before bundles existed.
+    let bundle = null
+    if (production) {
+      const loaded = await loadPageBundle(baseDir, { settings })
+      if (loaded.status === 'ok') bundle = loaded.bundle
+      else if (loaded.status === 'stale') {
+        warnOnce(
+          `[tylix] Not using the page bundle in .tylix/pages: ${loaded.reason}. ` +
+            'Pages are compiled on their first request instead; run `tylix build` before `tylix start`.',
+        )
+      }
+    }
+    pages = bundle
+      ? registerBundleRoutes(router, bundle)
+      : await registerPageRoutes(router, baseDir, {
+          hotReloadCompiler,
+          production,
+          compilerOptions: settings.language,
+          loadingBar: settings.loadingBar,
+          channelsPort: settings.channelsPort,
+          permissionsEnforced: settings.permissionsEnforced,
+          extraHead: settings.extraHead,
+          loadingScreen: settings.loadingScreen,
+          events,
+        })
     pageRoutes = pages.routes
     renderNotFound = pages.renderNotFound
     // The Server renders app/pages/errors/<status>.tyx through this for
@@ -1261,6 +952,8 @@ export async function createApp(
     serverOptions,
     features,
     pageRoutes,
+    // true when `tylix start` serves the precompiled .tylix/pages bundle.
+    pagesFromBundle: Boolean(pages?.fromBundle),
     routes: recorder.routes,
     authEnabled,
     frontend: {

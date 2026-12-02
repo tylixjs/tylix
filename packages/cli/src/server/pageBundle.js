@@ -1,0 +1,401 @@
+// The page bundle: every native page compiled ahead of time by `tylix
+// build`, so a server only has to put the request's props into a finished
+// HTML document. `tylix start` serves it, and the Rust backend serves the
+// same files (rfcs/0001-rust-backend.md). The format is specified in
+// contract/pages/README.md; keep the two in step.
+//
+//   .tylix/pages/
+//     manifest.json
+//     Home.html, posts/Index.html, posts/[id].html, ...
+//     _not-found.html, docs/_not-found.html
+//     errors/404.html, errors/5xx.html, ...
+import crypto from 'node:crypto'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { exists as pathExists } from '@tylix/shared'
+import { resolveStylesheets } from './assetVersion.js'
+import { hasAppPermissions } from './permissions.js'
+import { assemblePage, discoverPages, loadApiHelpers, loadComponents, pickNotFound } from './pageSources.js'
+
+export const BUNDLE_DIR = path.join('.tylix', 'pages')
+export const BUNDLE_VERSION = 1
+// How much compiled page HTML `tylix start` keeps in memory per process.
+const BUNDLE_CACHE_BYTES = 64 * 1024 * 1024
+
+function bundleFile(dir, name) {
+  const file = path.join(dir, name)
+  if (!file.startsWith(dir + path.sep)) throw new Error(`Page bundle file "${name}" is outside ${BUNDLE_DIR}`)
+  return file
+}
+
+const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']
+const SKIP_DIRS = new Set(['node_modules', '.git', '.tylix'])
+
+// The options every page is compiled with. createApp and `tylix build`
+// both get them from here, so a bundle is only used when it was compiled
+// exactly the way the server would compile the page itself.
+export async function pageRenderSettings(baseDir, config, { extraHead = '' } = {}) {
+  return {
+    language: config.compiler ?? {},
+    loadingBar: config.loadingBar !== false,
+    loadingScreen: config.loadingScreen !== false,
+    channelsPort: config.channels?.port ?? 6001,
+    permissionsEnforced: await hasAppPermissions(baseDir),
+    extraHead,
+  }
+}
+
+async function packageVersion(specifier) {
+  try {
+    const file = fileURLToPath(import.meta.resolve(`${specifier}/package.json`))
+    return JSON.parse(await fs.readFile(file, 'utf-8')).version
+  } catch {
+    // Packages with an "exports" map that hides package.json.
+    const entry = fileURLToPath(import.meta.resolve(specifier))
+    let dir = path.dirname(entry)
+    while (dir !== path.dirname(dir)) {
+      try {
+        const pkg = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf-8'))
+        if (pkg.name === specifier) return pkg.version
+      } catch {}
+      dir = path.dirname(dir)
+    }
+    return 'unknown'
+  }
+}
+
+function sha256(data) {
+  return crypto.createHash('sha256').update(data).digest('hex')
+}
+
+async function walkFiles(dir, accept, out = []) {
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (!SKIP_DIRS.has(entry.name)) await walkFiles(full, accept, out)
+    } else if (entry.isFile() && accept(full)) {
+      out.push(full)
+    }
+  }
+  return out
+}
+
+// The files whose contents decide what the bundle holds: every .tyx under
+// app/ (pages, layouts, components, capabilities, loading.tyx), the
+// app/useApi helpers, app/head.html and app/index.html, and the lockfile
+// (which pins the packages that pages import components from). `extra`
+// adds .tyx files outside app/ that a page imports, found during the build.
+async function inputFiles(baseDir, extra = []) {
+  const app = path.join(baseDir, 'app')
+  const useApi = path.join(app, 'useApi') + path.sep
+  const files = await walkFiles(app, (f) => f.endsWith('.tyx') || f.startsWith(useApi))
+  for (const name of ['head.html', 'index.html']) files.push(path.join(app, name))
+  for (const name of LOCKFILES) files.push(path.join(baseDir, name))
+  for (const rel of extra) files.push(path.join(baseDir, rel))
+  return [...new Set(files)]
+}
+
+async function hashInputs(baseDir, files) {
+  const inputs = {}
+  for (const file of files.sort()) {
+    let content
+    try {
+      content = await fs.readFile(file)
+    } catch {
+      continue // an optional file this app doesn't have
+    }
+    inputs[path.relative(baseDir, file).split(path.sep).join('/')] = sha256(content)
+  }
+  return inputs
+}
+
+// Everything that would change the compiled pages, as one hash.
+function fingerprintOf({ builtWith, settings, stylesheets, inputs }) {
+  return sha256(JSON.stringify({ version: BUNDLE_VERSION, builtWith, settings, stylesheets, inputs }))
+}
+
+async function builtWith() {
+  return {
+    compiler: await packageVersion('@tylix/compiler'),
+    cli: JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf-8')).version,
+  }
+}
+
+// .tyx files outside app/ that `source` (in `file`) imports, followed
+// through their own imports. Files inside app/ are hashed anyway.
+async function localImportsOutsideApp(baseDir, extractImports, file, source, found) {
+  const app = path.join(baseDir, 'app') + path.sep
+  let imports
+  try {
+    ;({ imports } = extractImports(source))
+  } catch {
+    return // the compile step reports it
+  }
+  for (const imp of imports) {
+    if (imp.kind !== 'local') continue
+    let target = path.resolve(path.dirname(file), imp.specifier)
+    if (!path.extname(target)) target += '.tyx'
+    if (target.startsWith(app) || found.has(target)) continue
+    let text
+    try {
+      text = await fs.readFile(target, 'utf-8')
+    } catch {
+      continue
+    }
+    found.add(target)
+    await localImportsOutsideApp(baseDir, extractImports, target, text, found)
+  }
+}
+
+function bundleFileName(pagesDir, filePath) {
+  return path.relative(pagesDir, filePath).split(path.sep).join('/').replace(/\.tyx$/, '.html')
+}
+
+export class PageBundleError extends Error {
+  constructor(failures) {
+    super(`${failures.length} page(s) failed to compile`)
+    this.failures = failures // [{ file, error }]
+  }
+}
+
+// Compiles every page, not-found page and error page into
+// <baseDir>/.tylix/pages. Throws PageBundleError listing every page that
+// failed; the previous bundle is then left as it was.
+export async function buildPageBundle(baseDir, { settings }) {
+  const compiler = await import('@tylix/compiler')
+  const { extractImports, resolveImportedComponents, renderPageBundleEntry, transpileTsToJs, PROPS_SLOT } = compiler
+  const pagesDir = path.join(baseDir, 'app', 'pages')
+
+  const found = await discoverPages(pagesDir)
+  const loaded = await loadComponents(pagesDir, { baseDir, extractImports, resolveImportedComponents })
+  const apiHelpers = await loadApiHelpers(baseDir, transpileTsToJs)
+  const stylesheets = await resolveStylesheets(baseDir)
+  const { language, ...renderOptions } = settings
+  const options = {
+    ...renderOptions,
+    language,
+    apiHelpers,
+    stylesheets,
+    capabilitiesDir: path.join(baseDir, 'app', 'capabilities'),
+    headFile: path.join(baseDir, 'app', 'head.html'),
+    shellFile: path.join(baseDir, 'app', 'index.html'),
+    loadingFile: path.join(baseDir, 'app', 'loading.tyx'),
+  }
+
+  // Inputs are hashed before anything compiles, so a file saved during the
+  // build can only make the bundle look stale, never make stale pages look
+  // fresh. .tyx files outside app/ that any page, layout or component
+  // imports are inputs too.
+  const outside = new Set()
+  for (const file of await inputFiles(baseDir)) {
+    if (file.endsWith('.tyx')) {
+      await localImportsOutsideApp(baseDir, extractImports, file, await fs.readFile(file, 'utf-8'), outside)
+    }
+  }
+  const extraInputs = [...outside].map((f) => path.relative(baseDir, f).split(path.sep).join('/')).sort()
+  const inputs = await hashInputs(baseDir, await inputFiles(baseDir, extraInputs))
+
+  const sources = [
+    ...found.pages.map((p) => p.filePath),
+    ...found.notFound.map((n) => n.file),
+    ...Object.values(found.errorPages),
+  ]
+
+  // Each page is written as soon as it compiles (a large app's pages add
+  // up to hundreds of MB), into a folder next to the old bundle that is
+  // swapped in at the end, so a failed build never leaves half a bundle.
+  const outDir = path.join(baseDir, BUNDLE_DIR)
+  const tmpDir = `${outDir}.tmp-${process.pid}`
+  await fs.rm(tmpDir, { recursive: true, force: true })
+  await fs.mkdir(tmpDir, { recursive: true })
+
+  const files = new Map() // bundle file name -> { slot (bytes), source }
+  const failures = []
+  try {
+    for (const filePath of new Set(sources)) {
+      try {
+        const raw = await fs.readFile(filePath, 'utf-8')
+        const { imports: pageImports, source } = extractImports(raw)
+        const { layout, components } = await assemblePage({
+          baseDir,
+          pagesDir,
+          filePath,
+          pageImports,
+          loaded,
+          extractImports,
+          resolveImportedComponents,
+        })
+        const { html, slot } = await renderPageBundleEntry(source, components, { ...options, layout })
+        const name = bundleFileName(pagesDir, filePath)
+        await fs.mkdir(path.dirname(path.join(tmpDir, name)), { recursive: true })
+        await fs.writeFile(path.join(tmpDir, name), html)
+        files.set(name, {
+          slot: Buffer.byteLength(html.slice(0, slot), 'utf-8'),
+          source: path.relative(baseDir, filePath).split(path.sep).join('/'),
+        })
+      } catch (error) {
+        failures.push({ file: filePath, error })
+      }
+    }
+    if (failures.length > 0) throw new PageBundleError(failures)
+
+    const versions = await builtWith()
+    const manifest = {
+      version: BUNDLE_VERSION,
+      builtWith: versions,
+      fingerprint: fingerprintOf({ builtWith: versions, settings, stylesheets, inputs }),
+      slot: PROPS_SLOT,
+      stylesheets,
+      pages: found.pages.map(({ filePath, routePath }) => ({
+        route: routePath,
+        file: bundleFileName(pagesDir, filePath),
+        params: routePath
+          .split('/')
+          .filter((s) => s.startsWith(':'))
+          .map((s) => s.slice(1)),
+      })),
+      notFound: found.notFound.map(({ segments, file }) => ({
+        prefix: '/' + segments.join('/'),
+        file: bundleFileName(pagesDir, file),
+      })),
+      errors: Object.fromEntries(
+        Object.entries(found.errorPages).map(([name, file]) => [name, bundleFileName(pagesDir, file)]),
+      ),
+      files: Object.fromEntries([...files].sort(([a], [b]) => (a < b ? -1 : 1))),
+      inputs,
+      extraInputs,
+    }
+    await fs.writeFile(path.join(tmpDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+    // Build output, never source: keep it out of git even without a
+    // project .gitignore entry.
+    await fs.writeFile(path.join(baseDir, '.tylix', '.gitignore'), '*\n')
+    await fs.rm(outDir, { recursive: true, force: true })
+    await fs.rename(tmpDir, outDir)
+    return { outDir, manifest }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+}
+
+// Why the bundle on disk can't be used for this app as it is now, or null
+// when it can. Names the first changed file, so the warning is useful.
+function staleReason(manifest, current) {
+  if (manifest.builtWith?.compiler !== current.builtWith.compiler || manifest.builtWith?.cli !== current.builtWith.cli) {
+    return `it was built with @tylix/compiler ${manifest.builtWith?.compiler} and @tylix/cli ${manifest.builtWith?.cli}, this is ${current.builtWith.compiler} and ${current.builtWith.cli}`
+  }
+  const before = manifest.inputs ?? {}
+  for (const file of new Set([...Object.keys(before), ...Object.keys(current.inputs)])) {
+    if (before[file] !== current.inputs[file]) {
+      if (!(file in current.inputs)) return `${file} was removed since the build`
+      if (!(file in before)) return `${file} was added since the build`
+      return `${file} changed since the build`
+    }
+  }
+  if (JSON.stringify(manifest.stylesheets) !== JSON.stringify(current.stylesheets)) return 'the stylesheets in public/ changed since the build'
+  return 'the app settings (tylix.config, .env or the PWA files) changed since the build'
+}
+
+// The bundle in <baseDir>/.tylix/pages, if it matches the app as it is now.
+//   { status: 'missing' }                  no bundle (never built)
+//   { status: 'stale', reason }            built, but something changed since
+//   { status: 'ok', bundle }               ready to serve
+// A bundle that is there but broken (unreadable, bad slot) throws.
+export async function loadPageBundle(baseDir, { settings }) {
+  const dir = path.join(baseDir, BUNDLE_DIR)
+  const manifestFile = path.join(dir, 'manifest.json')
+  if (!(await pathExists(manifestFile))) return { status: 'missing' }
+
+  let manifest
+  try {
+    manifest = JSON.parse(await fs.readFile(manifestFile, 'utf-8'))
+  } catch (err) {
+    throw new Error(`${path.relative(baseDir, manifestFile)} is not valid JSON (${err.message}). Run \`tylix build\` again.`)
+  }
+  if (manifest.version !== BUNDLE_VERSION) {
+    return { status: 'stale', reason: `it is format version ${manifest.version}, this Tylix reads version ${BUNDLE_VERSION}` }
+  }
+
+  const inputs = await hashInputs(baseDir, await inputFiles(baseDir, manifest.extraInputs ?? []))
+  const current = { builtWith: await builtWith(), settings, stylesheets: await resolveStylesheets(baseDir), inputs }
+  if (manifest.fingerprint !== fingerprintOf(current)) {
+    return { status: 'stale', reason: staleReason(manifest, current) }
+  }
+
+  // Every file is checked now, by reading just the bytes at its slot, so a
+  // broken bundle fails at startup rather than on some later request.
+  const slot = Buffer.from(manifest.slot)
+  for (const [name, entry] of Object.entries(manifest.files)) {
+    const file = bundleFile(dir, name)
+    let handle
+    try {
+      handle = await fs.open(file)
+      const { bytesRead, buffer } = await handle.read(Buffer.alloc(slot.length), 0, slot.length, entry.slot)
+      if (bytesRead !== slot.length || !buffer.equals(slot)) throw new Error('slot')
+    } catch (err) {
+      const what = err.code === 'ENOENT' ? 'is missing' : `has no props slot at byte ${entry.slot}`
+      throw new Error(`${path.join(BUNDLE_DIR, name)} ${what}. Run \`tylix build\` again.`)
+    } finally {
+      await handle?.close()
+    }
+  }
+
+  // Pages are read on first use and kept split at their slot, so a request
+  // only joins three buffers. Every page carries the runtime and all the
+  // components (about 2.5 MB each on a large app), so the cache has a byte
+  // budget; the least recently used pages are read again when needed.
+  const cache = new Map() // name -> [before, after]
+  let cachedBytes = 0
+  async function partsOf(name) {
+    let parts = cache.get(name)
+    if (parts) {
+      cache.delete(name)
+      cache.set(name, parts)
+      return parts
+    }
+    const entry = manifest.files[name]
+    if (!entry) throw new Error(`The page bundle has no file "${name}"`)
+    const html = await fs.readFile(bundleFile(dir, name))
+    if (!html.subarray(entry.slot, entry.slot + slot.length).equals(slot)) {
+      throw new Error(`${path.join(BUNDLE_DIR, name)} changed after the server started. Run \`tylix build\` and restart.`)
+    }
+    parts = [html.subarray(0, entry.slot), html.subarray(entry.slot + slot.length)]
+    cache.set(name, parts)
+    cachedBytes += html.length
+    for (const [oldName, [before, after]] of cache) {
+      if (cachedBytes <= BUNDLE_CACHE_BYTES || cache.size === 1) break
+      cache.delete(oldName)
+      cachedBytes -= before.length + after.length + slot.length
+    }
+    return parts
+  }
+
+  const { serializeProps } = await import('@tylix/compiler')
+  const notFound = manifest.notFound.map(({ prefix, file }) => ({
+    segments: prefix.split('/').filter(Boolean),
+    file,
+  }))
+
+  return {
+    status: 'ok',
+    bundle: {
+      manifest,
+      pages: manifest.pages,
+      // The page `file` with `props` in its slot: the same bytes the
+      // compiler would make for those props.
+      async render(file, props = {}) {
+        const [before, after] = await partsOf(file)
+        return Buffer.concat([before, Buffer.from(serializeProps(props)), after])
+      },
+      // The closest _not-found page for a URL path, or null.
+      notFoundFor(urlPath) {
+        return pickNotFound(notFound, urlPath)
+      },
+      // The error page for a status: errors/<status>, then errors/<N>xx.
+      errorPageFor(status) {
+        return manifest.errors[String(status)] ?? manifest.errors[`${String(status)[0]}xx`] ?? null
+      },
+    },
+  }
+}

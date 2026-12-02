@@ -10,6 +10,9 @@ import {
   resolveFrontendDriver,
 } from '../frontend/frontendHost.js'
 import { runCheck } from './check.js'
+import { BUNDLE_DIR, PageBundleError, buildPageBundle, pageRenderSettings } from '../server/pageBundle.js'
+import { createPwa } from '../server/pwa.js'
+import { preparePlugins } from '../server/plugins.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -102,6 +105,34 @@ async function buildCss(baseDir) {
   }
 }
 
+// Compiles every page into .tylix/pages, the bundle `tylix start` (and
+// the Rust backend) serves. Runs after the CSS build, because pages link
+// the stylesheets by the hash of their contents. Returns true on success.
+async function bundlePages(baseDir, config) {
+  console.log('\nCompiling pages...')
+  try {
+    // The same config the server will see: plugins can change it.
+    const plugins = await preparePlugins(baseDir, config)
+    await plugins.close()
+    const pwa = await createPwa(baseDir, config, { production: true })
+    const settings = await pageRenderSettings(baseDir, config, { extraHead: pwa?.head ?? '' })
+    const { manifest } = await buildPageBundle(baseDir, { settings })
+    const count = Object.keys(manifest.files).length
+    console.log(`✔ ${count} page file(s) compiled to ${BUNDLE_DIR}.`)
+    return true
+  } catch (err) {
+    if (!(err instanceof PageBundleError)) {
+      console.log(`✘ Compiling pages failed: ${err.message}`)
+      return false
+    }
+    for (const { file, error } of err.failures) {
+      console.log(`✘ ${path.relative(baseDir, file)}: ${error.message}`)
+    }
+    console.log(`${err.failures.length} page(s) failed to compile; ${BUNDLE_DIR} was left as it was.`)
+    return false
+  }
+}
+
 // Typechecks a hosted frontend against app/views/tsconfig.json with the
 // checker its adapter names (tsc for React, svelte-check for Svelte), run
 // from the project's own node_modules. Skipped when the tsconfig or the
@@ -141,12 +172,12 @@ async function bundleFrontend(baseDir, driver, config) {
   }
 }
 
-// `tylix build` is a pre-flight gate for production, not a bundler --
-// pages are rendered per request against a live database/auth/feature
-// backend, so there's no static HTML to emit. It checks the config,
-// typechecks every page up front, and produces a minified CSS bundle.
-// Exits non-zero on any failure so CI and deploy tooling can stop a
-// bad release.
+// `tylix build` gets an app ready for production. It checks the config,
+// typechecks every page, builds minified CSS, and compiles every native
+// page into .tylix/pages (each page's HTML with a slot for its props,
+// which `tylix start` and the Rust backend fill per request). Hosted
+// frontends are bundled by Vite into dist/client instead. Exits non-zero
+// on any failure so CI and deploy tooling can stop a bad release.
 export async function build() {
   const baseDir = process.cwd()
   const isProduction = process.env.NODE_ENV === 'production'
@@ -178,6 +209,9 @@ export async function build() {
     // JavaScript projects too); TypeScript projects are typechecked.
     results.push(await checkTyxFiles(baseDir, language === 'typescript'))
     results.push(await buildCss(baseDir))
+    if (!results.includes(false) && config) {
+      results.push(await bundlePages(baseDir, config))
+    }
   } else {
     if (language === 'typescript') {
       results.push(await typecheckFrontend(baseDir, driver))

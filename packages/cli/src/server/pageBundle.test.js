@@ -1,0 +1,217 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { Router } from '@tylix/core'
+import { PROPS_SLOT } from '@tylix/compiler'
+import { BUNDLE_DIR, PageBundleError, buildPageBundle, loadPageBundle, pageRenderSettings } from './pageBundle.js'
+import { registerBundleRoutes, registerPageRoutes } from './createApp.js'
+
+const PAGES = {
+  'package.json': JSON.stringify({ name: 'bundle-test' }),
+  'public/tailwind.css': 'body{margin:0}',
+  'app/head.html': '<meta name="bundle-test" content="1">',
+  'app/pages/_layout.tyx': 'component Main\n\ntemplate\n  <div><Badge /><main data-tylix-slot="true"></main></div>\n',
+  'app/pages/components/Badge.tyx': '<template>\n<span class="badge">B</span>\n</template>\n',
+  'app/pages/Home.tyx': 'page Home\n\ntemplate\n  <h1>Home</h1>\n',
+  'app/pages/posts/Index.tyx': 'page PostsIndex\n\ntemplate\n  <h1>Posts</h1>\n',
+  'app/pages/posts/create.tyx': 'page PostsCreate\n\ntemplate\n  <h1>New post</h1>\n',
+  'app/pages/posts/[id].tyx': 'page PostShow\n\nprops\n  id: string\n\ntemplate\n  <h1>Post {{ id }}</h1>\n  <p>Marker text: /*__TYLIX_PROPS__*/{}</p>\n',
+  'app/pages/_not-found.tyx': 'page NotFound\n\ntemplate\n  <h1>Nothing here</h1>\n',
+  'app/pages/docs/_not-found.tyx': 'page DocsNotFound\n\ntemplate\n  <h1>No such doc</h1>\n',
+  'app/pages/errors/403.tyx':
+    'page Forbidden\n\nprops\n  status: number\n  message: string\n  path: string\n\ntemplate\n  <h1>{{ status }} {{ message }} {{ path }}</h1>\n',
+  'app/pages/errors/5xx.tyx':
+    'page ServerError\n\nprops\n  status: number\n  requestId: string\n\ntemplate\n  <h1>{{ status }} {{ requestId }}</h1>\n',
+}
+
+async function makeApp(files = PAGES) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-bundle-'))
+  await write(dir, files)
+  return dir
+}
+
+async function write(dir, files) {
+  for (const [file, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true })
+    await fs.writeFile(path.join(dir, file), content)
+  }
+}
+
+const settingsFor = (dir, config = {}) => pageRenderSettings(dir, { channels: { port: 6001 }, ...config })
+
+function fakeRes() {
+  return {
+    statusCode: 200,
+    headers: {},
+    body: null,
+    status(code) {
+      this.statusCode = code
+      return this
+    },
+    setHeader(k, v) {
+      this.headers[k] = v
+    },
+    end(body) {
+      this.body = String(body)
+    },
+  }
+}
+
+async function get(router, pages, url) {
+  const res = fakeRes()
+  const req = { method: 'GET', url, id: 'req-1', headers: { accept: 'text/html' } }
+  const match = router.match('GET', url)
+  if (match) {
+    req.params = match.params
+    await match.handler(req, res)
+  } else if (!(await pages.renderNotFound(req, res))) {
+    return null
+  }
+  return { status: res.statusCode, body: res.body }
+}
+
+test('the bundle lists pages in the order the server registers them', async () => {
+  const dir = await makeApp()
+  try {
+    const { manifest } = await buildPageBundle(dir, { settings: await settingsFor(dir) })
+    assert.deepEqual(
+      manifest.pages.map((p) => [p.route, p.file, p.params]),
+      [
+        ['/home', 'Home.html', []],
+        ['/posts', 'posts/Index.html', []],
+        ['/posts/create', 'posts/create.html', []],
+        ['/posts/:id', 'posts/[id].html', ['id']],
+        ['/', 'Home.html', []],
+      ],
+    )
+    assert.deepEqual(manifest.notFound, [
+      { prefix: '/', file: '_not-found.html' },
+      { prefix: '/docs', file: 'docs/_not-found.html' },
+    ])
+    assert.deepEqual(manifest.errors, { 403: 'errors/403.html', '5xx': 'errors/5xx.html' })
+    assert.equal(manifest.slot, PROPS_SLOT)
+    assert.match(manifest.stylesheets[0], /^\/tailwind\.css\?v=[0-9a-f]{10}$/)
+
+    // Each file has the marker at its recorded byte offset (the [id] page
+    // prints the marker text too, so that file has it twice).
+    for (const [name, { slot }] of Object.entries(manifest.files)) {
+      const html = await fs.readFile(path.join(dir, BUNDLE_DIR, name))
+      assert.equal(html.subarray(slot, slot + PROPS_SLOT.length).toString(), PROPS_SLOT, name)
+    }
+    assert.equal(await fs.readFile(path.join(dir, '.tylix', '.gitignore'), 'utf-8'), '*\n')
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('serving from the bundle gives the same responses as compiling each page', async () => {
+  const dir = await makeApp()
+  try {
+    const settings = await settingsFor(dir)
+    await buildPageBundle(dir, { settings })
+    const loaded = await loadPageBundle(dir, { settings })
+    assert.equal(loaded.status, 'ok')
+
+    const compiledRouter = new Router()
+    const compiled = await registerPageRoutes(compiledRouter, dir, {
+      production: true,
+      compilerOptions: settings.language,
+      ...settings,
+    })
+    const bundleRouter = new Router()
+    const bundled = registerBundleRoutes(bundleRouter, loaded.bundle)
+
+    assert.deepEqual(bundled.routes, compiled.routes)
+
+    const urls = ['/', '/home', '/posts', '/posts/create', '/posts/42', '/posts/%3C%2Fscript%3E%3C!--', '/docs/missing', '/nope']
+    for (const url of urls) {
+      const a = await get(compiledRouter, compiled, url)
+      const b = await get(bundleRouter, bundled, url)
+      assert.ok(a, url)
+      assert.deepEqual(b, a, url)
+    }
+    assert.match((await get(bundleRouter, bundled, '/docs/missing')).body, /DocsNotFound/)
+    assert.equal((await get(bundleRouter, bundled, '/nope')).status, 404)
+
+    const req = { url: '/admin?x=1', id: 'req-9' }
+    for (const [status, info] of [
+      [403, { message: 'Not yours </script>' }],
+      [500, { requestId: 'abc' }],
+      [503, {}],
+      [404, {}],
+      [418, {}],
+    ]) {
+      const a = await compiled.renderAppErrorPage(req, status, info)
+      const b = await bundled.renderAppErrorPage(req, status, info)
+      assert.equal(b === null ? null : String(b), a, String(status))
+    }
+    assert.equal(await bundled.renderAppErrorPage(req, 404, {}), null)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a bundle is only used while it matches the app', async () => {
+  const dir = await makeApp({
+    ...PAGES,
+    'app/pages/Shared.tyx': 'page Shared\n\nimport Card from "../../shared/Card"\n\ntemplate\n  <Card />\n',
+    'shared/Card.tyx': '<template>\n<b>card</b>\n</template>\n',
+  })
+  try {
+    const settings = await settingsFor(dir)
+    assert.deepEqual(await loadPageBundle(dir, { settings }), { status: 'missing' })
+
+    const { manifest } = await buildPageBundle(dir, { settings })
+    assert.deepEqual(manifest.extraInputs, ['shared/Card.tyx'])
+    assert.equal((await loadPageBundle(dir, { settings })).status, 'ok')
+
+    // Other settings than the build used.
+    const other = await loadPageBundle(dir, { settings: { ...settings, loadingBar: false } })
+    assert.equal(other.status, 'stale')
+    assert.match(other.reason, /settings/)
+
+    // A component outside app/ that a page imports.
+    await write(dir, { 'shared/Card.tyx': '<template>\n<b>new card</b>\n</template>\n' })
+    assert.deepEqual(await loadPageBundle(dir, { settings }), { status: 'stale', reason: 'shared/Card.tyx changed since the build' })
+    await buildPageBundle(dir, { settings })
+
+    await write(dir, { 'app/pages/About.tyx': 'page About\n\ntemplate\n  <h1>About</h1>\n' })
+    assert.deepEqual(await loadPageBundle(dir, { settings }), { status: 'stale', reason: 'app/pages/About.tyx was added since the build' })
+    await buildPageBundle(dir, { settings })
+
+    await write(dir, { 'public/tailwind.css': 'body{margin:1px}' })
+    assert.match((await loadPageBundle(dir, { settings })).reason, /stylesheets/)
+    await buildPageBundle(dir, { settings })
+    assert.equal((await loadPageBundle(dir, { settings })).status, 'ok')
+
+    // A file whose slot moved is refused, not served wrong.
+    const file = path.join(dir, BUNDLE_DIR, 'Home.html')
+    await fs.writeFile(file, 'x' + (await fs.readFile(file, 'utf-8')))
+    await assert.rejects(loadPageBundle(dir, { settings }), /no props slot at byte/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a page that fails to compile fails the build and keeps the previous bundle', async () => {
+  const dir = await makeApp()
+  try {
+    const settings = await settingsFor(dir)
+    await buildPageBundle(dir, { settings })
+    const before = await fs.readFile(path.join(dir, BUNDLE_DIR, 'manifest.json'), 'utf-8')
+
+    await write(dir, { 'app/pages/Broken.tyx': 'page Broken\n\nimport Missing from "./components/Missing"\n\ntemplate\n  <Missing />\n' })
+    const err = await buildPageBundle(dir, { settings }).catch((e) => e)
+    assert.ok(err instanceof PageBundleError)
+    assert.deepEqual(
+      err.failures.map((f) => path.relative(dir, f.file)),
+      [path.join('app', 'pages', 'Broken.tyx')],
+    )
+    assert.match(err.failures[0].error.message, /Cannot find component file/)
+    assert.equal(await fs.readFile(path.join(dir, BUNDLE_DIR, 'manifest.json'), 'utf-8'), before)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

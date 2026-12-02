@@ -63,6 +63,7 @@ CMD ["sh", "-c", "${run(ctx, 'migrate')} && ${run(ctx, 'start')}"]
 
 const dockerignore = `node_modules
 dist
+.tylix
 .env
 .env.*
 !.env.example

@@ -3,3 +3,4 @@ database.sqlite
 .env
 dist/
 storage/logs/*.log
+.tylix/

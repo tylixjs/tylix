@@ -1,0 +1,107 @@
+{
+  "description": "Page props as servers write them into the props slot of a precompiled page: JSON.stringify(props) (keys in the order given, no whitespace), then every \"</script\" (any case) becomes \"<\\/script\" and every \"<!--\" becomes \"<\\!--\". See contract/pages/README.md.",
+  "slot": "/*__TYLIX_PROPS__*/{}",
+  "cases": [
+    {
+      "name": "no props (a page without params, a _not-found page)",
+      "props": {},
+      "serialized": "{}"
+    },
+    {
+      "name": "one route param",
+      "props": {
+        "id": "42"
+      },
+      "serialized": "{\"id\":\"42\"}"
+    },
+    {
+      "name": "several params keep their route order",
+      "props": {
+        "team": "core",
+        "id": "7",
+        "tab": "members"
+      },
+      "serialized": "{\"team\":\"core\",\"id\":\"7\",\"tab\":\"members\"}"
+    },
+    {
+      "name": "a param that would end the inline script",
+      "props": {
+        "slug": "</script><script>alert(1)</script>"
+      },
+      "serialized": "{\"slug\":\"<\\/script><script>alert(1)<\\/script>\"}"
+    },
+    {
+      "name": "the script end tag in any case",
+      "props": {
+        "slug": "</SCRIPT></Script>"
+      },
+      "serialized": "{\"slug\":\"<\\/SCRIPT><\\/Script>\"}"
+    },
+    {
+      "name": "a param that would open an HTML comment",
+      "props": {
+        "slug": "<!-- x -->"
+      },
+      "serialized": "{\"slug\":\"<\\!-- x -->\"}"
+    },
+    {
+      "name": "quotes, backslashes and slashes",
+      "props": {
+        "q": "say \"hi\" \\ a/b"
+      },
+      "serialized": "{\"q\":\"say \\\"hi\\\" \\\\ a/b\"}"
+    },
+    {
+      "name": "control characters",
+      "props": {
+        "q": "a\u0000b\bc\td\n\re\u001ff"
+      },
+      "serialized": "{\"q\":\"a\\u0000b\\bc\\td\\n\\re\\u001ff\"}"
+    },
+    {
+      "name": "non-ASCII text stays as UTF-8",
+      "props": {
+        "name": "Ünïcödé 中文 😀"
+      },
+      "serialized": "{\"name\":\"Ünïcödé 中文 😀\"}"
+    },
+    {
+      "name": "line and paragraph separators are not escaped",
+      "props": {
+        "q": "a b c"
+      },
+      "serialized": "{\"q\":\"a b c\"}"
+    },
+    {
+      "name": "an empty param",
+      "props": {
+        "id": ""
+      },
+      "serialized": "{\"id\":\"\"}"
+    },
+    {
+      "name": "error page props",
+      "props": {
+        "status": 404,
+        "code": "404",
+        "title": "Page not found",
+        "message": "The page you're looking for doesn't exist or has been moved.",
+        "requestId": "b6c1f1de-6a51-4c8e-a2a4-3f4f0cbe2a7e",
+        "path": "/admin/</script>"
+      },
+      "serialized": "{\"status\":404,\"code\":\"404\",\"title\":\"Page not found\",\"message\":\"The page you're looking for doesn't exist or has been moved.\",\"requestId\":\"b6c1f1de-6a51-4c8e-a2a4-3f4f0cbe2a7e\",\"path\":\"/admin/<\\/script>\"}"
+    },
+    {
+      "name": "error page props for a 500 without a request id",
+      "props": {
+        "status": 500,
+        "code": "500",
+        "title": "Something went wrong",
+        "message": "",
+        "requestId": "",
+        "path": "/"
+      },
+      "serialized": "{\"status\":500,\"code\":\"500\",\"title\":\"Something went wrong\",\"message\":\"\",\"requestId\":\"\",\"path\":\"/\"}"
+    }
+  ]
+}

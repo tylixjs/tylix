@@ -384,12 +384,51 @@ function parseTemplateWithLineOffset(template, offset, language) {
   }
 }
 
-export async function renderPageDocument(
+// Where a precompiled page's props go. `tylix build` renders each page
+// with this in place of the props and records where it is (see
+// renderPageBundleEntry); a server then puts serializeProps(props) there.
+// It is a valid JavaScript expression on its own, so the file is also a
+// working page with no props.
+export const PROPS_SLOT = '/*__TYLIX_PROPS__*/{}'
+
+// "</script" anywhere in an inline script (a <pre> sample, a route prop, a
+// string) would end the script element early, and "<!--" can start an
+// HTML comment inside it. Both replacements mean the same thing to the JS
+// engine.
+function escapeInlineScript(code) {
+  return code.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--')
+}
+
+// A page's props as the document embeds them: JSON, escaped for an inline
+// script. Filling a bundle entry's slot with this gives exactly the
+// document renderPageDocument() makes for the same props.
+export function serializeProps(props = {}) {
+  if (props === null || typeof props !== 'object' || Array.isArray(props)) {
+    throw new TypeError('Page props must be a plain object')
+  }
+  return escapeInlineScript(JSON.stringify(props))
+}
+
+// The whole page as HTML, with `props` embedded.
+export async function renderPageDocument(source, childComponents = {}, options = {}) {
+  const props = options.props ?? {}
+  const { html } = await renderDocument(source, childComponents, options, JSON.stringify(props))
+  return html
+}
+
+// The page for a precompiled bundle: `html` contains PROPS_SLOT once, at
+// the UTF-16 index `slot`, where the props go. Only that occurrence is the
+// slot: a page that shows the text itself (a code sample, say) keeps its
+// own copy. Takes the same options as renderPageDocument except `props`.
+export async function renderPageBundleEntry(source, childComponents = {}, options = {}) {
+  return renderDocument(source, childComponents, options, PROPS_SLOT)
+}
+
+async function renderDocument(
   source,
   childComponents = {},
   {
     layout = null,
-    props = {},
     apiHelpers = '',
     channelsPort = null,
     // Stylesheets to link in <head>, in order. createApp passes the ones
@@ -419,6 +458,8 @@ export async function renderPageDocument(
     // (see loadingScreen.js). false turns it off.
     loadingScreen = true,
   } = {},
+  // The page's props as JavaScript: their JSON, or PROPS_SLOT.
+  propsCode = '{}',
 ) {
   // createApp already has a variable called `language` that holds
   // 'typescript' | 'javascript'. Passing that here would silently fall
@@ -608,7 +649,7 @@ ${layoutCompiled.code}
 
   // If __ready() rejects (a failed needs/prefetch call), log it and keep
   // going so the page still renders, instead of showing a blank screen.
-  const inlineScript = `
+  const scriptBefore = `
 ${loadingClassSource || !loadingBar ? 'window.__TYLIX_CUSTOM_LOADING__ = true;' : ''}
 
 ${RUNTIME_SOURCE}
@@ -640,7 +681,9 @@ ${layoutClassSource}
 ${loadingClassSource}
 
 document.addEventListener("DOMContentLoaded", () => {
-  const instance = __tylixExpose(new ${pageName}(${JSON.stringify(props)}), ${pageName}, { kind: "page", name: ${JSON.stringify(pageName)} });
+  const instance = __tylixExpose(new ${pageName}(`
+  // The props go here (see renderDocument's `propsCode`).
+  const scriptAfter = `), ${pageName}, { kind: "page", name: ${JSON.stringify(pageName)} });
   const components = {};
 ${childRegistrations}
   (async function (document, instance, components) {
@@ -712,6 +755,11 @@ ${layoutMountCode}
     }
   }
 
+  // The text either side of the props is generated from the page and may
+  // contain anything, including PROPS_SLOT itself, so the slot is tracked
+  // by position from here on, never searched for.
+  const inlineScript = scriptBefore + propsCode + scriptAfter
+
   try {
     new Function(inlineScript)
   } catch (err) {
@@ -722,14 +770,13 @@ ${layoutMountCode}
     throw genErr
   }
 
-  // A "</script" anywhere in the generated code (a <pre> sample, a
-  // route prop, a string) would end the script element early, and
-  // "<!--" can start an HTML comment inside it. Both replacements mean
-  // the same thing to the JS engine. Done AFTER the validation above,
-  // which must see the unescaped source.
-  const safeScript = inlineScript
-    .replace(/<\/(script)/gi, '<\\/$1')
-    .replace(/<!--/g, '<\\!--')
+  // Escaped AFTER the validation above, which must see the unescaped
+  // source. Escaping the three parts separately gives the same text as
+  // escaping the whole: the parts meet at "(" and ")", which no escaped
+  // sequence contains.
+  const safeBefore = escapeInlineScript(scriptBefore)
+  const safeProps = escapeInlineScript(propsCode)
+  const safeAfter = escapeInlineScript(scriptAfter)
 
   const themeScript = `<script>
     (function () {
@@ -746,13 +793,32 @@ ${layoutMountCode}
     head: [channelsPortScript, themeScript, styleLinks, extraHead, headTags, styleTag]
       .filter((part) => part && part.length > 0)
       .join('\n  '),
-    body: `${loadingScreen ? loadingScreenHtml({ root: '#app' }) + '\n  ' : ''}<div id="app"></div>\n  <script>${safeScript}</script>`,
   }
+  const bodyBefore = `${loadingScreen ? loadingScreenHtml({ root: '#app' }) + '\n  ' : ''}<div id="app"></div>\n  <script>${safeBefore}`
+  values.body = `${bodyBefore}${safeProps}${safeAfter}</script>`
 
   // One pass with a function replacer, so a "$&" or a placeholder-looking
   // string inside the generated script is never treated as a pattern or
   // substituted a second time.
   // HTML comments are left alone, so a note like "scripts go before
   // %tylix.head%" in app/index.html doesn't get a second copy of the head.
-  return shell.replace(/<!--[\s\S]*?-->|%tylix\.(title|head|body)%/g, (match, key) => (key ? values[key] : match))
+  //
+  // `slot` is where the props start in the finished document.
+  let html = ''
+  let slot = -1
+  let last = 0
+  for (const match of shell.matchAll(/<!--[\s\S]*?-->|%tylix\.(title|head|body)%/g)) {
+    html += shell.slice(last, match.index)
+    const key = match[1]
+    if (key === 'body') {
+      if (slot !== -1) {
+        throw new Error('app/index.html contains %tylix.body% more than once; a page can only be mounted once.')
+      }
+      slot = html.length + bodyBefore.length
+    }
+    html += key ? values[key] : match[0]
+    last = match.index + match[0].length
+  }
+  html += shell.slice(last)
+  return { html, slot }
 }

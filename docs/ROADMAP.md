@@ -19,6 +19,7 @@
 |---|---|---|
 | 2026-12-02 | **Rust backend: go.** Gate G2 is decided early by the owner. Apps choose `backend: 'node' \| 'rust'`; pages, auth, database and CLI are shared. The Rust work runs as its own track (R0-R6, Phase 4) next to Phases 1-3 instead of after them, and is gated by the contract, not by the schema DSL. | `rfcs/0001-rust-backend.md` |
 | 2026-12-02 | The auth contract is pinned by vectors generated from `@tylix/auth` (`contract/auth/vectors.json`, `npm run test:contract`). Every backend's unit tests must pass them. | `scripts/auth-vectors.mjs` |
+| 2026-12-02 | Page bundle format v1: each page's HTML with its props slot at a byte offset recorded in `manifest.json` (never found by searching), props written as the compiler's escaped JSON. `tylix start` serves it only while it matches the sources. | `contract/pages/README.md` |
 | 2026-12-02 | Error pages are `app/pages/errors/<status>.tyx` (then `4xx`/`5xx`) for native pages and `app/views/pages/errors/<status>` (then `4xx`/`5xx`) for React, Vue, Svelte and Angular, picked by the same rule everywhere and shared by both backends through the page bundle. | CHANGELOG 2.1.2 |
 
 ---
@@ -148,7 +149,7 @@ Design: `rfcs/0001-rust-backend.md`. Runs as a track alongside Phases 1-3;
 each step is done when its contract module passes.
 
 - [x] **R0** Rust toolchain in CI, `crates/` workspace, `tylix-auth` (scrypt hashes, HKDF keyring, HS256 tokens, refresh hashes, cookies) passing `contract/auth/vectors.json`, and the reverse check (Rust-made hashes and tokens accepted by `@tylix/auth`). Done 2026-12-02
-- [ ] **R1** Page bundle: `tylix build` writes `.tylix/pages` (pages, `_not-found`, `errors/`, manifest, props slot); `tylix start` serves from it
+- [x] **R1** Page bundle: `tylix build` writes `.tylix/pages` (pages, `_not-found`, `errors/`, manifest, props slot); `tylix start` serves from it. Format: `contract/pages/README.md`, props vectors `contract/pages/props.json`. On Tylix Flux (123 pages) all 127 routes answer byte-identical to compiling, a page takes ~5 ms instead of ~100 ms, and a bundle older than the sources is never served. Done 2026-12-02
 - [ ] **R2** `tylix-http` + `tylix-pages`: pages, error pages, `public/`, security headers, same-origin write check, body limits
 - [ ] **R3** `tylix-db` and the auth endpoints on the shared tables (log in on Node, refresh on Rust)
 - [ ] **R4** `tylix dev` with `backend: 'rust'` (proxy + cargo rebuild), `create-tylix --backend rust`, typed client from `#[derive(Api)]`
@@ -298,6 +299,8 @@ Ordered by differentiation:
 - Dev profiler (queries, memory, timings) in the debug overlay
 
 **Performance**
+- [x] `tylix start` (R1): pages served from the `.tylix/pages` bundle, ~5 ms instead of ~100 ms a page on a 123-page app
+- [ ] Page size: every page inlines the runtime and every component (~2.5 MB a page on a 123-page app, ~320 KB gzipped). Split the shared code into one cached script
 - [x] `tylix dev` (2.1.2): Tailwind in watch mode, type checks on a worker thread, cached page renders and component compiles, lazy CLI commands, drivers and TypeScript. 123-page app: ready 4.2 s → 1.5 s, repeat page 0.7 s → 30 ms
 - Benchmarks in CI with regression alerts
 - Connection pooling, query caching, response compression, HTTP/2

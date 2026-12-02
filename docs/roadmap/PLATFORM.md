@@ -341,7 +341,7 @@ Design and plan: `rfcs/0001-rust-backend.md` (accepted 2026-12-02).
 - Apps choose `backend: 'node' | 'rust'` in `tylix.config`. Pages (`.tyx`, layouts, components, `_not-found`, `errors/`) are compiled by the Node compiler into a page bundle that both servers serve; Rust never reimplements the compiler.
 - Auth is shared byte for byte: scrypt hash format, HKDF keyring, HS256 JWTs with typed keys and kids, refresh rotation, cookie names and paths. `contract/auth/vectors.json` is the proof; switching backends never signs anyone out.
 - Migrations stay in the Node CLI; both backends use the same tables (`auth_sessions`, `jobs`, `mail_logs`, ...).
-- Production Rust apps are one binary with the page bundle and `public/` embedded.
+- Production Rust apps are one binary with the page bundle and `public/` embedded. The bundle format is `contract/pages/README.md` (written by `tylix build` and already served by `tylix start` since R1).
 - Everything marked **Both** must pass its conformance module on both backends before the Rust backend is called complete.
 - Crypto uses vetted crates only: argon2, a JWT library, `rand`, `subtle`. Never hand-rolled.
 - Rust-first implementation is acceptable for: HTTP, DB, validation, auth middleware, queue workers, scheduler, SSE/WebSocket.

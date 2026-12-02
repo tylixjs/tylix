@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
-import { renderPageDocument } from './renderPageDocument.js'
+import { PROPS_SLOT, renderPageBundleEntry, renderPageDocument, serializeProps } from './renderPageDocument.js'
 
 function loadDocument(html) {
   return new Promise((resolve) => {
@@ -122,4 +122,61 @@ template
 
   assert.equal(document.querySelector('#app h1').textContent, 'Ada Lovelace')
   assert.equal(document.querySelector('#app .badge').textContent, 'Verified')
+})
+// ---- Page bundle entries (tylix build -> .tylix/pages) ---------------
+
+function fillSlot({ html, slot }, props) {
+  assert.equal(html.slice(slot, slot + PROPS_SLOT.length), PROPS_SLOT)
+  return html.slice(0, slot) + serializeProps(props) + html.slice(slot + PROPS_SLOT.length)
+}
+
+test('a bundle entry filled with props is the document renderPageDocument makes', async () => {
+  const source = `
+page PostDetail
+
+props
+  id: string
+
+template
+  <div><span>{{ id }}</span></div>
+`
+  const entry = await renderPageBundleEntry(source, {})
+  for (const props of [{}, { id: '42' }, { id: '</script><script>alert(1)</script>' }, { id: '<!-- x -->', n: 'ü 😀  ' }]) {
+    assert.equal(fillSlot(entry, props), await renderPageDocument(source, {}, { props }), JSON.stringify(props))
+  }
+})
+
+test('the slot is found by position, not by searching for the marker text', async () => {
+  // A page that prints the marker itself (docs about the bundle, say).
+  const source = `
+page Docs
+
+props
+  id: string
+
+template
+  <p>The slot is /*__TYLIX_PROPS__*/{} in the file.</p>
+  <span>{{ id }}</span>
+`
+  const entry = await renderPageBundleEntry(source, {})
+  assert.ok(entry.html.split(PROPS_SLOT).length > 2, 'the page text contains the marker too')
+  assert.equal(fillSlot(entry, { id: '7' }), await renderPageDocument(source, {}, { props: { id: '7' } }))
+
+  const dom = await loadDocument(fillSlot(entry, { id: '7' }))
+  assert.equal(dom.window.document.querySelector('#app span').textContent, '7')
+  assert.match(dom.window.document.querySelector('#app p').textContent, /\/\*__TYLIX_PROPS__\*\/\{\}/)
+})
+
+test('an unfilled bundle entry is a working page with no props', async () => {
+  const entry = await renderPageBundleEntry('page Hello\n\ntemplate\n  <h1>Hi</h1>\n', {})
+  const dom = await loadDocument(entry.html)
+  assert.equal(dom.window.document.querySelector('#app h1').textContent, 'Hi')
+})
+
+test('serializeProps escapes what would end or comment out the inline script', () => {
+  assert.equal(serializeProps({ a: '</SCRIPT>' }), '{"a":"<\\/SCRIPT>"}')
+  assert.equal(serializeProps({ a: '<!--' }), '{"a":"<\\!--"}')
+  assert.equal(serializeProps(), '{}')
+  assert.throws(() => serializeProps(null), /plain object/)
+  assert.throws(() => serializeProps(['x']), /plain object/)
 })

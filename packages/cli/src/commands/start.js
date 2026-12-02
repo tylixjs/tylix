@@ -78,8 +78,10 @@ function runPrimary(count, config) {
 }
 
 // Production server: no file watching, no hot reload, no dev-only
-// routes, cached page preparation, generic error pages. Expects
-// `tylix build` and `tylix migrate` to have run already.
+// routes, generic error pages. Pages come from the bundle `tylix build`
+// wrote to .tylix/pages; without one (or when the app changed since),
+// each page is compiled on its first request. Expects `tylix build` and
+// `tylix migrate` to have run already.
 export async function start({ port, workers } = {}) {
   process.env.NODE_ENV = 'production'
 
@@ -141,7 +143,7 @@ export async function start({ port, workers } = {}) {
       `Workers      ${workerTotal}${workerTotal > 1 ? ` (store: ${app.config.store.driver})` : ''}`,
       app.frontend.host
         ? `Frontend     ${app.frontend.label} (dist/client)`
-        : `Pages        ${app.pageRoutes.length}`,
+        : `Pages        ${app.pageRoutes.length}${app.pageRoutes.length > 0 ? (app.pagesFromBundle ? ' (precompiled, .tylix/pages)' : ' (compiled on first request)') : ''}`,
     ])
     printLinkSection('Listening on', `http://localhost:${actualPort}`)
     console.log()

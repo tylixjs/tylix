@@ -12,8 +12,8 @@ npm install -D @tylix/cli    # new apps from create-tylix already have it
 | Command | |
 | --- | --- |
 | `tylix dev [--port 3000]` | development server with hot reload |
-| `tylix build` | production build (pages, TypeScript, the frontend bundle) |
-| `tylix start [--port 3000] [--workers N\|auto]` | production server; with workers, one process per core sharing the port, replaced when one crashes |
+| `tylix build` | production build: typechecks pages, minifies CSS, compiles every page into `.tylix/pages` (or bundles a React, Vue, Svelte or Angular frontend) |
+| `tylix start [--port 3000] [--workers N\|auto]` | production server, serving the pages `tylix build` compiled; with workers, one process per core sharing the port, replaced when one crashes |
 | `tylix migrate` | run new migrations, as one batch |
 | `tylix migrate:status` | which migrations have run, and in which batch |
 | `tylix migrate:rollback [--step=N]` | undo the last batch (or the last N migrations) |

@@ -2,6 +2,32 @@
 
 All Tylix packages share one version number and are released together.
 
+## Unreleased
+
+### Precompiled pages: `tylix build` writes `.tylix/pages`
+`tylix build` now compiles every native page, `_not-found` page and error
+page into `.tylix/pages`: each page's finished HTML with a slot for its
+props, and a `manifest.json` of routes. `tylix start` serves those files and
+only writes each request's route params into the page. On a 123-page app a
+page takes ~5 ms instead of ~100 ms, with byte-for-byte the same response.
+The Rust backend will serve the same bundle (RFC 0001, step R1; format in
+`contract/pages/README.md`).
+- `tylix start` uses the bundle only while it matches the app: if a page,
+  component, layout, `app/useApi` helper, the shell, the lockfile, the
+  stylesheets or a setting changed after the build, it prints what changed
+  and compiles pages on their first request, as before. Run `tylix build`
+  before `tylix start`; the banner says which one it is doing.
+- A page that fails to compile fails `tylix build` and leaves the previous
+  bundle in place.
+- Add `.tylix/` to `.gitignore` (new apps have it; the folder also carries
+  its own `.gitignore`). `tylix deploy:init docker` leaves it out of the
+  image context.
+- Pages, `_not-found` pages and error pages are now discovered in name
+  order. When two routes with the same number of `:params` both matched a
+  URL, the winner used to depend on the file system's directory order.
+- The server reads `app/head.html`, `app/index.html`, `app/loading.tyx` and
+  `app/capabilities` from the app folder rather than the working directory.
+
 ## 2.1.2
 
 ### Faster `tylix dev`

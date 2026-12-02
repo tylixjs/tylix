@@ -1,8 +1,9 @@
 # RFC 0001: The Rust backend (`tylix-rs`)
 
-- Status: accepted (owner decision, 2026-12-02). Implementation not started.
+- Status: accepted (owner decision, 2026-12-02). R0 and R1 done (2026-12-02).
 - Supersedes: decision gate G2 in `docs/ROADMAP.md` ("proceed with Rust?").
-- Contract so far: `contract/auth/vectors.json` (`npm run test:contract`).
+- Contract so far: `contract/auth/vectors.json`, `contract/pages/README.md`
+  and `contract/pages/props.json` (`npm run test:contract`).
 
 ## Summary
 
@@ -73,32 +74,47 @@ problem. Tylix's Rust backend is designed around four things neither has:
 
 ### Page bundle (the contract between the compiler and any server)
 
-`tylix build` writes `.tylix/pages/manifest.json`:
+Specified in `contract/pages/README.md` (format version 1); this is the
+outline. `tylix build` writes `.tylix/pages/`: one HTML file per page,
+`_not-found` page and error page, and `manifest.json`:
 
 ```json
 {
   "version": 1,
+  "slot": "/*__TYLIX_PROPS__*/{}",
   "pages": [
     { "route": "/posts/:id", "file": "posts/[id].html", "params": ["id"] }
   ],
   "notFound": [{ "prefix": "/docs", "file": "docs/_not-found.html" }],
   "errors": { "404": "errors/404.html", "4xx": "errors/4xx.html", "5xx": "errors/5xx.html" },
+  "files": { "posts/[id].html": { "slot": 48213, "source": "app/pages/posts/[id].tyx" } },
   "stylesheets": ["/tailwind.css?v=3f9a1c2b7e"]
 }
 ```
 
-Each HTML file contains `/*__TYLIX_PROPS__*/{}` where the page's props go.
-A server replaces it with the props as JSON, escaped the way the compiler
-escapes inline scripts (`</script` as `<\/script`, `<!--` as `<\!--`), so a
-route param can't end the script tag.
-Route matching follows the Node rules: most specific route first, `Index`
-is the folder, `[param]` is `:param`. Error pages use the lookup the Node
-server uses since 2.1.2: `errors/<status>`, then `errors/<N>xx`, then the
-built-in page, with props `status, code, title, message, requestId, path`.
+Each HTML file contains `/*__TYLIX_PROPS__*/{}` at the byte offset
+`files[file].slot`, where the page's props go. A server replaces those
+bytes with the props as JSON, escaped the way the compiler escapes inline
+scripts (`</script` as `<\/script`, `<!--` as `<\!--`), so a route param
+can't end the script tag. The slot is found by offset, never by searching:
+a page may print the marker text itself.
+Route matching follows the Node rules: `pages` is in priority order and
+the first match wins (fewest `:params` first, `Index` is the folder,
+`[param]` is `:param`, case-sensitive, no trailing slash). Error pages use
+the lookup the Node server uses since 2.1.2: `errors/<status>`, then
+`errors/<N>xx`, then the built-in page, with props `status, code, title,
+message, requestId, path`.
 
-The Node backend can use the same bundle in production (`tylix start`
-reading `.tylix/pages` instead of compiling on first request), which keeps
-both servers on one code path for pages.
+The Node backend uses the same bundle in production: `tylix start` serves
+`.tylix/pages` when it matches the sources (it falls back to compiling a
+page on its first request when they changed after the build), which keeps
+both servers on one code path for pages. On a 123-page app a page takes
+~5 ms from the bundle instead of ~100 ms, and the responses are byte for
+byte the same.
+
+Pages are large (each carries the runtime and every component: ~2.5 MB,
+285 MB for that app) and nearly identical (729 KB in all with zstd
+long-range), so the Rust binary embeds the bundle compressed.
 
 ### Crates (`crates/`, one Cargo workspace)
 
@@ -223,7 +239,7 @@ code existing.
 | Step | Delivers | Proof |
 |---|---|---|
 | R0 | Toolchain in CI, `crates/` workspace, `tylix-auth` primitives | `cargo test` passes `contract/auth/vectors.json` |
-| R1 | Page bundle: `tylix build` writes `.tylix/pages`; `tylix start` serves from it | Node e2e tests unchanged |
+| R1 | Page bundle: `tylix build` writes `.tylix/pages`; `tylix start` serves from it | Node e2e tests unchanged; bundle responses byte-identical to compiled ones (done 2026-12-02) |
 | R2 | `tylix-http` + `tylix-pages`: serve pages, error pages, `public/`, security headers | HTTP conformance module `http.*` |
 | R3 | `tylix-db` + auth endpoints (register, login, refresh, logout, me, sessions) on the shared tables | `auth.core`, `auth.sessions` modules; log in on Node, refresh on Rust |
 | R4 | `tylix dev` / `create-tylix --backend rust`, typed client from Rust | scaffold-and-run test |

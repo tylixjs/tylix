@@ -398,6 +398,11 @@ npx tylix migrate
 npx tylix start --workers auto
 ```
 
+* `tylix build` compiles every page into `.tylix/pages`, so `tylix start`
+  only puts each request's route params into a finished page (about 5 ms
+  instead of about 100 ms for a page on a 123-page app). If a page, the
+  config or the CSS changed after the build, `tylix start` says which and
+  compiles pages on their first request instead.
 * One process per CPU core, sharing the port; a crashed worker is replaced.
 * `STORE_DRIVER=database` (default) or `redis` shares the cache, rate limits
   and channel messages between workers and servers.
