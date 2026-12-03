@@ -87,6 +87,41 @@ function buildCondition(w, likeOperator, params) {
   return `${column} ${operator === "LIKE" ? likeOperator : operator} ?`;
 }
 
+function assertLikeOperator(likeOperator) {
+  if (!LIKE_OPERATORS.includes(likeOperator)) {
+    throw new Error(
+      `Unsupported likeOperator "${likeOperator}". Use: ${LIKE_OPERATORS.join(", ")}`
+    );
+  }
+}
+
+function whereSql(wheres, likeOperator, params) {
+  if (wheres.length === 0) return "";
+  const clauses = wheres.map((w) => buildCondition(w, likeOperator, params));
+  return ` WHERE ${clauses.join(" AND ")}`;
+}
+
+function limitOffsetSql(limitValue, offsetValue) {
+  let sql = "";
+  if (limitValue !== undefined) {
+    const safeLimit = Number.isInteger(limitValue) ? limitValue : parseInt(limitValue, 10);
+    if (!Number.isFinite(safeLimit)) throw new Error("limit must be a valid integer");
+    sql += ` LIMIT ${safeLimit}`;
+  }
+  if (offsetValue !== undefined) {
+    const safeOffset = Number.isInteger(offsetValue) ? offsetValue : parseInt(offsetValue, 10);
+    if (!Number.isFinite(safeOffset)) throw new Error("offset must be a valid integer");
+    sql += ` OFFSET ${safeOffset}`;
+  }
+  return sql;
+}
+
+// "*", or the named columns: validated identifiers, never parameters.
+function columnsSql(columns) {
+  if (!columns || columns.length === 0) return "*";
+  return columns.map((c) => assertIdentifier(c, "column")).join(", ");
+}
+
 /**
  * Translates a structured query descriptor into a "?"-placeholder SQL
  * string + params array. Shared by SqliteAdapter, PostgresAdapter, and
@@ -102,26 +137,19 @@ function buildCondition(w, likeOperator, params) {
  * placeholders, since mysql2 does not reliably support placeholders in
  * LIMIT/OFFSET position (same reasoning as Model.paginate()).
  *
+ * descriptor.columns: the columns to select (default: all of them).
  * options.likeOperator: "LIKE" (default) or "ILIKE", used for LIKE conditions.
  */
 export function buildSelectSql(
   table,
-  { wheres = [], orders = [], limitValue, offsetValue } = {},
+  { wheres = [], orders = [], limitValue, offsetValue, columns } = {},
   { likeOperator = "LIKE" } = {}
 ) {
-  if (!LIKE_OPERATORS.includes(likeOperator)) {
-    throw new Error(
-      `Unsupported likeOperator "${likeOperator}". Use: ${LIKE_OPERATORS.join(", ")}`
-    );
-  }
+  assertLikeOperator(likeOperator);
 
   const params = [];
-  let sql = `SELECT * FROM ${assertIdentifier(table, "table")}`;
-
-  if (wheres.length > 0) {
-    const clauses = wheres.map((w) => buildCondition(w, likeOperator, params));
-    sql += ` WHERE ${clauses.join(" AND ")}`;
-  }
+  let sql = `SELECT ${columnsSql(columns)} FROM ${assertIdentifier(table, "table")}`;
+  sql += whereSql(wheres, likeOperator, params);
 
   if (orders.length > 0) {
     const clauses = orders.map(
@@ -130,17 +158,44 @@ export function buildSelectSql(
     sql += ` ORDER BY ${clauses.join(", ")}`;
   }
 
-  if (limitValue !== undefined) {
-    const safeLimit = Number.isInteger(limitValue) ? limitValue : parseInt(limitValue, 10);
-    if (!Number.isFinite(safeLimit)) throw new Error("limit must be a valid integer");
-    sql += ` LIMIT ${safeLimit}`;
-  }
+  sql += limitOffsetSql(limitValue, offsetValue);
+  return { sql, params };
+}
 
-  if (offsetValue !== undefined) {
-    const safeOffset = Number.isInteger(offsetValue) ? offsetValue : parseInt(offsetValue, 10);
-    if (!Number.isFinite(safeOffset)) throw new Error("offset must be a valid integer");
-    sql += ` OFFSET ${safeOffset}`;
-  }
+/**
+ * The number of rows the same descriptor would select, counted by the
+ * database: SELECT COUNT(*) ... WHERE ..., with the rows never sent.
+ * Ordering doesn't change a count, so it is left out. With a limit or
+ * offset the rows are counted through a subquery, so the count matches
+ * what get() would return.
+ */
+export function buildCountSql(
+  table,
+  { wheres = [], limitValue, offsetValue } = {},
+  { likeOperator = "LIKE" } = {}
+) {
+  assertLikeOperator(likeOperator);
 
+  const params = [];
+  const from = `${assertIdentifier(table, "table")}${whereSql(wheres, likeOperator, params)}`;
+  const window = limitOffsetSql(limitValue, offsetValue);
+  const sql = window
+    ? `SELECT COUNT(*) AS count FROM (SELECT 1 AS one FROM ${from}${window}) AS counted`
+    : `SELECT COUNT(*) AS count FROM ${from}`;
+  return { sql, params };
+}
+
+/**
+ * DELETE FROM table WHERE ..., with the descriptor's conditions. At least
+ * one condition is required, so a forgotten where() can't empty a table.
+ * Ordering and limits are not part of a delete (PostgreSQL has neither).
+ */
+export function buildDeleteSql(table, { wheres = [] } = {}, { likeOperator = "LIKE" } = {}) {
+  assertLikeOperator(likeOperator);
+  if (wheres.length === 0) {
+    throw new Error("delete() needs at least one where() condition.");
+  }
+  const params = [];
+  const sql = `DELETE FROM ${assertIdentifier(table, "table")}${whereSql(wheres, likeOperator, params)}`;
   return { sql, params };
 }

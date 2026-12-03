@@ -2,6 +2,61 @@
 
 All Tylix packages share one version number and are released together.
 
+## Unreleased
+
+### `count()` and `paginate()` count in the database
+`QueryBuilder.count()`, and so `Model.count()` and the `total` of every
+`Model.paginate()`, fetched every matching row and counted them in
+JavaScript: one page of a million-row table loaded the whole table. They
+now send `SELECT COUNT(*)` with the same conditions (`countDocuments` on
+MongoDB). With `limit()`/`offset()` the count still matches `get()`.
+New: `select('id', 'title')` (also `Model.select(...)`) fetches only those
+columns, and `pluck()` uses it; `where(...).delete()` deletes the matching
+rows in one statement (at least one condition is required; observers
+don't run).
+
+### Transactions belong to the code that started them
+`adapter.transaction(fn)` on PostgreSQL and CockroachDB put every
+statement of the process on the transaction's connection while it was
+open, so a request running at the same time joined it: it could see
+uncommitted rows, and a rollback undid its writes too. The transaction's
+connection is now tracked per async context (`AsyncLocalStorage`): only
+`fn` and what it awaits use it. SQLite, with one connection per process,
+makes other queries wait until the transaction ends instead of joining
+it. MySQL and MariaDB get `transaction(fn)` too, and `@tylix/orm` exports
+`transaction(fn)` for the app's database. A transaction inside another
+joins it, as before.
+
+### The database store cleans up after itself
+With `STORE_DRIVER=database` (the default), expired values were only
+deleted when read again. A shared rate limiter writes a new key per client
+per window and never reads it again, so `tylix_store` grew with every new
+visitor. Expired values are now swept at most once a minute per process,
+in the background, using a new index on `expires_at` (`tylix_events` gets
+one on `created_at` for its pruning). Both backends create the indexes on
+first use. `store.sweep()` runs it at once.
+
+Fixed: when several workers set up the store at the same moment, the
+loser's "already exists" error (on PostgreSQL, a duplicate key in
+`pg_type`) broke the store in that process until it restarted. Creation
+races are now ignored, and any failed setup is retried by the next call.
+
+### Queue: stalled jobs come back, finished ones go
+- A job whose worker stopped mid-run stayed `processing` for ever. Workers
+  (Node and Rust) now refresh a running job's `updated_at` every 30 s, and
+  put a `processing` job with no heartbeat for 5 minutes back on the
+  queue. The lost run counts as an attempt, so a job that takes its worker
+  down every time ends `failed` instead of looping.
+- `done` jobs are deleted after `queue.keepDoneDays` (default 7, `0` keeps
+  them; `QUEUE_KEEP_DONE_DAYS`), hourly by the worker or with
+  `tylix queue:prune [--days N]`. Failed jobs are kept for `queue:retry`.
+- New apps index `jobs` on `(status, available_at)`, so polling no longer
+  reads the whole table. Existing apps: `tylix make:queue-index && tylix migrate`.
+- `queue:flush` deletes in one statement.
+
+Upgrade the Rust crate with the npm packages: a Node worker that reclaims
+jobs expects every worker on the queue to send heartbeats.
+
 ## 2.3.0
 
 ### A Rust app no longer ships an unused Node API

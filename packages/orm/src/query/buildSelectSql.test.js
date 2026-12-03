@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildSelectSql } from "./buildSelectSql.js";
+import { buildCountSql, buildSelectSql } from "./buildSelectSql.js";
 
 test("builds a plain SELECT with no conditions", () => {
   const { sql, params } = buildSelectSql("posts", {});
@@ -74,4 +74,32 @@ test("LIKE uses a placeholder and the adapter's LIKE flavour", () => {
   assert.equal(postgres.sql, "SELECT * FROM posts WHERE title ILIKE ?");
 
   assert.throws(() => buildSelectSql("posts", where, { likeOperator: "SIMILAR TO" }), /Unsupported likeOperator/);
+});
+
+test("selects only the named columns", () => {
+  const { sql } = buildSelectSql("posts", { columns: ["id", "title"] });
+  assert.equal(sql, "SELECT id, title FROM posts");
+});
+
+test("rejects a column name that isn't a plain identifier", () => {
+  assert.throws(() => buildSelectSql("posts", { columns: ["id; DROP TABLE posts"] }), /Invalid column name/);
+});
+
+test("builds a COUNT(*) with the same WHERE and no ORDER BY", () => {
+  const { sql, params } = buildCountSql("posts", {
+    wheres: [{ field: "status", operator: "=", value: "published" }],
+    orders: [{ field: "id", direction: "DESC" }],
+  });
+  assert.equal(sql, "SELECT COUNT(*) AS count FROM posts WHERE status = ?");
+  assert.deepEqual(params, ["published"]);
+});
+
+test("counts through a subquery when there is a limit or offset", () => {
+  const { sql } = buildCountSql("posts", { limitValue: 10, offsetValue: 20 });
+  assert.equal(sql, "SELECT COUNT(*) AS count FROM (SELECT 1 AS one FROM posts LIMIT 10 OFFSET 20) AS counted");
+});
+
+test("COUNT uses ILIKE when asked", () => {
+  const { sql } = buildCountSql("posts", { wheres: [{ field: "title", operator: "like", value: "%a%" }] }, { likeOperator: "ILIKE" });
+  assert.equal(sql, "SELECT COUNT(*) AS count FROM posts WHERE title ILIKE ?");
 });

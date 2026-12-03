@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { SqliteAdapter } from '@tylix/orm'
 import { createStore, setStore } from './index.js'
+import { createDatabaseStore } from './database.js'
 import { createRedisStore } from './redis.js'
 import { cache } from '../cache/Cache.js'
 import { createRateLimiter } from '../http/rateLimit.js'
@@ -69,6 +70,90 @@ test('database store: values and messages shared between connections, as between
   await b.close()
   await one.close()
   await two.close()
+})
+
+test('database store: expired values nobody reads again are swept, using an index', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-store-')), 'app.sqlite')
+  const adapter = await new SqliteAdapter({ filename: file }).connect()
+  const store = createDatabaseStore({ adapter, sweepMs: 30 })
+  const rows = async () => Number((await adapter.get('SELECT COUNT(*) AS n FROM tylix_store')).n)
+
+  // A rate limiter's windows: a new key each window, never read again.
+  for (let i = 0; i < 5; i++) await store.increment(`ratelimit:login:1.2.3.4:${i}`, { ttlMs: 10 })
+  await store.set('kept', 1)
+  await store.set('kept-for-now', 1, { ttlMs: 60_000 })
+  assert.equal(await rows(), 7)
+  await wait(40)
+  await store.set('trigger', 1) // a write starts the sweep in the background
+  for (let i = 0; i < 50 && (await rows()) !== 3; i++) await wait(10)
+  assert.equal(await rows(), 3, 'only unexpired values remain')
+  assert.equal(await store.get('kept'), 1)
+
+  await store.set('gone', 1, { ttlMs: 1 })
+  await wait(5)
+  assert.equal(await store.sweep(), 1)
+
+  const indexes = (await adapter.all("SELECT name FROM sqlite_master WHERE type = 'index'")).map((r) => r.name)
+  assert.ok(indexes.includes('tylix_store_expires_at'), indexes.join(', '))
+  assert.ok(indexes.includes('tylix_events_created_at'), indexes.join(', '))
+  const plan = await adapter.all('EXPLAIN QUERY PLAN DELETE FROM tylix_store WHERE expires_at IS NOT NULL AND expires_at <= 1')
+  assert.match(plan.map((r) => r.detail).join(' '), /tylix_store_expires_at/)
+
+  // A second store on the same tables (another process) starts cleanly.
+  const again = createDatabaseStore({ adapter })
+  await again.set('x', 1)
+  await store.close()
+  await again.close()
+  await adapter.close()
+})
+
+test('database store: setup survives a creation race and retries after a failure', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-store-')), 'app.sqlite')
+  const adapter = await new SqliteAdapter({ filename: file }).connect()
+  const failures = []
+  // Statements matching the next entry of `failures` throw it once.
+  const flaky = new Proxy(adapter, {
+    get(target, name) {
+      if (name !== 'run') return Reflect.get(target, name)
+      return async (sql, params) => {
+        if (failures.length && sql.includes(failures[0].match)) {
+          // The other process won: the table exists, this statement fails.
+          await target.run(sql, params)
+          throw failures.shift().error
+        }
+        return target.run(sql, params)
+      }
+    },
+  })
+
+  // PostgreSQL's loser of a CREATE TABLE race: a duplicate key in pg_type.
+  failures.push({ match: 'CREATE TABLE', error: Object.assign(new Error('duplicate key value violates unique constraint "pg_type_typname_nsp_index"'), { code: '23505' }) })
+  const raced = createDatabaseStore({ adapter: flaky })
+  await raced.set('a', 1)
+  assert.equal(await raced.get('a'), 1)
+
+  // The database not reachable yet: the first call fails, the next works.
+  const file2 = path.join(path.dirname(file), 'other.sqlite')
+  const adapter2 = await new SqliteAdapter({ filename: file2 }).connect()
+  const down = new Proxy(adapter2, {
+    get(target, name) {
+      if (name !== 'run') return Reflect.get(target, name)
+      return async (sql, params) => {
+        if (failures.length && sql.includes(failures[0].match)) throw failures.shift().error
+        return target.run(sql, params)
+      }
+    },
+  })
+  failures.push({ match: 'CREATE TABLE', error: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) })
+  const retried = createDatabaseStore({ adapter: down })
+  await assert.rejects(() => retried.set('b', 1), /ECONNREFUSED/)
+  await retried.set('b', 2)
+  assert.equal(await retried.get('b'), 2)
+
+  await raced.close()
+  await retried.close()
+  await adapter.close()
+  await adapter2.close()
 })
 
 // A stand-in with node-redis's methods, so the driver's logic runs without

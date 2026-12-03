@@ -21,6 +21,7 @@ npm install -D @tylix/cli    # new apps from create-tylix already have it
 | `tylix db:seed` | run `app/seeders` |
 | `tylix queue:work` | run queued jobs, with retries and backoff (stops gracefully on SIGTERM) |
 | `tylix queue:failed` / `queue:retry <id\|all>` / `queue:flush` | list, retry, delete failed jobs |
+| `tylix queue:prune [--days N]` | delete finished jobs older than N days (default `queue.keepDoneDays`, 7); the worker also does it hourly |
 | `tylix log:tail [channel] [--level=error]` / `log:clear` | follow or empty the log files |
 | `tylix routes:types [--check]` | write the typed API client (`tylix dev` does it on start) |
 | `tylix export [--out dir]` | static site: every page and its assets in `dist/static` |
@@ -39,6 +40,7 @@ npm install -D @tylix/cli    # new apps from create-tylix already have it
 | `tylix make:migration add_status_to_posts_table status:string:index:default=draft` | a migration; the name says what it does (`create_x_table`, `add_y_to_x_table`, `remove_y_from_x_table`, `--table=`, `--create=`) |
 | `tylix make:model`, `make:controller`, `make:validator`, `make:service`, `make:api` | one piece at a time |
 | `tylix make:queue-retries` | the `available_at` column retries need, for apps made before 2.0 |
+| `tylix make:queue-index` | the `jobs` index the worker's polling needs, for apps made before 2.4 |
 | `tylix make:page Reports [--auth]` | a page and its route, in your frontend's own format |
 | `tylix make:component StatCard` | a component for your frontend |
 | `tylix make:job SendInvoice` | a background job (`dispatch('SendInvoice', ...)`) |

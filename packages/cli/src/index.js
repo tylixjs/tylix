@@ -25,12 +25,14 @@ const makeJob = lazy('./commands/makeBackend.js', 'makeJob')
 const makeObserver = lazy('./commands/makeBackend.js', 'makeObserver')
 const makeTrait = lazy('./commands/makeBackend.js', 'makeTrait')
 const makeQueueRetries = lazy('./commands/makeBackend.js', 'makeQueueRetries')
+const makeQueueIndex = lazy('./commands/makeBackend.js', 'makeQueueIndex')
 const scheduleWork = lazy('./commands/scheduleWork.js', 'scheduleWork')
 const channelsWork = lazy('./commands/channelsWork.js', 'channelsWork')
 const queueWork = lazy('./commands/queueWork.js', 'queueWork')
 const queueFailed = lazy('./commands/queueWork.js', 'queueFailed')
 const queueRetry = lazy('./commands/queueWork.js', 'queueRetry')
 const queueFlush = lazy('./commands/queueWork.js', 'queueFlush')
+const queuePrune = lazy('./commands/queueWork.js', 'queuePrune')
 const makeChannel = lazy('./commands/makeChannel.js', 'makeChannel')
 const fieldAdd = lazy('./commands/fieldAdd.js', 'fieldAdd')
 const fieldRemove = lazy('./commands/fieldRemove.js', 'fieldRemove')
@@ -333,8 +335,21 @@ async function main() {
     return
   }
 
+  if (command === 'queue:prune') {
+    const raw = flagValue(rest, 'days')
+    const days = raw === undefined ? undefined : Number(raw)
+    if (days !== undefined && !(days > 0)) throw new Error('Usage: tylix queue:prune [--days N] (N > 0)')
+    await queuePrune({ days })
+    return
+  }
+
   if (command === 'make:queue-retries') {
     await makeQueueRetries()
+    return
+  }
+
+  if (command === 'make:queue-index') {
+    await makeQueueIndex()
     return
   }
 
@@ -502,7 +517,7 @@ async function main() {
     console.error(`Unknown command: ${command}`)
     if (pluginCommands.length) console.error(`Plugin commands: ${pluginCommands.join(', ')}`)
     console.error(
-      `Available commands: dev, build, start, check, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, make:icon, make:error-page, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, make:queue-retries, channels:work, log:tail, log:clear, routes:types, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, ${Object.keys(COMMANDS).join(', ')}`,
+      `Available commands: dev, build, start, check, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, make:icon, make:error-page, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, queue:prune, make:queue-retries, make:queue-index, channels:work, log:tail, log:clear, routes:types, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, ${Object.keys(COMMANDS).join(', ')}`,
     )
     process.exit(1)
   }

@@ -53,6 +53,7 @@ export declare class Model {
     static where(field: string, operator: WhereClause['operator'], value: unknown): QueryBuilder<Row>;
     static whereNull(field: string): QueryBuilder<Row>;
     static whereNotNull(field: string): QueryBuilder<Row>;
+    static select(...columns: (string | string[])[]): QueryBuilder<Row>;
     static whereIn(field: string, values: readonly unknown[]): QueryBuilder<Row>;
     static whereNotIn(field: string, values: readonly unknown[]): QueryBuilder<Row>;
     static latest(column?: string): QueryBuilder<Row>;

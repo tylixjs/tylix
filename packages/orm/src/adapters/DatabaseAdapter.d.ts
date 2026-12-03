@@ -13,6 +13,7 @@ export declare class DatabaseAdapter {
     /** The name errors, metrics and banners use. */
     readonly driverName: string;
     /** SQLite and PostgreSQL: run fn inside BEGIN/COMMIT, ROLLBACK when it throws. */
+    /** BEGIN/COMMIT around fn (ROLLBACK when it throws), for fn and what it awaits only. SQL adapters; not MongoDB. */
     transaction?<T>(fn: () => Promise<T>): Promise<T>;
 
     /** Updates rows matching every field of `where` in one statement; resolves to how many changed. */
@@ -31,4 +32,8 @@ export declare class DatabaseAdapter {
     paginate(table: string, limit: number, offset: number): Promise<Record<string, unknown>[]>;
     listTables(): Promise<string[]>;
     query(table: string, descriptor?: QueryDescriptor): Promise<Record<string, unknown>[]>;
+    /** How many rows query() would return, counted by the database. */
+    countQuery(table: string, descriptor?: QueryDescriptor): Promise<number>;
+    /** Deletes the rows matching the descriptor's wheres (at least one); resolves to how many. */
+    deleteQuery(table: string, descriptor?: QueryDescriptor): Promise<number>;
 }

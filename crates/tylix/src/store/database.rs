@@ -1,14 +1,16 @@
 //! STORE_DRIVER=database (`createDatabaseStore`): values in `tylix_store`,
 //! messages in `tylix_events`, which subscribers poll every 250 ms. Same
-//! tables, statements and value encoding (JSON text) as Node.
+//! tables, indexes, statements and value encoding (JSON text) as Node;
+//! expired values are swept at most once a minute, after a write.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell};
 use tylix_core::time::now_ms;
-use tylix_db::{Db, Dialect, as_i64};
+use tylix_db::{Db, DbError, Dialect, as_i64};
 
 use super::{Hub, StoreError, Subscription};
 
@@ -16,6 +18,31 @@ const STORE: &str = "tylix_store";
 const EVENTS: &str = "tylix_events";
 const EVENT_TTL_MS: i64 = 60_000;
 const POLL: Duration = Duration::from_millis(250);
+/// Expired values are deleted at most this often per process, after a
+/// write, in the background (as in Node). Without it, keys nobody reads
+/// again (a rate limit's window for one IP) would stay forever.
+const SWEEP_EVERY_MS: i64 = 60_000;
+/// (table, index, column): created with the tables, with Node's names.
+const INDEXES: [(&str, &str, &str); 2] = [
+    (STORE, "tylix_store_expires_at", "expires_at"),
+    (EVENTS, "tylix_events_created_at", "created_at"),
+];
+
+/// Several processes start at once and race to create the same table or
+/// index; the loser gets "already exists" (PostgreSQL: a duplicate key in
+/// its catalog). The object is there, which is all that's needed.
+fn already_exists(err: &DbError) -> bool {
+    let m = err.message().to_ascii_lowercase();
+    m.contains("already exists") || m.contains("duplicate key name") || err.is_unique_violation()
+}
+
+async fn create_if_missing(db: &Db, sql: &str) -> Result<(), StoreError> {
+    match db.run(sql, &[]).await {
+        Ok(_) => Ok(()),
+        Err(err) if already_exists(&err) => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct DatabaseStore {
@@ -24,6 +51,8 @@ pub(crate) struct DatabaseStore {
     hub: Arc<Hub>,
     poller: Mutex<bool>,
     published: std::sync::atomic::AtomicU64,
+    last_sweep: AtomicI64,
+    sweep_every_ms: i64,
 }
 
 impl DatabaseStore {
@@ -34,7 +63,79 @@ impl DatabaseStore {
             hub: Arc::new(Hub::default()),
             poller: Mutex::new(false),
             published: Default::default(),
+            last_sweep: AtomicI64::new(now_ms()),
+            sweep_every_ms: SWEEP_EVERY_MS,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_sweep_every(mut self, ms: i64) -> Self {
+        self.sweep_every_ms = ms;
+        self
+    }
+
+    fn sweep_sql(&self) -> String {
+        format!(
+            "DELETE FROM {t} WHERE {e} IS NOT NULL AND {e} <= ?",
+            t = self.q(STORE),
+            e = self.q("expires_at")
+        )
+    }
+
+    /// Deletes every expired value now; returns how many. Also runs on its
+    /// own, at most once a minute, after writes.
+    pub(crate) async fn sweep(&self) -> Result<u64, StoreError> {
+        self.setup().await?;
+        self.last_sweep.store(now_ms(), Ordering::Relaxed);
+        Ok(self.db.run(&self.sweep_sql(), &[Value::from(now_ms())]).await?.changes)
+    }
+
+    /// Starts a sweep in the background when the last one is old enough;
+    /// the write that calls this doesn't wait for it.
+    fn maybe_sweep(&self) {
+        let now = now_ms();
+        let last = self.last_sweep.load(Ordering::Relaxed);
+        if now - last < self.sweep_every_ms
+            || self
+                .last_sweep
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        let db = self.db.clone();
+        let sql = self.sweep_sql();
+        tokio::spawn(async move {
+            // The database briefly unavailable: the next sweep catches up.
+            let _ = db.run(&sql, &[Value::from(now_ms())]).await;
+        });
+    }
+
+    async fn ensure_index(&self, table: &str, name: &str, column: &str) -> Result<(), StoreError> {
+        let q = |n: &str| self.q(n);
+        if self.db.dialect().is_mysql() {
+            // MySQL has no CREATE INDEX IF NOT EXISTS (MariaDB does).
+            let row = self
+                .db
+                .get(
+                    "SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?",
+                    &[Value::from(table), Value::from(name)],
+                )
+                .await?;
+            if row.and_then(|r| r.get("n").and_then(as_i64)).unwrap_or(0) > 0 {
+                return Ok(());
+            }
+            return create_if_missing(
+                &self.db,
+                &format!("CREATE INDEX {} ON {} ({})", q(name), q(table), q(column)),
+            )
+            .await;
+        }
+        create_if_missing(
+            &self.db,
+            &format!("CREATE INDEX IF NOT EXISTS {} ON {} ({})", q(name), q(table), q(column)),
+        )
+        .await
     }
 
     fn q(&self, name: &str) -> String {
@@ -59,31 +160,32 @@ impl DatabaseStore {
                     Dialect::Postgres | Dialect::Cockroach => "SERIAL PRIMARY KEY",
                 };
                 let q = |n: &str| self.q(n);
-                self.db
-                    .run(
-                        &format!(
-                            "CREATE TABLE IF NOT EXISTS {} ({} {key_type} PRIMARY KEY, {} {text}, {} {bigint})",
-                            q(STORE),
-                            q("key"),
-                            q("value"),
-                            q("expires_at")
-                        ),
-                        &[],
-                    )
-                    .await?;
-                self.db
-                    .run(
-                        &format!(
-                            "CREATE TABLE IF NOT EXISTS {} ({} {increments}, {} {key_type}, {} {text}, {} {bigint})",
-                            q(EVENTS),
-                            q("id"),
-                            q("channel"),
-                            q("message"),
-                            q("created_at")
-                        ),
-                        &[],
-                    )
-                    .await?;
+                create_if_missing(
+                    &self.db,
+                    &format!(
+                        "CREATE TABLE IF NOT EXISTS {} ({} {key_type} PRIMARY KEY, {} {text}, {} {bigint})",
+                        q(STORE),
+                        q("key"),
+                        q("value"),
+                        q("expires_at")
+                    ),
+                )
+                .await?;
+                create_if_missing(
+                    &self.db,
+                    &format!(
+                        "CREATE TABLE IF NOT EXISTS {} ({} {increments}, {} {key_type}, {} {text}, {} {bigint})",
+                        q(EVENTS),
+                        q("id"),
+                        q("channel"),
+                        q("message"),
+                        q("created_at")
+                    ),
+                )
+                .await?;
+                for (table, name, column) in INDEXES {
+                    self.ensure_index(table, name, column).await?;
+                }
                 Ok::<(), StoreError>(())
             })
             .await
@@ -155,6 +257,7 @@ impl DatabaseStore {
                 )
                 .await?;
         }
+        self.maybe_sweep();
         Ok(())
     }
 
@@ -197,6 +300,7 @@ impl DatabaseStore {
 
     pub(crate) async fn increment(&self, key: &str, by: i64, ttl_ms: Option<i64>) -> Result<i64, StoreError> {
         self.setup().await?;
+        self.maybe_sweep();
         let q = |n: &str| self.q(n);
         let now = now_ms();
         let fresh = ttl_ms.map_or(Value::Null, |t| Value::from(now + t));

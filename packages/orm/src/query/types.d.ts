@@ -29,6 +29,8 @@ export interface QueryDescriptor {
   orders: OrderClause[]
   limitValue?: number
   offsetValue?: number
+  /** The columns to select; every column when absent. */
+  columns?: string[]
 }
 
 export interface ColumnBuilder {

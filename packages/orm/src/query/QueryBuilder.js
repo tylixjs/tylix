@@ -10,6 +10,14 @@ export class QueryBuilder {
     this.orders = [];
     this.limitValue = undefined;
     this.offsetValue = undefined;
+    this.columns = undefined;
+  }
+
+  // Only these columns: select("id", "title"). Default: every column.
+  select(...columns) {
+    const list = columns.flat();
+    this.columns = list.length > 0 ? list : undefined;
+    return this;
   }
 
   // where("status", "active")        status = 'active'
@@ -90,6 +98,7 @@ export class QueryBuilder {
       orders: this.orders,
       limitValue: this.limitValue,
       offsetValue: this.offsetValue,
+      ...(this.columns ? { columns: this.columns } : {}),
     };
   }
 
@@ -103,19 +112,41 @@ export class QueryBuilder {
     return results[0] ?? null;
   }
 
+  // Counted by the database (SELECT COUNT(*)): the rows are never fetched.
   async count() {
-    const rows = await this.get();
+    const adapter = this.ModelClass.getAdapter();
+    if (typeof adapter.countQuery === "function") {
+      return adapter.countQuery(this.ModelClass.getTable(), this.toDescriptor());
+    }
+    const rows = await this.get(); // an adapter without countQuery()
     return rows.length;
   }
 
   // pluck("email")        -> ["a@b.com", ...]
   // pluck("email", "id")  -> { 1: "a@b.com", ... }
+  // Selects only the columns it returns.
   async pluck(column, keyColumn) {
-    const rows = await this.get();
+    const previous = this.columns;
+    this.columns = keyColumn === undefined ? [column] : [column, keyColumn];
+    let rows;
+    try {
+      rows = await this.get();
+    } finally {
+      this.columns = previous;
+    }
     if (keyColumn === undefined) {
       return rows.map((row) => row[column]);
     }
     return Object.fromEntries(rows.map((row) => [row[keyColumn], row[column]]));
+  }
+
+  // Deletes every matching row in one statement and resolves to how many.
+  // Bulk: model observers don't run. Needs at least one where(), so a
+  // missing condition can't empty the table.
+  //   await Session.where("expires_at", "<", now).delete()
+  async delete() {
+    const adapter = this.ModelClass.getAdapter();
+    return adapter.deleteQuery(this.ModelClass.getTable(), this.toDescriptor());
   }
 
   async exists() {

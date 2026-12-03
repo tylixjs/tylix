@@ -51,6 +51,11 @@ export class Model {
     return this.query().where(...args)
   }
 
+  /** Only these columns. Returns a QueryBuilder: await Post.select("id", "title").get() */
+  static select(...columns) {
+    return this.query().select(...columns)
+  }
+
   /** deleted_at IS NULL. Returns a QueryBuilder: await Post.whereNull("deleted_at").get() */
   static whereNull(field) {
     return this.query().whereNull(field)

@@ -11,6 +11,45 @@ import { ConnectionManager, MongoAdapter, MysqlAdapter, PostgresAdapter } from '
 const STORE = 'tylix_store'
 const EVENTS = 'tylix_events'
 const EVENT_TTL_MS = 60_000
+// Expired values are deleted at most this often per process, after a
+// write, in the background. Without it, keys nobody reads again (a rate
+// limit's window for one IP, an expired session) would stay forever.
+const SWEEP_EVERY_MS = 60_000
+const INDEXES = [
+  { table: STORE, name: 'tylix_store_expires_at', column: 'expires_at' },
+  { table: EVENTS, name: 'tylix_events_created_at', column: 'created_at' },
+]
+
+// Several processes start at once and race to create the same table or
+// index. The loser gets "already exists" (or, on PostgreSQL, a duplicate
+// key in the catalog, 23505): the object is there, which is all we need.
+function alreadyExists(err) {
+  const codes = [err?.code, err?.cause?.code].map(String)
+  if (codes.some((code) => code === '23505' || code === '42P07' || code === 'ER_DUP_KEYNAME' || code === 'ER_TABLE_EXISTS_ERROR')) return true
+  return /already exists|duplicate key name/i.test(`${err?.message} ${err?.cause?.message ?? ''}`)
+}
+
+async function createIfMissing(db, sql, params) {
+  try {
+    await db.run(sql, params)
+  } catch (err) {
+    if (!alreadyExists(err)) throw err
+  }
+}
+
+async function ensureIndex(db, dialect, q, { table, name, column }) {
+  if (dialect === 'mysql') {
+    // MySQL has no CREATE INDEX IF NOT EXISTS (MariaDB does).
+    const row = await db.get(
+      'SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?',
+      [table, name],
+    )
+    if (Number(row?.n ?? row?.N ?? 0) > 0) return
+    await createIfMissing(db, `CREATE INDEX ${q(name)} ON ${q(table)} (${q(column)})`)
+    return
+  }
+  await createIfMissing(db, `CREATE INDEX IF NOT EXISTS ${q(name)} ON ${q(table)} (${q(column)})`)
+}
 
 function dialectOf(adapter) {
   if (adapter instanceof PostgresAdapter) return 'postgres'
@@ -19,27 +58,36 @@ function dialectOf(adapter) {
   return 'sqlite'
 }
 
-export function createDatabaseStore({ adapter: given, pollMs = 250 } = {}) {
+export function createDatabaseStore({ adapter: given, pollMs = 250, sweepMs = SWEEP_EVERY_MS } = {}) {
   const adapter = () => given ?? ConnectionManager.getAdapter()
   let ready = null
   const q = (name) => adapter().quoteIdentifier(name)
 
   function setup() {
-    ready ??= (async () => {
+    if (ready) return ready
+    const attempt = (async () => {
       const db = adapter()
       const dialect = dialectOf(db)
       if (dialect === 'mongo') {
         await db.db.collection(STORE).createIndex({ key: 1 }, { unique: true })
+        await db.db.collection(STORE).createIndex({ expires_at: 1 })
         return
       }
       const bigint = dialect === 'sqlite' ? 'INTEGER' : 'BIGINT'
       const keyType = dialect === 'mysql' ? 'VARCHAR(255)' : 'TEXT'
       const text = dialect === 'mysql' ? 'MEDIUMTEXT' : 'TEXT'
       const increments = db.columnType('increments')
-      await db.run(`CREATE TABLE IF NOT EXISTS ${q(STORE)} (${q('key')} ${keyType} PRIMARY KEY, ${q('value')} ${text}, ${q('expires_at')} ${bigint})`)
-      await db.run(`CREATE TABLE IF NOT EXISTS ${q(EVENTS)} (${q('id')} ${increments}, ${q('channel')} ${keyType}, ${q('message')} ${text}, ${q('created_at')} ${bigint})`)
+      await createIfMissing(db, `CREATE TABLE IF NOT EXISTS ${q(STORE)} (${q('key')} ${keyType} PRIMARY KEY, ${q('value')} ${text}, ${q('expires_at')} ${bigint})`)
+      await createIfMissing(db, `CREATE TABLE IF NOT EXISTS ${q(EVENTS)} (${q('id')} ${increments}, ${q('channel')} ${keyType}, ${q('message')} ${text}, ${q('created_at')} ${bigint})`)
+      for (const index of INDEXES) await ensureIndex(db, dialect, q, index)
     })()
-    return ready
+    // A failure (the database not up yet) is retried by the next call
+    // instead of breaking the store for the life of the process.
+    attempt.catch(() => {
+      if (ready === attempt) ready = null
+    })
+    ready = attempt
+    return attempt
   }
 
   const expired = (row) => row.expires_at !== null && row.expires_at !== undefined && Number(row.expires_at) <= Date.now()
@@ -76,6 +124,29 @@ export function createDatabaseStore({ adapter: given, pollMs = 250 } = {}) {
     const db = adapter()
     if (dialectOf(db) === 'mongo') await db.db.collection(STORE).deleteOne({ key })
     else await db.run(`DELETE FROM ${q(STORE)} WHERE ${q('key')} = ?`, [key])
+  }
+
+  // Deletes every expired value. Runs after a write at most once per
+  // sweepMs (a minute), without the write waiting for it.
+  let lastSweep = Date.now()
+  let sweeping = null
+  async function sweepExpired() {
+    const db = adapter()
+    const now = Date.now()
+    if (dialectOf(db) === 'mongo') {
+      return (await db.db.collection(STORE).deleteMany({ expires_at: { $ne: null, $lte: now } })).deletedCount
+    }
+    const result = await db.run(`DELETE FROM ${q(STORE)} WHERE ${q('expires_at')} IS NOT NULL AND ${q('expires_at')} <= ?`, [now])
+    return Number(result?.changes ?? result?.rowCount ?? result?.affectedRows ?? 0)
+  }
+  function maybeSweep() {
+    if (sweeping || Date.now() - lastSweep < sweepMs) return
+    lastSweep = Date.now()
+    sweeping = sweepExpired()
+      .catch(() => {}) // the database is briefly unavailable: next time
+      .finally(() => {
+        sweeping = null
+      })
   }
 
   let published = 0
@@ -118,6 +189,14 @@ export function createDatabaseStore({ adapter: given, pollMs = 250 } = {}) {
     },
     async set(key, value, { ttlMs } = {}) {
       await upsert(key, JSON.stringify(value), expiry(ttlMs))
+      maybeSweep()
+    },
+    // Deletes every expired value now; returns how many. Also runs on its
+    // own, at most once a minute, after writes.
+    async sweep() {
+      await setup()
+      lastSweep = Date.now()
+      return sweepExpired()
     },
     delete: remove,
     async deletePrefix(prefix) {
@@ -137,6 +216,7 @@ export function createDatabaseStore({ adapter: given, pollMs = 250 } = {}) {
     // can be off by concurrent increments, the stored count is exact).
     async increment(key, { by = 1, ttlMs } = {}) {
       await setup()
+      maybeSweep()
       const db = adapter()
       const dialect = dialectOf(db)
       const now = Date.now()
@@ -201,6 +281,7 @@ export function createDatabaseStore({ adapter: given, pollMs = 250 } = {}) {
       }
     },
     async close() {
+      await sweeping
       clearInterval(poller)
       poller = null
       subscriptions.clear()

@@ -318,6 +318,16 @@ impl Store {
         }
     }
 
+    /// Deletes every expired value now and returns how many. The database
+    /// driver also does this by itself, at most once a minute, after
+    /// writes; memory and Redis expire values on their own (0).
+    pub async fn sweep(&self) -> Result<u64, StoreError> {
+        match &*self.driver {
+            Driver::Database(s) => s.sweep().await,
+            Driver::Memory(_) | Driver::Redis(_) => Ok(0),
+        }
+    }
+
     /// Resolves when the store answers (`/ready` with Redis).
     pub async fn ping(&self) -> Result<(), StoreError> {
         self.get("__ready").await.map(|_| ())
@@ -329,6 +339,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+    use tylix_db::as_i64;
 
     #[test]
     fn prefix_like_node() {
@@ -390,6 +401,70 @@ mod tests {
         exercise(Store::memory("t:"), "memory").await;
         let db = Db::sqlite(std::path::Path::new(":memory:")).unwrap();
         exercise(Store::database(db, "t:"), "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn database_sweeps_expired_values_using_an_index() {
+        let db = Db::sqlite(std::path::Path::new(":memory:")).unwrap();
+        let store = Store {
+            driver: Arc::new(Driver::Database(
+                database::DatabaseStore::new(db.clone()).with_sweep_every(30),
+            )),
+            prefix: String::new(),
+        };
+        let rows = || async {
+            db.get("SELECT COUNT(*) AS n FROM tylix_store", &[])
+                .await
+                .unwrap()
+                .and_then(|r| r.get("n").and_then(as_i64))
+                .unwrap()
+        };
+        // A rate limiter's windows: a new key each, never read again.
+        for i in 0..5 {
+            store
+                .increment(&format!("ratelimit:login:1.2.3.4:{i}"), 1, Some(10))
+                .await
+                .unwrap();
+        }
+        store.set("kept", &json!(1), None).await.unwrap();
+        store.set("kept-for-now", &json!(1), Some(60_000)).await.unwrap();
+        assert_eq!(rows().await, 7);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        store.set("trigger", &json!(1), None).await.unwrap(); // starts the sweep
+        for _ in 0..50 {
+            if rows().await == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(rows().await, 3, "only unexpired values remain");
+        assert_eq!(store.get("kept").await.unwrap(), Some(json!(1)));
+
+        store.set("gone", &json!(1), Some(1)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(store.sweep().await.unwrap(), 1);
+
+        let plan = db
+            .all(
+                "EXPLAIN QUERY PLAN DELETE FROM tylix_store WHERE expires_at IS NOT NULL AND expires_at <= 1",
+                &[],
+            )
+            .await
+            .unwrap();
+        let detail: Vec<String> = plan
+            .iter()
+            .filter_map(|r| r.get("detail").and_then(Value::as_str).map(String::from))
+            .collect();
+        assert!(detail.join(" ").contains("tylix_store_expires_at"), "{detail:?}");
+        let indexes = db
+            .all("SELECT name FROM sqlite_master WHERE type = 'index'", &[])
+            .await
+            .unwrap();
+        assert!(
+            indexes
+                .iter()
+                .any(|r| r.get("name") == Some(&json!("tylix_events_created_at")))
+        );
     }
 
     #[tokio::test]

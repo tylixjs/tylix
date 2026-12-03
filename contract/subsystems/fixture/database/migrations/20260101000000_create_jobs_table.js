@@ -8,6 +8,7 @@ export const up = async (schema) => {
     table.text('error')
     table.datetime('available_at')
     table.timestamps()
+    table.index(['status', 'available_at'])
   })
 }
 

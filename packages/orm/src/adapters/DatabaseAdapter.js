@@ -1,4 +1,4 @@
-import { buildSelectSql } from '../query/buildSelectSql.js'
+import { buildCountSql, buildDeleteSql, buildSelectSql } from '../query/buildSelectSql.js'
 
 /**
  * Base contract every Tylix database adapter must implement.
@@ -88,5 +88,26 @@ export class DatabaseAdapter {
       likeOperator: this.likeOperator,
     })
     return this.all(sql, params)
+  }
+
+  /**
+   * How many rows query(table, descriptor) would return, counted by the
+   * database (SELECT COUNT(*)), so the rows themselves are never fetched.
+   */
+  async countQuery(table, descriptor = {}) {
+    const { sql, params } = buildCountSql(table, descriptor, {
+      likeOperator: this.likeOperator,
+    })
+    const row = await this.get(sql, params)
+    return Number(row?.count ?? 0)
+  }
+
+  /** Deletes every row matching the descriptor's wheres in one statement; resolves to how many. */
+  async deleteQuery(table, descriptor = {}) {
+    const { sql, params } = buildDeleteSql(table, descriptor, {
+      likeOperator: this.likeOperator,
+    })
+    const result = await this.run(sql, params)
+    return Number(result?.changes ?? result?.rowCount ?? result?.affectedRows ?? 0)
   }
 }

@@ -6,7 +6,8 @@
 //               forgotten and cleared by the other; remember() computes once
 //   queue.*     jobs dispatched by either backend run on the worker that
 //               has them (Node and Rust workers share one queue); retries,
-//               permanent failures and the rows they leave match
+//               permanent failures, jobs reclaimed from a stopped worker,
+//               pruning of finished jobs, and the rows they leave match
 //   mail.*      both send the same view through SMTP (a fake server here):
 //               the messages and their mail_logs rows match
 //   channels.*  broadcast() from either backend reaches the clients of
@@ -254,7 +255,7 @@ function client(port, channel) {
 
 // ---- The modules ---------------------------------------------------------------
 
-async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store }) {
+async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store, seeds }) {
   let passed = 0
   let failed = 0
   async function step(id, fn) {
@@ -335,7 +336,7 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
       const row = await finished(id)
       outcomes[`${worker}Flaky`] = row
       eq([row.status, row.attempts, row.error], ['done', 2, null], 'done on the second attempt')
-      eq((await results(`${worker}Flaky`)).map((r) => r.attempt), [1, 2], 'attempts')
+      eq((await results(`${worker}Flaky`)).filter((r) => JSON.parse(r.payload).k === 1).map((r) => r.attempt), [1, 2], 'attempts')
     })
     await step(`queue.permanent-failure-${worker.toLowerCase()}`, async () => {
       const { id } = (await dispatch(rust, `${worker}Fails`, { k: 2 })).json
@@ -354,6 +355,35 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
     const row = await jobRow(id)
     check(row.status === 'pending' && row.available_at, `a delayed job waits: ${JSON.stringify(row)}`)
     eq((await finished(id)).status, 'done', 'then runs')
+  })
+  const reclaimed = {}
+  for (const worker of ['Node', 'Rust']) {
+    const seed = seeds[worker]
+    await step(`queue.reclaimed-no-tries-left-${worker.toLowerCase()}`, async () => {
+      const row = await finished(seed.staleEcho)
+      reclaimed[`${worker}Echo`] = row
+      eq([row.status, row.attempts, row.error], ['failed', 1, RECLAIMED_ERROR], 'a lost run with 1 try: failed, not run again')
+      eq((await results(`${worker}Echo`)).filter((r) => JSON.parse(r.payload).seed).length, 0, 'not run again')
+    })
+    await step(`queue.reclaimed-runs-again-${worker.toLowerCase()}`, async () => {
+      const row = await finished(seed.staleFlaky)
+      reclaimed[`${worker}Flaky`] = row
+      eq([row.status, row.attempts, row.error], ['done', 2, null], 'the lost run counts as attempt 1')
+      eq((await results(`${worker}Flaky`)).filter((r) => JSON.parse(r.payload).seed === 'stale').map((r) => r.attempt), [2], 'ran as attempt 2')
+    })
+    await step(`queue.live-job-left-alone-${worker.toLowerCase()}`, async () => {
+      eq((await jobRow(seed.live)).status, 'processing', 'a job with a recent heartbeat stays with its worker')
+    })
+    await step(`queue.pruned-${worker.toLowerCase()}`, async () => {
+      await waitFor('old done job pruned', async () => (await jobRow(seed.oldDone)) ? null : true)
+      check(await jobRow(seed.recentDone), 'a recent done job is kept')
+      eq((await jobRow(seed.oldFailed))?.status, 'failed', 'failed jobs are kept for queue:retry')
+    })
+  }
+  await step('queue.reclaimed-rows-match', async () => {
+    const strip = (row) => ({ ...row, job: row?.job?.replace(/^(Node|Rust)/, '*'), available_at: row?.available_at ? '<time>' : null })
+    eq(strip(reclaimed.RustEcho), strip(reclaimed.NodeEcho), 'reclaimed with no tries left')
+    eq(strip(reclaimed.RustFlaky), strip(reclaimed.NodeFlaky), 'reclaimed and run again')
   })
 
   // mail.*
@@ -475,8 +505,40 @@ async function openDb(dir) {
   return {
     get: async (sql, params = []) => plain(await adapter.get(sql, params)),
     all: async (sql, params = []) => (await adapter.all(sql, params)).map(plain),
+    run: (sql, params = []) => adapter.run(sql, params),
     close: () => adapter.close(),
   }
+}
+
+// Rows the workers find when they start: jobs whose worker stopped
+// mid-run (no heartbeat for an hour), one still running, and finished
+// jobs old enough to prune. Both workers look on their first poll.
+const RECLAIMED_ERROR = 'The worker stopped while running this job (no heartbeat for 5 minutes).'
+async function seedQueue(db) {
+  const ago = (ms) => new Date(Date.now() - ms).toISOString()
+  const HOUR = 3_600_000
+  const DAY = 24 * HOUR
+  const insert = async (job, status, updatedAt, payload) => {
+    const result = await db.run(
+      'INSERT INTO jobs (job, payload, status, attempts, error, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [job, JSON.stringify(payload), status, 0, null, updatedAt, updatedAt],
+    )
+    const id = result?.lastInsertRowid ?? result?.insertId
+    if (id === undefined || id === null) throw new Error(`no id for the seeded ${job} job`)
+    return Number(id)
+  }
+  const seeds = {}
+  for (const worker of ['Node', 'Rust']) {
+    seeds[worker] = {
+      staleEcho: await insert(`${worker}Echo`, 'processing', ago(HOUR), { seed: 'stale' }),
+      staleFlaky: await insert(`${worker}Flaky`, 'processing', ago(HOUR), { seed: 'stale' }),
+      live: await insert(`${worker}Echo`, 'processing', ago(0), { seed: 'live' }),
+      oldDone: await insert(`${worker}Echo`, 'done', ago(30 * DAY), { seed: 'old-done' }),
+      recentDone: await insert(`${worker}Echo`, 'done', ago(DAY), { seed: 'recent-done' }),
+      oldFailed: await insert(`${worker}Echo`, 'failed', ago(30 * DAY), { seed: 'old-failed' }),
+    }
+  }
+  return seeds
 }
 
 // ---- Main ------------------------------------------------------------------
@@ -512,6 +574,9 @@ async function runWith(driver, store) {
     run(cargo(), ['build', '-q', '--manifest-path', path.join(root, 'crates', 'Cargo.toml'), '-p', 'tylix', '--example', 'subsystems_conformance'])
     const bin = path.join(root, 'crates', 'target', 'debug', 'examples', 'subsystems_conformance')
 
+    db = await openDb(dir)
+    const seeds = await seedQueue(db)
+
     const [nodePort, rustPort, nodeChannelsPort, rustChannelsPort] = [await freePort(), await freePort(), await freePort(), await freePort()]
     const node = { ...start('node', process.execPath, [cli, 'start'], { cwd: dir, env: { PORT: String(nodePort) } }), base: `http://127.0.0.1:${nodePort}` }
     const rust = { ...start('rust', bin, ['--app', dir], { cwd: dir, env: { PORT: String(rustPort) } }), base: `http://127.0.0.1:${rustPort}` }
@@ -525,8 +590,7 @@ async function runWith(driver, store) {
     await waitForPort(nodeChannels, nodeChannelsPort)
     await waitForPort(rustChannels, rustChannelsPort)
 
-    db = await openDb(dir)
-    const result = await modules({ node, rust, nodeChannels, rustChannels, smtp, db, store })
+    const result = await modules({ node, rust, nodeChannels, rustChannels, smtp, db, store, seeds })
     console.log(`${result.failed === 0 ? '✔' : '✘'} ${label}: ${result.passed}/${result.passed + result.failed} cache + queue + mail + channels steps`)
     if (result.failed > 0) ok = false
   } catch (err) {

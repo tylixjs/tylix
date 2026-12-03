@@ -56,6 +56,48 @@ export const ${name}${ts ? ': JobHandler' : ''} = {
 `
 }
 
+// ---- make:queue-index ------------------------------------------------------
+
+// The jobs table is polled every 2s for pending jobs; without an index on
+// status every poll reads the whole table, finished jobs included. New
+// apps get the index in create_jobs_table; this adds it to older ones.
+export async function makeQueueIndex() {
+  const { baseDir, ts, ext } = await project()
+  const dir = path.join(baseDir, 'database', 'migrations')
+  const existing = await fs.readdir(dir).catch(() => [])
+  if (existing.some((f) => /_add_status_index_to_jobs_table\./.test(f))) {
+    console.log('✔ The jobs index migration already exists. Run "tylix migrate".')
+    return
+  }
+  // Pre-2.0 jobs tables have no available_at column to index with it.
+  let hasAvailableAt = existing.some((f) => /_add_available_at_to_jobs_table\./.test(f))
+  for (const f of existing.filter((name) => /_create_jobs_table\./.test(name))) {
+    if ((await fs.readFile(path.join(dir, f), 'utf8')).includes('available_at')) hasAvailableAt = true
+  }
+  const columns = hasAvailableAt ? "['status', 'available_at']" : "['status']"
+  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)
+  const file = path.join(dir, `${stamp}_add_status_index_to_jobs_table.${ext}`)
+  const types = ts ? "import type { Schema, AlterTableBuilder } from '@tylix/shared'\n\n" : ''
+  await writeNew(
+    baseDir,
+    file,
+    `${types}// The queue worker looks for pending jobs by status every poll.
+export const up = async (schema${ts ? ': Schema' : ''}) => {
+  await schema.alterTable('jobs', (table${ts ? ': AlterTableBuilder' : ''}) => {
+    table.index(${columns})
+  })
+}
+
+export const down = async (schema${ts ? ': Schema' : ''}) => {
+  await schema.alterTable('jobs', (table${ts ? ': AlterTableBuilder' : ''}) => {
+    table.dropIndex(${columns})
+  })
+}
+`,
+  )
+  console.log('Next: tylix migrate')
+}
+
 // ---- make:queue-retries ----------------------------------------------------
 
 // Jobs tables made before 2.0 have no available_at column, so retries

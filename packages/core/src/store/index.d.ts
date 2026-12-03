@@ -12,6 +12,8 @@ export interface Store {
   publish(channel: string, message: unknown): Promise<void>
   /** Resolves to a function that unsubscribes. */
   subscribe(channel: string, listener: (message: any) => void): Promise<() => Promise<void>>
+  /** Database driver only: deletes every expired value now and resolves to how many (it also runs by itself, at most once a minute, after writes). */
+  sweep?(): Promise<number>
   close(): Promise<void>
 }
 

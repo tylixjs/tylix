@@ -169,12 +169,14 @@ export interface UserConfig {
     channels?: Partial<ChannelsConfig>;
     observability?: Partial<ObservabilityConfig>;
     logging?: Partial<LoggingConfig>;
-    /** Defaults for queued jobs; each job may set its own. QUEUE_TRIES, QUEUE_BACKOFF, QUEUE_TIMEOUT override. */
+    /** Defaults for queued jobs; each job may set its own. QUEUE_TRIES, QUEUE_BACKOFF, QUEUE_TIMEOUT, QUEUE_KEEP_DONE_DAYS override. */
     queue?: {
         tries?: number;
         backoff?: number | number[] | 'exponential' | ((attempt: number) => number);
         maxBackoff?: number;
         timeout?: number;
+        /** Finished jobs are deleted after this many days (default 7; 0 keeps them). Failed jobs are kept. */
+        keepDoneDays?: number;
     };
     /** Plugin objects, package names, file paths, or [specifier, options]. Falsy entries are skipped. */
     plugins?: unknown[];

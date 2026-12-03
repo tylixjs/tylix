@@ -1,4 +1,5 @@
 // pg is imported on connect(), so apps on other drivers never load it.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { DatabaseAdapter } from './DatabaseAdapter.js'
 import { normalizeDatabaseError } from './DatabaseError.js'
 import { emitQuery, hasQueryListeners } from '../instrumentation.js'
@@ -38,8 +39,9 @@ export class PostgresAdapter extends DatabaseAdapter {
       : { host, port, user, password, database }
     if (ssl !== undefined) this.config.ssl = ssl
     this.pool = null
-    // Set while transaction() runs: every statement goes through it.
-    this.txClient = null
+    // The connection of the transaction the current code runs in, if any.
+    // Per async context, so concurrent requests never share a transaction.
+    this.tx = new AsyncLocalStorage()
   }
 
   get dialect() {
@@ -104,7 +106,7 @@ export class PostgresAdapter extends DatabaseAdapter {
     const timed = hasQueryListeners()
     const start = timed ? performance.now() : 0
     try {
-      const result = await (this.txClient ?? this.pool).query(sql, params)
+      const result = await (this.tx.getStore() ?? this.pool).query(sql, params)
       if (timed) emitQuery({ driver: this.driverName, sql, durationMs: performance.now() - start })
       return result
     } catch (err) {
@@ -113,24 +115,27 @@ export class PostgresAdapter extends DatabaseAdapter {
     }
   }
 
-  // Runs fn with every statement on one connection inside BEGIN/COMMIT;
-  // ROLLBACK when it throws. Not re-entrant, and only for code that runs
-  // alone (migrations): other requests would join the transaction.
+  // Runs fn on a connection of its own inside BEGIN/COMMIT; ROLLBACK when
+  // it throws. Only statements made by fn (and what it awaits) use that
+  // connection: other requests running meanwhile are unaffected. A
+  // transaction() inside another joins it.
+  //   await db.transaction(async () => {
+  //     await Account.update(from, { balance: a - 10 })
+  //     await Account.update(to, { balance: b + 10 })
+  //   })
   async transaction(fn) {
     this.ensureConnected()
-    if (this.txClient) return fn()
+    if (this.tx.getStore()) return fn()
     const client = await this.pool.connect()
-    this.txClient = client
     try {
       await client.query('BEGIN')
-      const result = await fn()
+      const result = await this.tx.run(client, fn)
       await client.query('COMMIT')
       return result
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {})
       throw err
     } finally {
-      this.txClient = null
       client.release()
     }
   }

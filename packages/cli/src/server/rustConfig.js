@@ -67,6 +67,7 @@ const ENV_SETTINGS = [
   ['queue.tries', 'QUEUE_TRIES'],
   ['queue.backoff', 'QUEUE_BACKOFF'],
   ['queue.timeout', 'QUEUE_TIMEOUT'],
+  ['queue.keepDoneDays', 'QUEUE_KEEP_DONE_DAYS'],
 ]
 
 // Values without a variable, copied as they are (JSON-safe parts only).

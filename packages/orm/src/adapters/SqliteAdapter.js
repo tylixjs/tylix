@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { DatabaseAdapter } from './DatabaseAdapter.js'
 import { normalizeDatabaseError } from './DatabaseError.js'
 import { emitQuery, hasQueryListeners } from '../instrumentation.js'
@@ -69,20 +70,51 @@ export class SqliteAdapter extends DatabaseAdapter {
 
   // BEGIN/COMMIT around fn; ROLLBACK when it throws. SQLite DDL is
   // transactional, so a failed migration leaves no half-made table.
+  //
+  // A process has one SQLite connection, so a transaction can't have a
+  // connection of its own. Instead, while one is open, statements from
+  // anywhere else (another request) wait until it ends rather than
+  // joining it, and a second transaction waits its turn. A transaction()
+  // inside another joins it.
   async transaction(fn) {
-    if (this.inTransaction) return fn()
-    this.inTransaction = true
-    await this.run('BEGIN')
+    this.ensureConnected()
+    const tx = this.transactions
+    if (tx.getStore()) return fn()
+    // The check and the claim happen with no await between them, so two
+    // waiting transactions can't both start.
+    while (this.blockedByTransaction()) await this.openTransaction.done
+    let finish
+    const token = { done: new Promise((resolve) => (finish = resolve)) }
+    this.openTransaction = token
     try {
-      const result = await fn()
-      await this.run('COMMIT')
+      this.execute('run', 'BEGIN')
+      const result = await tx.run(token, fn)
+      this.execute('run', 'COMMIT')
       return result
     } catch (err) {
-      await this.run('ROLLBACK').catch(() => {})
+      try {
+        this.execute('run', 'ROLLBACK')
+      } catch {
+        // already rolled back
+      }
       throw err
     } finally {
-      this.inTransaction = false
+      this.openTransaction = null
+      finish()
     }
+  }
+
+  get transactions() {
+    this._transactions ??= new AsyncLocalStorage()
+    return this._transactions
+  }
+
+  // A transaction started elsewhere is open. Callers wait with
+  //   while (this.blockedByTransaction()) await this.openTransaction.done
+  // directly before their statement, with no other await in between, so
+  // a transaction can't begin after the check and catch the statement.
+  blockedByTransaction() {
+    return Boolean(this.openTransaction) && this.transactions.getStore() !== this.openTransaction
   }
 
   quoteIdentifier(name) {
@@ -146,23 +178,28 @@ export class SqliteAdapter extends DatabaseAdapter {
   }
 
   async run(sql, params = []) {
+    while (this.blockedByTransaction()) await this.openTransaction.done
     return this.execute('run', sql, params)
   }
 
   async get(sql, params = []) {
+    while (this.blockedByTransaction()) await this.openTransaction.done
     return this.execute('get', sql, params) ?? null
   }
 
   async all(sql, params = []) {
+    while (this.blockedByTransaction()) await this.openTransaction.done
     return this.execute('all', sql, params)
   }
 
   async count(table) {
+    while (this.blockedByTransaction()) await this.openTransaction.done
     const row = this.execute('get', `SELECT COUNT(*) as count FROM ${table}`)
     return row.count
   }
 
   async paginate(table, limit, offset) {
+    while (this.blockedByTransaction()) await this.openTransaction.done
     return this.execute(
       'all',
       `SELECT * FROM ${table} ORDER BY id ASC LIMIT ? OFFSET ?`,
@@ -171,6 +208,7 @@ export class SqliteAdapter extends DatabaseAdapter {
   }
 
   async listTables() {
+    while (this.blockedByTransaction()) await this.openTransaction.done
     const rows = this.execute(
       'all',
       "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",

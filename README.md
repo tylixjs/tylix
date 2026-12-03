@@ -293,6 +293,15 @@ failed jobs, `tylix queue:retry <id|all>` queues them again, and
 `tylix make:queue-retries && tylix migrate` once to add the `available_at`
 column that delays need.
 
+Workers look after the jobs table themselves. A job whose worker stopped
+mid-run (a crash, `kill -9`, a lost machine) goes back on the queue after
+5 minutes without a heartbeat, and that lost run counts as an attempt.
+Finished jobs are deleted after `queue.keepDoneDays` (default 7, `0`
+keeps them; `QUEUE_KEEP_DONE_DAYS`); `tylix queue:prune [--days N]` does
+it on demand. Apps made before 2.4 run
+`tylix make:queue-index && tylix migrate` once, so polling for pending
+jobs doesn't read the whole table.
+
 ---
 
 # Logging

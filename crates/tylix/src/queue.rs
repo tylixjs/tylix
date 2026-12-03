@@ -22,6 +22,12 @@
 //! workers can share one queue: each runs the jobs written for it.
 //! Defaults come from `QUEUE_TRIES`, `QUEUE_BACKOFF` and `QUEUE_TIMEOUT`
 //! (or `queue` in `tylix.config`), as in Node.
+//!
+//! The table is kept healthy as in Node (`@tylix/core`'s
+//! `queue/maintenance.js`): a running job's `updated_at` is refreshed every
+//! 30 s; a `processing` job with no heartbeat for 5 minutes lost its worker
+//! and goes back to `pending`, the lost run counting as an attempt; `done`
+//! jobs older than `QUEUE_KEEP_DONE_DAYS` (7) are deleted every hour.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -36,6 +42,16 @@ use tylix_core::time::{iso_from_ms, now_iso, now_ms};
 use tylix_db::{Db, DbError, Direction, Row, as_i64, row};
 
 use crate::shared::Shared;
+
+const HEARTBEAT: Duration = Duration::from_secs(30);
+const STALE_MS: i64 = 5 * 60_000;
+const RECLAIM_EVERY_MS: i64 = 60_000;
+const PRUNE_EVERY_MS: i64 = 60 * 60_000;
+const KEEP_DONE_DAYS: f64 = 7.0;
+const MAINTENANCE_BATCH: u64 = 1000;
+/// The error a job reclaimed from a stopped worker carries (Node's
+/// `RECLAIMED_ERROR`).
+pub const RECLAIMED_ERROR: &str = "The worker stopped while running this job (no heartbeat for 5 minutes).";
 
 /// How long before a dispatched job may run.
 #[derive(Debug, Clone, Copy, Default)]
@@ -350,6 +366,102 @@ impl Worker {
         Ok(rows)
     }
 
+    /// Puts this worker's `processing` jobs with no heartbeat for 5 minutes
+    /// back on the queue, the lost run counting as an attempt; returns
+    /// their ids.
+    async fn reclaim_stale(&self) -> Result<Vec<Value>, DbError> {
+        let db = self.db()?;
+        let stale = db
+            .table("jobs")
+            .where_eq("status", "processing")
+            .where_in("job", self.jobs.names())
+            .where_op("updated_at", "<", iso_from_ms(now_ms() - STALE_MS))
+            .order_by("id", Direction::Asc)
+            .limit(MAINTENANCE_BATCH)
+            .get()
+            .await?;
+        let mut reclaimed = Vec::new();
+        for job in stale {
+            let id = job.get("id").cloned().unwrap_or(Value::Null);
+            let attempts = job.get("attempts").and_then(as_i64).unwrap_or(0) + 1;
+            // Check-and-set: if another worker reclaimed it first, nothing changes.
+            let changed = db
+                .table("jobs")
+                .where_eq("id", id.clone())
+                .where_eq("status", "processing")
+                .touch_update(row! { "status" => "pending", "attempts" => attempts, "error" => RECLAIMED_ERROR })
+                .await?;
+            if changed == 1 {
+                reclaimed.push(id);
+            }
+        }
+        Ok(reclaimed)
+    }
+
+    /// Deletes this worker's `done` jobs older than `days` days, a batch at
+    /// a time; returns how many.
+    async fn prune_done(&self, days: f64) -> Result<u64, DbError> {
+        if days <= 0.0 {
+            return Ok(0);
+        }
+        let db = self.db()?;
+        let cutoff = iso_from_ms(now_ms() - (days * 86_400_000.0) as i64);
+        let mut total = 0;
+        loop {
+            let ids = db
+                .table("jobs")
+                .where_eq("status", "done")
+                .where_in("job", self.jobs.names())
+                .where_op("updated_at", "<", cutoff.clone())
+                .order_by("id", Direction::Asc)
+                .limit(MAINTENANCE_BATCH)
+                .pluck("id")
+                .await?;
+            if ids.is_empty() {
+                return Ok(total);
+            }
+            let batch = ids.len() as u64;
+            total += db
+                .table("jobs")
+                .where_in("id", ids)
+                .where_eq("status", "done")
+                .delete()
+                .await?;
+            if batch < MAINTENANCE_BATCH {
+                return Ok(total);
+            }
+        }
+    }
+
+    /// Before a batch: reclaim (first poll, then every minute) and prune
+    /// (every hour).
+    async fn maintain(&self, last_reclaim: &mut i64, last_prune: &mut i64, keep_done_days: f64) {
+        let now = now_ms();
+        if now - *last_reclaim >= RECLAIM_EVERY_MS {
+            *last_reclaim = now;
+            match self.reclaim_stale().await {
+                Ok(ids) if !ids.is_empty() => {
+                    let list: Vec<String> = ids.iter().map(crate::auth::sessions::js_string).collect();
+                    tracing::warn!(
+                        "Put {} job(s) whose worker stopped back on the queue: #{}",
+                        ids.len(),
+                        list.join(", #")
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => tracing::error!("Queue maintenance error: {err}"),
+            }
+        }
+        if now - *last_prune >= PRUNE_EVERY_MS {
+            *last_prune = now;
+            match self.prune_done(keep_done_days).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("Deleted {n} finished job(s) older than {keep_done_days} day(s)"),
+                Err(err) => tracing::error!("Queue maintenance error: {err}"),
+            }
+        }
+    }
+
     async fn run_job(&self, row: Row, defaults: &JobOptions, delays: bool) -> Result<(), DbError> {
         let db = self.db()?.clone();
         let id = row.get("id").cloned().unwrap_or(Value::Null);
@@ -374,11 +486,56 @@ impl Worker {
             ctx: crate::Ctx::for_worker(self.shared.clone()),
         };
         let what = format!("Job #{} ({name})", crate::auth::sessions::js_string(&id));
+        let jobs = || db.table("jobs").where_eq("id", id.clone());
+        // Reclaimed from a worker that stopped, with no attempts left: the
+        // lost run was its last.
+        let attempts = attempt - 1;
+        if attempts >= options.tries {
+            let message = row
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|e| !e.is_empty())
+                .unwrap_or(RECLAIMED_ERROR)
+                .to_string();
+            jobs()
+                .touch_update(row! { "status" => "failed", "attempts" => attempts, "error" => message.clone() })
+                .await?;
+            tracing::error!("{what} failed after {attempts} attempt(s): {message}");
+            if let Some(hook) = &entry.failed {
+                let job = Job {
+                    attempt: attempts,
+                    ..job
+                };
+                hook(job, JobError::from(message)).await;
+            }
+            return Ok(());
+        }
         if options.tries > 1 {
             tracing::info!("{what} started (attempt {attempt} of {})", options.tries);
         } else {
             tracing::info!("{what} started");
         }
+        // Other workers can tell this job is still running from updated_at.
+        let heartbeat = {
+            let db = db.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(HEARTBEAT);
+                tick.tick().await; // the first tick is immediate
+                loop {
+                    tick.tick().await;
+                    let beat = db
+                        .table("jobs")
+                        .where_eq("id", id.clone())
+                        .where_eq("status", "processing")
+                        .touch_update(Row::new())
+                        .await;
+                    if let Err(err) = beat {
+                        tracing::warn!("Job heartbeat failed: {err}");
+                    }
+                }
+            })
+        };
         let outcome = match payload {
             Some(Err(err)) => Err(JobError::from(format!("The payload isn't JSON: {err}"))),
             _ => {
@@ -397,7 +554,7 @@ impl Worker {
                 }
             }
         };
-        let jobs = || db.table("jobs").where_eq("id", id.clone());
+        heartbeat.abort();
         match outcome {
             Ok(()) => {
                 jobs()
@@ -463,10 +620,19 @@ impl Worker {
                 stopping.store(true, Ordering::SeqCst);
             });
         }
+        let keep_done_days = self
+            .shared
+            .env
+            .get_non_empty("QUEUE_KEEP_DONE_DAYS")
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|n| *n >= 0.0)
+            .unwrap_or(KEEP_DONE_DAYS);
+        let (mut last_reclaim, mut last_prune) = (0, 0);
         let mut tick = tokio::time::interval(self.poll);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while !stopping.load(Ordering::SeqCst) {
             tick.tick().await;
+            self.maintain(&mut last_reclaim, &mut last_prune, keep_done_days).await;
             let batch = match self.due(delays).await {
                 Ok(batch) => batch,
                 Err(err) => {

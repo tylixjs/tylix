@@ -1,4 +1,5 @@
 // mysql2 is imported on connect(), so apps on other drivers never load it.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { DatabaseAdapter } from './DatabaseAdapter.js'
 import { normalizeDatabaseError } from './DatabaseError.js'
 import { emitQuery, hasQueryListeners } from '../instrumentation.js'
@@ -91,12 +92,41 @@ export class MysqlAdapter extends DatabaseAdapter {
     const timed = hasQueryListeners()
     const start = timed ? performance.now() : 0
     try {
-      const [result] = await this.connection.execute(sql, converted)
+      const [result] = await (this.tx.getStore() ?? this.connection).execute(sql, converted)
       if (timed) emitQuery({ driver: this.driverName, sql, durationMs: performance.now() - start })
       return result
     } catch (err) {
       if (timed) emitQuery({ driver: this.driverName, sql, durationMs: performance.now() - start, error: err })
       throw normalizeDatabaseError(this.driverName, err, { sql, params: converted })
+    }
+  }
+
+  // The connection of the transaction the current code runs in, if any.
+  // Per async context, so concurrent requests never share a transaction.
+  get tx() {
+    this._tx ??= new AsyncLocalStorage()
+    return this._tx
+  }
+
+  // Runs fn on a connection of its own inside a transaction; rolled back
+  // when it throws. Only statements made by fn (and what it awaits) use
+  // that connection. A transaction() inside another joins it. MySQL
+  // commits by itself before DDL (CREATE, ALTER, DROP), so schema changes
+  // inside one can't be rolled back.
+  async transaction(fn) {
+    this.ensureConnected()
+    if (this.tx.getStore()) return fn()
+    const conn = await this.connection.getConnection()
+    try {
+      await conn.beginTransaction()
+      const result = await this.tx.run(conn, fn)
+      await conn.commit()
+      return result
+    } catch (err) {
+      await conn.rollback().catch(() => {})
+      throw err
+    } finally {
+      conn.release()
     }
   }
 

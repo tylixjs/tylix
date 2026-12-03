@@ -41,9 +41,28 @@ ConnectionManager.setAdapter(db)
 | `mariadb` | `mysql2` | |
 | `mongodb` | `mongodb` | SQL-shaped calls are translated |
 
-Every adapter has a `dialect`; SQLite and PostgreSQL also have
-`transaction(fn)`. `ensureDatabaseExists(config)` creates the database on
-PostgreSQL, CockroachDB, MySQL and MariaDB.
+Every adapter has a `dialect`. `ensureDatabaseExists(config)` creates the
+database on PostgreSQL, CockroachDB, MySQL and MariaDB.
+
+## Transactions
+
+```js
+import { transaction } from '@tylix/orm'
+
+await transaction(async () => {
+  await Account.update(from.id, { balance: from.balance - amount })
+  await Account.update(to.id, { balance: to.balance + amount })
+})
+```
+
+Committed when the function resolves, rolled back when it throws. Only
+the queries it makes (and whatever it awaits) are part of the
+transaction; requests running at the same time are not. On PostgreSQL,
+CockroachDB, MySQL and MariaDB it gets a pool connection of its own. On
+SQLite (one connection per process), other queries wait until it ends,
+and transactions take turns. A `transaction()` inside another joins it.
+Not available on MongoDB. MySQL and MariaDB commit by themselves before
+schema changes, so DDL inside one can't be rolled back.
 
 ## Migrations
 

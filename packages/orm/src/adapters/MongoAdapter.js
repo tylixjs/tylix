@@ -338,15 +338,57 @@ export class MongoAdapter extends DatabaseAdapter {
     })
   }
 
-  async query(table, { wheres = [], orders = [], limitValue, offsetValue } = {}) {
+  // The find() filter for a descriptor's wheres. Every condition goes
+  // into $and, so several conditions on the same field (age > 18 AND
+  // age < 65) all apply, like SQL. Values are always wrapped in an
+  // operator, so an object from the client can never be interpreted as a
+  // query operator itself.
+  filterOf(wheres) {
+    const conditions = wheres.map((w) => {
+      const field = assertField(w.field)
+      const operator = String(w.operator).trim().replace(/\s+/g, ' ').toUpperCase()
+
+      if (operator === '=') return { [field]: { $eq: w.value } }
+      if (operator === '!=' || operator === '<>')
+        return { [field]: { $ne: w.value } }
+      if (operator === '>') return { [field]: { $gt: w.value } }
+      if (operator === '<') return { [field]: { $lt: w.value } }
+      if (operator === '>=') return { [field]: { $gte: w.value } }
+      if (operator === '<=') return { [field]: { $lte: w.value } }
+      if (operator === 'LIKE')
+        return { [field]: { $regex: likeToRegex(w.value) } }
+
+      // Mongo treats a missing field as null, so IS NULL also matches
+      // documents that don't have the field at all.
+      if (operator === 'IS NULL') return { [field]: { $eq: null } }
+      if (operator === 'IS NOT NULL') return { [field]: { $ne: null } }
+      if (operator === 'IN')
+        return { [field]: { $in: assertList(w.value, operator) } }
+      if (operator === 'NOT IN')
+        return { [field]: { $nin: assertList(w.value, operator) } }
+
+      throw new Error(
+        `Unsupported where operator "${w.operator}" for MongoAdapter`,
+      )
+    })
+    return conditions.length > 0 ? { $and: conditions } : {}
+  }
+
+  async query(table, { wheres = [], orders = [], limitValue, offsetValue, columns } = {}) {
     this.ensureConnected()
 
     let filter = {}
     const sort = {}
+    // _id is left out unless asked for by name.
+    const projection = { _id: 0 }
+    for (const column of columns ?? []) {
+      projection[assertField(column)] = 1
+      if (column === '_id') delete projection._id
+    }
     const description = () => {
       const show = (value) =>
         JSON.stringify(value, (key, v) => (v instanceof RegExp ? String(v) : v))
-      let text = `db.${table}.find(${show(filter)})`
+      let text = `db.${table}.find(${show(filter)}${columns?.length ? `, ${show(projection)}` : ''})`
       if (Object.keys(sort).length) text += `.sort(${show(sort)})`
       if (offsetValue !== undefined) text += `.skip(${offsetValue})`
       if (limitValue !== undefined) text += `.limit(${limitValue})`
@@ -354,43 +396,9 @@ export class MongoAdapter extends DatabaseAdapter {
     }
 
     return this.guard({ get sql() { return description() } }, async () => {
-      // Every condition goes into $and, so several conditions on the same
-      // field (age > 18 AND age < 65) all apply, like SQL. Values are
-      // always wrapped in an operator, so an object from the client can
-      // never be interpreted as a query operator itself.
-      const conditions = wheres.map((w) => {
-        const field = assertField(w.field)
-        const operator = String(w.operator).trim().replace(/\s+/g, ' ').toUpperCase()
+      filter = this.filterOf(wheres)
 
-        if (operator === '=') return { [field]: { $eq: w.value } }
-        if (operator === '!=' || operator === '<>')
-          return { [field]: { $ne: w.value } }
-        if (operator === '>') return { [field]: { $gt: w.value } }
-        if (operator === '<') return { [field]: { $lt: w.value } }
-        if (operator === '>=') return { [field]: { $gte: w.value } }
-        if (operator === '<=') return { [field]: { $lte: w.value } }
-        if (operator === 'LIKE')
-          return { [field]: { $regex: likeToRegex(w.value) } }
-
-        // Mongo treats a missing field as null, so IS NULL also matches
-        // documents that don't have the field at all.
-        if (operator === 'IS NULL') return { [field]: { $eq: null } }
-        if (operator === 'IS NOT NULL') return { [field]: { $ne: null } }
-        if (operator === 'IN')
-          return { [field]: { $in: assertList(w.value, operator) } }
-        if (operator === 'NOT IN')
-          return { [field]: { $nin: assertList(w.value, operator) } }
-
-        throw new Error(
-          `Unsupported where operator "${w.operator}" for MongoAdapter`,
-        )
-      })
-
-      if (conditions.length > 0) filter = { $and: conditions }
-
-      let cursor = this.db
-        .collection(table)
-        .find(filter, { projection: { _id: 0 } })
+      let cursor = this.db.collection(table).find(filter, { projection })
 
       if (orders.length > 0) {
         orders.forEach((o) => {
@@ -404,6 +412,33 @@ export class MongoAdapter extends DatabaseAdapter {
       if (limitValue !== undefined) cursor = cursor.limit(limitValue)
 
       return cursor.toArray()
+    })
+  }
+
+  // countDocuments() with the same filter, skip and limit as query(): the
+  // server counts, no documents are sent.
+  async countQuery(table, { wheres = [], limitValue, offsetValue } = {}) {
+    this.ensureConnected()
+    let filter = {}
+    const options = {}
+    if (offsetValue !== undefined) options.skip = offsetValue
+    if (limitValue !== undefined) options.limit = limitValue
+    const describe = () =>
+      `db.${table}.countDocuments(${JSON.stringify(filter, (key, v) => (v instanceof RegExp ? String(v) : v))}${Object.keys(options).length ? `, ${JSON.stringify(options)}` : ''})`
+    return this.guard({ get sql() { return describe() } }, async () => {
+      filter = this.filterOf(wheres)
+      return this.db.collection(table).countDocuments(filter, options)
+    })
+  }
+
+  async deleteQuery(table, { wheres = [] } = {}) {
+    this.ensureConnected()
+    if (wheres.length === 0) throw new Error('delete() needs at least one where() condition.')
+    let filter = {}
+    const describe = () => `db.${table}.deleteMany(${JSON.stringify(filter, (key, v) => (v instanceof RegExp ? String(v) : v))})`
+    return this.guard({ get sql() { return describe() } }, async () => {
+      filter = this.filterOf(wheres)
+      return (await this.db.collection(table).deleteMany(filter)).deletedCount
     })
   }
 

@@ -12,6 +12,7 @@ export declare class QueryBuilder<TRow> {
     orderBy(field: string, direction?: 'ASC' | 'DESC'): this;
     latest(column?: string): this;
     oldest(column?: string): this;
+    select(...columns: (string | string[])[]): this;
     limit(value: number): this;
     offset(value: number): this;
     toDescriptor(): QueryDescriptor;
@@ -22,4 +23,6 @@ export declare class QueryBuilder<TRow> {
     pluck(column: string): Promise<unknown[]>;
     pluck(column: string, keyColumn: string): Promise<Record<string, unknown>>;
     exists(): Promise<boolean>;
+    /** Deletes every matching row (at least one where() needed); observers don't run. Resolves to how many. */
+    delete(): Promise<number>;
 }

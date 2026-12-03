@@ -1,7 +1,18 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { JobRecord, afterFailure, jobOptions, logger, runWithTimeout } from '@tylix/core'
+import {
+  JobRecord,
+  QUEUE_KEEP_DONE_DAYS,
+  RECLAIMED_ERROR,
+  afterFailure,
+  jobOptions,
+  logger,
+  pruneDoneJobs,
+  reclaimStaleJobs,
+  runWithTimeout,
+  startHeartbeat,
+} from '@tylix/core'
 import { detectLanguage, loadConfig } from '@tylix/shared'
 import { bootstrapDatabase, closeDatabase } from '../bootstrap.js'
 import { configureObservability } from '../server/observability.js'
@@ -31,10 +42,12 @@ async function loadJobHandler(baseDir, jobName) {
 }
 
 // The queue section of tylix.config, with QUEUE_TRIES / QUEUE_BACKOFF /
-// QUEUE_TIMEOUT from the environment on top. Each job may override them.
+// QUEUE_TIMEOUT / QUEUE_KEEP_DONE_DAYS from the environment on top. Each
+// job may override tries, backoff and timeout.
 export function queueDefaults(config = {}, env = process.env) {
   const queue = { ...(config.queue ?? {}) }
   if (env.QUEUE_TRIES) queue.tries = Number(env.QUEUE_TRIES)
+  if (env.QUEUE_KEEP_DONE_DAYS) queue.keepDoneDays = Number(env.QUEUE_KEEP_DONE_DAYS)
   if (env.QUEUE_TIMEOUT) queue.timeout = Number(env.QUEUE_TIMEOUT)
   if (env.QUEUE_BACKOFF) {
     const raw = env.QUEUE_BACKOFF.trim()
@@ -65,6 +78,11 @@ async function dueJobs(batch, delays, only = null) {
   ])
   return [...immediate, ...due].sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, batch)
 }
+
+// How often a worker looks for jobs that lost their worker, and prunes
+// finished ones.
+const RECLAIM_EVERY_MS = 60_000
+const PRUNE_EVERY_MS = 60 * 60_000
 
 // The job names app/jobs has handlers for.
 async function localJobNames(baseDir) {
@@ -137,9 +155,32 @@ export async function queueWork({ pollMs = 2000, batch = 5, only = null, rust = 
       handler = await loadJobHandler(baseDir, job.job)
       options = jobOptions(handler, defaults)
       payload = JSON.parse(job.payload)
+      // Reclaimed from a worker that stopped, with no attempts left: the
+      // lost run was its last.
+      if (Number(job.attempts ?? 0) >= options.tries) {
+        const err = new Error(job.error || RECLAIMED_ERROR)
+        await JobRecord.update(job.id, { status: 'failed', attempts: Number(job.attempts), error: err.message })
+        log.error(`Job #${job.id} (${job.job}) failed after ${job.attempts} attempt(s)`, { error: err })
+        if (typeof handler.failed === 'function') {
+          try {
+            await handler.failed(payload, err, { id: job.id, attempt: Number(job.attempts), tries: options.tries })
+          } catch (hookErr) {
+            log.error(`Job #${job.id} (${job.job}) failed() hook threw`, { error: hookErr })
+          }
+        }
+        return
+      }
       const context = { id: job.id, attempt, tries: options.tries }
       log.info(`Job #${job.id} (${job.job}) started${options.tries > 1 ? ` (attempt ${attempt} of ${options.tries})` : ''}`)
-      await runWithTimeout(() => Promise.resolve(handler.handle(payload, context)), options.timeout)
+      // Other workers can tell this job is still running from updated_at.
+      const stopHeartbeat = startHeartbeat(job.id, {
+        onError: (err) => log.warn(`Job #${job.id} (${job.job}) heartbeat failed`, { error: err }),
+      })
+      try {
+        await runWithTimeout(() => Promise.resolve(handler.handle(payload, context)), options.timeout)
+      } finally {
+        stopHeartbeat()
+      }
       await JobRecord.update(job.id, { status: 'done', attempts: attempt, error: null })
       log.info(`Job #${job.id} (${job.job}) done in ${Math.round((Date.now() - startedAt) / 1000)}s`)
     } catch (err) {
@@ -166,7 +207,28 @@ export async function queueWork({ pollMs = 2000, batch = 5, only = null, rust = 
     }
   }
 
+  // Housekeeping before a batch: jobs whose worker stopped go back on the
+  // queue (on the first poll, then every minute), and finished jobs older
+  // than queue.keepDoneDays are deleted (every hour).
+  let lastReclaim = 0
+  let lastPrune = 0
+  const keepDoneDays = defaults.keepDoneDays ?? QUEUE_KEEP_DONE_DAYS
+  async function maintain() {
+    const now = Date.now()
+    if (now - lastReclaim >= RECLAIM_EVERY_MS) {
+      lastReclaim = now
+      const reclaimed = await reclaimStaleJobs({ only })
+      if (reclaimed.length) logger.warn(`Put ${reclaimed.length} job(s) whose worker stopped back on the queue: #${reclaimed.join(', #')}`)
+    }
+    if (now - lastPrune >= PRUNE_EVERY_MS) {
+      lastPrune = now
+      const pruned = await pruneDoneJobs({ days: keepDoneDays, only })
+      if (pruned) logger.info(`Deleted ${pruned} finished job(s) older than ${keepDoneDays} day(s)`)
+    }
+  }
+
   async function runBatch() {
+    await maintain().catch((err) => logger.error('Queue maintenance error', { error: err }))
     const pending = await dueJobs(batch, delays, only)
 
     for (const job of pending) {
@@ -267,7 +329,22 @@ export async function queueFlush() {
 
 async function queueFlushInner() {
   await bootstrapDatabase()
-  const failed = await JobRecord.query().where('status', 'failed').get()
-  for (const job of failed) await JobRecord.delete(job.id)
-  console.log(`✔ Deleted ${failed.length} failed job(s).`)
+  const count = await JobRecord.where('status', 'failed').delete()
+  console.log(`✔ Deleted ${count} failed job(s).`)
+}
+
+// tylix queue:prune [--days N]: deletes finished ("done") jobs older than
+// N days (queue.keepDoneDays, default 7). The worker also does this every
+// hour; this is for apps that want it on a schedule or right now.
+export async function queuePrune({ days } = {}) {
+  try {
+    await bootstrapDatabase()
+    const config = await loadConfig(process.cwd(), await detectLanguage(process.cwd()))
+    const keep = days ?? queueDefaults(config).keepDoneDays ?? QUEUE_KEEP_DONE_DAYS
+    if (!(keep > 0)) throw new Error('queue:prune needs --days greater than 0.')
+    const count = await pruneDoneJobs({ days: keep })
+    console.log(`✔ Deleted ${count} finished job(s) older than ${keep} day(s).`)
+  } finally {
+    await closeDatabase()
+  }
 }

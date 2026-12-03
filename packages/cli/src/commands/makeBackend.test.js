@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { jobSource, observerSource, traitSource, wireObserver } from './makeBackend.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { jobSource, makeQueueIndex, observerSource, traitSource, wireObserver } from './makeBackend.js'
 
 test('wireObserver adds the import and static observers to the model class', () => {
   const model = [
@@ -51,4 +54,32 @@ test('generated sources', () => {
 
   assert.match(traitSource('Publishable', true), /import type \{ Model \} from '@tylix\/orm'[\s\S]*<T extends typeof Model>\(Base: T\) =>\n  class extends Base/)
   assert.match(traitSource('Publishable', false), /export const Publishable = \(Base\) =>/)
+})
+
+test('make:queue-index indexes status with available_at when the jobs table has it', async () => {
+  const cwd = process.cwd()
+  const log = console.log
+  console.log = () => {}
+  try {
+    for (const [label, migration, expected] of [
+      ['2.0 jobs table', "table.datetime('available_at')", "table.index(['status', 'available_at'])"],
+      ['pre-2.0 jobs table', "table.string('status')", "table.index(['status'])"],
+    ]) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-queue-index-'))
+      fs.mkdirSync(path.join(dir, 'database', 'migrations'), { recursive: true })
+      fs.writeFileSync(path.join(dir, 'database', 'migrations', '20260101000000_create_jobs_table.js'), migration)
+      process.chdir(dir)
+      await makeQueueIndex()
+      const written = fs.readdirSync(path.join(dir, 'database', 'migrations')).filter((f) => f.includes('_add_status_index_to_jobs_table.js'))
+      assert.equal(written.length, 1, label)
+      const source = fs.readFileSync(path.join(dir, 'database', 'migrations', written[0]), 'utf8')
+      assert.ok(source.includes(expected), `${label}: ${source}`)
+      assert.ok(source.includes(expected.replace('index', 'dropIndex')), `${label}: down drops it`)
+      await makeQueueIndex() // a second run writes nothing
+      assert.equal(fs.readdirSync(path.join(dir, 'database', 'migrations')).length, 2, `${label}: once`)
+    }
+  } finally {
+    process.chdir(cwd)
+    console.log = log
+  }
 })
