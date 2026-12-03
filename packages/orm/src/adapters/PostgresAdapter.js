@@ -89,6 +89,12 @@ export class PostgresAdapter extends DatabaseAdapter {
     }
   }
 
+  // where(col, 'like', ...) matches regardless of case on every driver
+  // (MySQL, SQLite and MongoDB already do); PostgreSQL's LIKE doesn't.
+  get likeOperator() {
+    return 'ILIKE'
+  }
+
   quoteIdentifier(name) {
     return `"${name.replace(/"/g, '""')}"`
   }

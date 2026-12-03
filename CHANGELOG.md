@@ -4,6 +4,20 @@ All Tylix packages share one version number and are released together.
 
 ## Unreleased
 
+### `like` matches regardless of case on PostgreSQL and CockroachDB
+`where(column, 'like', pattern)` ignored case on SQLite, MySQL, MariaDB
+and MongoDB but not on PostgreSQL or CockroachDB, in both backends (the
+code said the Postgres adapter used `ILIKE`; it never did). Both backends
+now send `ILIKE` there (`NOT ILIKE` for Rust's `not like`), so a search
+finds the same rows on every database. Raw SQL is unchanged.
+
+### Rust on CockroachDB: ids count 1, 2, 3
+The Rust backend didn't apply the session settings Node's
+`CockroachAdapter` sets on every connection, so SERIAL ids were 64-bit
+`unique_rowid()` values, read back as strings. Its connections now get the
+same three settings (`serial_normalization = 'sql_sequence'`,
+`default_int_size = 4`, column type changes allowed).
+
 ### `count()` and `paginate()` count in the database
 `QueryBuilder.count()`, and so `Model.count()` and the `total` of every
 `Model.paginate()`, fetched every matching row and counted them in

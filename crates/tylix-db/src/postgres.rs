@@ -21,15 +21,35 @@ use uuid::Uuid;
 use crate::params::{iso, parse_instant, parse_time, positional, returning_id};
 use crate::{DbError, Row, RunResult};
 
-pub(crate) fn pool(options: &PgConnectOptions, max: u32) -> PgPool {
+/// CockroachDB session settings for every pooled connection, as Node's
+/// `CockroachAdapter` sets them: SERIAL ids count 1, 2, 3 from a sequence
+/// (not 64-bit `unique_rowid()` values), INT is 4 bytes as on PostgreSQL,
+/// and `change()` migrations may alter a column's type.
+const COCKROACH_SESSION: [&str; 3] = [
+    "SET serial_normalization = 'sql_sequence'",
+    "SET default_int_size = 4",
+    "SET enable_experimental_alter_column_type_general = true",
+];
+
+pub(crate) fn pool(options: &PgConnectOptions, max: u32, cockroach: bool) -> PgPool {
     // No idle reaping: it needs a background task, and Db::from_env must
     // work before the Tokio runtime starts.
-    PgPoolOptions::new()
+    let mut pool = PgPoolOptions::new()
         .max_connections(max)
         .min_connections(0)
         .idle_timeout(None)
-        .max_lifetime(None)
-        .connect_lazy_with(options.clone())
+        .max_lifetime(None);
+    if cockroach {
+        pool = pool.after_connect(|conn, _meta| {
+            Box::pin(async move {
+                for statement in COCKROACH_SESSION {
+                    conn.execute(statement).await?;
+                }
+                Ok(())
+            })
+        });
+    }
+    pool.connect_lazy_with(options.clone())
 }
 
 fn bad(value: &Value, ty: &str) -> DbError {

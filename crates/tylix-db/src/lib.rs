@@ -149,7 +149,11 @@ impl Db {
                 dialect: settings.dialect,
             }),
             Driver::Postgres(options) => Ok(Self {
-                pool: Arc::new(Pool::Postgres(postgres::pool(options, settings.max_connections))),
+                pool: Arc::new(Pool::Postgres(postgres::pool(
+                    options,
+                    settings.max_connections,
+                    settings.dialect == Dialect::Cockroach,
+                ))),
                 dialect: settings.dialect,
             }),
         }

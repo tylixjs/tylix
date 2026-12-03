@@ -45,3 +45,22 @@ test("ensureConnected throws before connect() is called", async () => {
   const adapter = new PostgresAdapter({ database: "test" });
   await assert.rejects(() => adapter.all("SELECT 1"));
 });
+
+test("where(col, 'like', ...) is case-insensitive on PostgreSQL, as on every other driver", async () => {
+  const adapter = new PostgresAdapter({});
+  assert.equal(adapter.likeOperator, "ILIKE");
+  let sent;
+  adapter.all = async (sql) => {
+    sent = sql;
+    return [];
+  };
+  await adapter.query("posts", { wheres: [{ field: "title", operator: "like", value: "%a%" }] });
+  assert.equal(sent, "SELECT * FROM posts WHERE title ILIKE ?");
+  let counted;
+  adapter.get = async (sql) => {
+    counted = sql;
+    return { count: 0 };
+  };
+  await adapter.countQuery("posts", { wheres: [{ field: "title", operator: "LIKE", value: "%a%" }] });
+  assert.match(counted, /title ILIKE \?/);
+});

@@ -154,6 +154,14 @@ impl<'a> Query<'a> {
                 }
                 Condition::Op(col, op, v) => {
                     params.push(v.clone());
+                    // LIKE matches regardless of case on every database, as
+                    // in Node: MySQL and SQLite already do, PostgreSQL and
+                    // CockroachDB need ILIKE.
+                    let op = match (*op, self.db.dialect()) {
+                        ("LIKE", Dialect::Postgres | Dialect::Cockroach) => "ILIKE",
+                        ("NOT LIKE", Dialect::Postgres | Dialect::Cockroach) => "NOT ILIKE",
+                        (op, _) => op,
+                    };
                     format!("{} {op} ?", self.db.quote(col))
                 }
                 Condition::In(_, values) if values.is_empty() => "1 = 0".into(),

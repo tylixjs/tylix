@@ -281,3 +281,34 @@ async fn models() {
             .unwrap();
     }
 }
+
+// where_op(col, "like", ...) matches regardless of case on every database,
+// as in Node (PostgreSQL and CockroachDB use ILIKE).
+#[tokio::test]
+async fn like_ignores_case_everywhere() {
+    for (name, db) in databases() {
+        let table = "tylix_test_like";
+        fresh(&db, table).await;
+        for (title, slug) in [("Hello World", "a"), ("HELLO there", "b"), ("Goodbye", "c")] {
+            db.table(table)
+                .insert(serde_json::from_value(json!({ "title": title, "slug": slug })).unwrap())
+                .await
+                .unwrap();
+        }
+        let like = db
+            .table(table)
+            .where_op("title", "like", "hello%")
+            .count()
+            .await
+            .unwrap();
+        assert_eq!(like, 2, "{name}: LIKE");
+        let not_like = db
+            .table(table)
+            .where_op("title", "not like", "%WORLD")
+            .count()
+            .await
+            .unwrap();
+        assert_eq!(not_like, 2, "{name}: NOT LIKE");
+        db.run(&format!("DROP TABLE {}", db.quote(table)), &[]).await.unwrap();
+    }
+}
