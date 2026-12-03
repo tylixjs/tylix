@@ -2,6 +2,38 @@
 
 All Tylix packages share one version number and are released together.
 
+## 2.4.1
+
+### Maintenance mode: `tylix off` and `tylix on`
+- `npx tylix off` takes the site offline without a restart, and
+  `npx tylix on` brings it back (aliases `down` / `up`). Pages answer
+  503 with a self-contained "Down for maintenance" page; API calls answer
+  503 `{"error": message, "maintenance": true}`, both `no-store`.
+  `/health`, `/ready` and `/metrics` keep answering.
+- Options: `--message`, `--retry <seconds>` (`Retry-After`),
+  `--password` (asked for, hidden, or `--password=<pw>`) and repeatable
+  `--allow <ip>`. With a password the page shows a field; the right one
+  sets an `HttpOnly` cookie for 12 hours (form or JSON post to
+  `/_maintenance`, 10 attempts per address every 5 minutes). A new
+  `tylix off` signs everyone out.
+- The state is `storage/framework/maintenance.json` (written atomically,
+  password as a scrypt hash), read by each server at most once a second.
+  An unreadable file keeps the site offline. Node (`tylix start`,
+  `tylix dev`) and Rust (`tylix_http::App::app_dir`, `tylix::App`) answer
+  byte for byte the same: new `http.maintenance.*` cases in
+  contract/http. Workers (`queue:work`, `schedule:work`,
+  `channels:work`) are not paused.
+- `@tylix/core` exports `goOffline`, `goOnline`, `readMaintenance` and
+  `createMaintenanceGate`; `new Server(router, { maintenance: baseDir })`
+  turns the check on.
+
+### Fixes
+- `tylix schedule:work` (Node) now opens the app's store (`STORE_DRIVER`)
+  and its plugins and observability settings, like the other workers.
+  Before, `broadcast()` and the cache inside scheduled tasks used a store
+  private to the scheduler, so broadcasts reached no browser and cache
+  writes were invisible to the web server.
+
 ## 2.4.0
 
 ### A Rust app is Rust, apart from its migrations
