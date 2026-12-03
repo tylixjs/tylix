@@ -15,9 +15,11 @@ function cleanup(onKeypress) {
 
 /**
  * Arrow-key single-select. choices: [{ label, value, hint? }]
- * Renders exactly: "❯ ● Label        hint" / "  ○ Label"
+ * Renders "❯ ● Label   hint" / "  ○ Label", with the hints of every
+ * choice starting in the same column.
  */
 export function select({ message, choices, initial = 0 }) {
+  const width = Math.max(...choices.map((choice) => choice.label.length))
   return withRawMode((resolve) => {
     let index = initial
 
@@ -26,8 +28,8 @@ export function select({ message, choices, initial = 0 }) {
       for (const [i, choice] of choices.entries()) {
         const cursor = i === index ? '❯' : ' '
         const bullet = i === index ? '●' : '○'
-        const hint = choice.hint ? `        ${choice.hint}` : ''
-        console.log(`${cursor} ${bullet} ${choice.label}${hint}`)
+        const label = choice.hint ? `${choice.label.padEnd(width)}   ${choice.hint}` : choice.label
+        console.log(`${cursor} ${bullet} ${label}`)
       }
     }
 

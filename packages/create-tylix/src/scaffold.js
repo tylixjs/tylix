@@ -105,11 +105,13 @@ async function runWizard(initialProjectName, options = {}) {
     select({
       message: 'Choose your frontend',
       choices: [
-        { label: 'Tylix', value: 'tylix', hint: '(Recommended) .tyx pages' },
-        { label: 'React', value: 'react', hint: 'React + Vite, same Tylix backend' },
-        { label: 'Svelte', value: 'svelte', hint: 'Svelte 5 + Vite, same Tylix backend' },
-        { label: 'Vue', value: 'vue', hint: 'Vue 3 + Vite, same Tylix backend' },
-        { label: 'Angular', value: 'angular', hint: 'Angular + Vite, TypeScript only' },
+        // The backend each one can use is said here, before it is asked:
+        // only .tyx pages can have the Rust API.
+        { label: 'Tylix', value: 'tylix', hint: `(Recommended) .tyx pages ${dim('· Node.js or Rust API')}` },
+        { label: 'React', value: 'react', hint: `React + Vite ${dim('· Node.js API')}` },
+        { label: 'Svelte', value: 'svelte', hint: `Svelte 5 + Vite ${dim('· Node.js API')}` },
+        { label: 'Vue', value: 'vue', hint: `Vue 3 + Vite ${dim('· Node.js API')}` },
+        { label: 'Angular', value: 'angular', hint: `Angular + Vite, TypeScript only ${dim('· Node.js API')}` },
       ],
     }),
   )
@@ -121,8 +123,8 @@ async function runWizard(initialProjectName, options = {}) {
         select({
           message: 'Choose your backend',
           choices: [
-            { label: 'Node.js', value: 'node', hint: '(Recommended) JavaScript or TypeScript API' },
-            { label: 'Rust', value: 'rust', hint: 'Preview: API in Rust, one binary; needs cargo' },
+            { label: 'Node.js', value: 'node', hint: '(Recommended) API in JavaScript or TypeScript' },
+            { label: 'Rust', value: 'rust', hint: `Preview: API in Rust, one binary ${dim('· needs cargo; no MongoDB')}` },
           ],
         }),
       )
@@ -134,7 +136,11 @@ async function runWizard(initialProjectName, options = {}) {
     DEFAULTS.language,
     () =>
       select({
-        message: 'Choose your language',
+        // With a Rust API, the language is only for what stays in
+        // JavaScript or TypeScript: pages, tylix.config and migrations.
+        message: backend === 'rust'
+          ? `Choose your language ${dim('for pages, config and migrations (the API is Rust)')}`
+          : 'Choose your language',
         choices: [
           {
             label: 'JavaScript',
@@ -265,6 +271,9 @@ async function runWizard(initialProjectName, options = {}) {
     `Frontend          ${accent(FRONTEND_LABELS[frontend] ?? frontend)}`,
   )
   console.log(
+    `Backend           ${backend === 'rust' ? `${accent('Rust')} ${dim('(server/)')}` : accent('Node.js')}`,
+  )
+  console.log(
     `Language          ${accent(language === 'javascript' ? 'JavaScript' : 'TypeScript')}`,
   )
   console.log(`Database          ${accent(DATABASE_LABELS[database] ?? database)}`)
@@ -272,7 +281,6 @@ async function runWizard(initialProjectName, options = {}) {
     console.log(`Database User     ${accent(databaseUser)}`)
   }
   console.log(`Authentication    ${green('Included')}`)
-  if (backend === 'rust') console.log(`Backend           ${accent('Rust')} ${dim('(server/)')}`)
   console.log(`Styling           ${accent(styling)}`)
   console.log(`PWA               ${pwa ? green('Yes') : dim('No')}`)
   console.log(`Package Manager   ${accent(packageManager)}`)

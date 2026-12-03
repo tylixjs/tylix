@@ -10,6 +10,7 @@ import { ConnectionManager } from '@tylix/orm'
 import { migrate } from './migrate.js'
 import { createApp } from '../server/createApp.js'
 import { createRequester } from '../testing.js'
+import { signToken } from '@tylix/auth'
 import { routeFile } from '../frontend/generateFiles.js'
 
 const MASK = '••••••••'
@@ -193,6 +194,54 @@ export async function tinker({ evalCode = null } = {}) {
   const config = app?.config ?? (await loadConfig(baseDir, language))
   const requestAs = app ? createRequester(app) : null
 
+  // backend: 'rust': the API is the server/ crate, so routes() and
+  // request() go to its binary, built and started on first use (cargo
+  // takes a while; tinker itself opens at once). It is rebuilt when a .rs
+  // file changes, as in "tylix dev".
+  const rustBackend = config.backend === 'rust'
+  let rustServer = null
+  const rust = async () => {
+    if (!rustServer) {
+      const { createRustSupervisor, hasRustBackend } = await import('../server/rustBackend.js')
+      if (!hasRustBackend(baseDir)) throw new Error('backend is "rust" but server/Cargo.toml is missing.')
+      console.log('Building and starting the Rust backend (cargo build; the first build takes a while)...')
+      rustServer = createRustSupervisor(baseDir)
+      await rustServer.start()
+    }
+    if (rustServer.state.status !== 'ready') throw new Error(rustServer.state.error ?? 'The Rust backend is not running.')
+    return rustServer
+  }
+  const requestRust = async (method, url, { body = null, as = null, headers = {} } = {}) => {
+    if (typeof url !== 'string' || !url.startsWith('/')) {
+      throw new Error(`Pass a path such as "/api/posts", not ${JSON.stringify(url)}.`)
+    }
+    const server = await rust()
+    const finalHeaders = { accept: 'application/json', ...headers }
+    if (body != null) finalHeaders['content-type'] ??= 'application/json'
+    if (as != null) {
+      const userId = typeof as === 'object' ? as.id : as
+      if (userId == null) throw new Error('`as` needs a user id or a user with an id.')
+      finalHeaders.authorization = `Bearer ${signToken({ userId }, config.auth.secret, { expiresInSeconds: 300 })}`
+    }
+    let status = 200
+    let data = null
+    const res = {
+      statusCode: 200,
+      status(code) {
+        status = code
+        return this
+      },
+      setHeader() {},
+      getHeader() {},
+      json(value) {
+        data = value
+        return this
+      },
+    }
+    await server.forward({ method: String(method).toUpperCase(), url, headers: finalHeaders }, res, { body: body == null ? '' : JSON.stringify(body) })
+    return { status, data }
+  }
+
   const modelsDir = path.join(baseDir, 'app', 'models')
   const servicesDir = path.join(baseDir, 'app', 'services')
   const context = {}
@@ -223,6 +272,7 @@ export async function tinker({ evalCode = null } = {}) {
   //   request('POST', '/api/posts', { as: user, body: { title: 'Hi', body: '...' } })
   //   request('GET', '/api/public/posts')                    as a guest
   context.request = async (method, url, options) => {
+    if (rustBackend) return requestRust(method, url, options)
     if (!requestAs) throw new Error('The app could not be built; see the warning above.')
     return requestAs(method, url, options)
   }
@@ -247,6 +297,11 @@ export async function tinker({ evalCode = null } = {}) {
   }
 
   context.seed = async () => {
+    // A Rust app's seeders are in server/src/seeders: "tylix db:seed" runs them.
+    if (rustBackend) {
+      const { dbSeed } = await import('./dbSeed.js')
+      return dbSeed()
+    }
     const seederPath = path.join(
       baseDir,
       'app',
@@ -322,6 +377,7 @@ export async function tinker({ evalCode = null } = {}) {
   }
 
   context.exit = async () => {
+    await rustServer?.close()
     await ConnectionManager.getAdapter()?.close?.()
     process.exit(0)
   }
@@ -329,16 +385,19 @@ export async function tinker({ evalCode = null } = {}) {
   // Every API route the server registers (feature CRUD, app/routes files,
   // auth), as recorded while building the app, plus where pages come from.
   context.routes = async () => {
-    if (app) {
-      const width = Math.max(...app.routes.map((r) => r.pattern.length), 10)
+    // A Rust app's API is the binary's routes, plus any a Node feature adds.
+    let apiRoutes = app?.routes ?? null
+    if (rustBackend) apiRoutes = [...(apiRoutes ?? []), ...(await rust()).routes]
+    if (apiRoutes) {
+      const width = Math.max(...apiRoutes.map((r) => r.pattern.length), 10)
       console.log('API routes:')
-      for (const route of app.routes) {
+      for (const route of apiRoutes) {
         const method = route.method.padEnd(7)
-        const from = { routes: 'app/routes', feature: 'feature', auth: 'built-in auth' }[route.source] ?? route.source
+        const from = { routes: 'app/routes', feature: 'feature', auth: 'built-in auth', rust: 'server/' }[route.source] ?? route.source
         const note = [route.auth ? '🔒 login required' : '', `(${from})`].filter(Boolean).join('  ')
         console.log(`  ${method} ${route.pattern.padEnd(width)}  ${note}`)
       }
-      if (app.routes.length === 0) console.log('  (none)')
+      if (apiRoutes.length === 0) console.log('  (none)')
     } else {
       console.log('API routes: unavailable (the app could not be built).')
     }
@@ -431,7 +490,7 @@ Relations
   Post.belongsTo(post, "customer_id", Customer)
   Customer.hasMany(customer, Post, "customer_id")
 
-Your API (in-process, same middleware and auth as a real request)
+Your API (same middleware and auth as a real request${rustBackend ? '; a Rust app\'s binary is built and started on first use' : ''})
   request("GET", "/api/posts", { as: 1 })               as user 1
   request("POST", "/api/posts", { as: 1, body: { title: "Hi", body: "…" } })
   request("GET", "/api/public/posts")                   as a guest
@@ -454,7 +513,7 @@ Database
   db.run(sql, params)   raw INSERT/UPDATE/DELETE
   tables()              list tables/collections in the connected database
   migrate()             run pending migrations
-  seed()                run app/seeders/DatabaseSeeder.${ext}
+  seed()                ${rustBackend ? 'run the seeders in server/src/seeders (tylix db:seed)' : `run app/seeders/DatabaseSeeder.${ext}`}
 
 Project
   features()            print each feature's feature.json
@@ -480,14 +539,19 @@ REPL
 
   if (evalCode !== null) {
     await runEval(evalCode, context)
+    await rustServer?.close()
     await ConnectionManager.getAdapter()?.close?.()
     return
   }
 
+  // A Rust app's models are Rust; its data is reachable through db and request().
+  const modelsLine = rustBackend && loadedNames.length === 0
+    ? 'API: Rust (server/). routes() and request() use it; db.all(sql) reads the tables directly.'
+    : `Models loaded: ${loadedNames.join(', ') || '(none found in app/models)'}`
   console.log(
-    `Tylix Tinker — type help() for commands.\nModels loaded: ${
-      loadedNames.join(', ') || '(none found in app/models)'
-    }${serviceNames.length ? `\nServices loaded: ${serviceNames.join(', ')}` : ''}\n`,
+    `Tylix Tinker — type help() for commands.\n${modelsLine}${
+      serviceNames.length ? `\nServices loaded: ${serviceNames.join(', ')}` : ''
+    }\n`,
   )
 
   replServer = repl.start({
@@ -522,7 +586,10 @@ REPL
   })
 
   Object.assign(replServer.context, context)
-  replServer.on('exit', () => process.exit(0))
+  replServer.on('exit', async () => {
+    await rustServer?.close()
+    process.exit(0)
+  })
 }
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
 

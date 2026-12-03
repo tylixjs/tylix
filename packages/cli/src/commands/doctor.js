@@ -114,6 +114,16 @@ export async function doctor() {
     const pkg = JSON.parse(await fs.readFile(path.resolve(__dirname, '..', '..', 'package.json'), 'utf-8'))
     return pkg.version
   })
+  // backend: 'rust' (read from the config file below; its folder is enough
+  // to know cargo is needed).
+  const rust = await import('../server/rustBackend.js')
+  const rustApp = rust.hasRustBackend(baseDir)
+  if (rustApp) {
+    await check('cargo', async () => {
+      const { stdout } = await execFileAsync(rust.cargoCommand(), ['--version'])
+      return stdout.trim().replace(/^cargo /, '')
+    })
+  }
   console.log()
 
   // ---- Project ----
@@ -163,12 +173,36 @@ export async function doctor() {
   }
 
   // backend: 'rust': routes, jobs, seeders and the schedule are in server/.
-  if (config?.backend === 'rust') {
+  const rustBackend = config?.backend === 'rust'
+  if (rustBackend) {
     await check('server/', async () => {
-      const { hasRustBackend, rustDir } = await import('../server/rustBackend.js')
-      if (!hasRustBackend(baseDir)) throw new Error('backend is "rust" but server/Cargo.toml is missing')
-      return `${rustDir(baseDir)}/Cargo.toml (Rust backend)`
+      if (!rustApp) throw new Error('backend is "rust" but server/Cargo.toml is missing')
+      return `${rust.rustDir(baseDir)}/Cargo.toml (Rust backend)`
     })
+    // Doctor doesn't compile: it asks the binary cargo last built, which
+    // "tylix dev" (debug) or "tylix build" (release) made.
+    if (rustApp) {
+      await check('Rust build', async () => {
+        const release = await rust.binaryPath(baseDir, { release: true })
+        const debug = await rust.binaryPath(baseDir)
+        const bin = (await pathExists(release)) && (production || !(await pathExists(debug))) ? release : debug
+        if (!(await pathExists(bin))) {
+          const message = production ? 'no release binary: run "tylix build" before "tylix start"' : 'not built yet: "tylix dev" builds it'
+          if (production) throw new Error(message)
+          return warn(message)
+        }
+        const description = await rust.describeRust(baseDir, { release: bin === release })
+        const routes = description.routes.length
+        const parts = [`${routes} route${routes === 1 ? '' : 's'}`]
+        for (const [key, one] of [['jobs', 'job'], ['seeders', 'seeder'], ['channels', 'channel']]) {
+          const count = description[key]?.length ?? 0
+          if (count) parts.push(`${count} ${count === 1 ? one : key}`)
+        }
+        // CARGO_TARGET_DIR can be outside the app: then the full path.
+        const shown = rel(bin).startsWith('..') ? bin : rel(bin)
+        return `${shown}: ${parts.join(', ')}`
+      })
+    }
   } else {
     await check(`routes/web.${ext}`, async () => {
       const file = path.join(baseDir, 'app', 'routes', `web.${ext}`)
@@ -243,7 +277,8 @@ export async function doctor() {
     })
   }
 
-  await check('models', async () => {
+  // A Rust app's models are Rust (server/src); app/models is Node's.
+  if (!rustBackend) await check('models', async () => {
     const files = await walk(path.join(baseDir, 'app', 'models'), (name) => name.endsWith(`.${ext}`))
     const broken = []
     for (const file of files) {
