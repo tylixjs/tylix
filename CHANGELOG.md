@@ -2,6 +2,20 @@
 
 All Tylix packages share one version number and are released together.
 
+## Unreleased
+
+### Maintenance mode follows open tabs
+- A tab that is already open when you run `tylix off` now switches to the
+  maintenance page: when `useApi` (`.tyx` pages) or `@tylix/client`'s `api`
+  (React, Vue, Svelte, Angular) gets a 503 with `"maintenance": true`
+  from its own origin, it reloads the tab (at most once every 15 seconds).
+  Before, the app just showed the 503 JSON as a failed request.
+- The maintenance page goes back by itself: every 5 seconds it sends a
+  `HEAD` request for the page the visitor asked for, and opens it as soon
+  as the answer isn't a 503, so `tylix on` brings open tabs back without
+  a refresh. A line on the page says so (shown only when the script runs).
+  The Rust server sends the same bytes (contract/http).
+
 ## 2.4.1
 
 ### Maintenance mode: `tylix off` and `tylix on`

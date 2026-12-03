@@ -76,6 +76,10 @@ export async function useApi(url, options = {}) {
       /* empty or non-JSON body */
     }
 
+    if (response.status === 503 && data && data.maintenance === true) {
+      showMaintenance(url)
+    }
+
     if (!response.ok) {
       // Only present when the server runs with APP_DEBUG=true.
       const debug =
@@ -106,6 +110,25 @@ export async function useApi(url, options = {}) {
   } finally {
     if (timer) clearTimeout(timer)
     if (track) __tylixRequestEnd()
+  }
+
+  // "tylix off" while this tab was open: the API answers 503 with
+  // { maintenance: true }. Reloading the tab gets the server's maintenance page,
+  // which comes back to the app by itself after "tylix on". Same-origin only (a
+  // page on another origin isn't offline), and at most once every 15 seconds,
+  // so a server that holds back the API but not the page can't cause a loop.
+  function showMaintenance(url) {
+    try {
+      if (typeof window === 'undefined' || !window.location) return
+      if (new URL(url, window.location.href).origin !== window.location.origin) return
+      const key = 'tylix:maintenance-reload'
+      const last = Number(window.sessionStorage?.getItem(key) || 0)
+      if (Date.now() - last < 15000) return
+      window.sessionStorage?.setItem(key, String(Date.now()))
+      window.location.reload()
+    } catch {
+      // Never let this break a request.
+    }
   }
 
   // ---------------------------------------------------------------

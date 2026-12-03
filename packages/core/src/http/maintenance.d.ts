@@ -26,6 +26,8 @@ export const MAINTENANCE_PATH: string
 export const MAINTENANCE_COOKIE: string
 export const MAINTENANCE_COOKIE_SECONDS: number
 export const DEFAULT_MAINTENANCE_MESSAGE: string
+/** The maintenance page's inline script: goes back to the app once it answers again. */
+export const MAINTENANCE_LIVE_SCRIPT: string
 
 /** storage/framework/maintenance.json in `baseDir` (default: the current folder). */
 export function maintenanceFile(baseDir?: string): string

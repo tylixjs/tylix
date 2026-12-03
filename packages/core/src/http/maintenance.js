@@ -134,6 +134,15 @@ export function maintenanceNext(value) {
 const ICON =
   '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/></svg>'
 
+// The page's own script: every few seconds it asks for the page the visitor
+// wanted (HEAD, so nothing is downloaded) and goes there as soon as the
+// answer isn't a 503, so an open tab comes back by itself after
+// "tylix on". It also shows the line saying so, which is hidden without
+// JavaScript (or with a Content-Security-Policy that blocks inline scripts).
+// One line, kept byte for byte in tylix-http's maintenance_text.rs.
+export const MAINTENANCE_LIVE_SCRIPT =
+  '(function(){var s=document.currentScript,next=(s&&s.getAttribute("data-next"))||"/",live=document.getElementById("live");if(live)live.hidden=false;function later(){setTimeout(check,5000)}function check(){fetch(next,{method:"HEAD",cache:"no-store",credentials:"same-origin"}).then(function(r){if(r.status!==503)location.replace(next);else later()},later)}later()})();'
+
 // The page a browser gets while the site is offline. Self-contained (no
 // stylesheet, script, font or image from the app, which are all offline
 // too). With a password set, it has a form to enter it.
@@ -175,6 +184,7 @@ ${error ? `      <p class="error" id="error" role="alert">${esc(error)}</p>\n` :
   input[type=password]:focus { outline:2px solid var(--brand); outline-offset:1px; }
   button { padding:9px 18px; font:inherit; font-size:14px; font-weight:600; color:#fff; background:var(--brand); border:0; border-radius:9px; cursor:pointer; }
   .error { margin:10px 0 0; font-size:13px; color:var(--error); }
+  .live { margin:14px 0 0; font-size:12px; color:var(--muted); }
 </style>
 </head>
 <body>
@@ -183,7 +193,9 @@ ${error ? `      <p class="error" id="error" role="alert">${esc(error)}</p>\n` :
     <p class="code">503</p>
     <h1>Down for maintenance</h1>
     <p class="msg">${esc(message ?? DEFAULT_MAINTENANCE_MESSAGE)}</p>
+    <p class="live" id="live" hidden>This page reloads by itself when the site is back.</p>
     ${form}</main>
+  <script data-next="${esc(next)}">${MAINTENANCE_LIVE_SCRIPT}</script>
 </body>
 </html>
 `

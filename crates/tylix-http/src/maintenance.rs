@@ -19,7 +19,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use crate::maintenance_text::PAGE_START;
+use crate::maintenance_text::{LIVE_SCRIPT, PAGE_START};
 use crate::request::RequestInfo;
 
 /// Where the state lives, relative to the app folder.
@@ -415,8 +415,9 @@ pub fn render(message: Option<&str>, password_form: bool, next: &str, error: Opt
         String::new()
     };
     format!(
-        "{PAGE_START}{}</p>\n    {form}</main>\n</body>\n</html>\n",
-        esc(message.unwrap_or(DEFAULT_MESSAGE))
+        "{PAGE_START}{}</p>\n    <p class=\"live\" id=\"live\" hidden>This page reloads by itself when the site is back.</p>\n    {form}</main>\n  <script data-next=\"{}\">{LIVE_SCRIPT}</script>\n</body>\n</html>\n",
+        esc(message.unwrap_or(DEFAULT_MESSAGE)),
+        esc(next)
     )
 }
 
