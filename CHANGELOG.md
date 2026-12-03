@@ -2,7 +2,7 @@
 
 All Tylix packages share one version number and are released together.
 
-## Unreleased
+## 2.4.0
 
 ### A Rust app is Rust, apart from its migrations
 `create-tylix --backend rust` wrote the API in Rust but its models,
@@ -39,6 +39,26 @@ folders' files from a fresh `create-tylix --backend rust` app (or run
 `app/models`, `app/observers`, `app/traits`, `app/mail`, `app/jobs`,
 `app/seeders` and `app/schedule.ts`. Keep `database/migrations`,
 `resources/mail` and `app/permissions`.
+
+### `tylix tinker` and `tylix doctor` know about a Rust backend
+In an app with `backend: 'rust'`, tinker's `routes()` showed "API routes:
+(none)" and `request()` failed, because they looked only at the Node app.
+Now the first `routes()` or `request()` builds and starts `server/` (as
+`tylix dev` does, rebuilding when a `.rs` file changes) and lists or calls
+its routes; `request(method, url, { as: userId })` signs in as that user.
+`seed()` runs the binary's seeders, as `tylix db:seed` does. Tinker still
+opens at once; the first call waits for cargo.
+
+`tylix doctor` checks for cargo, and its "Rust build" line reports the
+routes, jobs and seeders of the binary cargo last built (a warning if
+there is none yet, a failure in production without a release build). It
+no longer reports `app/models` for a Rust app.
+
+### Clearer `create-tylix` questions
+Each frontend says which API it can have (only `.tyx` pages can have the
+Rust one), the hints line up in one column, the language question says
+what it covers when the API is Rust, and the summary always shows the
+backend.
 
 ### SQLite runs in WAL mode
 Both backends now open a SQLite file with `journal_mode = WAL` and
