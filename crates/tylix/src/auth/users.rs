@@ -72,21 +72,14 @@ pub(crate) async fn create(db: &Db, name: &Value, email: &str, password: String)
             "password" => hashed,
         })
         .await?;
-    dispatch(db, "SendWelcomeEmail", json!({ "userId": id_of(&user) })).await?;
+    crate::queue::dispatch(
+        db,
+        "SendWelcomeEmail",
+        json!({ "userId": id_of(&user) }),
+        crate::queue::Delay::none(),
+    )
+    .await?;
     Ok(user)
-}
-
-/// `dispatch(job, payload)` from `@tylix/core`: a pending row in `jobs`.
-pub async fn dispatch(db: &Db, job: &str, payload: Value) -> Result<(), DbError> {
-    db.table("jobs")
-        .create(row! {
-            "job" => job,
-            "payload" => payload.to_string(),
-            "status" => "pending",
-            "attempts" => 0,
-        })
-        .await
-        .map(|_| ())
 }
 
 pub(crate) async fn update_password(db: &Db, id: &Value, password: String) -> Result<(), Error> {

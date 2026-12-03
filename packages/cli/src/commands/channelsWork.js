@@ -11,6 +11,18 @@ export async function channelsWork() {
   const language = await detectLanguage(baseDir)
   // CHANNELS_PORT (.env) or channels.port (tylix.config), default 6001.
   const config = await loadConfig(baseDir, language)
+
+  // backend: 'rust' with channels registered in Rust: the binary serves
+  // them (same port, same protocol). Without any, app/channels runs here.
+  const rust = await import('../server/rustBackend.js')
+  if (config.backend === 'rust' && rust.hasRustBackend(baseDir)) {
+    const { bin, release } = await rust.rustWorkerBinary(baseDir)
+    const channels = (await rust.describeRust(baseDir, { release })).channels ?? []
+    if (channels.length) {
+      console.log(`Rust channel server: ${channels.join(', ')}`)
+      process.exit(await rust.runRustCommand(baseDir, bin, ['channels:work']))
+    }
+  }
   const port = config.channels.port
   const ext = language === 'typescript' ? 'ts' : 'js'
   const channelsPath = path.join(baseDir, 'app', `channels.${ext}`)

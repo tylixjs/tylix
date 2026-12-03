@@ -6,13 +6,14 @@ in production the pages too, from one binary.
 
 | Crate | Status |
 |---|---|
-| `tylix` | The crate apps depend on: `App`, `Router` (typed routes), `Ctx`, `AuthUser`, `Body<T>`, the built-in auth routes, the store and rate limits. R3/R4. |
-| `tylix-macros` | `#[derive(Api)]`: a Rust type as TypeScript, for the app's typed client. R4. |
+| `tylix` | The crate apps depend on: `App`, `Router` (typed routes, `.auth()`, `.permission()`), `Ctx`, `AuthUser`, `Body<T>`, `Valid<T>`, the built-in auth routes (with OAuth and password resets), permissions, mail, queue, cache, channels, the store (database, Redis, memory) and rate limits. R3-R5. |
+| `tylix-macros` | `#[derive(Api)]` (a Rust type as TypeScript, for the typed client), `#[derive(Model)]`, `#[derive(Validate)]`. R4. |
 | `tylix-http` | The server: routes, pages, `public/`, error pages, security headers, CSP, cross-site write check, body limits, JSON compression, PWA files, `/health`, `/ready`. Passes `contract/http`. R2. |
 | `tylix-pages` | The page bundle (`.tylix/pages`), `public/` and the pack a release binary embeds. R2. |
-| `tylix-db` | The app's database (SQLite; MySQL, MariaDB and Postgres next), rows as JSON objects in column order, a small query builder. R3. |
-| `tylix-auth` | Password hashes, keyring, tokens, refresh hashes, cookies. Passes `contract/auth/vectors.json`. R0. |
-| `tylix-core` | `.env` loading, `HttpError` / `abort!`, status texts, `toISOString()` times. |
+| `tylix-db` | The app's database (SQLite, MySQL, MariaDB, PostgreSQL), rows as JSON objects in column order, a query builder, models. R3. |
+| `tylix-auth` | Password hashes, keyring, tokens (and legacy ones), refresh hashes, cookies, sealed values, the breached-password hash. Passes `contract/auth/vectors.json`. R0/R3. |
+| `tylix-mail` | Messages, views and the transports of `@tylix/mail` (log, SMTP, Resend, SendGrid, Postmark, Mailgun, SES, memory). R5. |
+| `tylix-core` | `.env` and `.tylix/config.json` settings, `HttpError` / `abort!`, status texts, `toISOString()` times. |
 
 ## An app
 
@@ -40,11 +41,8 @@ pub fn routes(r: &mut Router) {
 }
 ```
 
-Not in Rust yet: mail (the log driver prints the verification link),
-forgot/reset password and resending verification, social sign-in, roles
-and permissions on `/api/me`, Redis, databases other than SQLite, hosted
-frontends (React, Vue, ...), and `tylix.config` values (the binary reads
-`.env` and the environment only).
+Not in Rust yet: hosted frontends (React, Vue, ...) and permission rules
+written in JavaScript. See the status notes in the RFC.
 
 ## Working on it
 
@@ -59,7 +57,17 @@ cargo fmt --check
 cd ..
 node contract/http/run.mjs                  # HTTP: Node vs Rust, byte for byte
 node contract/auth/run.mjs                  # auth: both servers on one database
+node contract/subsystems/run.mjs            # cache, queue, mail, channels
 node e2e/rust-backend.mjs                   # scaffold, dev, build, start
+```
+
+With MySQL, MariaDB, Postgres and Redis running (URLs as in
+`tylix-db/tests/drivers.rs`, plus `TYLIX_TEST_REDIS=redis://...`):
+
+```sh
+cargo test -- --include-ignored             # in crates/: drivers and stores
+node contract/auth/run.mjs --db all
+node contract/subsystems/run.mjs --db all --store all
 ```
 
 ## The contract
@@ -75,6 +83,10 @@ node e2e/rust-backend.mjs                   # scaffold, dev, build, start
   scenario on each must give the same responses once tokens, ids and times
   are replaced by placeholders, and the `auth.mixed` steps use both servers
   on the same accounts and sessions.
+- `contract/subsystems/run.mjs` runs `contract/subsystems/fixture` with a
+  Node and a Rust server, worker and channel server on one database and
+  store: what either side caches, queues, mails or broadcasts, the other
+  sees, and their rows match.
 
 Change a contract only when the behaviour itself changes, and say so in the
 commit.

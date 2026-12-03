@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use tylix::core::Env;
+use tylix::core::{AppConfig, Env};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -17,6 +17,10 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let env = Env::load(&app_dir, "production").unwrap_or_else(|err| panic!("reading .env: {err}"));
+    let mut env = Env::load(&app_dir, "production").unwrap_or_else(|err| panic!("reading .env: {err}"));
+    // tylix.config and app/permissions, as `tylix build` resolves them.
+    if let Some(config) = AppConfig::load(&app_dir) {
+        env = env.with_config(config.unwrap_or_else(|err| panic!("{err}")));
+    }
     tylix::App::with_env(env, &app_dir).app_dir(&app_dir).auth().run();
 }

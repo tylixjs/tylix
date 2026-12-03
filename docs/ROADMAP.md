@@ -153,16 +153,16 @@ each step is done when its contract module passes.
 - [x] **R2** `tylix-http` + `tylix-pages`: pages, error pages, `public/`, security headers, same-origin write check, body limits, JSON compression, PWA files, `/health` and `/ready`. `contract/http/run.mjs`: 77 cases, Rust (from disk and from an embedded pack) matches Node byte for byte on all of them. Done 2026-12-02
 - [x] **R3** `tylix-db` (SQLite first) and the auth endpoints on the shared tables: register, verify-email, login (shared throttle), refresh (rotation, grace, reuse detection), logout, logout-all, me, sessions, change-password. `contract/auth/run.mjs`: 56 steps match Node after normalizing tokens/ids/times, plus 26 cross-backend steps (log in on Node, refresh on Rust, and back). Done 2026-12-02
 - [x] **R4** `tylix dev` with `backend: 'rust'` (proxy + cargo rebuild), `create-tylix --backend rust`, typed client from `#[derive(Api)]`. `e2e/rust-backend.mjs` scaffolds the starter on Rust and runs it in dev and production. Done 2026-12-02
-- [ ] **R5** Mail, queue, cache, channels on the shared tables
+- [x] **R5** Mail, queue, cache, channels on the shared tables. `contract/subsystems/run.mjs`: 32 steps (a value cached, a job dispatched, a mail sent or a message broadcast by either backend is seen by the other; Node and Rust workers share one queue), on SQLite, MySQL, MariaDB and Postgres with the database and the Redis store. Also the R3/R4 gaps: forgot/reset password, resend verification, social sign-in, roles and permissions, breached passwords, legacy tokens, `#[derive(Model)]`, `#[derive(Validate)]` + `Valid<T>`, `.auth()`/`.permission()` routes, MySQL/MariaDB/Postgres, `tylix.config` in the binary, Rust compile errors in the page overlay (`contract/auth/run.mjs`: 82 steps + 33 mixed, on every database). Done 2026-12-03
 - [ ] **R6** Deployer site type "Tylix (Rust)", signed release binaries
 
 Crates (Cargo workspace in `crates/`):
 
-- [ ] `tylix-core`: `.env` config (same variable names), errors, logging
-- [ ] `tylix-db`: `sqlx` query layer mirroring the ORM API; migrations are still run by the Tylix CLI, never by Rust
-- [ ] `tylix-http`: `axum`-based, router built from manifests, middleware pipeline, response helpers, graceful shutdown, `abort!`/`HttpError` and the shared error-page lookup
-- [ ] `tylix-pages`: serves the precompiled page bundle (embedded in release builds), `public/` with `?v=` hashes, PWA files
-- [ ] `tylix-auth`: JWT and cookies, refresh rotation, rate limiting, password hashing compatible with the JS backend (switching backends must not reset users)
+- [x] `tylix-core`: `.env` config (same variable names), errors, logging
+- [x] `tylix-db`: `sqlx` query layer mirroring the ORM API; migrations are still run by the Tylix CLI, never by Rust
+- [x] `tylix-http`: `axum`-based, router built from manifests, middleware pipeline, response helpers, graceful shutdown, `abort!`/`HttpError` and the shared error-page lookup
+- [x] `tylix-pages`: serves the precompiled page bundle (embedded in release builds), `public/` with `?v=` hashes, PWA files
+- [x] `tylix-auth`: JWT and cookies, refresh rotation, rate limiting, password hashing compatible with the JS backend (switching backends must not reset users)
 - [ ] `tylix-validate`: rules generated from the schema, identical error format
 - [ ] `tylix-codegen`: structs, handlers, route registration from the IR
 - [ ] Debug payload parity (`APP_DEBUG`)

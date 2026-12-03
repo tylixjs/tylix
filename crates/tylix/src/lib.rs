@@ -36,33 +36,45 @@ extern crate self as tylix;
 pub mod api;
 mod app;
 pub mod auth;
+pub mod cache;
+pub mod channels;
 mod ctx;
+pub mod mail;
+pub mod permissions;
+pub mod queue;
 pub mod ratelimit;
 mod shared;
 pub mod store;
+pub mod validate;
 
 pub use api::{Body, Router};
 pub use app::App;
 pub use auth::AuthUser;
 pub use ctx::Ctx;
+#[doc(hidden)]
+pub use serde;
 pub use tylix_auth as auth_core;
 pub use tylix_auth::{random_hex, random_token};
 pub use tylix_core as core;
 pub use tylix_db as db;
 pub use tylix_http as http;
-pub use tylix_macros::Api;
+pub use tylix_macros::{Api, Model, Validate};
 pub use tylix_pages as pages;
 pub use tylix_pages::include_pack;
+pub use validate::Valid;
 
 /// What a route file needs.
 pub mod prelude {
-    pub use crate::{Api, App, AuthUser, Body, Ctx, Router};
+    pub use crate::cache::Cache;
+    pub use crate::mail::{Attachment, Message};
+    pub use crate::queue::{Backoff, Delay, Job, JobError};
+    pub use crate::{Api, App, AuthUser, Body, Ctx, Model, Router, Valid, Validate};
     pub use axum::Json;
     pub use axum::extract::{Path, Query};
     pub use axum::http::StatusCode;
     pub use serde::{Deserialize, Serialize};
     pub use serde_json::{Value, json};
-    pub use tylix_core::{HttpError, abort};
-    pub use tylix_db::{Db, Direction, Row, from_row, row};
+    pub use tylix_core::{HttpError, OrAbort, abort};
+    pub use tylix_db::{Db, Direction, Model as _, ModelQuery, Row, from_row, row};
     pub use tylix_http::{Error, JsonBody, RawBody, RequestInfo};
 }

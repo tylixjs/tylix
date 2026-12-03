@@ -1,0 +1,30 @@
+[package]
+name = "tylix-mail"
+description = "Tylix mail for Rust: the same mail views, MIME messages and transports (log, SMTP, Resend, SendGrid, Postmark, Mailgun, Amazon SES) as @tylix/mail."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tylix-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hex.workspace = true
+uuid.workspace = true
+getrandom.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+lettre.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

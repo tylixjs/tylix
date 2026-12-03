@@ -78,6 +78,30 @@ impl fmt::Display for HttpError {
 
 impl std::error::Error for HttpError {}
 
+/// `.or_abort(404)?`: a missing value as an [`HttpError`].
+///
+/// ```
+/// use tylix_core::{HttpError, OrAbort};
+/// fn find(id: i64) -> Option<&'static str> { (id == 1).then_some("post") }
+/// fn show(id: i64) -> Result<&'static str, HttpError> {
+///     find(id).or_abort(404)
+/// }
+/// assert_eq!(show(2).unwrap_err().status(), 404);
+/// ```
+pub trait OrAbort<T> {
+    fn or_abort(self, status: u16) -> Result<T, HttpError>;
+    fn or_abort_with(self, status: u16, message: &str) -> Result<T, HttpError>;
+}
+
+impl<T> OrAbort<T> for Option<T> {
+    fn or_abort(self, status: u16) -> Result<T, HttpError> {
+        self.ok_or_else(|| HttpError::new(status))
+    }
+    fn or_abort_with(self, status: u16, message: &str) -> Result<T, HttpError> {
+        self.ok_or_else(|| HttpError::new(status).message(message))
+    }
+}
+
 /// Returns early with an [`HttpError`]:
 ///
 /// ```

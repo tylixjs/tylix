@@ -43,6 +43,87 @@ impl Ctx {
     pub fn env(&self) -> &Env {
         &self.shared.env
     }
+
+    /// A context outside any request (a queued job).
+    pub(crate) fn for_worker(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            request: RequestInfo {
+                id: String::new(),
+                method: axum::http::Method::GET,
+                path: String::new(),
+                url: String::new(),
+                ip: "worker".into(),
+                secure: false,
+                wants_html: false,
+            },
+        }
+    }
+
+    /// The app cache (in the store, shared with Node).
+    pub fn cache(&self) -> Result<&crate::cache::Cache, Error> {
+        self.shared
+            .cache
+            .as_ref()
+            .ok_or_else(|| Error::internal("the app's store isn't available"))
+    }
+
+    /// Sends `data` to everyone on `channel` (whichever channel server runs).
+    pub async fn broadcast(&self, channel: &str, data: &serde_json::Value) -> Result<(), Error> {
+        Ok(crate::channels::broadcast(self.store()?, channel, data).await?)
+    }
+
+    /// Queues a job (`dispatch`), run by a Node or Rust worker.
+    pub async fn dispatch(&self, job: &str, payload: serde_json::Value) -> Result<tylix_db::Row, Error> {
+        Ok(crate::queue::dispatch(self.db()?, job, payload, crate::queue::Delay::none()).await?)
+    }
+
+    /// The app's mailer (`MAIL_DRIVER`; views in `resources/mail`).
+    pub fn mail(&self) -> &tylix_mail::Mailer {
+        &self.shared.mailer
+    }
+
+    fn permissions(&self) -> Result<&crate::permissions::Permissions, Error> {
+        self.shared
+            .permissions
+            .as_ref()
+            .ok_or_else(|| Error::internal("roles and permissions aren't set up: run `tylix make:permissions`"))
+    }
+
+    /// The signed-in user's roles and permissions.
+    pub async fn access(&self, user: &crate::AuthUser) -> Result<crate::permissions::Access, Error> {
+        Ok(self.permissions()?.access(&user.subject(), None).await?)
+    }
+
+    /// Whether the user may do `permission` (`permissions.can`).
+    pub async fn can(&self, user: &crate::AuthUser, permission: &str) -> Result<bool, Error> {
+        Ok(self.permissions()?.can(&user.subject(), permission, None).await?)
+    }
+
+    /// [`Ctx::can`] for one resource, asking the permission's rule.
+    pub async fn can_on(
+        &self,
+        user: &crate::AuthUser,
+        permission: &str,
+        resource: &serde_json::Value,
+    ) -> Result<bool, Error> {
+        Ok(self
+            .permissions()?
+            .can(&user.subject(), permission, Some(resource))
+            .await?)
+    }
+
+    /// `403` unless the user may do `permission`.
+    pub async fn authorize(&self, user: &crate::AuthUser, permission: &str) -> Result<(), Error> {
+        if self.can(user, permission).await? {
+            Ok(())
+        } else {
+            Err(Error::json(
+                403,
+                serde_json::json!({ "error": "You do not have permission to do that.", "required": permission }),
+            ))
+        }
+    }
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Ctx {

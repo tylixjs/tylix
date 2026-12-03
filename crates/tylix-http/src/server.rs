@@ -15,7 +15,7 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt;
 use serde_json::{Map, Value, json};
-use tylix_core::{Env, describe_status};
+use tylix_core::{AppConfig, Env, describe_status};
 use tylix_pages::{Assets, Bundle, Pack, Props};
 
 use crate::body::read_body;
@@ -26,6 +26,22 @@ use crate::request::{RequestInfo, request_host, request_info};
 use crate::router::Router;
 use crate::status_page::{StatusPage, Tone};
 
+/// A browser navigation for a hosted frontend's document (see
+/// [`App::document`]).
+#[derive(Debug, Clone)]
+pub struct DocumentRequest {
+    pub info: RequestInfo,
+    pub headers: HeaderMap,
+    /// An error status to show (`{ status, code, title, message,
+    /// requestId, path }`), for the frontend's own error page.
+    pub error: Option<Value>,
+}
+
+/// Renders a hosted frontend's document: `None` falls back to the
+/// server's own page.
+pub type DocumentFn =
+    Arc<dyn Fn(DocumentRequest) -> Pin<Box<dyn Future<Output = Option<Response>> + Send>> + Send + Sync>;
+
 type CheckFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 type Check = Arc<dyn Fn() -> CheckFuture + Send + Sync>;
 type Layer = Box<dyn FnOnce(axum::Router) -> axum::Router + Send>;
@@ -35,6 +51,7 @@ pub(crate) struct Inner {
     pages: Option<Bundle>,
     assets: Assets,
     checks: Vec<(String, Check)>,
+    document: Option<DocumentFn>,
     started: Instant,
 }
 
@@ -62,13 +79,22 @@ impl Deref for Shared {
 ///         .run();
 /// }
 /// ```
+/// A change to the server settings, applied when the app starts.
+type Configurator = Box<dyn Fn(&mut ServerConfig) + Send>;
+/// Status, JSON body and extra headers of a failed request's response.
+type FailureResponse = (u16, Value, Vec<(String, String)>);
+
 pub struct App {
     env: Env,
     config: ServerConfig,
+    configurators: Vec<Configurator>,
+    pack: Option<Arc<Pack>>,
     router: Router,
     pages: Option<Bundle>,
     assets: Assets,
     checks: Vec<(String, Check)>,
+    document: Option<DocumentFn>,
+    port_cell: Option<Arc<std::sync::atomic::AtomicU16>>,
     layers: Vec<Layer>,
     errors: Vec<String>,
 }
@@ -211,6 +237,64 @@ impl Inner {
         res.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         res
+    }
+
+    // The error a document shows for a failure on a browser navigation
+    // (sendStatusPage's info), its status and the headers to keep.
+    fn failure_error(&self, info: &RequestInfo, failure: &Failure) -> Option<FailureResponse> {
+        let (status, code, title, message, request_id, headers) = match failure {
+            Failure::Http(err) => {
+                let status = err.status();
+                let (title, message) = describe_status(status, err.shown_message());
+                let id = if status >= 500 { info.id.clone() } else { String::new() };
+                (
+                    status,
+                    status.to_string(),
+                    title.to_string(),
+                    message.to_string(),
+                    id,
+                    err.headers().to_vec(),
+                )
+            }
+            Failure::BadRequest => (
+                400,
+                "400".into(),
+                "Bad request".into(),
+                "The address of this page isn't valid. Check the link and try again.".into(),
+                String::new(),
+                Vec::new(),
+            ),
+            Failure::Internal(message) => (
+                500,
+                "500".into(),
+                "Something went wrong".into(),
+                if self.config.debug {
+                    message.clone()
+                } else {
+                    "The server hit an unexpected error. Please try again in a moment.".into()
+                },
+                info.id.clone(),
+                Vec::new(),
+            ),
+            Failure::Json(..) => return None,
+        };
+        Some((
+            status,
+            json!({ "status": status, "code": code, "title": title, "message": message, "requestId": request_id, "path": info.path }),
+            headers,
+        ))
+    }
+
+    fn log_failure(&self, info: &RequestInfo, failure: &Failure) {
+        match failure {
+            Failure::Http(err) if err.status() >= 500 => {
+                tracing::error!(request_id = %info.id, method = %info.method, path = %info.path, "{} {} failed: {err}", info.method, info.path);
+            }
+            Failure::Internal(message) => {
+                tracing::error!(request_id = %info.id, method = %info.method, path = %info.path, "{} {} failed: {message}", info.method, info.path);
+            }
+            _ => {}
+        }
     }
 
     fn render_failure(&self, info: &RequestInfo, failure: Failure) -> Response {
@@ -360,7 +444,7 @@ impl Inner {
     // Everything no app route took: PWA files, pages, /health and /ready,
     // public/ files, then a 404 (the closest _not-found page, the app's
     // 404 page or the built-in one for browsers; JSON for the rest).
-    async fn fallback(&self, info: &RequestInfo) -> Response {
+    async fn fallback(&self, info: &RequestInfo, headers: &HeaderMap) -> Response {
         if matches!(info.method, Method::GET | Method::HEAD) {
             if let Some(res) = self.pwa_file(&info.path) {
                 return res;
@@ -390,11 +474,36 @@ impl Inner {
                 return self.ready().await;
             }
             if let Some(asset) = self.assets.get(&info.path) {
+                let immutable = asset.immutable;
+                let client = asset.client;
                 let mut res = html_response(StatusCode::OK, asset.content_type, asset.bytes);
-                if self.config.production {
+                // A hosted frontend's files: Vite fingerprints /assets/, so
+                // those are cached for good (as Node's frontend host does).
+                let cache = if immutable {
+                    Some("public, max-age=31536000, immutable")
+                } else if self.config.production || client {
+                    Some("public, max-age=3600")
+                } else {
+                    None
+                };
+                if let Some(cache) = cache {
                     res.headers_mut()
-                        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
+                        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
                 }
+                return res;
+            }
+            // A hosted frontend: every other browser navigation gets its
+            // document, and its own router decides what to show.
+            if info.wants_html
+                && !info.path.starts_with("/api/")
+                && let Some(document) = &self.document
+                && let Some(res) = document(DocumentRequest {
+                    info: info.clone(),
+                    headers: headers.clone(),
+                    error: None,
+                })
+                .await
+            {
                 return res;
             }
         }
@@ -469,7 +578,39 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
         }
     };
     if let Some(failure) = res.extensions_mut().remove::<Failure>() {
-        res = shared.render_failure(&info, failure);
+        // A hosted frontend shows errors on browser navigations with its
+        // own error page (its document with the error embedded).
+        let document = match (&shared.document, info.wants_html) {
+            (Some(document), true) => match shared.failure_error(&info, &failure) {
+                Some((status, error, headers)) => {
+                    shared.log_failure(&info, &failure);
+                    document(DocumentRequest {
+                        info: info.clone(),
+                        headers: request_headers.clone(),
+                        error: Some(error),
+                    })
+                    .await
+                    .map(|mut res| {
+                        *res.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                        for (name, value) in headers {
+                            if let (Ok(name), Ok(value)) =
+                                (HeaderName::try_from(name.as_str()), HeaderValue::from_str(&value))
+                                && !res.headers().contains_key(&name)
+                            {
+                                res.headers_mut().insert(name, value);
+                            }
+                        }
+                        res
+                    })
+                }
+                None => None,
+            },
+            _ => None,
+        };
+        res = match document {
+            Some(res) => res,
+            None => shared.render_failure(&info, failure),
+        };
     }
     shared.apply_security_headers(&info, res.headers_mut());
     let res = compress_json(res, &request_headers, shared.config.compress_min_bytes).await;
@@ -493,29 +634,62 @@ impl App {
         } else {
             "production"
         };
-        match Env::load(Path::new("."), default_mode) {
+        let mut app = match Env::load(Path::new("."), default_mode) {
             Ok(env) => Self::with_env(env),
             Err(err) => {
                 let mut app = Self::with_env(Env::from_map(Default::default()));
                 app.errors.push(format!("Reading .env: {err}"));
                 app
             }
+        };
+        // tylix.config as `tylix dev` / `tylix build` resolved it. A release
+        // binary's embedded copy (see App::pack) replaces it.
+        match AppConfig::load(Path::new(".")) {
+            Some(Ok(config)) => app.apply_config(config),
+            Some(Err(err)) => app.errors.push(err),
+            None => {}
         }
+        app
+    }
+
+    fn server_config(env: &Env) -> ServerConfig {
+        if env.get_non_empty("NODE_ENV").is_none() && !cfg!(debug_assertions) {
+            ServerConfig::from_env(&env.clone().with_default("NODE_ENV", "production"))
+        } else {
+            ServerConfig::from_env(env)
+        }
+    }
+
+    /// Layers a resolved `tylix.config` under the environment (see
+    /// [`Env::with_config`]) and derives the server settings again;
+    /// changes made with [`App::configure`] are kept.
+    pub fn apply_config(&mut self, config: AppConfig) {
+        self.env = self.env.clone().with_config(config);
+        self.config = Self::server_config(&self.env);
+        for f in &self.configurators {
+            f(&mut self.config);
+        }
+    }
+
+    /// The pack the app serves (when it has one).
+    pub fn pack_handle(&self) -> Option<Arc<Pack>> {
+        self.pack.clone()
     }
 
     /// An app configured from `env`.
     pub fn with_env(env: Env) -> Self {
-        let mut config = ServerConfig::from_env(&env);
-        if env.get_non_empty("NODE_ENV").is_none() && !cfg!(debug_assertions) {
-            config = ServerConfig::from_env(&env.clone().with_default("NODE_ENV", "production"));
-        }
+        let config = Self::server_config(&env);
         Self {
             env,
             config,
+            configurators: Vec::new(),
+            pack: None,
             router: Router::new(),
             pages: None,
             assets: Assets::none(),
             checks: Vec::new(),
+            document: None,
+            port_cell: None,
             layers: Vec::new(),
             errors: Vec::new(),
         }
@@ -530,8 +704,9 @@ impl App {
     }
 
     /// Changes the server settings.
-    pub fn configure(mut self, f: impl FnOnce(&mut ServerConfig)) -> Self {
+    pub fn configure(mut self, f: impl Fn(&mut ServerConfig) + Send + 'static) -> Self {
         f(&mut self.config);
+        self.configurators.push(Box::new(f));
         self
     }
 
@@ -551,6 +726,15 @@ impl App {
     fn with_pack(mut self, pack: io::Result<Arc<Pack>>, public_dir: PathBuf) -> Self {
         match pack {
             Ok(pack) => {
+                match pack.read("config.json") {
+                    Ok(Some(bytes)) => match AppConfig::parse(&bytes) {
+                        Ok(config) => self.apply_config(config),
+                        Err(err) => self.errors.push(err),
+                    },
+                    Ok(None) => {}
+                    Err(err) => self.errors.push(format!("The embedded config can't be read: {err}")),
+                }
+                self.pack = Some(pack.clone());
                 match Bundle::from_pack(pack.clone()) {
                     Ok(pages) => self.pages = pages,
                     Err(err) => self.errors.push(err.to_string()),
@@ -594,6 +778,21 @@ impl App {
         self
     }
 
+    /// Where to record the port the server binds (for requests the app
+    /// makes to itself).
+    pub fn track_port(mut self, cell: Arc<std::sync::atomic::AtomicU16>) -> Self {
+        self.port_cell = Some(cell);
+        self
+    }
+
+    /// A hosted frontend's document renderer (React, Vue, Svelte,
+    /// Angular): browser navigations no route, page or file answered get
+    /// it, and so do error statuses on browser navigations.
+    pub fn document(mut self, document: DocumentFn) -> Self {
+        self.document = Some(document);
+        self
+    }
+
     /// Shares `value` with every handler, which reads it with
     /// `axum::Extension<T>` (or from the request's extensions).
     pub fn extension<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
@@ -620,6 +819,7 @@ impl App {
             pages: self.pages,
             assets: self.assets,
             checks: self.checks,
+            document: self.document,
             started: Instant::now(),
         }));
         let fallback = {
@@ -632,7 +832,7 @@ impl App {
                         .get::<RequestInfo>()
                         .cloned()
                         .unwrap_or_else(|| request_info(&req, false));
-                    shared.fallback(&info).await
+                    shared.fallback(&info, req.headers()).await
                 }
             }
         };
@@ -652,6 +852,7 @@ impl App {
     /// SIGINT/SIGTERM. `on_listen` gets the port actually bound.
     pub async fn serve_with(self, on_listen: impl FnOnce(u16)) -> io::Result<()> {
         let config = self.config.clone();
+        let port_cell = self.port_cell.clone();
         let router = self.into_router()?;
         let mut port = config.port;
         let mut attempts = 0;
@@ -684,7 +885,11 @@ impl App {
                 }
             }
         };
-        on_listen(listener.local_addr()?.port());
+        let bound = listener.local_addr()?.port();
+        if let Some(cell) = port_cell {
+            cell.store(bound, std::sync::atomic::Ordering::SeqCst);
+        }
+        on_listen(bound);
         axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
             .with_graceful_shutdown(shutdown_signal())
             .await

@@ -9,7 +9,7 @@ use tylix_http::ServerConfig;
 
 use crate::api::Router;
 
-use crate::auth::{self, AuthState, DEV_AUTH_SECRET, SessionSettings, Sessions};
+use crate::auth::{self, AuthParts, AuthState, DEV_AUTH_SECRET, SessionSettings, Sessions};
 use crate::shared::Shared;
 use crate::store::Store;
 
@@ -28,7 +28,10 @@ pub struct App {
     http: tylix_http::App,
     base_dir: PathBuf,
     router: Router,
-    auth: Option<SessionSettings>,
+    auth: Option<Option<SessionSettings>>,
+    permission_rules: Vec<(String, crate::permissions::Rule)>,
+    jobs: crate::queue::Jobs,
+    channels: crate::channels::Channels,
 }
 
 impl Default for App {
@@ -46,6 +49,9 @@ impl App {
             base_dir: PathBuf::from("."),
             router: Router::new(),
             auth: None,
+            permission_rules: Vec::new(),
+            jobs: Default::default(),
+            channels: Default::default(),
         }
     }
 
@@ -57,6 +63,9 @@ impl App {
             base_dir: base_dir.into(),
             router: Router::new(),
             auth: None,
+            permission_rules: Vec::new(),
+            jobs: Default::default(),
+            channels: Default::default(),
         }
     }
 
@@ -69,7 +78,7 @@ impl App {
     }
 
     /// Changes the server settings.
-    pub fn configure(mut self, f: impl FnOnce(&mut ServerConfig)) -> Self {
+    pub fn configure(mut self, f: impl Fn(&mut ServerConfig) + Send + 'static) -> Self {
         self.http = self.http.configure(f);
         self
     }
@@ -103,58 +112,116 @@ impl App {
 
     /// Sign-up, login and sessions (the routes of `tylix make:auth`'s
     /// AuthController), on the app's `users` and `auth_sessions` tables.
-    pub fn auth(self) -> Self {
-        self.auth_with(SessionSettings::default())
+    /// The access token lifts `auth.tokenExpiresInSeconds` from
+    /// `tylix.config` (15 minutes by default, at most an hour).
+    pub fn auth(mut self) -> Self {
+        self.auth = Some(None);
+        self
     }
 
     /// [`App::auth`] with other session lifetimes.
     pub fn auth_with(mut self, settings: SessionSettings) -> Self {
-        self.auth = Some(settings);
+        self.auth = Some(Some(settings));
+        self
+    }
+
+    /// A resource rule for [`Ctx::can_on`](crate::Ctx::can_on):
+    /// `.permission_rule("posts.update", |c| c.granted || c.resource["user_id"] == c.user["id"])`.
+    pub fn permission_rule(
+        mut self,
+        permission: &str,
+        rule: impl Fn(&crate::permissions::RuleInput<'_>) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.permission_rules
+            .push((permission.to_string(), std::sync::Arc::new(rule)));
+        self
+    }
+
+    /// The jobs this app runs with `queue:work` (see [`crate::queue`]).
+    pub fn jobs(mut self, f: impl FnOnce(&mut crate::queue::Jobs)) -> Self {
+        f(&mut self.jobs);
+        self
+    }
+
+    /// The channels this app serves with `channels:work` (see
+    /// [`crate::channels`]).
+    pub fn channels(mut self, f: impl FnOnce(&mut crate::channels::Channels)) -> Self {
+        f(&mut self.channels);
         self
     }
 
     /// What the app's routes take and return, as `TYLIX_DESCRIBE=1`
-    /// prints it (see [`crate::api`]).
+    /// prints it (see [`crate::api`]), with its job and channel names.
     pub fn describe(mut self) -> serde_json::Value {
         if self.auth.is_some() {
             auth::routes(&mut self.router);
         }
-        self.router.describe()
+        let mut description = self.router.describe();
+        description["jobs"] = serde_json::json!(self.jobs.names());
+        description["channels"] = serde_json::json!(self.channels.names());
+        description
     }
 
     fn finish(self) -> tylix_http::App {
+        self.build().0
+    }
+
+    fn build(
+        mut self,
+    ) -> (
+        tylix_http::App,
+        Arc<Shared>,
+        crate::queue::Jobs,
+        crate::channels::Channels,
+    ) {
+        let jobs = std::mem::take(&mut self.jobs);
+        let channels = std::mem::take(&mut self.channels);
         let env = self.http.env().clone();
         let production = self.http.config().production;
+        let pack = self.http.pack_handle();
         let mut http = self.http;
         let mut router = self.router;
         let db = Db::from_env(&env, &self.base_dir).map_err(|e| e.message().to_string());
         let store = match Store::from_env(&env, db.as_ref().ok()) {
             Ok(store) => Some(store),
             Err(err) => {
-                if self.auth.is_some() {
-                    http = http.fail(err);
-                }
+                http = http.fail(err);
                 None
             }
+        };
+        let mailer = crate::mail::mailer(&env, db.as_ref().ok(), pack, self.base_dir.clone());
+
+        // Roles and permissions: when the app has app/permissions (its
+        // options are in the resolved config) or registered rules.
+        let permissions = match (&db, env.config("permissions")) {
+            (Ok(db), config) if config.is_some() || !self.permission_rules.is_empty() => {
+                let mut p = crate::permissions::Permissions::new(db.clone(), config);
+                for (name, rule) in self.permission_rules {
+                    p = p.rule(&name, move |input| rule(input));
+                }
+                Some(p)
+            }
+            _ => None,
         };
 
         let mut auth_state = None;
         if let Some(settings) = self.auth {
+            let settings = settings.unwrap_or_else(|| session_settings(&env));
             match (&db, &store, auth_keyring(&env, production)) {
                 (Err(err), _, _) => http = http.fail(err.clone()),
                 (_, _, Err(err)) => http = http.fail(err),
                 (Ok(db), Some(store), Ok(keyring)) => {
                     let sessions = Sessions::new(db.clone(), TokenSigner::new(keyring), settings, production);
-                    let app_url = env
-                        .get_non_empty("APP_URL")
-                        .unwrap_or_else(|| "http://localhost:3000".into());
-                    let mail_driver = env.get_non_empty("MAIL_DRIVER").unwrap_or_else(|| "log".into());
                     auth_state = Some(Arc::new(AuthState::new(
                         sessions,
-                        db.clone(),
-                        store.clone(),
-                        app_url,
-                        mail_driver,
+                        AuthParts {
+                            db: db.clone(),
+                            store: store.clone(),
+                            mailer: mailer.clone(),
+                            env: env.clone(),
+                            permissions: permissions.clone(),
+                            production,
+                        },
                     )));
                     auth::routes(&mut router);
                 }
@@ -163,7 +230,7 @@ impl App {
         }
 
         http = http.routes(|r| {
-            r.absorb(router.http);
+            r.absorb(router.into_http());
         });
         if let Ok(db) = &db {
             let db = db.clone();
@@ -172,12 +239,22 @@ impl App {
                 async move { db.ping().await.map_err(|e| e.message().to_string()) }
             });
         }
-        http.extension(Arc::new(Shared {
+        if let Some(store) = store.clone().filter(|s| s.driver() == "redis") {
+            http = http.readiness_check("store", move || {
+                let store = store.clone();
+                async move { store.ping().await.map_err(|e| e.to_string()) }
+            });
+        }
+        let shared = Arc::new(Shared {
             env,
             db,
+            cache: store.clone().map(crate::cache::Cache::new),
             store,
+            mailer,
             auth: auth_state,
-        }))
+            permissions,
+        });
+        (http.extension(shared.clone()), shared, jobs, channels)
     }
 
     /// The finished router (for tests, or to serve it yourself).
@@ -199,13 +276,132 @@ impl App {
     ///
     /// With `TYLIX_DESCRIBE=1` it prints [`App::describe`] as JSON instead
     /// and exits (the Tylix CLI reads it for the typed client).
+    ///
+    /// `queue:work` runs the queue worker instead (`--poll <ms>`, default
+    /// 2000), and `channels:work` the channel server on `CHANNELS_PORT`.
     pub fn run(self) {
         if std::env::var("TYLIX_DESCRIBE").as_deref() == Ok("1") {
             println!("{}", self.describe());
             return;
         }
-        self.finish().run()
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match args.first().map(String::as_str) {
+            Some("queue:work") => self.run_worker(&args[1..]),
+            Some("channels:work") => self.run_channels(),
+            Some(other) if !other.starts_with('-') => {
+                eprintln!(
+                    "✘ Unknown command \"{other}\". Run with no arguments for the server, or queue:work / channels:work."
+                );
+                std::process::exit(2);
+            }
+            _ => self.finish().run(),
+        }
     }
+
+    fn runtime(env: &tylix_core::Env, production: bool) -> tokio::runtime::Runtime {
+        tylix_http::logging::init(env, production);
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap_or_else(|err| {
+                eprintln!("✘ Failed to start: {err}");
+                std::process::exit(1)
+            })
+    }
+
+    fn run_worker(self, args: &[String]) {
+        let production = self.config().production;
+        let poll = args
+            .windows(2)
+            .find(|w| w[0] == "--poll")
+            .and_then(|w| w[1].parse::<u64>().ok())
+            .unwrap_or(2000);
+        let rt = Self::runtime(self.env(), production);
+        let result = rt.block_on(async move {
+            let (_, shared, jobs, _) = self.build();
+            if jobs.names().is_empty() {
+                return Err(
+                    "This app registers no jobs: add them with App::jobs(|q| q.job(\"Name\", handler)).".to_string(),
+                );
+            }
+            crate::queue::Worker {
+                jobs: Arc::new(jobs),
+                shared,
+                poll: std::time::Duration::from_millis(poll.max(50)),
+                batch: 5,
+            }
+            .run()
+            .await
+            .map_err(|e| e.to_string())
+        });
+        if let Err(err) = result {
+            eprintln!("✘ {err}");
+            std::process::exit(1);
+        }
+    }
+
+    fn run_channels(self) {
+        let production = self.config().production;
+        let port = self
+            .env()
+            .get_non_empty("CHANNELS_PORT")
+            .and_then(|p| p.trim().parse::<u16>().ok())
+            .unwrap_or(6001);
+        let rt = Self::runtime(self.env(), production);
+        let result = rt.block_on(async move {
+            let (_, shared, _, channels) = self.build();
+            if channels.is_empty() {
+                return Err(std::io::Error::other(
+                    "This app registers no channels: add them with App::channels(|c| c.channel(\"name\")).",
+                ));
+            }
+            crate::channels::ChannelServer::new(channels, shared.store.clone())
+                .serve(port, |port| {
+                    println!("Channel server listening on ws://localhost:{port}")
+                })
+                .await
+        });
+        if let Err(err) = result {
+            eprintln!("✘ Failed to start the channel server: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Resolves on SIGINT or SIGTERM.
+pub(crate) async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+}
+
+// The generated AuthController's lifetimes, with the access token from
+// auth.tokenExpiresInSeconds (default 15 minutes, capped at an hour).
+fn session_settings(env: &tylix_core::Env) -> SessionSettings {
+    let mut settings = SessionSettings::default();
+    if let Some(seconds) = env
+        .config("auth.tokenExpiresInSeconds")
+        .and_then(serde_json::Value::as_f64)
+        && seconds > 0.0
+    {
+        settings.access_ttl_seconds = (seconds as u64).min(3600);
+    }
+    settings
 }
 
 // AUTH_SECRET (one secret, as the Node backend reads it). Production
@@ -213,7 +409,7 @@ impl App {
 fn auth_keyring(env: &Env, production: bool) -> Result<Keyring, String> {
     let secret = env.get_non_empty("AUTH_SECRET");
     if production && secret.as_deref().is_none_or(|s| s == DEV_AUTH_SECRET) {
-        return Err("auth.secret is missing or still the public default dev secret. Set AUTH_SECRET in the environment before running the server.".into());
+        return Err("auth.secret is missing or still the public default dev secret. Set AUTH_SECRET in the environment before running the server (secrets are read from the environment only, never from tylix.config).".into());
     }
     let secret = secret.unwrap_or_else(|| DEV_AUTH_SECRET.into());
     let ring = if production {

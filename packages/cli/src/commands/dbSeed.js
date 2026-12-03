@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { detectLanguage } from '@tylix/shared'
-import { bootstrapDatabase } from '../bootstrap.js'
+import { bootstrapDatabase, closeDatabase } from '../bootstrap.js'
 
 export async function dbSeed() {
   const baseDir = process.cwd()
@@ -26,6 +26,10 @@ export async function dbSeed() {
   }
 
   const mod = await import(pathToFileURL(seederPath).href)
-  await mod.seed()
+  try {
+    await mod.seed()
+  } finally {
+    await closeDatabase()
+  }
   console.log('✔ Database seeded')
 }

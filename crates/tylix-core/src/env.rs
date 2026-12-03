@@ -42,6 +42,7 @@ pub struct Env {
     shell: Shell,
     mode: String,
     defaults: HashMap<String, String>,
+    config: std::sync::Arc<crate::AppConfig>,
 }
 
 #[derive(Debug, Clone)]
@@ -254,6 +255,7 @@ impl Env {
             shell: Shell::Fixed(HashMap::new()),
             mode: "development".into(),
             defaults: HashMap::new(),
+            config: Default::default(),
         }
     }
 
@@ -356,6 +358,7 @@ impl Env {
             shell,
             mode,
             defaults: HashMap::new(),
+            config: Default::default(),
         })
     }
 
@@ -375,6 +378,33 @@ impl Env {
     pub fn with_default(mut self, key: &str, value: &str) -> Self {
         self.defaults.insert(key.to_string(), value.to_string());
         self
+    }
+
+    /// Layers a resolved `tylix.config` under the environment: each of its
+    /// settings applies when no `.env` file or shell variable sets it (as
+    /// in Node, where the environment beats the config file). Replaces a
+    /// config layered before.
+    pub fn with_config(mut self, config: crate::AppConfig) -> Self {
+        for (key, _) in &self.config.env {
+            self.defaults.remove(key);
+        }
+        for (key, value) in &config.env {
+            self.defaults.insert(key.clone(), value.clone());
+        }
+        self.config = std::sync::Arc::new(config);
+        self
+    }
+
+    /// A `tylix.config` value no variable sets, by dotted path
+    /// (`auth.tokenExpiresInSeconds`).
+    pub fn config(&self, path: &str) -> Option<&serde_json::Value> {
+        self.config.get(path)
+    }
+
+    /// Whether `key`'s value comes from `tylix.config` (not the
+    /// environment).
+    pub fn from_config_file(&self, key: &str) -> bool {
+        self.shell.get(key).is_none() && !self.vars.contains_key(key) && self.config.env.iter().any(|(k, _)| k == key)
     }
 
     /// A setting that is set and not empty.

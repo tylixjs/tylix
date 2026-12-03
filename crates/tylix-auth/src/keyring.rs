@@ -109,6 +109,21 @@ impl Keyring {
         self.kids.iter().position(|k| k == kid)
     }
 
+    /// The 32-byte AES-256 key for `purpose` from secret `index` (info
+    /// `tylix-auth:aes:<purpose>`, as `keyring.aes()` in `@tylix/auth`).
+    pub fn aes_key(&self, purpose: &str, index: usize) -> [u8; 32] {
+        let bytes = derive_key_bytes(&self.secrets[index], &format!("tylix-auth:aes:{purpose}"), 32);
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes);
+        key
+    }
+
+    /// The first secret as written (legacy two-part tokens are signed with
+    /// it directly).
+    pub fn primary_secret(&self) -> &str {
+        &self.secrets[0]
+    }
+
     /// The 32-byte HMAC key for `purpose` from secret `index`
     /// (`jwt:access`, `jwt:email-verify`, `refresh`, ...).
     pub fn hmac_key(&self, purpose: &str, index: usize) -> [u8; 32] {

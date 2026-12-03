@@ -11,14 +11,19 @@
 //! | `POST /api/auth/refresh` | rotates the refresh token |
 //! | `POST /api/auth/logout` | ends this session |
 //! | `POST /api/auth/logout-all` | ends every session of the user |
-//! | `GET /api/me` | the signed-in user |
+//! | `GET /api/me` | the signed-in user (with `access` when the app has roles) |
 //! | `GET /api/auth/sessions`, `DELETE /api/auth/sessions/:id` | the user's devices |
 //! | `GET /api/auth/verify-email` | the link in the verification email |
+//! | `POST /api/auth/resend-verification` | a new verification link |
+//! | `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` | password reset by email |
 //! | `POST /api/auth/change-password` | keeps this session, ends the others |
+//! | `GET /api/auth/providers` | which social sign-ins are configured |
+//! | `GET /api/auth/oauth/:provider`, `.../callback` | "Continue with Google / GitHub" |
 //!
-//! Not in Rust yet: forgot/reset password and resending the verification
-//! email (they need mail, step R5), social sign-in, and roles and
-//! permissions on `/api/me`.
+//! Passwords are checked against Have I Been Pwned when
+//! `AUTH_CHECK_BREACHED_PASSWORDS=true` (or `auth.checkBreachedPasswords`),
+//! and access tokens of controllers made before 1.5 (two-part tokens) are
+//! still accepted, as in Node.
 //!
 //! Routes of your own take [`AuthUser`] to require a signed-in user:
 //!
@@ -30,6 +35,8 @@
 
 mod controller;
 mod cookies;
+mod oauth;
+mod password_resets;
 pub mod rules;
 pub mod sessions;
 pub mod users;
@@ -37,6 +44,7 @@ pub mod users;
 use std::sync::Arc;
 
 use crate::api::Router;
+pub use crate::permissions::{Access, Permissions};
 use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
 use axum::http::request::Parts;
@@ -60,25 +68,72 @@ pub struct AuthState {
     pub sessions: Sessions,
     pub(crate) db: Db,
     pub(crate) store: Store,
+    pub(crate) mailer: tylix_mail::Mailer,
+    pub(crate) sealer: tylix_auth::Sealer,
+    pub(crate) env: tylix_core::Env,
+    pub(crate) permissions: Option<crate::permissions::Permissions>,
     pub(crate) throttle: LoginThrottle,
     pub(crate) register_limiter: Limiter,
     pub(crate) change_password_limiter: Limiter,
-    /// APP_URL, for the links in emails.
+    pub(crate) forgot_ip_limiter: Limiter,
+    pub(crate) forgot_email_limiter: Limiter,
+    pub(crate) resend_ip_limiter: Limiter,
+    pub(crate) resend_email_limiter: Limiter,
+    pub(crate) oauth_limiter: Limiter,
+    /// APP_URL (or app.url), for the links in emails.
     pub(crate) app_url: String,
-    pub(crate) mail_driver: String,
+    /// Whether APP_URL was set (the OAuth callback otherwise uses the
+    /// request's host, as Node does).
+    pub(crate) app_url_set: bool,
+    /// `auth.checkBreachedPasswords` / AUTH_CHECK_BREACHED_PASSWORDS.
+    pub(crate) check_breached: bool,
+    pub(crate) production: bool,
+}
+
+/// What [`AuthState::new`] needs besides the sessions.
+pub(crate) struct AuthParts {
+    pub db: Db,
+    pub store: Store,
+    pub mailer: tylix_mail::Mailer,
+    pub env: tylix_core::Env,
+    pub permissions: Option<crate::permissions::Permissions>,
+    pub production: bool,
 }
 
 impl AuthState {
-    pub(crate) fn new(sessions: Sessions, db: Db, store: Store, app_url: String, mail_driver: String) -> Self {
+    pub(crate) fn new(sessions: Sessions, parts: AuthParts) -> Self {
+        let env = parts.env;
+        let app_url_raw = env.get_non_empty("APP_URL");
+        let app_url = app_url_raw
+            .clone()
+            .unwrap_or_else(|| "http://localhost:3000".into())
+            .trim_end_matches('/')
+            .to_string();
+        let check_breached = match env.get_non_empty("AUTH_CHECK_BREACHED_PASSWORDS") {
+            Some(v) => v == "true",
+            None => env.config("auth.checkBreachedPasswords") == Some(&Value::Bool(true)),
+        };
+        let sealer = tylix_auth::Sealer::new(sessions.signer().keyring().clone());
         Self {
             sessions,
-            db,
-            store,
+            db: parts.db,
+            store: parts.store,
+            mailer: parts.mailer,
+            sealer,
+            permissions: parts.permissions,
             throttle: LoginThrottle::default(),
             register_limiter: Limiter::new("register", 20, 3_600_000),
             change_password_limiter: Limiter::new("change-password", 10, 15 * 60_000),
+            forgot_ip_limiter: Limiter::new("forgot-password-ip", 10, 15 * 60_000),
+            forgot_email_limiter: Limiter::new("forgot-password-email", 5, 3_600_000),
+            resend_ip_limiter: Limiter::new("resend-verification-ip", 10, 15 * 60_000),
+            resend_email_limiter: Limiter::new("resend-verification-email", 3, 3_600_000),
+            oauth_limiter: Limiter::new("oauth-callback", 30, 15 * 60_000),
             app_url,
-            mail_driver,
+            app_url_set: app_url_raw.is_some(),
+            check_breached,
+            production: parts.production,
+            env,
         }
     }
 }
@@ -93,22 +148,34 @@ pub(crate) fn routes(r: &mut Router) {
         .post("/api/auth/refresh", refresh)
         .post("/api/auth/logout", logout)
         .get("/api/auth/verify-email", verify_email)
+        .post("/api/auth/forgot-password", forgot_password)
+        .post("/api/auth/reset-password", reset_password)
         .get("/api/me", me)
+        .post("/api/auth/resend-verification", resend_verification)
         .get("/api/auth/sessions", sessions)
         .delete("/api/auth/sessions/:id", revoke_session)
         .post("/api/auth/logout-all", logout_all)
-        .post("/api/auth/change-password", change_password);
+        .post("/api/auth/change-password", change_password)
+        .get("/api/auth/providers", oauth_providers)
+        .get("/api/auth/oauth/:provider", oauth_start)
+        .get("/api/auth/oauth/:provider/callback", oauth_callback);
     for (method, pattern, auth) in [
         ("POST", "/api/register", false),
         ("POST", "/api/login", false),
         ("POST", "/api/auth/refresh", false),
         ("POST", "/api/auth/logout", false),
         ("GET", "/api/auth/verify-email", false),
+        ("POST", "/api/auth/forgot-password", false),
+        ("POST", "/api/auth/reset-password", false),
         ("GET", "/api/me", true),
+        ("POST", "/api/auth/resend-verification", false),
         ("GET", "/api/auth/sessions", true),
         ("DELETE", "/api/auth/sessions/:id", true),
         ("POST", "/api/auth/logout-all", true),
         ("POST", "/api/auth/change-password", true),
+        ("GET", "/api/auth/providers", false),
+        ("GET", "/api/auth/oauth/:provider", false),
+        ("GET", "/api/auth/oauth/:provider/callback", false),
     ] {
         r.document(method, pattern, auth);
     }
@@ -127,22 +194,66 @@ pub struct AuthUser {
     pub claims: Map<String, Value>,
 }
 
+impl AuthUser {
+    /// The user as a permissions subject (`{ "id": user_id }`).
+    pub fn subject(&self) -> Value {
+        json!({ "id": self.user_id })
+    }
+}
+
 fn unauthorized(message: &str) -> Response {
     (StatusCode::UNAUTHORIZED, axum::Json(json!({ "error": message }))).into_response()
 }
 
-// verifyTylixAccessToken's answer for a token that isn't a JWT.
-fn legacy_token_error(token: &str) -> &'static str {
-    let canonical = |s: &str| {
-        !s.is_empty()
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            && tylix_auth::base64url_decode(s).is_some_and(|bytes| tylix_auth::base64url_encode(bytes) == s)
+/// `.auth()` on a route: the request goes on only with a valid session,
+/// and the handler finds the user already checked.
+pub(crate) async fn require_auth(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let (mut parts, body) = req.into_parts();
+    match AuthUser::from_request_parts(&mut parts, &()).await {
+        Ok(user) => {
+            parts.extensions.insert(user);
+            next.run(axum::extract::Request::from_parts(parts, body)).await
+        }
+        Err(res) => res,
+    }
+}
+
+/// `.permission(name)` on a route (after `.auth()`).
+pub(crate) async fn require_permission(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+    permission: Arc<str>,
+) -> Response {
+    let (mut parts, body) = req.into_parts();
+    let user = match AuthUser::from_request_parts(&mut parts, &()).await {
+        Ok(user) => user,
+        Err(res) => return res,
     };
-    match token.split('.').collect::<Vec<_>>()[..] {
-        // Two-part tokens of controllers older than 1.5: never signed by
-        // this backend's keys.
-        [payload, signature] if canonical(payload) && canonical(signature) => "Invalid signature",
-        _ => "Malformed token",
+    let Some(permissions) = parts
+        .extensions
+        .get::<Arc<Shared>>()
+        .and_then(|s| s.permissions.clone())
+    else {
+        return tylix_http::Error::internal(
+            "route .permission() needs roles and permissions: run `tylix make:permissions`",
+        )
+        .into_response();
+    };
+    match permissions.can(&user.subject(), &permission, None).await {
+        Ok(true) => next.run(axum::extract::Request::from_parts(parts, body)).await,
+        Ok(false) => (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({ "error": "You do not have permission to do that.", "required": &*permission })),
+        )
+            .into_response(),
+        Err(err) => {
+            tracing::error!("[permissions] check failed: {err}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(json!({ "error": "Couldn't check your permissions." })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -150,6 +261,10 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthUser {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        // Already checked by the route's .auth() guard.
+        if let Some(user) = parts.extensions.get::<AuthUser>() {
+            return Ok(user.clone());
+        }
         let Some(auth) = parts
             .extensions
             .get::<Arc<Shared>>()
@@ -172,8 +287,23 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthUser {
         let Some(token) = cookie.or(bearer) else {
             return Err(unauthorized("Not authenticated."));
         };
-        if token.split('.').count() != 3 {
-            return Err(unauthorized(legacy_token_error(&token)));
+        match token.split('.').count() {
+            3 => {}
+            // Two-part tokens of controllers older than 1.5, signed with
+            // the secret itself (verifyAccessToken's legacy branch): no
+            // session to check.
+            2 => {
+                let secret = auth.sessions.signer().keyring().primary_secret().to_string();
+                return match tylix_auth::legacy::verify_legacy_access_token(&token, &secret) {
+                    Ok(claims) => Ok(AuthUser {
+                        user_id: claims.get("userId").cloned().unwrap_or(Value::Null),
+                        session_id: None,
+                        claims,
+                    }),
+                    Err(message) => Err(unauthorized(message)),
+                };
+            }
+            _ => return Err(unauthorized("Malformed token")),
         }
         let claims = match auth.sessions.signer().verify(&token, &VerifyOptions::access()) {
             Ok(claims) => claims,

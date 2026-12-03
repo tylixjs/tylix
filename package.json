@@ -44,6 +44,7 @@
     "test:contract": "node scripts/auth-vectors.mjs --check && node scripts/page-vectors.mjs --check",
     "test:contract:http": "node contract/http/run.mjs",
     "test:contract:auth": "node contract/auth/run.mjs",
+    "test:contract:subsystems": "node contract/subsystems/run.mjs",
     "test:e2e:rust": "node e2e/rust-backend.mjs",
     "verify": "npm test && npm run test:e2e:frontends",
     "bench": "cd bench && npm install --no-audit --no-fund && node run.mjs",
@@ -52,6 +53,7 @@
     "test:editor": "cd editors/vscode && npm install --no-audit --no-fund && npm run build && npm test && cd ../.. && TYLIX_LS_BIN=editors/vscode/dist/server.cjs node --test packages/language-server/src/server.test.js"
   },
   "devDependencies": {
-    "playwright-core": "^1.65.0"
+    "playwright-core": "^1.65.0",
+    "redis": "^4.7.1"
   }
 }

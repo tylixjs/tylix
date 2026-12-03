@@ -1,0 +1,4 @@
+<h1>Welcome, {{ name }}!</h1>
+<p>Your plan: <strong>{{ plan.name }}</strong></p>
+{{#if items}}<ul>{{#each items}}<li>{{ @index }}: {{ this }}</li>{{/each}}</ul>{{#else}}<p>Nothing yet.</p>{{/if}}
+<p><a href="{{ url }}">Get started</a> {{{ footer }}}</p>

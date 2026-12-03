@@ -14,5 +14,8 @@ pub struct Shared {
     /// The database, or why there is none (DATABASE_DRIVER unsupported).
     pub db: Result<Db, String>,
     pub store: Option<Store>,
+    pub cache: Option<crate::cache::Cache>,
+    pub mailer: tylix_mail::Mailer,
     pub auth: Option<Arc<AuthState>>,
+    pub permissions: Option<crate::permissions::Permissions>,
 }

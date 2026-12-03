@@ -10,6 +10,11 @@ use crate::uri::decode_uri_component;
 pub struct Asset {
     pub bytes: Vec<u8>,
     pub content_type: &'static str,
+    /// A hosted frontend's build file (`dist/client`).
+    pub client: bool,
+    /// A Vite-fingerprinted file under `/assets/`: never changes, so it may
+    /// be cached for good.
+    pub immutable: bool,
 }
 
 /// The content type for a file name, by extension (MIME_TYPES in
@@ -119,6 +124,15 @@ impl Assets {
             root: Root::Dir(app_dir.join("public")),
             package: false,
         });
+        // A hosted frontend's build, after public/ (as the Node server
+        // serves them), when `tylix build` prepared it for Rust.
+        if app_dir.join(".tylix").join("frontend").join("frontend.json").is_file() {
+            mounts.push(Mount {
+                prefix: "/".into(),
+                root: Root::Dir(app_dir.join("dist").join("client")),
+                package: false,
+            });
+        }
         Self { mounts }
     }
 
@@ -160,6 +174,14 @@ impl Assets {
             } else {
                 decode_uri_component(url_path).ok().and_then(|d| relative_file(&d))?
             };
+            let client = match &mount.root {
+                Root::Dir(dir) => dir.ends_with("dist/client"),
+                Root::Pack(_, root) => root == "client/",
+            };
+            // index.html is the frontend's document, never a plain file.
+            if client && (relative == "index.html") {
+                continue;
+            }
             let found = match &mount.root {
                 Root::Dir(dir) => {
                     let file = dir.join(&relative);
@@ -175,6 +197,8 @@ impl Assets {
                     return Some(Asset {
                         bytes,
                         content_type: content_type_for(&relative),
+                        client,
+                        immutable: client && url_path.starts_with("/assets/"),
                     });
                 }
                 // A package folder answers for its own URLs; public/ from a

@@ -7,8 +7,9 @@
 //   tylix dev         builds backend/ with cargo, runs the binary on a
 //                     private port and proxies the API to it; rebuilds and
 //                     restarts it when a .rs file is saved, then reloads
-//                     the browser. A compile error is shown in the terminal
-//                     and answers every API request until it is fixed.
+//                     the browser. A compile error is shown in the terminal,
+//                     on every page (the dev error page, with the Rust file
+//                     and line) and answers every API request until fixed.
 //   tylix build       compiles the pages, then `cargo build --release`,
 //                     which embeds them and public/ in the binary.
 //   tylix start       runs that binary.
@@ -22,6 +23,8 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { detectLanguage } from '@tylix/shared'
+import { readUserConfig, writeRustConfig } from './rustConfig.js'
 
 export const RUST_DIR = 'backend'
 
@@ -59,8 +62,68 @@ export async function binaryPath(baseDir, { release = false } = {}) {
   return path.join(target, release ? 'release' : 'debug', `${await crateName(baseDir)}${exe}`)
 }
 
+// Writes .tylix/config.json (tylix.config for the binary; see
+// rustConfig.js). Runs before every cargo build, so a release build embeds
+// the current settings and a dev rebuild picks up an edited config file.
+export async function prepareRustConfig(baseDir) {
+  const language = await detectLanguage(baseDir)
+  return writeRustConfig(baseDir, await readUserConfig(baseDir, language))
+}
+
 // Runs cargo build. Resolves { ok, output } (output: what cargo printed).
-export function cargoBuild(baseDir, { release = false, onLine, env = {} } = {}) {
+export async function cargoBuild(baseDir, options = {}) {
+  await prepareRustConfig(baseDir)
+  return runCargoBuild(baseDir, options)
+}
+
+// One rustc message (cargo --message-format=json) as the dev error page's
+// diagnostics: [{ file, source, line, column, endLine, endColumn, message,
+// origin: 'rust', rendered }] for its primary span. Paths in the app's
+// crate are relative to backend/.
+export async function rustDiagnostic(baseDir, message) {
+  if (message?.level !== 'error' || !Array.isArray(message.spans)) return null
+  const span = message.spans.find((s) => s.is_primary) ?? message.spans[0]
+  const code = message.code?.code ? `[${message.code.code}] ` : ''
+  const label = span?.label ? ` (${span.label})` : ''
+  const diagnostic = { message: `${code}${message.message}${label}`, origin: 'rust', rendered: message.rendered ?? '' }
+  if (!span) return diagnostic
+  const file = path.isAbsolute(span.file_name) ? span.file_name : path.join(baseDir, RUST_DIR, span.file_name)
+  return {
+    ...diagnostic,
+    file,
+    source: await fs.readFile(file, 'utf8').catch(() => null),
+    line: span.line_start,
+    column: span.column_start,
+    endLine: span.line_end,
+    endColumn: span.column_end,
+  }
+}
+
+// cargo's JSON lines: the rendered text of each message (what the terminal
+// would have shown) and the errors as diagnostics.
+export async function readCargoMessages(baseDir, stdout) {
+  let text = ''
+  const diagnostics = []
+  for (const line of stdout.split('\n')) {
+    if (!line.startsWith('{')) {
+      if (line.trim()) text += `${line}\n`
+      continue
+    }
+    let entry
+    try {
+      entry = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (entry.reason !== 'compiler-message') continue
+    if (entry.message?.rendered) text += entry.message.rendered
+    const diagnostic = await rustDiagnostic(baseDir, entry.message)
+    if (diagnostic) diagnostics.push(diagnostic)
+  }
+  return { text, diagnostics }
+}
+
+function runCargoBuild(baseDir, { release = false, onLine, env = {} } = {}) {
   return new Promise((resolve, reject) => {
     let cargo
     try {
@@ -68,23 +131,30 @@ export function cargoBuild(baseDir, { release = false, onLine, env = {} } = {}) 
     } catch (err) {
       return reject(err)
     }
-    const args = ['build', '--manifest-path', rustManifest(baseDir), '--color', 'never']
+    // JSON messages (on stdout) give each error's file, line and span for
+    // the dev error page; their rendered text is what cargo would print.
+    const args = ['build', '--manifest-path', rustManifest(baseDir), '--color', 'never', '--message-format=json']
     if (release) args.push('--release')
     const child = spawn(cargo, args, {
       cwd: baseDir,
       env: { ...process.env, TYLIX_APP_DIR: baseDir, ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    let output = ''
-    const take = (chunk) => {
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString()
+    })
+    child.stderr.on('data', (chunk) => {
       const text = chunk.toString()
-      output += text
+      stderr += text
       if (onLine) for (const line of text.split('\n')) if (line.trim()) onLine(line)
-    }
-    child.stdout.on('data', take)
-    child.stderr.on('data', take)
+    })
     child.on('error', reject)
-    child.on('close', (code) => resolve({ ok: code === 0, output }))
+    child.on('close', async (code) => {
+      const { text, diagnostics } = await readCargoMessages(baseDir, stdout)
+      resolve({ ok: code === 0, output: `${stderr}${text}`, diagnostics })
+    })
   })
 }
 
@@ -204,7 +274,7 @@ export function createRustSupervisor(baseDir, { log = console.log } = {}) {
     if (closed) return
     if (!result.ok) {
       await stopChild()
-      state = { status: 'failed', error: compileErrors(result.output) }
+      state = { status: 'failed', error: compileErrors(result.output), diagnostics: result.diagnostics ?? [], baseDir }
       log(`\n  ✘ The Rust backend failed to compile:\n\n${state.error.replace(/^/gm, '    ')}\n`)
       return
     }
@@ -379,4 +449,34 @@ export function createRustSupervisor(baseDir, { log = console.log } = {}) {
 export function missingFromRust(nodeRoutes, rust) {
   const have = new Set(rust.map((r) => `${r.method} ${r.pattern}`))
   return nodeRoutes.filter((r) => r.pattern.startsWith('/api/') && !r.pattern.startsWith('/api/_tylix/') && !have.has(`${r.method} ${r.pattern}`))
+}
+
+// The binary a worker command runs: the release build in production
+// (`tylix build` made it), else a fresh debug build.
+export async function rustWorkerBinary(baseDir, { production = process.env.NODE_ENV === 'production' } = {}) {
+  if (production) {
+    const bin = await binaryPath(baseDir, { release: true })
+    if (!existsSync(bin)) throw new Error(`${path.relative(baseDir, bin)} doesn't exist yet. Run "tylix build" first.`)
+    return { bin, release: true }
+  }
+  console.log('Building the Rust backend (cargo build)...')
+  const result = await cargoBuild(baseDir)
+  if (!result.ok) throw new Error(`The Rust backend failed to compile:\n\n${compileErrors(result.output)}`)
+  return { bin: await binaryPath(baseDir), release: false }
+}
+
+// Runs `<binary> <command>` in this terminal: signals are passed on and the
+// promise resolves with its exit code.
+export function runRustCommand(baseDir, bin, args) {
+  const child = spawn(bin, args, { cwd: baseDir, env: process.env, stdio: 'inherit' })
+  const forward = (signal) => child.kill(signal)
+  process.on('SIGINT', forward)
+  process.on('SIGTERM', forward)
+  return new Promise((resolve) => {
+    child.on('exit', (code, signal) => {
+      process.off('SIGINT', forward)
+      process.off('SIGTERM', forward)
+      resolve(code ?? (signal ? 1 : 0))
+    })
+  })
 }

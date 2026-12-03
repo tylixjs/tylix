@@ -283,58 +283,62 @@ pub fn pack_app(app_dir: &Path, options: &PackOptions) -> io::Result<(Vec<u8>, P
 
     if options.include_pages {
         let pages_dir = app_dir.join(".tylix").join("pages");
-        let manifest_text = fs::read(pages_dir.join("manifest.json")).map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!("{}/manifest.json: {e}. Run `tylix build` first.", pages_dir.display()),
-            )
-        })?;
-        let manifest: Manifest =
-            serde_json::from_slice(&manifest_text).map_err(|e| invalid(format!("manifest.json: {e}")))?;
-        if manifest.version != BUNDLE_VERSION {
-            return Err(invalid(format!(
-                "the page bundle is format version {}, this reads {BUNDLE_VERSION}",
-                manifest.version
-            )));
-        }
+        // A hosted frontend (React, Vue, ...) has no .tyx page bundle.
+        let hosted = app_dir.join(".tylix").join("frontend").join("frontend.json").is_file();
+        if !hosted || pages_dir.join("manifest.json").is_file() {
+            let manifest_text = fs::read(pages_dir.join("manifest.json")).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("{}/manifest.json: {e}. Run `tylix build` first.", pages_dir.display()),
+                )
+            })?;
+            let manifest: Manifest =
+                serde_json::from_slice(&manifest_text).map_err(|e| invalid(format!("manifest.json: {e}")))?;
+            if manifest.version != BUNDLE_VERSION {
+                return Err(invalid(format!(
+                    "the page bundle is format version {}, this reads {BUNDLE_VERSION}",
+                    manifest.version
+                )));
+            }
 
-        let mut files = Vec::new();
-        walk(&pages_dir, &mut files)?;
-        let mut largest = 0usize;
-        for file in files {
-            let name = relative(&pages_dir, &file);
-            let raw = fs::read(&file)?;
-            if let Some(entry) = manifest.files.get(&name) {
-                let slot = manifest.slot.as_bytes();
-                if raw.get(entry.slot..entry.slot + slot.len()) != Some(slot) {
+            let mut files = Vec::new();
+            walk(&pages_dir, &mut files)?;
+            let mut largest = 0usize;
+            for file in files {
+                let name = relative(&pages_dir, &file);
+                let raw = fs::read(&file)?;
+                if let Some(entry) = manifest.files.get(&name) {
+                    let slot = manifest.slot.as_bytes();
+                    if raw.get(entry.slot..entry.slot + slot.len()) != Some(slot) {
+                        return Err(invalid(format!(
+                            ".tylix/pages/{name} has no props slot at byte {}. Run `tylix build` again.",
+                            entry.slot
+                        )));
+                    }
+                    summary.pages += 1;
+                    if raw.len() > largest {
+                        largest = raw.len();
+                        dictionary_raw = Some(raw.clone());
+                    }
+                    jobs.push(Job {
+                        name: format!("pages/{name}"),
+                        raw,
+                        codec: Codec::Dict,
+                    });
+                } else {
+                    jobs.push(Job {
+                        name: format!("pages/{name}"),
+                        raw,
+                        codec: Codec::Zstd,
+                    });
+                }
+            }
+            for name in manifest.files.keys() {
+                if !jobs.iter().any(|j| j.name == format!("pages/{name}")) {
                     return Err(invalid(format!(
-                        ".tylix/pages/{name} has no props slot at byte {}. Run `tylix build` again.",
-                        entry.slot
+                        ".tylix/pages/{name} is missing. Run `tylix build` again."
                     )));
                 }
-                summary.pages += 1;
-                if raw.len() > largest {
-                    largest = raw.len();
-                    dictionary_raw = Some(raw.clone());
-                }
-                jobs.push(Job {
-                    name: format!("pages/{name}"),
-                    raw,
-                    codec: Codec::Dict,
-                });
-            } else {
-                jobs.push(Job {
-                    name: format!("pages/{name}"),
-                    raw,
-                    codec: Codec::Zstd,
-                });
-            }
-        }
-        for name in manifest.files.keys() {
-            if !jobs.iter().any(|j| j.name == format!("pages/{name}")) {
-                return Err(invalid(format!(
-                    ".tylix/pages/{name} is missing. Run `tylix build` again."
-                )));
             }
         }
 
@@ -382,6 +386,65 @@ pub fn pack_app(app_dir: &Path, options: &PackOptions) -> io::Result<(Vec<u8>, P
             prefix: "/".into(),
             root: "public/".into(),
         });
+
+        // A hosted frontend's build (React, Vue, ...): its files, served
+        // after public/ as the Node server does, and its document.
+        let frontend = app_dir.join(".tylix").join("frontend");
+        let client = app_dir.join("dist").join("client");
+        if frontend.join("frontend.json").is_file() && client.is_dir() {
+            let mut files = Vec::new();
+            walk(&frontend, &mut files)?;
+            for file in files {
+                let name = format!("frontend/{}", relative(&frontend, &file));
+                jobs.push(Job {
+                    codec: codec_for(&name),
+                    name,
+                    raw: fs::read(&file)?,
+                });
+            }
+            let mut files = Vec::new();
+            walk(&client, &mut files)?;
+            for file in files {
+                let rel = relative(&client, &file);
+                // index.html is the document, never served as a file.
+                if rel == "index.html" {
+                    continue;
+                }
+                let name = format!("client/{rel}");
+                jobs.push(Job {
+                    codec: codec_for(&name),
+                    name,
+                    raw: fs::read(&file)?,
+                });
+            }
+            mounts.push(Mount {
+                prefix: "/".into(),
+                root: "client/".into(),
+            });
+        }
+    }
+
+    // The resolved tylix.config and the mail views: read by the app, never
+    // served (no mount points at them).
+    let config = app_dir.join(".tylix").join("config.json");
+    if options.include_pages && config.is_file() {
+        jobs.push(Job {
+            name: "config.json".into(),
+            raw: fs::read(&config)?,
+            codec: Codec::Zstd,
+        });
+    }
+    let mail = app_dir.join("resources").join("mail");
+    if options.include_pages && mail.is_dir() {
+        let mut files = Vec::new();
+        walk(&mail, &mut files)?;
+        for file in files {
+            jobs.push(Job {
+                name: format!("mail/{}", relative(&mail, &file)),
+                raw: fs::read(&file)?,
+                codec: Codec::Zstd,
+            });
+        }
     }
 
     // Compress in parallel; every page against the dictionary.
@@ -534,6 +597,9 @@ pub fn build_script() {
             app_dir.join(".tylix").join("pages").display()
         );
         println!("cargo:rerun-if-changed={}", app_dir.join("public").display());
+        for watched in [".tylix/config.json", ".tylix/frontend", "dist/client", "resources/mail"] {
+            println!("cargo:rerun-if-changed={}", app_dir.join(watched).display());
+        }
     }
     match write_pack(&app_dir, &out, &options) {
         Ok(summary) if embed => println!(

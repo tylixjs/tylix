@@ -4,7 +4,7 @@ All Tylix packages share one version number and are released together.
 
 ## Unreleased
 
-### The Rust backend: `backend: 'rust'` (RFC 0001, steps R2-R4)
+### The Rust backend: `backend: 'rust'` (RFC 0001, steps R2-R5)
 An app can now run its API in Rust: `create-tylix my-app --backend rust`
 writes `backend/` (a Cargo crate on the new `tylix` crate) and sets
 `backend: "rust"` in `tylix.config`. Pages, migrations, the database, the
@@ -28,11 +28,42 @@ auth tables and cookies, and the CLI stay the same.
   equal Node's byte for byte), `contract/auth/run.mjs` (56 steps equal on
   both, plus 26 steps using both servers on one database) and
   `e2e/rust-backend.mjs` (the starter on Rust in dev and production).
-- For now: SQLite only, native `.tyx` pages only (no React/Vue/Svelte/
-  Angular), no forgot/reset password or other mail (the log driver prints
-  the verification link), no social sign-in, and the binary reads `.env`
-  and the environment but not `tylix.config`. The crates are not on
-  crates.io yet; the scaffold depends on them by git.
+- The rest of the AuthController runs in Rust too: forgot and reset
+  password, resend verification, social sign-in (Google, GitHub; a sign-in
+  started on one backend can finish on the other), roles and permissions
+  (`access` on `/api/me`), the breached-password check and legacy two-part
+  tokens. `contract/auth/run.mjs` now has 82 steps plus 33 cross-backend
+  ones, and `--db mysql|mariadb|postgres|all` runs it on those databases.
+- MySQL, MariaDB and PostgreSQL, besides SQLite.
+- `#[derive(Model)]` (`find`, `query`, `create`/`update` with fillable
+  columns, soft deletes, `belongs_to`/`has_many`), `#[derive(Validate)]`
+  with `Valid<T>` (the same rules, messages and `422 { errors }` as Node),
+  and `.auth()` / `.permission("posts.create")` on a route,
+  `ctx.can()` / `ctx.authorize()` in a handler.
+- Mail, queue, cache and channels (step R5), on the tables and store Node
+  uses: `ctx.mail()` with the same transports, views and `mail_logs`;
+  `queue::dispatch` and `App::jobs()`; `ctx.cache()`; `ctx.broadcast()` and
+  `App::channels()`. `tylix queue:work` runs the Rust jobs in the binary
+  and the jobs in `app/jobs` in Node, each claiming only its own, and
+  `tylix channels:work` runs the binary's channel server when the app has
+  Rust channels. Proven by `contract/subsystems/run.mjs` (32 steps, both
+  backends on one database and store; `--db all --store all` covers MySQL,
+  MariaDB, Postgres and Redis).
+- The binary reads `tylix.config`: `tylix dev` and `tylix build` write what
+  it sets (never secrets) to `.tylix/config.json`, which the release build
+  embeds; `.env` and the environment still win.
+- A Rust compile error in `tylix dev` now shows on every page in the dev
+  error page, with the file, line and code, and goes away when a save
+  fixes it.
+- Still Node only: hosted frontends (React/Vue/Svelte/Angular) and resource
+  rules written in JavaScript. The crates are not on crates.io yet; the
+  scaffold depends on them by git.
+- `tylix db:seed`, `tylix permission:*` and the `queue:*` commands close
+  the database when done, so a MySQL or PostgreSQL pool no longer keeps
+  them running.
+- SQLite connections from Node wait up to 5 s for another process's write
+  (`busyTimeoutMs`) instead of failing at once with "database is locked",
+  so a server and a queue worker (Node or Rust) can share one file.
 - `tylix build` also writes the PWA manifest, service worker and offline
   page into `.tylix/pages/_pwa`, so a server without Node can serve them.
 - `POST` (or any write) to a `public/` file path is now a `404`, like any

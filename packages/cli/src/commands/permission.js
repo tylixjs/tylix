@@ -2,7 +2,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { detectLanguage, exists } from '@tylix/shared'
-import { bootstrapDatabase } from '../bootstrap.js'
+import { bootstrapDatabase, closeDatabase } from '../bootstrap.js'
 
 // tylix permission:* — manage roles from the terminal, against the app's
 // database and its app/permissions instance.
@@ -67,7 +67,17 @@ const USAGE = {
 
 export const PERMISSION_COMMANDS = Object.keys(USAGE)
 
+// Every command closes the database when it is done: an open MySQL or
+// PostgreSQL pool would keep the process running after the output.
 export async function permissionCommand(command, args, baseDir = process.cwd()) {
+  try {
+    return await runPermissionCommand(command, args, baseDir)
+  } finally {
+    await closeDatabase()
+  }
+}
+
+async function runPermissionCommand(command, args, baseDir) {
   const [first, ...more] = positional(args)
   const usage = () => {
     throw new Error(`Usage: ${USAGE[command]}`)

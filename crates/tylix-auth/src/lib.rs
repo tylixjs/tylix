@@ -12,16 +12,23 @@
 //! - [`TokenSigner`]: HS256 JWTs with a type bound into header and key
 //! - [`refresh`]: refresh cookie values and the hashes stored for them
 //! - [`cookies`]: cookie names and paths shared with the Node backend
+//! - [`Sealer`]: AES-256-GCM sealed values (the OAuth state cookie)
+//! - [`legacy`]: two-part tokens of controllers made before 1.5
+//! - [`breach`]: the Have I Been Pwned range check's hash split
 
+pub mod breach;
 pub mod cookies;
 mod encoding;
 mod keyring;
+pub mod legacy;
 pub mod password;
 pub mod refresh;
+mod seal;
 mod token;
 
 pub use encoding::{base64url_decode, base64url_encode, random_hex, random_token};
-pub use keyring::{Keyring, KeyringError, MIN_SECRET_LENGTH, parse_duration};
+pub use keyring::{Keyring, KeyringError, MIN_SECRET_LENGTH, derive_key_bytes, parse_duration};
+pub use seal::Sealer;
 pub use token::{SignOptions, TokenError, TokenSigner, VerifyOptions};
 
 /// Seconds since the Unix epoch, as the JS side counts them.

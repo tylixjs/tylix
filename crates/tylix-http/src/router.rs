@@ -30,6 +30,11 @@ impl Router {
         Self::default()
     }
 
+    /// Adds a method router for `path` (written as in Node: `/posts/:id`).
+    pub fn route(&mut self, path: &str, route: MethodRouter) -> &mut Self {
+        self.add(path, route)
+    }
+
     fn add(&mut self, path: &str, route: MethodRouter) -> &mut Self {
         let inner = std::mem::take(&mut self.inner);
         self.inner = inner.route(&axum_path(path), route);

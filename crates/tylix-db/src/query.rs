@@ -1,7 +1,7 @@
 use serde_json::Value;
 use tylix_core::time::now_iso;
 
-use crate::{Db, DbError, Row, RunResult};
+use crate::{Db, DbError, Dialect, Row, RunResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -13,6 +13,25 @@ pub enum Direction {
 enum Condition {
     Eq(String, Value),
     Ne(String, Value),
+    /// `column <op> ?` for `<`, `<=`, `>`, `>=`, `LIKE`.
+    Op(String, &'static str, Value),
+    In(String, Vec<Value>),
+    NotIn(String, Vec<Value>),
+}
+
+/// A comparison for [`Query::where_op`].
+fn operator(op: &str) -> Option<&'static str> {
+    Some(match op.trim().to_ascii_uppercase().as_str() {
+        "=" => "=",
+        "!=" | "<>" => "<>",
+        "<" => "<",
+        "<=" => "<=",
+        ">" => ">",
+        ">=" => ">=",
+        "LIKE" => "LIKE",
+        "NOT LIKE" => "NOT LIKE",
+        _ => return None,
+    })
 }
 
 /// A query on one table, like the ORM's `Model.query()`:
@@ -58,6 +77,48 @@ impl<'a> Query<'a> {
         self
     }
 
+    /// `column <op> value`, with `op` one of `=`, `!=`, `<`, `<=`, `>`,
+    /// `>=`, `like`, `not like` (as the ORM's `where(column, op, value)`).
+    /// An unknown operator panics: it comes from the code, not a request.
+    pub fn where_op(mut self, column: &str, op: &str, value: impl Into<Value>) -> Self {
+        let value = value.into();
+        match operator(op) {
+            Some("=") => self.conditions.push(Condition::Eq(column.into(), value)),
+            Some("<>") => self.conditions.push(Condition::Ne(column.into(), value)),
+            Some(op) => self.conditions.push(Condition::Op(column.into(), op, value)),
+            None => panic!("where_op: unknown operator {op:?}"),
+        }
+        self
+    }
+
+    /// `column IN (...)` (an empty list matches nothing).
+    pub fn where_in<V: Into<Value>>(mut self, column: &str, values: impl IntoIterator<Item = V>) -> Self {
+        self.conditions.push(Condition::In(
+            column.into(),
+            values.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+
+    /// `column NOT IN (...)` (an empty list matches everything).
+    pub fn where_not_in<V: Into<Value>>(mut self, column: &str, values: impl IntoIterator<Item = V>) -> Self {
+        self.conditions.push(Condition::NotIn(
+            column.into(),
+            values.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+
+    /// `column IS NULL`.
+    pub fn where_null(self, column: &str) -> Self {
+        self.where_eq(column, Value::Null)
+    }
+
+    /// `column IS NOT NULL`.
+    pub fn where_not_null(self, column: &str) -> Self {
+        self.where_ne(column, Value::Null)
+    }
+
     pub fn order_by(mut self, column: &str, direction: Direction) -> Self {
         self.order.push((column.into(), direction));
         self
@@ -91,6 +152,21 @@ impl<'a> Query<'a> {
                     params.push(v.clone());
                     format!("{} <> ?", self.db.quote(col))
                 }
+                Condition::Op(col, op, v) => {
+                    params.push(v.clone());
+                    format!("{} {op} ?", self.db.quote(col))
+                }
+                Condition::In(_, values) if values.is_empty() => "1 = 0".into(),
+                Condition::NotIn(_, values) if values.is_empty() => "1 = 1".into(),
+                Condition::In(col, values) | Condition::NotIn(col, values) => {
+                    params.extend(values.iter().cloned());
+                    let not = if matches!(c, Condition::NotIn(..)) { "NOT " } else { "" };
+                    format!(
+                        "{} {not}IN ({})",
+                        self.db.quote(col),
+                        vec!["?"; values.len()].join(", ")
+                    )
+                }
             })
             .collect();
         format!(" WHERE {}", parts.join(" AND "))
@@ -118,8 +194,13 @@ impl<'a> Query<'a> {
             sql.push_str(&format!(" LIMIT {limit}"));
         }
         if let Some(offset) = self.offset {
+            // An offset without a limit: SQLite and MySQL need a LIMIT.
             if self.limit.is_none() {
-                sql.push_str(" LIMIT -1");
+                match self.db.dialect() {
+                    Dialect::Sqlite => sql.push_str(" LIMIT -1"),
+                    Dialect::Mysql | Dialect::Mariadb => sql.push_str(" LIMIT 18446744073709551615"),
+                    Dialect::Postgres | Dialect::Cockroach => {}
+                }
             }
             sql.push_str(&format!(" OFFSET {offset}"));
         }
@@ -151,9 +232,39 @@ impl<'a> Query<'a> {
 
     /// How many rows match.
     pub async fn count(self) -> Result<u64, DbError> {
-        let (sql, params) = self.select_sql("COUNT(*) AS count");
+        // Order, limit and offset don't change a count (and PostgreSQL
+        // refuses ORDER BY next to an aggregate).
+        let counted = Query {
+            order: Vec::new(),
+            limit: None,
+            offset: None,
+            ..self.clone()
+        };
+        let (sql, params) = counted.select_sql("COUNT(*) AS count");
         let row = self.db.get(&sql, &params).await?;
-        Ok(row.and_then(|r| r.get("count").and_then(Value::as_u64)).unwrap_or(0))
+        Ok(row
+            .and_then(|r| r.get("count").and_then(crate::as_i64))
+            .map_or(0, |n| n.max(0) as u64))
+    }
+
+    /// Whether any row matches.
+    pub async fn exists(self) -> Result<bool, DbError> {
+        let db = self.db;
+        let (sql, params) = self.limit(1).select_sql("1 AS one");
+        Ok(db.get(&sql, &params).await?.is_some())
+    }
+
+    /// One column of every matching row.
+    pub async fn pluck(self, column: &str) -> Result<Vec<Value>, DbError> {
+        let quoted = self.db.quote(column);
+        let (sql, params) = self.select_sql(&quoted);
+        Ok(self
+            .db
+            .all(&sql, &params)
+            .await?
+            .into_iter()
+            .filter_map(|mut row| row.remove(column))
+            .collect())
     }
 
     /// Inserts a row and returns its id.

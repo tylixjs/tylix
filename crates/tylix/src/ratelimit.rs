@@ -6,9 +6,9 @@
 //! - [`LoginThrottle`]: `createLoginThrottle()` from `@tylix/auth` (per
 //!   account+IP, per account and per IP; only failures count).
 
+use crate::store::StoreError;
 use sha2::{Digest, Sha256};
 use tylix_core::time::now_ms;
-use tylix_db::DbError;
 
 use crate::store::Store;
 
@@ -49,7 +49,7 @@ impl Limiter {
 
     /// Counts a hit for `key` (an IP, an email) and says whether it is
     /// within the limit.
-    pub async fn hit(&self, store: &Store, key: &str) -> Result<Verdict, DbError> {
+    pub async fn hit(&self, store: &Store, key: &str) -> Result<Verdict, StoreError> {
         let now = now_ms();
         let start = window_start(now, self.window_ms);
         let count = store
@@ -93,7 +93,7 @@ impl HashedLimiter {
         )
     }
 
-    async fn check(&self, store: &Store, identifier: &str) -> Result<Verdict, DbError> {
+    async fn check(&self, store: &Store, identifier: &str) -> Result<Verdict, StoreError> {
         let (key, retry) = self.slot(identifier);
         let count = store.increment(&key, 1, Some(self.window_ms)).await?;
         let allowed = count <= self.max;
@@ -103,7 +103,7 @@ impl HashedLimiter {
         })
     }
 
-    async fn peek(&self, store: &Store, identifier: &str) -> Result<Verdict, DbError> {
+    async fn peek(&self, store: &Store, identifier: &str) -> Result<Verdict, StoreError> {
         let (key, retry) = self.slot(identifier);
         let count = store.get(&key).await?.and_then(|v| v.as_i64()).unwrap_or(0);
         let allowed = count < self.max;
@@ -113,7 +113,7 @@ impl HashedLimiter {
         })
     }
 
-    async fn reset(&self, store: &Store, identifier: &str) -> Result<(), DbError> {
+    async fn reset(&self, store: &Store, identifier: &str) -> Result<(), StoreError> {
         let (key, _) = self.slot(identifier);
         store.delete(&key).await
     }
@@ -154,7 +154,7 @@ impl LoginThrottle {
     }
 
     /// Before checking the password.
-    pub async fn check(&self, store: &Store, identifier: &str, ip: &str) -> Result<Verdict, DbError> {
+    pub async fn check(&self, store: &Store, identifier: &str, ip: &str) -> Result<Verdict, StoreError> {
         let results = [
             self.pair.peek(store, &Self::pair_key(identifier, ip)).await?,
             self.account.peek(store, identifier).await?,
@@ -178,7 +178,7 @@ impl LoginThrottle {
     }
 
     /// After a wrong password (or an unknown account).
-    pub async fn fail(&self, store: &Store, identifier: &str, ip: &str) -> Result<(), DbError> {
+    pub async fn fail(&self, store: &Store, identifier: &str, ip: &str) -> Result<(), StoreError> {
         self.pair.check(store, &Self::pair_key(identifier, ip)).await?;
         self.account.check(store, identifier).await?;
         self.ip.check(store, ip).await?;
@@ -186,7 +186,7 @@ impl LoginThrottle {
     }
 
     /// After a successful login: clears this account+IP's failures.
-    pub async fn succeed(&self, store: &Store, identifier: &str, ip: &str) -> Result<(), DbError> {
+    pub async fn succeed(&self, store: &Store, identifier: &str, ip: &str) -> Result<(), StoreError> {
         self.pair.reset(store, &Self::pair_key(identifier, ip)).await
     }
 }

@@ -239,8 +239,14 @@ try {
       await waitFor(async () => (await request(dev, '/api/hello')).status === 502, { timeout: 300000, interval: 500, what: 'the compile error' })
       const broken = await request(dev, '/api/hello')
       check(/not_a_function/.test(broken.json?.details ?? ''), `details ${broken.text.slice(0, 300)}`)
+      // Pages show the dev error page with the Rust file and the error.
+      const page = await request(dev, '/', { headers: { accept: 'text/html' } })
+      check(page.status === 500, `page while broken: ${page.status}`)
+      check(/routes[\\/]mod\.rs/.test(page.text) && /not_a_function/.test(page.text), `page while broken: ${page.text.slice(0, 300)}`)
       fs.writeFileSync(routesFile, original)
       await waitFor(async () => (await request(dev, '/api/hello')).json?.message === 'Hello from Rust', { timeout: 300000, interval: 500, what: 'the fixed /api/hello' })
+      const fixed = await request(dev, '/', { headers: { accept: 'text/html' } })
+      check(fixed.status === 200, `page once fixed: ${fixed.status}`)
     })
   } finally {
     fs.writeFileSync(routesFile, original)

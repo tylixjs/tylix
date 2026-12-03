@@ -13,14 +13,27 @@
 //   auth.mixed     both servers on the same people: sign up on one and
 //                  log in on the other, refresh a Node session on Rust and
 //                  back, log out on one and be signed out on both, one
-//                  login throttle
+//                  login throttle, a reset link mailed by one and used on
+//                  the other
+//   auth.password  forgot / reset password and resending the verification
+//                  link, through the mail the app sends (MAIL_DRIVER=log,
+//                  read back from mail_logs)
+//   auth.extras    legacy two-part tokens, roles and permissions on
+//                  /api/me (tylix make:permissions), social sign-in up to
+//                  the provider (providers list, consent redirect, state
+//                  cookie, failed callbacks)
 //
 // Each core/sessions step states what the response must be, and every
 // backend's responses must match Node's once tokens, ids and times are
 // replaced by placeholders (status, headers, Set-Cookie and body).
 //
-//   node contract/auth/run.mjs              build, run both servers, every module
-//   node contract/auth/run.mjs --keep       leave the work folder (path printed)
+//   node contract/auth/run.mjs                 build, run both servers, every module (SQLite)
+//   node contract/auth/run.mjs --db postgres   on PostgreSQL (TYLIX_TEST_POSTGRES=postgres://...)
+//   node contract/auth/run.mjs --db all        SQLite, then every database with a URL set
+//                                              (TYLIX_TEST_MYSQL, TYLIX_TEST_MARIADB, TYLIX_TEST_POSTGRES)
+//   node contract/auth/run.mjs --keep          leave the work folder (path printed)
+//
+// Each run on a server database uses a fresh database (dropped after).
 
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -28,7 +41,6 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -36,6 +48,10 @@ const fixture = path.join(root, 'contract', 'auth', 'fixture')
 const cli = path.join(root, 'packages', 'cli', 'src', 'index.js')
 const args = process.argv.slice(2)
 const flag = (name) => args.includes(name)
+const option = (name) => {
+  const i = args.indexOf(name)
+  return i === -1 ? undefined : args[i + 1]
+}
 
 const ENV = {
   AUTH_SECRET: 'auth-conformance-secret-not-for-production-0123456789',
@@ -49,12 +65,22 @@ const ENV = {
   APP_DEBUG: 'false',
   TRUST_PROXY: 'false',
   AUTO_PORT: 'false',
-  LOG_LEVEL: 'error',
+  // warn: the failed sign-in lines auth.mixed reads.
+  LOG_LEVEL: 'warn',
   WORKERS: '1',
   METRICS: 'false',
+  // Social sign-in: GitHub configured (the flow is checked up to the
+  // provider), Google not.
+  GITHUB_CLIENT_ID: 'conformance-github-client',
+  GITHUB_CLIENT_SECRET: 'conformance-github-secret',
+  // mysql2 and pg read DATETIME/TIMESTAMP in the process's time zone; the
+  // ORM writes UTC.
+  TZ: 'UTC',
 }
 
-const { createTokenSigner, sha256Hex } = await import(pathToFileURL(path.join(root, 'packages', 'auth', 'src', 'index.js')).href)
+const { createTokenSigner, sha256Hex, signToken } = await import(pathToFileURL(path.join(root, 'packages', 'auth', 'src', 'index.js')).href)
+const { createAdapter } = await import(pathToFileURL(path.join(root, 'packages', 'orm', 'src', 'index.js')).href)
+const { prepareRustConfig } = await import(pathToFileURL(path.join(root, 'packages', 'cli', 'src', 'server', 'rustBackend.js')).href)
 const signer = createTokenSigner({ secret: ENV.AUTH_SECRET })
 
 // ---- HTTP ------------------------------------------------------------------
@@ -127,7 +153,7 @@ function noContent(r) {
 }
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 function safeUser(user, { email, verified }) {
-  eq(Object.keys(user), ['id', 'name', 'email', 'email_verified_at', 'created_at', 'updated_at'], 'user fields (no password)')
+  eq(Object.keys(user).filter((k) => k !== 'access'), ['id', 'name', 'email', 'email_verified_at', 'created_at', 'updated_at'], 'user fields (no password)')
   check(Number.isInteger(user.id), 'user id')
   eq(user.email, email, 'email')
   check(ISO.test(user.created_at) && ISO.test(user.updated_at), 'timestamps are toISOString() text')
@@ -177,8 +203,14 @@ function normalize(r, label) {
   for (const name of ['content-type', 'cache-control', 'retry-after', 'x-content-type-options', 'x-frame-options', 'content-security-policy']) {
     if (r.headers[name] !== undefined) headers[name] = name === 'retry-after' ? '<n>' : r.headers[name]
   }
+  if (r.headers.location !== undefined) {
+    headers.location = r.headers.location
+      .replace(/([?&](state|code_challenge)=)[^&]+/g, '$1<random>')
+      .replace(/redirect_uri=http%3A%2F%2F127\.0\.0\.1%3A\d+/, 'redirect_uri=<host>')
+  }
   const cookies = r.cookies.map((c) =>
     c
+      .replace(/^((?:__Host-)?auth\.oauth)=[^;]+/, (m, name) => (m.endsWith('=') ? m : `${name}=<sealed>`))
       .replace(/^tylix_access_token=[^;]+/, (m) => (m.endsWith('=') ? m : 'tylix_access_token=<token>'))
       .replace(/^tylix_refresh_token=[^;]+/, (m) => (m.endsWith('=') ? m : 'tylix_refresh_token=<refresh>'))
       .replace(/^(tylix_refresh_token=<refresh>; Max-Age=)\d+/, '$1<age>'),
@@ -237,7 +269,7 @@ async function scenario(target, db) {
     json(r, 422, { errors: { email: ['This email is already registered.'] } }),
   )
   if (user) {
-    const jobs = db.prepare("SELECT job, payload, status, attempts, created_at FROM jobs WHERE payload = ?").all(JSON.stringify({ userId: user.id }))
+    const jobs = await db.all('SELECT job, payload, status, attempts, created_at FROM jobs WHERE payload = ?', [JSON.stringify({ userId: user.id })])
     try {
       eq(jobs.length, 1, 'welcome email jobs')
       eq([jobs[0].job, jobs[0].status, jobs[0].attempts], ['SendWelcomeEmail', 'pending', 0], 'job')
@@ -314,11 +346,11 @@ async function scenario(target, db) {
   await step('auth.core.me-after-refresh', { path: '/api/me', headers: cookieHeader(jar) }, (r) => json(r, 200))
   // The grace is over: the old token is a copy, and the session ends.
   const sid = first?.split('.')[0] ?? ''
-  db.prepare('UPDATE auth_sessions SET rotated_at = ? WHERE sid = ?').run(new Date(Date.now() - 60_000).toISOString(), sid)
-  await step('auth.core.refresh-reused', { method: 'POST', path: '/api/auth/refresh', headers: { cookie: `tylix_refresh_token=${first}` } }, (r) => {
+  await db.run('UPDATE auth_sessions SET rotated_at = ? WHERE sid = ?', [new Date(Date.now() - 60_000).toISOString(), sid])
+  await step('auth.core.refresh-reused', { method: 'POST', path: '/api/auth/refresh', headers: { cookie: `tylix_refresh_token=${first}` } }, async (r) => {
     json(r, 401, { error: 'Refresh token invalid or expired.' })
     cleared(r)
-    eq(db.prepare('SELECT COUNT(*) AS n FROM auth_sessions WHERE sid = ?').get(sid).n, 0, 'sessions left')
+    eq(Number((await db.get('SELECT COUNT(*) AS n FROM auth_sessions WHERE sid = ?', [sid])).n), 0, 'sessions left')
   })
   await step('auth.core.refresh-after-reuse', { method: 'POST', path: '/api/auth/refresh', headers: cookieHeader(jar) }, (r) => json(r, 401))
   await step('auth.core.me-after-reuse', { path: '/api/me', headers: cookieHeader(jar) }, (r) => json(r, 401, { error: 'Session ended' }))
@@ -352,7 +384,8 @@ async function scenario(target, db) {
   const deviceA = {}
   const deviceB = {}
   keep(deviceA, (await step('auth.sessions.login-a', login({ email, password }, { 'user-agent': 'Device A' }), (r) => json(r, 200))) ?? { cookies: [] })
-  await sleep(20)
+  // MySQL and MariaDB DATETIMEs keep whole seconds: B must be a second newer.
+  await sleep(['mysql', 'mariadb'].includes(ENV.DATABASE_DRIVER) ? 1100 : 20)
   keep(deviceB, (await step('auth.sessions.login-b', login({ email, password }, { 'user-agent': 'Device B' }), (r) => json(r, 200))) ?? { cookies: [] })
   const listed = await step('auth.sessions.list', { path: '/api/auth/sessions', headers: cookieHeader(deviceA) }, (r) => {
     json(r, 200)
@@ -401,7 +434,125 @@ async function scenario(target, db) {
   await step('auth.sessions.after-logout-all', { path: '/api/me', headers: cookieHeader(deviceA) }, (r) => json(r, 401, { error: 'Session ended' }))
   await step('auth.sessions.none-left', login({ email, password: 'another long passphrase' }), (r) => json(r, 200))
 
+  // ---- auth.password: through the mail the app sends ----------------------
+  const forgot = (body) => ({ method: 'POST', path: '/api/auth/forgot-password', body })
+  const reset = (body) => ({ method: 'POST', path: '/api/auth/reset-password', body })
+  const forgotAnswer = { ok: true, message: 'If that email is registered, a reset link has been sent.' }
+  await step('auth.password.forgot-invalid', forgot({}), (r) => json(r, 422, { errors: { email: ['Enter your email address.'] } }))
+  await step('auth.password.forgot-unknown', forgot({ email: `${L}.nobody@example.com` }), (r) => json(r, 200, forgotAnswer))
+  const before = await mailCount(db, email, 'Reset your password')
+  await step('auth.password.forgot', forgot({ email: email.toUpperCase() }), (r) => json(r, 200, forgotAnswer))
+  const resetMail = await waitForMail(db, email, 'Reset your password', before)
+  const resetToken = /reset-password\?token=([0-9a-f]{64})&email=/.exec(resetMail)?.[1] ?? ''
+  try {
+    check(resetMail.includes(`${ENV.APP_URL}/reset-password?token=`), `a reset link in the mail: ${resetMail.slice(0, 200)}`)
+    check(resetMail.includes(`&email=${encodeURIComponent(email)}`), 'the address in the link')
+  } catch (err) {
+    console.log(`  ✘ auth.password.mail (${L}): ${err.message}`)
+  }
+  const newPassword = 'a fresh long passphrase'
+  await step('auth.password.reset-invalid', reset({}), (r) =>
+    json(r, 422, { errors: { email: ['Enter your email address.'], token: ['This reset link is incomplete.'], password: ['Choose a password.'] } }),
+  )
+  await step('auth.password.reset-bad-token', reset({ email, token: '0'.repeat(64), password: newPassword }), (r) => json(r, 400, { error: 'Invalid or expired reset link.' }))
+  await step('auth.password.reset-unknown-email', reset({ email: `${L}.nobody@example.com`, token: resetToken, password: newPassword }), (r) => json(r, 400, { error: 'Invalid or expired reset link.' }))
+  await step('auth.password.reset-weak', reset({ email, token: resetToken, password: 'abcdefgh' }), (r) =>
+    json(r, 422, { errors: { password: ['Avoid repeated or sequential characters.'] } }),
+  )
+  await step('auth.password.reset', reset({ email, token: resetToken, password: newPassword }), (r) => {
+    json(r, 200, { ok: true, message: 'Password updated. Please log in again.' })
+    cleared(r)
+  })
+  await step('auth.password.reset-used', reset({ email, token: resetToken, password: newPassword }), (r) => json(r, 400, { error: 'Invalid or expired reset link.' }))
+  await step('auth.password.login-after-reset', login({ email, password: newPassword }), (r) => json(r, 200))
+
+  const dee = `${L}.dee@example.com`
+  const resend = (body) => ({ method: 'POST', path: '/api/auth/resend-verification', body })
+  await step('auth.password.resend-invalid', resend({ email: 'x' }), (r) => json(r, 422, { errors: { email: ['Enter a valid email address.'] } }))
+  const deeUser = (await step('auth.password.register-dee', register({ name: 'Dee', email: dee, password }), (r) => json(r, 201)))?.json?.user
+  const verifyMails = await mailCount(db, dee, 'Verify your email')
+  await step('auth.password.resend', resend({ email: dee }), (r) =>
+    json(r, 200, { ok: true, message: 'If that email needs verifying, a new link has been sent.' }),
+  )
+  const verifyMail = await waitForMail(db, dee, 'Verify your email', verifyMails)
+  const link = /\/api\/auth\/verify-email\?token=([\w.-]+)/.exec(verifyMail)?.[1] ?? 'x'
+  await step('auth.password.resent-link-verifies', { path: `/api/auth/verify-email?token=${link}` }, (r) =>
+    json(r, 200, { ok: true, message: 'Email verified. You can now log in.' }),
+  )
+
+  // ---- auth.extras ------------------------------------------------------------
+  // Two-part tokens of controllers made before 1.5.
+  const legacy = (payload, opts, secret = ENV.AUTH_SECRET) => ({ path: '/api/me', headers: { authorization: `Bearer ${signToken(payload, secret, opts)}` } })
+  const uid = user?.id ?? 0
+  await step('auth.extras.legacy-token', legacy({ userId: uid }, { expiresInSeconds: 600 }), (r) => {
+    json(r, 200)
+    eq(r.json.email, email, 'email')
+  })
+  await step('auth.extras.legacy-no-expiry', legacy({ userId: uid }), (r) => json(r, 401, { error: 'Token has no expiry' }))
+  await step('auth.extras.legacy-purpose', legacy({ userId: uid, purpose: 'reset' }, { expiresInSeconds: 600 }), (r) => json(r, 401, { error: 'Wrong token type' }))
+  await step('auth.extras.legacy-other-secret', legacy({ userId: uid }, { expiresInSeconds: 600 }, 'not-the-app-secret-0123456789abcdefghij'), (r) =>
+    json(r, 401, { error: 'Invalid signature' }),
+  )
+
+  // Roles and permissions: /api/me carries the access snapshot. (Dee, whose
+  // access no server has read yet: Node keeps snapshots for 30 s.)
+  await db.run("INSERT INTO model_has_roles (subject_type, subject_id, role, team, expires_at) VALUES ('user', ?, 'editor', NULL, NULL)", [String(deeUser?.id ?? 0)])
+  const roleJar = keep({}, (await step('auth.extras.login-editor', login({ email: dee, password }), (r) => json(r, 200))) ?? { cookies: [] })
+  await step('auth.extras.me-access', { path: '/api/me', headers: cookieHeader(roleJar) }, (r) => {
+    json(r, 200)
+    eq(r.json.access?.roles, ['editor', 'member'], 'roles (assigned, inherited and default)')
+    check(r.json.access.permissions.includes('posts.*'), 'editor permissions')
+    eq(r.json.access.superAdmin, false, 'superAdmin')
+  })
+
+  // Social sign-in, up to the provider.
+  await step('auth.extras.providers', { path: '/api/auth/providers' }, (r) =>
+    json(r, 200, { providers: [{ id: 'google', name: 'Google', enabled: false }, { id: 'github', name: 'GitHub', enabled: true }] }),
+  )
+  const location = (r, where) => {
+    eq(r.status, 302, 'status')
+    eq(r.headers.location, where, 'location')
+    eq(r.headers['cache-control'], 'no-store', 'cache-control')
+  }
+  await step('auth.extras.oauth-unconfigured', { path: '/api/auth/oauth/google' }, (r) => location(r, '/login?error=oauth_unavailable'))
+  await step('auth.extras.oauth-unknown', { path: '/api/auth/oauth/nope' }, (r) => location(r, '/login?error=oauth_unknown'))
+  await step('auth.extras.oauth-start', { path: '/api/auth/oauth/github?returnTo=/settings' }, (r) => {
+    eq(r.status, 302, 'status')
+    check(
+      r.headers.location.startsWith(
+        'https://github.com/login/oauth/authorize?response_type=code&client_id=conformance-github-client&redirect_uri=http%3A%2F%2Fconformance.test%2Fapi%2Fauth%2Foauth%2Fgithub%2Fcallback&scope=read%3Auser+user%3Aemail&state=',
+      ),
+      r.headers.location,
+    )
+    check(/^__Host-auth\.oauth=v1\.[\w-]+\.[\w-]+\.[\w-]+; Max-Age=600; Path=\/; HttpOnly; Secure; SameSite=Lax$/.test(r.cookies[0] ?? ''), `state cookie ${r.cookies[0]}`)
+  })
+  const clearsState = (r) => eq(r.cookies, ['__Host-auth.oauth=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; Secure; SameSite=Lax'], 'state cookie cleared')
+  await step('auth.extras.oauth-cancelled', { path: '/api/auth/oauth/github/callback?error=access_denied' }, (r) => {
+    location(r, '/login?error=oauth_cancelled')
+    clearsState(r)
+  })
+  await step('auth.extras.oauth-no-state', { path: '/api/auth/oauth/github/callback?code=abc&state=def' }, (r) => {
+    location(r, '/login?error=oauth_failed')
+    clearsState(r)
+  })
+
   return { transcript, ...counts() }
+}
+
+async function mailCount(db, to, subject) {
+  return Number((await db.get('SELECT COUNT(*) AS n FROM mail_logs WHERE recipient = ? AND subject = ?', [to, subject]))?.n ?? 0)
+}
+
+// The newest mail to `to` once there are more than `before` (reset and
+// resend mails are sent after the response, as in Node).
+async function waitForMail(db, to, subject, before) {
+  for (let i = 0; i < 100; i++) {
+    if ((await mailCount(db, to, subject)) > before) {
+      return (await db.get('SELECT body FROM mail_logs WHERE recipient = ? AND subject = ? ORDER BY id DESC LIMIT 1', [to, subject])).body
+    }
+    await sleep(50)
+  }
+  return ''
 }
 
 // auth.mixed: both servers on the same people.
@@ -425,7 +576,7 @@ async function mixed(node, rust, db) {
   // Signed up on Rust, verified and logged in on Node, and back.
   const bob = (await step('auth.mixed.register-on-rust', rust, { method: 'POST', path: '/api/register', body: { name: 'Bob', email: 'mixed.bob@example.com', password } }, (r) => json(r, 201)))?.json?.user
   if (bob) {
-    const job = db.prepare('SELECT job, status, attempts FROM jobs WHERE payload = ?').get(JSON.stringify({ userId: bob.id }))
+    const job = await db.get('SELECT job, status, attempts FROM jobs WHERE payload = ?', [JSON.stringify({ userId: bob.id })])
     if (job?.job === 'SendWelcomeEmail') passed++
     else {
       failed++
@@ -469,6 +620,30 @@ async function mixed(node, rust, db) {
   await step('auth.mixed.change-password-on-node', node, { method: 'POST', path: '/api/auth/change-password', headers: cookieHeader(cyJar), body: { currentPassword: password, password: 'brand new passphrase' } }, (r) => json(r, 200))
   await step('auth.mixed.new-password-on-rust', rust, { method: 'POST', path: '/api/login', body: { email: 'mixed.cy@example.com', password: 'brand new passphrase' } }, (r) => json(r, 200))
 
+  // A reset link mailed by Node, used on Rust.
+  const cyBefore = await mailCount(db, 'mixed.cy@example.com', 'Reset your password')
+  await step('auth.mixed.forgot-on-node', node, { method: 'POST', path: '/api/auth/forgot-password', body: { email: 'mixed.cy@example.com' } }, (r) => json(r, 200))
+  const cyMail = await waitForMail(db, 'mixed.cy@example.com', 'Reset your password', cyBefore)
+  const cyReset = /token=([0-9a-f]{64})/.exec(cyMail)?.[1] ?? ''
+  await step('auth.mixed.reset-on-rust', rust, { method: 'POST', path: '/api/auth/reset-password', body: { email: 'mixed.cy@example.com', token: cyReset, password: 'reset on the other side' } }, (r) => json(r, 200))
+  await step('auth.mixed.reset-password-on-node', node, { method: 'POST', path: '/api/login', body: { email: 'mixed.cy@example.com', password: 'reset on the other side' } }, (r) => json(r, 200))
+
+  // A sign-in started on one server finishes on the other: its sealed
+  // state cookie opens there (the callback gets as far as the token
+  // exchange with GitHub, which fails for this made-up code).
+  for (const [first, second] of [[node, rust], [rust, node]]) {
+    const started = await step(`auth.mixed.oauth-start-on-${first.label}`, first, { path: '/api/auth/oauth/github' }, (r) => eq(r.status, 302, 'status'))
+    const state = started ? new URL(started.headers.location).searchParams.get('state') : ''
+    const cookie = started?.cookies?.[0]?.split(';')[0] ?? ''
+    const mark = second.child.output.length
+    await step(`auth.mixed.oauth-callback-on-${second.label}`, second, { path: `/api/auth/oauth/github/callback?code=made-up&state=${state}`, headers: { cookie } }, async (r) => {
+      eq(r.headers.location, '/login?error=oauth_failed', 'location')
+      await sleep(100)
+      const log = second.child.output.slice(mark)
+      check(log.includes('token_exchange_failed') && !log.includes('state_mismatch'), `the state opened on ${second.label}: ${log.slice(0, 300)}`)
+    })
+  }
+
   // One throttle: failures on either server count together.
   const dee = { email: 'mixed.dee@example.com', password: 'wrong password' }
   for (const [i, target] of [node, node, node, rust, rust].entries()) {
@@ -499,15 +674,72 @@ function run(cmd, cmdArgs, opts) {
   return result.stdout
 }
 
-function prepare(dir) {
+async function prepare(dir) {
   fs.rmSync(dir, { recursive: true, force: true })
   fs.cpSync(fixture, dir, { recursive: true })
   fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir')
   fs.mkdirSync(path.join(dir, 'storage'), { recursive: true })
   fs.writeFileSync(path.join(dir, '.env'), Object.entries(ENV).map(([k, v]) => `${k}=${v}`).join('\n') + '\n')
-  const env = { ...process.env, NODE_ENV: 'development' }
+  const env = { ...process.env, ...ENV, NODE_ENV: 'development' }
   run(process.execPath, [cli, 'make:auth'], { cwd: dir, env })
+  run(process.execPath, [cli, 'make:permissions'], { cwd: dir, env })
   run(process.execPath, [cli, 'migrate'], { cwd: dir, env })
+  run(process.execPath, [cli, 'permission:sync'], { cwd: dir, env })
+  // tylix.config and app/permissions for the binary, as `tylix dev` writes them.
+  await prepareRustConfig(dir)
+}
+
+// ---- Databases -------------------------------------------------------------
+
+const DATABASES = { sqlite: null, mysql: 'TYLIX_TEST_MYSQL', mariadb: 'TYLIX_TEST_MARIADB', postgres: 'TYLIX_TEST_POSTGRES' }
+
+function connection(url) {
+  const u = new URL(url)
+  return { host: u.hostname, port: Number(u.port), user: decodeURIComponent(u.username), password: decodeURIComponent(u.password) }
+}
+
+// A fresh database for one run; returns a function that drops it.
+async function freshDatabase(driver) {
+  if (driver === 'sqlite') {
+    Object.assign(ENV, { DATABASE_DRIVER: 'sqlite', DATABASE_FILENAME: 'storage/auth.sqlite' })
+    for (const key of ['DATABASE_HOST', 'DATABASE_PORT', 'DATABASE_USER', 'DATABASE_PASSWORD', 'DATABASE_NAME']) delete ENV[key]
+    return async () => {}
+  }
+  const url = process.env[DATABASES[driver]]
+  if (!url) throw new Error(`--db ${driver} needs ${DATABASES[driver]} (a ${driver}:// URL with a user that can create databases).`)
+  const conn = connection(url)
+  const name = `tylix_auth_${process.pid}_${Date.now().toString(36)}`
+  const admin = createAdapter({ driver, ...conn, database: driver === 'postgres' ? 'postgres' : 'mysql' })
+  await admin.connect()
+  await admin.run(`CREATE DATABASE ${name}`)
+  await admin.close()
+  delete ENV.DATABASE_FILENAME
+  Object.assign(ENV, { DATABASE_DRIVER: driver, DATABASE_HOST: conn.host, DATABASE_PORT: String(conn.port), DATABASE_USER: conn.user, DATABASE_PASSWORD: conn.password, DATABASE_NAME: name })
+  return async () => {
+    const again = createAdapter({ driver, ...conn, database: driver === 'postgres' ? 'postgres' : 'mysql' })
+    await again.connect()
+    if (driver === 'postgres') await again.run(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
+    else await again.run(`DROP DATABASE IF EXISTS ${name}`)
+    await again.close()
+  }
+}
+
+// The app's database, for checks: get/all/run with ? placeholders and
+// times as ISO text, on every driver.
+async function openDb(dir) {
+  const config =
+    ENV.DATABASE_DRIVER === 'sqlite'
+      ? { driver: 'sqlite', filename: path.join(dir, ENV.DATABASE_FILENAME) }
+      : { driver: ENV.DATABASE_DRIVER, host: ENV.DATABASE_HOST, port: Number(ENV.DATABASE_PORT), user: ENV.DATABASE_USER, password: ENV.DATABASE_PASSWORD, database: ENV.DATABASE_NAME }
+  const adapter = createAdapter(config)
+  await adapter.connect()
+  const plain = (row) => (row ? Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v])) : row)
+  return {
+    get: async (sql, params = []) => plain(await adapter.get(sql, params)),
+    all: async (sql, params = []) => (await adapter.all(sql, params)).map(plain),
+    run: (sql, params = []) => adapter.run(sql, params),
+    close: () => adapter.close(),
+  }
 }
 
 function cargo() {
@@ -536,52 +768,71 @@ async function waitUntilUp(target) {
 
 // ---- Main ------------------------------------------------------------------
 
-const dir = process.env.TYLIX_AUTH_DIR ?? fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-auth-'))
-const targets = []
-let exitCode = 0
-try {
-  console.log(`Auth conformance (contract/auth), app in ${dir}`)
-  prepare(dir)
-  run(cargo(), ['build', '-q', '--manifest-path', path.join(root, 'crates', 'Cargo.toml'), '-p', 'tylix', '--example', 'auth_conformance'])
-  const node = startServer('node', process.execPath, [cli, 'start'], { cwd: dir, port: await freePort() })
-  const rust = startServer('rust', path.join(root, 'crates', 'target', 'debug', 'examples', 'auth_conformance'), ['--app', dir], { cwd: dir, port: await freePort() })
-  targets.push(node, rust)
-  for (const t of targets) await waitUntilUp(t)
-  const db = new DatabaseSync(path.join(dir, ENV.DATABASE_FILENAME))
+async function runOn(driver) {
+  const dir = process.env.TYLIX_AUTH_DIR ?? fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-auth-'))
+  const targets = []
+  let ok = true
+  let drop = async () => {}
+  let db = null
+  try {
+    console.log(`Auth conformance (contract/auth) on ${driver}, app in ${dir}`)
+    drop = await freshDatabase(driver)
+    await prepare(dir)
+    run(cargo(), ['build', '-q', '--manifest-path', path.join(root, 'crates', 'Cargo.toml'), '-p', 'tylix', '--example', 'auth_conformance'])
+    const node = startServer('node', process.execPath, [cli, 'start'], { cwd: dir, port: await freePort() })
+    const rust = startServer('rust', path.join(root, 'crates', 'target', 'debug', 'examples', 'auth_conformance'), ['--app', dir], { cwd: dir, port: await freePort() })
+    targets.push(node, rust)
+    for (const t of targets) await waitUntilUp(t)
+    db = await openDb(dir)
 
-  const results = []
-  for (const t of targets) {
-    const result = await scenario(t, db)
-    results.push({ target: t, ...result })
-    console.log(`${result.failed === 0 ? '✔' : '✘'} ${t.label}: ${result.passed}/${result.passed + result.failed} auth.core + auth.sessions steps`)
-    if (result.failed > 0) exitCode = 1
-  }
-
-  const reference = results[0].transcript
-  for (const r of results.slice(1)) {
-    let differ = 0
-    for (const [id, expected] of reference) {
-      const got = r.transcript.get(id)
-      if (JSON.stringify(got) !== JSON.stringify(expected)) {
-        differ++
-        console.log(`  ✘ ${id} (${r.target.label} vs node):\n      got  ${JSON.stringify(got)}\n      node ${JSON.stringify(expected)}`)
-      }
+    const results = []
+    for (const t of targets) {
+      const result = await scenario(t, db)
+      results.push({ target: t, ...result })
+      console.log(`${result.failed === 0 ? '✔' : '✘'} ${t.label}: ${result.passed}/${result.passed + result.failed} auth.core + auth.sessions + auth.password + auth.extras steps`)
+      if (result.failed > 0) ok = false
     }
-    console.log(`${differ === 0 ? '✔' : '✘'} ${r.target.label} matches node on ${reference.size - differ}/${reference.size} steps`)
-    if (differ > 0) exitCode = 1
-  }
 
-  const m = await mixed(node, rust, db)
-  console.log(`${m.failed === 0 ? '✔' : '✘'} auth.mixed: ${m.passed}/${m.passed + m.failed} steps`)
-  if (m.failed > 0) exitCode = 1
-  db.close()
-} catch (err) {
-  console.error(err)
-  exitCode = 1
-} finally {
-  for (const t of targets) t.child.kill('SIGTERM')
-  if (exitCode !== 0) for (const t of targets) if (t.child.output.trim()) console.log(`--- ${t.label} output ---\n${t.child.output.slice(-3000)}`)
-  if (flag('--keep') || process.env.TYLIX_AUTH_DIR) console.log(`Kept ${dir}`)
-  else fs.rmSync(dir, { recursive: true, force: true })
+    const reference = results[0].transcript
+    for (const r of results.slice(1)) {
+      let differ = 0
+      for (const [id, expected] of reference) {
+        const got = r.transcript.get(id)
+        if (JSON.stringify(got) !== JSON.stringify(expected)) {
+          differ++
+          console.log(`  ✘ ${id} (${r.target.label} vs node):\n      got  ${JSON.stringify(got)}\n      node ${JSON.stringify(expected)}`)
+        }
+      }
+      console.log(`${differ === 0 ? '✔' : '✘'} ${r.target.label} matches node on ${reference.size - differ}/${reference.size} steps`)
+      if (differ > 0) ok = false
+    }
+
+    const m = await mixed(node, rust, db)
+    console.log(`${m.failed === 0 ? '✔' : '✘'} auth.mixed: ${m.passed}/${m.passed + m.failed} steps`)
+    if (m.failed > 0) ok = false
+  } catch (err) {
+    console.error(err)
+    ok = false
+  } finally {
+    await db?.close().catch(() => {})
+    for (const t of targets) t.child.kill('SIGTERM')
+    await sleep(300)
+    await drop().catch((err) => console.error(`Could not drop the ${driver} database: ${err.message}`))
+    if (!ok) for (const t of targets) if (t.child.output.trim()) console.log(`--- ${t.label} output ---\n${t.child.output.slice(-3000)}`)
+    if (flag('--keep') || process.env.TYLIX_AUTH_DIR) console.log(`Kept ${dir}`)
+    else fs.rmSync(dir, { recursive: true, force: true })
+  }
+  return ok
+}
+
+const wanted = option('--db') ?? 'sqlite'
+const drivers = wanted === 'all' ? Object.keys(DATABASES).filter((d) => !DATABASES[d] || process.env[DATABASES[d]]) : wanted.split(',')
+let exitCode = 0
+for (const driver of drivers) {
+  if (!(driver in DATABASES)) {
+    console.error(`Unknown --db ${driver}: use ${Object.keys(DATABASES).join(', ')} or all.`)
+    process.exit(2)
+  }
+  if (!(await runOn(driver))) exitCode = 1
 }
 process.exit(exitCode)

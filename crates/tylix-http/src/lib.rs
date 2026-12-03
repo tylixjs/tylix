@@ -36,7 +36,7 @@ pub use config::ServerConfig;
 pub use error::Error;
 pub use request::RequestInfo;
 pub use router::Router;
-pub use server::App;
+pub use server::{App, DocumentFn, DocumentRequest};
 pub use status_page::{StatusPage, Tone};
 
 /// What a handler file needs.

@@ -145,6 +145,25 @@ pub fn validate_login(data: &Value) -> Result<(), Map<String, Value>> {
     )
 }
 
+/// forgotPasswordSchema and resendVerificationSchema: just the email.
+pub fn validate_email_only(data: &Value) -> Result<(), Map<String, Value>> {
+    validate(data, vec![("email", email())])
+}
+
+pub fn validate_reset_password(data: &Value) -> Result<(), Map<String, Value>> {
+    validate(
+        data,
+        vec![
+            ("email", email()),
+            (
+                "token",
+                vec![Rule::Required("This reset link is incomplete."), Rule::IsString],
+            ),
+            ("password", new_password()),
+        ],
+    )
+}
+
 pub fn validate_change_password(data: &Value) -> Result<(), Map<String, Value>> {
     validate(
         data,

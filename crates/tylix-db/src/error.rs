@@ -42,7 +42,9 @@ impl DbError {
     /// The table doesn't exist (migrations not run).
     pub fn is_missing_table(&self) -> bool {
         let m = self.message.to_ascii_lowercase();
-        m.contains("no such table") || (m.contains("table") && m.contains("doesn't exist"))
+        m.contains("no such table")
+            || (m.contains("table") && m.contains("doesn't exist"))
+            || (m.contains("relation") && m.contains("does not exist"))
     }
 }
 

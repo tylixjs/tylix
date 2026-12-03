@@ -3,7 +3,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { JobRecord, afterFailure, jobOptions, logger, runWithTimeout } from '@tylix/core'
 import { detectLanguage, loadConfig } from '@tylix/shared'
-import { bootstrapDatabase } from '../bootstrap.js'
+import { bootstrapDatabase, closeDatabase } from '../bootstrap.js'
 import { configureObservability } from '../server/observability.js'
 import { openStore } from '../server/store.js'
 import { preparePlugins } from '../server/plugins.js'
@@ -54,9 +54,10 @@ async function supportsDelays() {
   }
 }
 
-// Pending jobs that may run now, oldest first.
-async function dueJobs(batch, delays) {
-  const pending = () => JobRecord.query().where('status', 'pending')
+// Pending jobs that may run now, oldest first (only the named jobs when
+// another worker runs the rest).
+async function dueJobs(batch, delays, only = null) {
+  const pending = () => (only ? JobRecord.query().where('status', 'pending').whereIn('job', only) : JobRecord.query().where('status', 'pending'))
   if (!delays) return pending().orderBy('id', 'ASC').limit(batch).get()
   const [immediate, due] = await Promise.all([
     pending().whereNull('available_at').orderBy('id', 'ASC').limit(batch).get(),
@@ -65,8 +66,46 @@ async function dueJobs(batch, delays) {
   return [...immediate, ...due].sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, batch)
 }
 
-export async function queueWork({ pollMs = 2000, batch = 5 } = {}) {
+// The job names app/jobs has handlers for.
+async function localJobNames(baseDir) {
+  const ext = (await detectLanguage(baseDir)) === 'typescript' ? 'ts' : 'js'
+  const files = await fs.readdir(path.join(baseDir, 'app', 'jobs')).catch(() => [])
+  return files.filter((f) => f.endsWith(`.${ext}`) && !f.startsWith('_') && !f.includes('.test.')).map((f) => f.slice(0, -ext.length - 1))
+}
+
+// backend: 'rust': the binary's worker runs the jobs written in Rust, and
+// this process the ones in app/jobs (make:auth's SendWelcomeEmail, older
+// jobs). Each only claims its own, so they share one queue.
+async function queueWorkRust(baseDir, options) {
+  const { describeRust, rustWorkerBinary, runRustCommand } = await import('../server/rustBackend.js')
+  const { bin, release } = await rustWorkerBinary(baseDir)
+  const rustJobs = (await describeRust(baseDir, { release })).jobs ?? []
+  const jsJobs = (await localJobNames(baseDir)).filter((name) => !rustJobs.includes(name))
+  if (rustJobs.length === 0 && jsJobs.length === 0) {
+    console.log('No jobs: register them with App::jobs() in backend/src/main.rs (or add app/jobs).')
+    return
+  }
+  const runs = []
+  if (rustJobs.length) {
+    const poll = String(options.pollMs ?? 2000)
+    runs.push(runRustCommand(baseDir, bin, ['queue:work', '--poll', poll]).then((code) => process.exit(code)))
+  }
+  if (jsJobs.length) {
+    console.log(`Node worker for app/jobs: ${jsJobs.join(', ')}`)
+    runs.push(queueWork({ ...options, only: jsJobs, rust: false }))
+  }
+  await Promise.all(runs)
+}
+
+export async function queueWork({ pollMs = 2000, batch = 5, only = null, rust = true } = {}) {
   const baseDir = process.cwd()
+  if (rust && !only) {
+    const { hasRustBackend } = await import('../server/rustBackend.js')
+    if (hasRustBackend(baseDir)) {
+      const config = await loadConfig(baseDir, await detectLanguage(baseDir))
+      if (config.backend === 'rust') return queueWorkRust(baseDir, { pollMs, batch })
+    }
+  }
   console.log('Queue worker starting...')
 
   await bootstrapDatabase()
@@ -128,7 +167,7 @@ export async function queueWork({ pollMs = 2000, batch = 5 } = {}) {
   }
 
   async function runBatch() {
-    const pending = await dueJobs(batch, delays)
+    const pending = await dueJobs(batch, delays, only)
 
     for (const job of pending) {
       if (stopping) return
@@ -165,6 +204,14 @@ export async function queueWork({ pollMs = 2000, batch = 5 } = {}) {
 
 // tylix queue:failed: lists failed jobs.
 export async function queueFailed({ limit = 50 } = {}) {
+  try {
+    return await queueFailedInner(...arguments)
+  } finally {
+    await closeDatabase()
+  }
+}
+
+async function queueFailedInner({ limit = 50 } = {}) {
   await bootstrapDatabase()
   const failed = await JobRecord.query().where('status', 'failed').orderBy('id', 'DESC').limit(limit).get()
   if (failed.length === 0) {
@@ -182,6 +229,14 @@ export async function queueFailed({ limit = 50 } = {}) {
 // tylix queue:retry <id ...|all>: puts failed jobs back on the queue, with
 // their attempts reset.
 export async function queueRetry(ids = []) {
+  try {
+    return await queueRetryInner(...arguments)
+  } finally {
+    await closeDatabase()
+  }
+}
+
+async function queueRetryInner(ids = []) {
   if (ids.length === 0) throw new Error('Usage: tylix queue:retry <id ...|all>')
   await bootstrapDatabase()
   const delays = await supportsDelays()
@@ -203,6 +258,14 @@ export async function queueRetry(ids = []) {
 
 // tylix queue:flush: deletes failed jobs.
 export async function queueFlush() {
+  try {
+    return await queueFlushInner(...arguments)
+  } finally {
+    await closeDatabase()
+  }
+}
+
+async function queueFlushInner() {
   await bootstrapDatabase()
   const failed = await JobRecord.query().where('status', 'failed').get()
   for (const job of failed) await JobRecord.delete(job.id)

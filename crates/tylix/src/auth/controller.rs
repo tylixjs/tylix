@@ -13,11 +13,16 @@ use tylix_auth::{SignOptions, VerifyOptions};
 use tylix_core::time::iso_from_ms;
 use tylix_http::{Error, JsonBody, RequestInfo, StatusPage, Tone};
 
-use super::rules::{password_problems, validate_change_password, validate_login, validate_register};
+use super::oauth::{self, PROVIDERS, Provider};
+use super::password_resets;
+use super::rules::{
+    self, validate_change_password, validate_email_only, validate_login, validate_register, validate_reset_password,
+};
 use super::sessions::{RequestMeta, js_string};
 use super::users::{self, normalize_email};
 use super::{AuthState, AuthUser};
 use crate::shared::Shared;
+use tylix_mail::Message;
 
 const EMAIL_VERIFY_TTL_SECONDS: u64 = 24 * 3600;
 
@@ -86,27 +91,88 @@ fn text(body: &Value, name: &str) -> String {
     field(body, name).as_str().unwrap_or_default().to_string()
 }
 
-// The verification link. Mail drivers come with step R5: until then the
-// log driver (the default) prints the link, as Node's log driver prints
-// the message.
-fn send_verification(state: &AuthState, user: &serde_json::Map<String, Value>) {
-    let email = users::text(user, "email");
+// sendVerificationEmail: the VerifyEmailMail of the generated app/mail
+// ("Verify your email", view verify-email).
+async fn send_verification(state: &AuthState, user: &serde_json::Map<String, Value>) -> Result<(), Error> {
+    let email = users::text(user, "email").to_string();
     let mut claims = Map::new();
     claims.insert("uid".into(), users::id_of(user));
-    claims.insert("eh".into(), json!(users::email_fingerprint(email)));
+    claims.insert("eh".into(), json!(users::email_fingerprint(&email)));
     let token = state
         .sessions
         .signer()
         .sign(claims, &SignOptions::of_type("email-verify", EMAIL_VERIFY_TTL_SECONDS));
     let url = format!("{}/api/auth/verify-email?token={token}", state.app_url);
-    if state.mail_driver == "log" {
-        println!("\n📧 [mail:log] To: {email}\n   Subject: Verify your email\n{url}\n");
-    } else {
-        tracing::warn!(
-            "MAIL_DRIVER={} isn't supported by the Rust backend yet: the verification email to {email} was not sent.",
-            state.mail_driver
-        );
+    state
+        .mailer
+        .send(
+            Message::new()
+                .to(email)
+                .subject("Verify your email")
+                .view("verify-email", json!({ "verifyUrl": url })),
+        )
+        .await
+        .map_err(|e| Error::internal(e.to_string()))?;
+    Ok(())
+}
+
+// sendPasswordResetEmail: ResetPasswordMail ("Reset your password", view
+// reset-password), with the address in the link.
+async fn send_password_reset(state: &AuthState, email: &str, token: &str) -> Result<(), Error> {
+    let url = format!(
+        "{}/reset-password?token={token}&email={}",
+        state.app_url,
+        tylix_mail::mime::encode_uri_component(email)
+    );
+    state
+        .mailer
+        .send(
+            Message::new()
+                .to(email)
+                .subject("Reset your password")
+                .view("reset-password", json!({ "resetUrl": url })),
+        )
+        .await
+        .map_err(|e| Error::internal(e.to_string()))?;
+    Ok(())
+}
+
+// breachCount: Have I Been Pwned's range API, 2.5 s at most, and 0 on any
+// failure so an outage never blocks sign-ups.
+async fn breach_count(password: &str) -> u64 {
+    static HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(2500))
+            .build()
+            .expect("HTTP client")
+    });
+    let (prefix, suffix) = tylix_auth::breach::split(password);
+    let url = std::env::var("TYLIX_PWNED_RANGE_URL").unwrap_or_else(|_| tylix_auth::breach::RANGE_URL.into());
+    let Ok(res) = HTTP
+        .get(format!("{url}{prefix}"))
+        .header("Add-Padding", "true")
+        .header("User-Agent", "@tylix/auth")
+        .send()
+        .await
+    else {
+        return 0;
+    };
+    if !res.status().is_success() {
+        return 0;
     }
+    match res.text().await {
+        Ok(body) => tylix_auth::breach::count_in(&body, &suffix),
+        Err(_) => 0,
+    }
+}
+
+// checkPasswordStrength, with the breach check when the app turned it on.
+async fn password_problems(state: &AuthState, password: &str, inputs: &[&str]) -> Vec<String> {
+    let mut problems = rules::password_problems(password, inputs);
+    if problems.is_empty() && state.check_breached && breach_count(password).await > 0 {
+        problems.push("This password has appeared in a data breach. Choose a different one.".into());
+    }
+    problems
 }
 
 pub(super) async fn register(
@@ -125,7 +191,7 @@ pub(super) async fn register(
     let email = normalize_email(&text(&body, "email"));
     let name = field(&body, "name");
     let password = text(&body, "password");
-    let problems = password_problems(&password, &[&email, name.as_str().unwrap_or_default()]);
+    let problems = password_problems(state, &password, &[&email, name.as_str().unwrap_or_default()]).await;
     if !problems.is_empty() {
         return invalid(Map::from_iter([("password".into(), json!(problems))]));
     }
@@ -136,7 +202,7 @@ pub(super) async fn register(
         )]));
     }
     let user = users::create(&state.db, name, &email, password).await?;
-    send_verification(state, &user);
+    send_verification(state, &user).await?;
     Ok(reply(
         StatusCode::CREATED,
         Some(json!({
@@ -283,9 +349,358 @@ pub(super) async fn revoke_session(
 pub(super) async fn me(Extension(shared): Extension<Arc<Shared>>, user: AuthUser) -> Reply {
     let state = auth(&shared)?;
     match users::find(&state.db, &user.user_id).await? {
-        Some(row) => ok(users::safe(&row)),
+        Some(row) => {
+            let mut body = users::safe(&row);
+            // withAccess: with roles and permissions, the user carries its
+            // access snapshot for can() and hasRole() in the browser.
+            if let Some(permissions) = &state.permissions
+                && body.get("id").is_some_and(|id| !id.is_null())
+            {
+                match permissions.access(&body, None).await {
+                    Ok(access) => {
+                        if let Some(object) = body.as_object_mut() {
+                            object.insert("access".into(), json!(access));
+                        }
+                    }
+                    Err(err) => tracing::error!("[permissions] could not load access for /api/me: {err}"),
+                }
+            }
+            ok(body)
+        }
         None => error(StatusCode::NOT_FOUND, "User not found."),
     }
+}
+
+pub(super) async fn resend_verification(
+    Extension(shared): Extension<Arc<Shared>>,
+    info: RequestInfo,
+    JsonBody(body): JsonBody,
+) -> Reply {
+    let state = auth(&shared)?;
+    let ip_limit = state.resend_ip_limiter.hit(&state.store, &info.ip).await?;
+    if !ip_limit.allowed {
+        return too_many(ip_limit.retry_after_seconds, "Too many requests.");
+    }
+    if let Err(errors) = validate_email_only(&body) {
+        return invalid(errors);
+    }
+    let email = normalize_email(&text(&body, "email"));
+    let email_limit = state.resend_email_limiter.hit(&state.store, &email).await?;
+    let user = users::find_by_email(&state.db, &email).await?;
+    if let Some(user) = user.filter(|u| email_limit.allowed && !users::is_verified(u)) {
+        // Not awaited: waiting for the mail server only when the address
+        // exists would let the response time say who is registered.
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            if let Some(state) = shared.auth.as_deref()
+                && let Err(err) = send_verification(state, &user).await
+            {
+                tracing::error!("Verification email failed: {err:?}");
+            }
+        });
+    }
+    ok(json!({ "ok": true, "message": "If that email needs verifying, a new link has been sent." }))
+}
+
+pub(super) async fn forgot_password(
+    Extension(shared): Extension<Arc<Shared>>,
+    info: RequestInfo,
+    JsonBody(body): JsonBody,
+) -> Reply {
+    let state = auth(&shared)?;
+    let ip_limit = state.forgot_ip_limiter.hit(&state.store, &info.ip).await?;
+    if !ip_limit.allowed {
+        return too_many(ip_limit.retry_after_seconds, "Too many requests.");
+    }
+    if let Err(errors) = validate_email_only(&body) {
+        return invalid(errors);
+    }
+    let email = normalize_email(&text(&body, "email"));
+    // Counted for every address, registered or not, so hitting the limit
+    // reveals nothing; when it is hit, the answer is the same but nothing
+    // is sent.
+    let email_limit = state.forgot_email_limiter.hit(&state.store, &email).await?;
+    let user = users::find_by_email(&state.db, &email).await?;
+    if let Some(user) = user.filter(|_| email_limit.allowed) {
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let Some(state) = shared.auth.as_deref() else { return };
+            let email = users::text(&user, "email").to_string();
+            let sent = match password_resets::issue(&state.db, &email).await {
+                Ok(token) => send_password_reset(state, &email, &token).await,
+                Err(err) => Err(Error::from(err)),
+            };
+            if let Err(err) = sent {
+                tracing::error!("Password reset email failed: {err:?}");
+            }
+        });
+    }
+    // The same answer whether or not the email exists.
+    ok(json!({ "ok": true, "message": "If that email is registered, a reset link has been sent." }))
+}
+
+pub(super) async fn reset_password(
+    Extension(shared): Extension<Arc<Shared>>,
+    info: RequestInfo,
+    headers: HeaderMap,
+    JsonBody(body): JsonBody,
+) -> Reply {
+    let state = auth(&shared)?;
+    if let Err(errors) = validate_reset_password(&body) {
+        return invalid(errors);
+    }
+    // An unknown email gets the same answer as a bad token.
+    let user = users::find_by_email(&state.db, &normalize_email(&text(&body, "email"))).await?;
+    let record = match &user {
+        Some(u) => password_resets::find_valid(&state.db, &text(&body, "token"), users::text(u, "email")).await?,
+        None => None,
+    };
+    let (Some(user), Some(record)) = (user, record) else {
+        return error(StatusCode::BAD_REQUEST, "Invalid or expired reset link.");
+    };
+    // Checked before the link is used up, so a rejected password can be retried.
+    let password = text(&body, "password");
+    let problems = password_problems(
+        state,
+        &password,
+        &[users::text(&user, "email"), users::text(&user, "name")],
+    )
+    .await;
+    if !problems.is_empty() {
+        return invalid(Map::from_iter([("password".into(), json!(problems))]));
+    }
+    if !password_resets::consume(&state.db, &record).await? {
+        return error(StatusCode::BAD_REQUEST, "Invalid or expired reset link.");
+    }
+    let id = users::id_of(&user);
+    users::update_password(&state.db, &id, password).await?;
+    password_resets::invalidate_for(&state.db, users::text(&user, "email")).await?;
+    // The link reached the inbox, which proves the address.
+    if !users::is_verified(&user) {
+        users::mark_verified(&state.db, &id).await?;
+    }
+    // Every session ends, in case the reset is because of a compromise.
+    state.sessions.revoke_all(&id, None).await?;
+    Ok(reply(
+        StatusCode::OK,
+        Some(json!({ "ok": true, "message": "Password updated. Please log in again." })),
+        state.sessions.clear_cookies(&meta(&info, &headers)),
+    ))
+}
+
+// ---- Social sign-in --------------------------------------------------------
+
+fn redirect(location: &str, cookies: Vec<String>) -> Reply {
+    let mut res = reply(StatusCode::FOUND, None, cookies);
+    if let Ok(value) = HeaderValue::from_str(location) {
+        res.headers_mut().insert(header::LOCATION, value);
+    }
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(res)
+}
+
+// Problems go back to the login page as a short code (never free text).
+fn back_to_login(code: &str, cookies: Vec<String>) -> Reply {
+    redirect(
+        &format!("/login?error={}", tylix_mail::mime::encode_uri_component(code)),
+        cookies,
+    )
+}
+
+fn provider_for(state: &AuthState, headers: &HeaderMap, id: &str) -> Result<Provider, &'static str> {
+    let Some((_, name, env)) = PROVIDERS.iter().find(|(p, _, _)| *p == id) else {
+        return Err("oauth_unknown");
+    };
+    let client_id = state.env.get_non_empty(&format!("{env}_CLIENT_ID"));
+    let client_secret = state.env.get_non_empty(&format!("{env}_CLIENT_SECRET"));
+    let base = if state.app_url_set {
+        state.app_url.clone()
+    } else {
+        let host = headers
+            .get("host")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("localhost:3000");
+        format!("http://{host}")
+    };
+    let redirect_uri = format!("{}/api/auth/oauth/{id}/callback", base.trim_end_matches('/'));
+    let (Some(client_id), Some(client_secret)) = (client_id, client_secret) else {
+        tracing::warn!(
+            "[auth] {name} sign-in isn't configured. Set {env}_CLIENT_ID and {env}_CLIENT_SECRET in .env, and register {redirect_uri} as the callback URL with {name}."
+        );
+        return Err("oauth_unavailable");
+    };
+    Provider::preset(id, client_id, client_secret, redirect_uri).ok_or("oauth_unknown")
+}
+
+fn state_cookie_secure(state: &AuthState, info: &RequestInfo) -> bool {
+    state.production || info.secure
+}
+
+pub(super) async fn oauth_providers(Extension(shared): Extension<Arc<Shared>>) -> Reply {
+    let state = auth(&shared)?;
+    let providers: Vec<Value> = PROVIDERS
+        .iter()
+        .map(|(id, name, env)| {
+            let set = |k: &str| state.env.get_non_empty(&format!("{env}_{k}")).is_some();
+            json!({ "id": id, "name": name, "enabled": set("CLIENT_ID") && set("CLIENT_SECRET") })
+        })
+        .collect();
+    ok(json!({ "providers": providers }))
+}
+
+pub(super) async fn oauth_start(
+    Extension(shared): Extension<Arc<Shared>>,
+    info: RequestInfo,
+    headers: HeaderMap,
+    Path(provider): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Reply {
+    let state = auth(&shared)?;
+    let provider = match provider_for(state, &headers, &provider) {
+        Ok(p) => p,
+        Err(code) => return back_to_login(code, Vec::new()),
+    };
+    let return_to = query.get("returnTo").map_or("/dashboard", String::as_str);
+    let (url, cookie) = oauth::start(&state.sealer, &provider, state_cookie_secure(state, &info), return_to);
+    redirect(&url, vec![cookie])
+}
+
+pub(super) async fn oauth_callback(
+    Extension(shared): Extension<Arc<Shared>>,
+    info: RequestInfo,
+    headers: HeaderMap,
+    Path(provider): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Reply {
+    let state = auth(&shared)?;
+    let limit = state.oauth_limiter.hit(&state.store, &info.ip).await?;
+    if !limit.allowed {
+        return back_to_login("oauth_rate_limited", Vec::new());
+    }
+    let provider = match provider_for(state, &headers, &provider) {
+        Ok(p) => p,
+        Err(code) => return back_to_login(code, Vec::new()),
+    };
+    let secure = state_cookie_secure(state, &info);
+    let clear = vec![oauth::clear_state(secure)];
+    let cookie = super::cookies::all_values(&headers, &oauth::state_cookie(secure))
+        .into_iter()
+        .next();
+    let result = match oauth::callback(&state.sealer, &provider, &query, cookie.as_deref()).await {
+        Ok(result) => result,
+        Err(err) if err.code == "provider_error" => return back_to_login("oauth_cancelled", clear),
+        Err(err) => {
+            tracing::warn!(
+                "[auth] {} sign-in failed ({}): {}",
+                provider.name,
+                err.code,
+                err.message
+            );
+            return back_to_login("oauth_failed", clear);
+        }
+    };
+    let user = match user_for_profile(state, &result.profile).await? {
+        Ok(user) => user,
+        Err(code) => return back_to_login(code, clear),
+    };
+    let mut cookies = clear;
+    cookies.extend(
+        state
+            .sessions
+            .sign_in(&meta(&info, &headers), users::id_of(&user), true)
+            .await?,
+    );
+    redirect(&result.return_to, cookies)
+}
+
+// userForOAuthProfile: the linked account, else the account with the same
+// (provider-verified) email, else a new one.
+async fn user_for_profile(
+    state: &AuthState,
+    profile: &oauth::Profile,
+) -> Result<Result<Map<String, Value>, &'static str>, Error> {
+    let key = format!("{}:{}", profile.provider, profile.id);
+    if let Some(linked) = state
+        .db
+        .table("oauth_accounts")
+        .where_eq("provider_key", key.clone())
+        .first()
+        .await?
+    {
+        let user_id = linked.get("user_id").cloned().unwrap_or(Value::Null);
+        if let Some(user) = users::find(&state.db, &user_id).await? {
+            return Ok(Ok(user));
+        }
+        // Its user was deleted.
+        state
+            .db
+            .table("oauth_accounts")
+            .where_eq("id", linked.get("id").cloned().unwrap_or(Value::Null))
+            .delete()
+            .await?;
+    }
+    // Only an address the provider verified may be matched or used:
+    // otherwise anyone could take over an account by putting its email on
+    // their own profile.
+    let email = normalize_email(profile.email.as_deref().unwrap_or_default());
+    if email.is_empty() {
+        return Ok(Err("oauth_no_email"));
+    }
+    if !profile.email_verified {
+        return Ok(Err("oauth_email_unverified"));
+    }
+    let unusable = || tylix_auth::random_token(32);
+    let mut user = users::find_by_email(&state.db, &email).await?;
+    if let Some(existing) = &user
+        && !users::is_verified(existing)
+    {
+        // An unverified account with this address may have been opened by
+        // someone else: the proven owner takes it over, and that password
+        // and every session of the account stop working.
+        let id = users::id_of(existing);
+        users::update_password(&state.db, &id, unusable()).await?;
+        state.sessions.revoke_all(&id, None).await?;
+        users::mark_verified(&state.db, &id).await?;
+    }
+    if user.is_none() {
+        let name = profile
+            .name
+            .clone()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| email.split('@').next().unwrap_or_default().to_string());
+        let created = users::create(&state.db, &json!(name), &email, unusable()).await?;
+        users::mark_verified(&state.db, &users::id_of(&created)).await?;
+        user = Some(created);
+    }
+    let Some(user) = user else {
+        return Ok(Err("oauth_failed"));
+    };
+    let linked = state
+        .db
+        .table("oauth_accounts")
+        .create(tylix_db::row! {
+            "provider_key" => key.clone(),
+            "provider" => profile.provider.clone(),
+            "provider_user_id" => profile.id.clone(),
+            "user_id" => users::id_of(&user),
+            "email" => profile.email.clone().map_or(Value::Null, Value::from),
+        })
+        .await;
+    if let Err(err) = linked {
+        // Two callbacks raced and the other one linked it first.
+        if state
+            .db
+            .table("oauth_accounts")
+            .where_eq("provider_key", key)
+            .first()
+            .await?
+            .is_none()
+        {
+            return Err(err.into());
+        }
+    }
+    Ok(Ok(user))
 }
 
 // Browsers (the link in the email) get a themed page; API clients JSON.
@@ -390,7 +805,12 @@ pub(super) async fn change_password(
         )]));
     };
     let password = text(&body, "password");
-    let problems = password_problems(&password, &[users::text(&row, "email"), users::text(&row, "name")]);
+    let problems = password_problems(
+        state,
+        &password,
+        &[users::text(&row, "email"), users::text(&row, "name")],
+    )
+    .await;
     if !problems.is_empty() {
         return invalid(Map::from_iter([("password".into(), json!(problems))]));
     }

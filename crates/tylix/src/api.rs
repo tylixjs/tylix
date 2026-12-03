@@ -51,6 +51,11 @@ impl Definitions {
 }
 
 /// A Rust type's TypeScript type. Derive it with `#[derive(Api)]`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has no TypeScript type for the typed API client",
+    label = "add #[derive(Api)] to `{Self}`",
+    note = "or register the route with `r.untyped()` to leave its types out of app/types/api.d.ts"
+)]
 pub trait TsType {
     fn ts(defs: &mut Definitions) -> String;
 }
@@ -289,6 +294,11 @@ impl<T> ApiResponse for Html<T> {}
 
 /// Implemented for every `async fn` handler whose arguments are
 /// [`ApiArg`]s and whose return is an [`ApiResponse`].
+#[diagnostic::on_unimplemented(
+    message = "this handler can't describe its route for the typed API client",
+    note = "every argument must be an extractor Tylix knows (Ctx, AuthUser, Path, Query, Json<T>, Body<T>, Valid<T>, ...) and every Json<T>/Body<T>/Valid<T> type needs #[derive(Api)]",
+    note = "or register it with `r.untyped().post(path, handler)`"
+)]
 pub trait Describe<Args> {
     fn describe(defs: &mut Definitions) -> Signature;
 }
@@ -328,6 +338,17 @@ pub struct RouteDoc {
     pub method: &'static str,
     pub pattern: String,
     pub signature: Signature,
+    /// The permission `.permission()` requires.
+    pub permission: Option<String>,
+}
+
+/// A route waiting for its guards (`.auth()`, `.permission()`), turned
+/// into an axum route when the app is built.
+pub(crate) struct Pending {
+    path: String,
+    route: axum::routing::MethodRouter,
+    auth: bool,
+    permissions: Vec<String>,
 }
 
 /// The app's routes, written as in Node (`/posts/:id`), each describing
@@ -344,11 +365,69 @@ pub struct Router {
     pub(crate) http: tylix_http::Router,
     pub(crate) docs: Vec<RouteDoc>,
     pub(crate) defs: Definitions,
+    pending: Vec<Pending>,
+}
+
+/// A route just registered: add guards to it, or register the next one.
+///
+/// ```ignore
+/// r.get("/api/posts", index);
+/// r.post("/api/posts", store).auth();
+/// r.delete("/api/posts/:id", destroy).permission("posts.delete");
+/// ```
+pub struct Route<'r> {
+    router: &'r mut Router,
+    index: usize,
+}
+
+macro_rules! route_method {
+    ($name:ident) => {
+        pub fn $name<H, T, D>(self, path: &str, handler: H) -> Route<'r>
+        where
+            H: Handler<T, ()> + Describe<D>,
+            T: 'static,
+        {
+            self.router.$name(path, handler)
+        }
+    };
+}
+
+impl<'r> Route<'r> {
+    /// Signed-in users only: `401` without a valid session, as `.auth()`
+    /// (requireAuth) does in Node. The handler can still take
+    /// [`AuthUser`] to know who it is.
+    pub fn auth(self) -> Self {
+        self.router.pending[self.index].auth = true;
+        self.router.docs[self.index].signature.auth = true;
+        self
+    }
+
+    /// Signed-in users with this permission only (`posts.create`,
+    /// wildcards and denies as in `@tylix/permissions`): `401` without a
+    /// session, `403 { error, required }` without the permission.
+    pub fn permission(self, permission: &str) -> Self {
+        let route = &mut self.router.pending[self.index];
+        route.auth = true;
+        route.permissions.push(permission.to_string());
+        let doc = &mut self.router.docs[self.index];
+        doc.signature.auth = true;
+        doc.permission = Some(match doc.permission.take() {
+            Some(p) => format!("{p} + {permission}"),
+            None => permission.to_string(),
+        });
+        self
+    }
+
+    route_method!(get);
+    route_method!(post);
+    route_method!(put);
+    route_method!(patch);
+    route_method!(delete);
 }
 
 macro_rules! method {
-    ($name:ident, $method:literal) => {
-        pub fn $name<H, T, D>(&mut self, path: &str, handler: H) -> &mut Self
+    ($name:ident, $method:literal, $axum:ident) => {
+        pub fn $name<H, T, D>(&mut self, path: &str, handler: H) -> Route<'_>
         where
             H: Handler<T, ()> + Describe<D>,
             T: 'static,
@@ -358,9 +437,16 @@ macro_rules! method {
                 method: $method,
                 pattern: path.to_string(),
                 signature,
+                permission: None,
             });
-            self.http.$name(path, handler);
-            self
+            self.pending.push(Pending {
+                path: path.to_string(),
+                route: axum::routing::$axum(handler),
+                auth: false,
+                permissions: Vec::new(),
+            });
+            let index = self.pending.len() - 1;
+            Route { router: self, index }
         }
     };
 }
@@ -370,11 +456,31 @@ impl Router {
         Self::default()
     }
 
-    method!(get, "GET");
-    method!(post, "POST");
-    method!(put, "PUT");
-    method!(patch, "PATCH");
-    method!(delete, "DELETE");
+    method!(get, "GET", get);
+    method!(post, "POST", post);
+    method!(put, "PUT", put);
+    method!(patch, "PATCH", patch);
+    method!(delete, "DELETE", delete);
+
+    /// The routes as the HTTP server takes them, guards applied.
+    pub(crate) fn into_http(mut self) -> tylix_http::Router {
+        for p in self.pending.drain(..) {
+            let mut route = p.route;
+            // Layers wrap outward: the auth check runs first, then the
+            // permission check, then the handler.
+            for permission in p.permissions.into_iter().rev() {
+                let permission: std::sync::Arc<str> = permission.into();
+                route = route.route_layer(axum::middleware::from_fn(move |req, next| {
+                    crate::auth::require_permission(req, next, permission.clone())
+                }));
+            }
+            if p.auth {
+                route = route.route_layer(axum::middleware::from_fn(crate::auth::require_auth));
+            }
+            self.http.route(&p.path, route);
+        }
+        self.http
+    }
 
     /// Routes the typed client doesn't describe (any axum handler); their
     /// data is `unknown` in the client.
@@ -392,6 +498,7 @@ impl Router {
                 auth,
                 ..Signature::default()
             },
+            permission: None,
         });
     }
 
@@ -410,6 +517,7 @@ impl Router {
                     "method": d.method,
                     "pattern": d.pattern,
                     "auth": d.signature.auth,
+                    "permission": d.permission,
                     "body": d.signature.body,
                     "response": d.signature.response,
                 })

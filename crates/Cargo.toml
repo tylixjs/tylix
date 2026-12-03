@@ -2,7 +2,7 @@
 # pass the contract in ../contract before it is used by an app.
 [workspace]
 resolver = "3"
-members = ["tylix-auth", "tylix-core", "tylix-pages", "tylix-http", "tylix-db", "tylix-macros", "tylix"]
+members = ["tylix-auth", "tylix-core", "tylix-pages", "tylix-http", "tylix-db", "tylix-macros", "tylix-mail", "tylix"]
 
 [workspace.package]
 version = "0.1.0"
@@ -24,7 +24,7 @@ unicode-normalization = "0.1"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 zstd = "0.13"
-axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "json", "query"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "json", "query", "ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs"] }
 http-body-util = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -33,13 +33,22 @@ flate2 = "1"
 brotli = "8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite", "mysql", "postgres", "json", "chrono", "uuid", "rust_decimal"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+rust_decimal = { version = "1", default-features = false, features = ["std"] }
+redis = { version = "1.8", default-features = false, features = ["aio", "tokio-comp", "script", "connection-manager"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query", "multipart"] }
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots", "hostname"] }
+aes-gcm = "0.10"
+regex = "1"
+sha1 = "0.10"
 tylix-core = { path = "tylix-core" }
 tylix-pages = { path = "tylix-pages" }
 tylix-http = { path = "tylix-http" }
 tylix-auth = { path = "tylix-auth" }
 tylix-db = { path = "tylix-db" }
 tylix-macros = { path = "tylix-macros" }
+tylix-mail = { path = "tylix-mail" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

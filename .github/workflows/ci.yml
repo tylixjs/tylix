@@ -49,6 +49,61 @@ jobs:
       - run: npm ci
       - run: node contract/http/run.mjs
       - run: node contract/auth/run.mjs
+      # contract/subsystems: cache, queue, mail and channels shared by both.
+      - run: node contract/subsystems/run.mjs
+
+  rust-databases:
+    name: Rust backend on MySQL, MariaDB, Postgres and Redis
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: secret
+          MYSQL_DATABASE: tylix_test
+        ports: ['33306:3306']
+        options: --health-cmd="mysqladmin ping -psecret" --health-interval=5s --health-timeout=5s --health-retries=20
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: secret
+          MARIADB_DATABASE: tylix_test
+        ports: ['33307:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=5s --health-retries=20
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: secret
+          POSTGRES_DB: tylix_test
+        ports: ['35432:5432']
+        options: --health-cmd="pg_isready -U postgres" --health-interval=5s --health-timeout=5s --health-retries=20
+      redis:
+        image: redis:7-alpine
+        ports: ['36379:6379']
+        options: --health-cmd="redis-cli ping" --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      TYLIX_TEST_MYSQL: mysql://root:secret@127.0.0.1:33306/tylix_test
+      TYLIX_TEST_MARIADB: mariadb://root:secret@127.0.0.1:33307/tylix_test
+      TYLIX_TEST_POSTGRES: postgres://postgres:secret@127.0.0.1:35432/tylix_test
+      TYLIX_TEST_REDIS: redis://127.0.0.1:36379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates
+      - run: npm ci
+      # The driver and store tests that need a server (ignored by plain
+      # `cargo test`).
+      - run: cargo test -- --include-ignored
+        working-directory: crates
+      - run: node contract/auth/run.mjs --db all
+      - run: node contract/subsystems/run.mjs --db all --store all
 
   rust-e2e:
     name: E2E (Rust backend)

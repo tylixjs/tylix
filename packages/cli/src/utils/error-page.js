@@ -126,7 +126,9 @@ export function renderErrorPage(error, opts = {}) {
     ? 'Template Compile Error'
     : primary.origin === 'typecheck'
       ? 'Type Error'
-      : 'Compile Error'
+      : primary.origin === 'rust'
+        ? 'Rust Compile Error'
+        : 'Compile Error'
   const openLink = primary ? editorLink(file, line, column) : null
   const others = diagnostics ? diagnostics.slice(1) : []
 
@@ -438,7 +440,7 @@ export function renderErrorPage(error, opts = {}) {
           stack
             ? `
         <details class="stack-details">
-          <summary>Stack Trace</summary>
+          <summary>${escapeHtml(opts.detailsTitle ?? 'Stack Trace')}</summary>
           <pre class="stack">${escapeHtml(stack)}</pre>
         </details>`
             : ''

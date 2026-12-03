@@ -25,9 +25,10 @@ const COLUMN_TYPES = {
 }
 
 export class SqliteAdapter extends DatabaseAdapter {
-  constructor({ filename = 'database.sqlite' } = {}) {
+  constructor({ filename = 'database.sqlite', busyTimeoutMs = 5000 } = {}) {
     super()
     this.filename = filename
+    this.busyTimeoutMs = busyTimeoutMs
     this.db = null
     this.statements = new Map()
     this.schemaVersion = null
@@ -38,6 +39,10 @@ export class SqliteAdapter extends DatabaseAdapter {
     try {
       const { DatabaseSync } = await import('node:sqlite')
       this.db = new DatabaseSync(this.filename)
+      // Wait for another process's write (a queue worker, a Rust server on
+      // the same file) instead of failing at once with "database is
+      // locked". 5 s, as sqlx and better-sqlite3 default to.
+      this.db.exec(`PRAGMA busy_timeout = ${Number(this.busyTimeoutMs) | 0}`)
     } catch (err) {
       const error = normalizeDatabaseError('sqlite', err)
       error.detail = `Database file: ${this.filename}`

@@ -37,6 +37,17 @@ impl fmt::Debug for Error {
     }
 }
 
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Failure::Http(err) => write!(f, "{} {err}", err.status()),
+            Failure::BadRequest => f.write_str("400 Bad request"),
+            Failure::Internal(message) => f.write_str(message),
+            Failure::Json(status, body) => write!(f, "{status} {body}"),
+        }
+    }
+}
+
 impl<E: std::error::Error + Send + Sync + 'static> From<E> for Error {
     fn from(err: E) -> Self {
         let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(err);

@@ -296,7 +296,18 @@ async function main() {
   }
 
   if (command === 'queue:work') {
-    await queueWork()
+    // --only A,B: run just these jobs (a dedicated worker); --poll <ms>.
+    const value = (name) => {
+      const i = rest.findIndex((a) => a === name || a.startsWith(`${name}=`))
+      if (i === -1) return undefined
+      return rest[i].includes('=') ? rest[i].split('=').slice(1).join('=') : rest[i + 1]
+    }
+    const only = value('--only')
+    const poll = Number(value('--poll'))
+    await queueWork({
+      ...(only ? { only: only.split(',').map((s) => s.trim()).filter(Boolean) } : {}),
+      ...(poll > 0 ? { pollMs: poll } : {}),
+    })
     return
   }
 

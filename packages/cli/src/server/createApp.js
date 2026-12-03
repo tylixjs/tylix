@@ -258,6 +258,19 @@ async function registerAuthRoutes(router, baseDir, authConfig, mailConfig, appUr
   return true
 }
 
+// The dev error page for a Rust backend that doesn't compile: the first
+// error with its code frame, the others listed, cargo's full output below.
+function renderRustCompileError(state) {
+  const [first] = state.diagnostics
+  const err = new Error(first.message)
+  err.stack = state.error
+  return renderErrorPage(err, {
+    diagnostics: state.diagnostics,
+    baseDir: state.baseDir,
+    detailsTitle: 'Compiler output',
+  })
+}
+
 // The devtools hook goes in <head> so it is installed before the page
 // script registers anything (see @tylix/compiler runtime/devtoolsHook.js).
 let devtoolsHookTag = null
@@ -351,7 +364,7 @@ export function registerBundleRoutes(router, bundle) {
 export async function registerPageRoutes(
   router,
   baseDir,
-  { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, events },
+  { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, events, rust = null },
 ) {
   const pagesDir = path.join(baseDir, 'app', 'pages')
   if (!(await pathExists(pagesDir))) {
@@ -519,6 +532,11 @@ export async function registerPageRoutes(
   }
 
   async function renderFileSafely(filePath, params = {}, { requestId, path: urlPath = '/', errorPage = false } = {}) {
+    // backend: 'rust' that doesn't compile: every page shows the error
+    // (file, line and code), and reloads once a saved .rs file fixes it.
+    if (!production && rust?.state.status === 'failed' && rust.state.diagnostics?.length) {
+      return { html: injectHmrScript(renderRustCompileError(rust.state)), ok: false }
+    }
     const ctx = { source: null }
     let cacheKey = null
     let mtimeMs = 0
@@ -899,6 +917,7 @@ export async function createApp(
           extraHead: settings.extraHead,
           loadingScreen: settings.loadingScreen,
           events,
+          rust,
         })
     pageRoutes = pages.routes
     renderNotFound = pages.renderNotFound
@@ -1045,6 +1064,13 @@ export async function createApp(
             res.setHeader('Location', loginRedirectLocation(loginPath, req.url))
             res.setHeader('Cache-Control', 'no-store')
             res.end()
+            return true
+          }
+
+          if (!production && rust?.state.status === 'failed' && rust.state.diagnostics?.length) {
+            res.statusCode = 500
+            res.setHeader('Content-Type', 'text/html; charset=utf-8')
+            res.end(injectHmrScript(renderRustCompileError(rust.state)))
             return true
           }
 

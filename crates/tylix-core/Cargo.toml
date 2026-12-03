@@ -1,6 +1,6 @@
 [package]
 name = "tylix-core"
-description = "Tylix core: .env loading, HTTP errors and status texts, shared by the Tylix Rust crates."
+description = "Tylix core: .env and tylix.config settings, HTTP errors and status texts, shared by the Tylix Rust crates."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

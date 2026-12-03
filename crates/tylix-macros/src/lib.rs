@@ -1,3 +1,9 @@
+//! The derive macros of `tylix` (re-exported there):
+//!
+//! - `#[derive(Model)]`: a table as a Rust type (`Post::find(db, 7)`).
+//! - `#[derive(Validate)]`: a request body's rules, for `Valid<T>`.
+//! - `#[derive(Api)]`, below.
+//!
 //! `#[derive(Api)]`: describes a Rust type in TypeScript, so the app's
 //! typed API client (`app/types/api.d.ts`) knows what a Rust route takes
 //! and returns. Use it next to serde's derives; it follows their names:
@@ -26,10 +32,33 @@
 //! `skip_serializing`, `default` and `skip_serializing_if` (an optional
 //! field).
 
+mod model;
+mod validate;
+
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Fields, LitStr, parse_macro_input};
+
+/// `#[derive(Model)]`: a table as a Rust type (see `tylix::db::Model`).
+#[proc_macro_derive(Model, attributes(model))]
+pub fn derive_model(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match model::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+/// `#[derive(Validate)]`: a request body's rules (see `tylix::validate`).
+#[proc_macro_derive(Validate, attributes(validate))]
+pub fn derive_validate(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match validate::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
 
 #[proc_macro_derive(Api, attributes(api))]
 pub fn derive_api(input: TokenStream) -> TokenStream {
@@ -41,15 +70,17 @@ pub fn derive_api(input: TokenStream) -> TokenStream {
 }
 
 #[derive(Default)]
-struct SerdeAttrs {
-    rename: Option<String>,
-    rename_all: Option<String>,
-    skip: bool,
-    optional: bool,
-    ts_type: Option<String>,
+pub(crate) struct SerdeAttrs {
+    pub(crate) rename: Option<String>,
+    pub(crate) rename_all: Option<String>,
+    pub(crate) skip: bool,
+    pub(crate) optional: bool,
+    /// `#[serde(default)]` (not skip_serializing_if): may be missing on input.
+    pub(crate) default: bool,
+    pub(crate) ts_type: Option<String>,
 }
 
-fn read_attrs(attrs: &[Attribute]) -> syn::Result<SerdeAttrs> {
+pub(crate) fn read_attrs(attrs: &[Attribute]) -> syn::Result<SerdeAttrs> {
     let mut out = SerdeAttrs::default();
     for attr in attrs {
         if attr.path().is_ident("serde") {
@@ -88,6 +119,9 @@ fn read_attrs(attrs: &[Attribute]) -> syn::Result<SerdeAttrs> {
                     "skip" | "skip_serializing" => out.skip = true,
                     "default" | "skip_serializing_if" => {
                         out.optional = true;
+                        if name == "default" {
+                            out.default = true;
+                        }
                         if meta.input.peek(syn::Token![=]) {
                             let _ = meta.value()?.parse::<LitStr>()?;
                         }
@@ -131,7 +165,7 @@ fn read_attrs(attrs: &[Attribute]) -> syn::Result<SerdeAttrs> {
     Ok(out)
 }
 
-fn words(name: &str) -> Vec<String> {
+pub(crate) fn words(name: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut current = String::new();
     let chars: Vec<char> = name.chars().collect();
@@ -165,7 +199,7 @@ fn capitalize(word: &str) -> String {
 }
 
 // serde's rename_all rules.
-fn apply_case(name: &str, rule: Option<&str>, span: Span) -> syn::Result<String> {
+pub(crate) fn apply_case(name: &str, rule: Option<&str>, span: Span) -> syn::Result<String> {
     let Some(rule) = rule else { return Ok(name.to_string()) };
     let w = words(name);
     Ok(match rule {
