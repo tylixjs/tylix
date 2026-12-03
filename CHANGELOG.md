@@ -2,7 +2,7 @@
 
 All Tylix packages share one version number and are released together.
 
-## Unreleased
+## 2.4.3
 
 ### Fix: pages served through the service worker got JSON
 - With `@tylix/pwa`, page loads go through the service worker, and Chrome
