@@ -37,3 +37,35 @@ test("ensureConnected throws if used before connect()", async () => {
   const adapter = new SqliteAdapter({ filename: ":memory:" });
   await assert.rejects(() => adapter.all("SELECT 1"));
 });
+
+test("a file database uses WAL, so a write commits while another process is reading", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tylix-wal-"));
+  const file = path.join(dir, "app.sqlite");
+  const a = await new SqliteAdapter({ filename: file }).connect();
+  assert.equal((await a.get("PRAGMA journal_mode")).journal_mode, "wal");
+  assert.equal((await a.get("PRAGMA synchronous")).synchronous, 1, "NORMAL");
+  await a.run("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
+
+  // Another process is in the middle of a long read. Without WAL a write
+  // here can't commit until that read ends ("database is locked" once
+  // the busy timeout runs out); with WAL it commits at once.
+  const reader = await new SqliteAdapter({ filename: file }).connect();
+  await reader.run("BEGIN");
+  assert.deepEqual(await reader.all("SELECT v FROM t"), []);
+  const writer = await new SqliteAdapter({ filename: file, busyTimeoutMs: 0 }).connect();
+  await writer.run("INSERT INTO t (v) VALUES ('written during the read')");
+  assert.deepEqual(await reader.all("SELECT v FROM t"), [], "the reader keeps its snapshot");
+  await reader.run("COMMIT");
+  assert.equal((await reader.all("SELECT v FROM t")).length, 1);
+  await a.close();
+  await reader.close();
+  await writer.close();
+
+  const kept = path.join(dir, "kept.sqlite");
+  const c = await new SqliteAdapter({ filename: kept, journalMode: null }).connect();
+  assert.equal((await c.get("PRAGMA journal_mode")).journal_mode, "delete", "null keeps the file's mode");
+  await c.close();
+  const memory = await new SqliteAdapter({ filename: ":memory:" }).connect();
+  assert.equal((await memory.get("PRAGMA journal_mode")).journal_mode, "memory");
+  await memory.close();
+});

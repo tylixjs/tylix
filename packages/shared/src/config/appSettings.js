@@ -177,6 +177,15 @@ export function resolveAppSettings(userConfig = {}, sources = {}) {
       fallback: 1024 * 1024,
       type: 'positiveInteger',
     }),
+    // How long an idle keep-alive connection stays open. Longer than the
+    // idle timeout of the load balancer in front (AWS ALB: 60 s), or it
+    // reuses a connection the app just closed and the client gets a 502.
+    keepAliveTimeoutMs: setting(sources, 'server.keepAliveTimeoutMs', {
+      env: 'KEEP_ALIVE_TIMEOUT_MS',
+      fileValue: server.keepAliveTimeoutMs,
+      fallback: 65_000,
+      type: 'positiveInteger',
+    }),
     csp: {
       mode: setting(sources, 'server.csp.mode', {
         env: 'CSP_MODE',

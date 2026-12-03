@@ -108,3 +108,22 @@ async fn query_builder() {
     let err = db.table("nope").get().await.unwrap_err();
     assert!(err.is_missing_table(), "{err}");
 }
+
+// A file database is put in WAL, as Node's SqliteAdapter does, so the
+// server's writes commit while a worker is reading.
+#[tokio::test]
+async fn file_database_uses_wal() {
+    let dir = std::env::temp_dir().join(format!("tylix-wal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("app.sqlite");
+    let _ = std::fs::remove_file(&file);
+    let db = Db::sqlite(&file).unwrap();
+    let mode = db.get("PRAGMA journal_mode", &[]).await.unwrap().unwrap();
+    assert_eq!(mode.get("journal_mode"), Some(&json!("wal")));
+    let sync = db.get("PRAGMA synchronous", &[]).await.unwrap().unwrap();
+    assert_eq!(sync.get("synchronous"), Some(&json!(1)), "NORMAL");
+    let memory = Db::sqlite(std::path::Path::new(":memory:")).unwrap();
+    let mode = memory.get("PRAGMA journal_mode", &[]).await.unwrap().unwrap();
+    assert_eq!(mode.get("journal_mode"), Some(&json!("memory")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

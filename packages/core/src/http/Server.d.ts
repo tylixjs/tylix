@@ -69,6 +69,14 @@ export interface ServerOptions {
   maxBodyBytes?: number
 
   /**
+   * How long an idle keep-alive connection stays open, in ms (headers
+   * must arrive within this plus a second). Keep it above the idle
+   * timeout of any load balancer in front. Default KEEP_ALIVE_TIMEOUT_MS,
+   * then 65000.
+   */
+  keepAliveTimeoutMs?: number
+
+  /**
    * When the port is already in use, try the next one instead of failing.
    * Defaults to the AUTO_PORT env var, otherwise on outside production
    * and off in production.
@@ -89,6 +97,7 @@ export declare class Server {
   production: boolean
   debug: boolean
   maxBodyBytes: number
+  keepAliveTimeoutMs: number
   /** When the port is in use, try the next one instead of failing. */
   autoPort: boolean
   /** How many following ports to try. */

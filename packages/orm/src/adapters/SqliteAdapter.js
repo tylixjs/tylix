@@ -25,11 +25,18 @@ const COLUMN_TYPES = {
   timestamp: 'TEXT',
 }
 
+const isMemory = (filename) => filename === ':memory:' || filename === '' || String(filename).startsWith('file::memory:')
+
 export class SqliteAdapter extends DatabaseAdapter {
-  constructor({ filename = 'database.sqlite', busyTimeoutMs = 5000 } = {}) {
+  // journalMode: 'wal' (default) lets readers keep reading while another
+  // process (a queue worker, the Rust server) writes, instead of waiting
+  // for it. It is stored in the file, so every connection to it follows.
+  // null keeps whatever mode the file already uses.
+  constructor({ filename = 'database.sqlite', busyTimeoutMs = 5000, journalMode = 'wal' } = {}) {
     super()
     this.filename = filename
     this.busyTimeoutMs = busyTimeoutMs
+    this.journalMode = journalMode
     this.db = null
     this.statements = new Map()
     this.schemaVersion = null
@@ -44,6 +51,19 @@ export class SqliteAdapter extends DatabaseAdapter {
       // the same file) instead of failing at once with "database is
       // locked". 5 s, as sqlx and better-sqlite3 default to.
       this.db.exec(`PRAGMA busy_timeout = ${Number(this.busyTimeoutMs) | 0}`)
+      if (this.journalMode && !isMemory(this.filename)) {
+        const mode = String(this.journalMode).toUpperCase()
+        if (!/^(WAL|DELETE|TRUNCATE|PERSIST|MEMORY|OFF)$/.test(mode)) throw new Error(`Unknown SQLite journal mode "${this.journalMode}".`)
+        try {
+          this.db.exec(`PRAGMA journal_mode = ${mode}`)
+          // Safe with WAL (a power cut may lose the last commits, never
+          // corrupt the file) and much faster than FULL. Per connection.
+          if (mode === 'WAL') this.db.exec('PRAGMA synchronous = NORMAL')
+        } catch {
+          // Another process holds the file (it keeps its current mode); the
+          // next connection tries again.
+        }
+      }
     } catch (err) {
       const error = normalizeDatabaseError('sqlite', err)
       error.detail = `Database file: ${this.filename}`

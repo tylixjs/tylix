@@ -16,6 +16,9 @@ import { describeStatus, isHttpError } from './HttpError.js'
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024 // 1 MB
 const DEFAULT_PORT_ATTEMPTS = 10
+// Above the 60 s idle timeout of common load balancers (AWS ALB, GCP):
+// Node's own default, 5 s, makes them reuse connections it just closed.
+const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 65_000
 
 // Pages inline their scripts, so script-src needs 'unsafe-inline'. The rest
 // still blocks framing, base-tag and form hijacking, plugins, and data being
@@ -161,6 +164,7 @@ export class Server {
       trustProxy,
       debug,
       maxBodyBytes,
+      keepAliveTimeoutMs,
       autoPort,
       maxPortAttempts,
       trustedOrigins,
@@ -198,6 +202,12 @@ export class Server {
     this.maxBodyBytes =
       maxBodyBytes ??
       (Number(process.env.MAX_BODY_BYTES) || DEFAULT_MAX_BODY_BYTES)
+
+    // Idle keep-alive connections close after this. Defaults to the
+    // KEEP_ALIVE_TIMEOUT_MS env var, then 65 s.
+    this.keepAliveTimeoutMs =
+      keepAliveTimeoutMs ??
+      (Number(process.env.KEEP_ALIVE_TIMEOUT_MS) || DEFAULT_KEEP_ALIVE_TIMEOUT_MS)
 
     // When the port is already taken, try the next one instead of
     // crashing. On by default outside production (a proxy or process
@@ -556,6 +566,11 @@ export class Server {
   // Port 0 (let the OS pick) never retries.
   listen(port, callback) {
     const server = http.createServer({ ServerResponse: TylixResponse }, this.createHandler())
+    server.keepAliveTimeout = this.keepAliveTimeoutMs
+    // Headers of a request on a reused connection must be allowed to
+    // arrive after the keep-alive wait, or Node resets the connection.
+    server.headersTimeout = this.keepAliveTimeoutMs + 1000
+    if (server.requestTimeout && server.requestTimeout <= server.headersTimeout) server.requestTimeout = server.headersTimeout + 1000
     const requested = Number(port)
     let attempt = 0
 

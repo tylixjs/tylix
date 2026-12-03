@@ -2,7 +2,10 @@ use std::path::Path;
 use std::str::FromStr;
 
 use serde_json::{Number, Value};
-use sqlx::sqlite::{SqliteArguments, SqliteConnectOptions, SqlitePoolOptions, SqliteRow, SqliteValueRef};
+use sqlx::sqlite::{
+    SqliteArguments, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
+    SqliteValueRef,
+};
 use sqlx::{Arguments, Column, Decode, Row as _, Sqlite, SqlitePool, TypeInfo, ValueRef};
 
 use crate::{DbError, Row, RunResult};
@@ -13,11 +16,20 @@ pub(crate) fn pool(path: &Path) -> Result<SqlitePool, DbError> {
     } else {
         SqliteConnectOptions::new().filename(path)
     }
-    // As node:sqlite: the file is created when missing, foreign keys are
-    // enforced, and the journal mode is whatever the file already uses.
+    // As node:sqlite: the file is created when missing and foreign keys
+    // are enforced. WAL, as Node's SqliteAdapter sets it: readers keep
+    // reading while another process (the queue worker, a Node CLI command)
+    // writes. synchronous = NORMAL is safe with WAL and much faster.
     .create_if_missing(true)
     .foreign_keys(true)
     .busy_timeout(std::time::Duration::from_secs(5));
+    let options = if path.as_os_str() == ":memory:" {
+        options
+    } else {
+        options
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+    };
     let max = if path.as_os_str() == ":memory:" { 1 } else { 8 };
     // No idle reaping: it needs a background task, and Db::from_env must
     // work before the Tokio runtime starts.

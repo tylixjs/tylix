@@ -69,6 +69,8 @@ dist
 !.env.example
 storage/logs
 database.sqlite
+database.sqlite-wal
+database.sqlite-shm
 .git
 `
 

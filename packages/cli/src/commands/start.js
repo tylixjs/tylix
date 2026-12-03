@@ -141,6 +141,7 @@ export async function start({ port, workers } = {}) {
     trustProxy: settings.trustProxy,
     debug: app.config.app.debug,
     maxBodyBytes: settings.maxBodyBytes,
+    keepAliveTimeoutMs: settings.keepAliveTimeoutMs,
     // Workers must all use the shared port, never move to another.
     autoPort: cluster.isPrimary ? settings.autoPort : false,
     maxPortAttempts: settings.portAttempts,

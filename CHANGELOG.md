@@ -4,6 +4,26 @@ All Tylix packages share one version number and are released together.
 
 ## Unreleased
 
+### SQLite runs in WAL mode
+Both backends now open a SQLite file with `journal_mode = WAL` and
+`synchronous = NORMAL`. A write no longer waits for another process's read
+to finish (the server, `queue:work` and `schedule:work` share the file),
+and commits are much cheaper. The mode is stored in the file. New apps
+ignore `database.sqlite-wal` and `database.sqlite-shm` in `.gitignore` (and
+`deploy:init`'s `.dockerignore`); add those two lines to an existing app.
+Copy a WAL database with `sqlite3 database.sqlite ".backup copy.sqlite"`,
+not by copying the file alone. `new SqliteAdapter({ journalMode: null })`
+keeps a file's own mode.
+
+### Keep-alive connections outlast the load balancer's
+Node closed idle keep-alive connections after 5 s. A load balancer whose
+idle timeout is longer (AWS ALB and most others: 60 s) could send a
+request down a connection the app had just closed, and the client got a
+502. `tylix start` and `tylix dev` now keep them for 65 s
+(`server.keepAliveTimeoutMs`, `KEEP_ALIVE_TIMEOUT_MS`), with the headers
+timeout a second longer, as Node requires. The Rust server never closes
+idle connections first, so it is unchanged.
+
 ### `like` matches regardless of case on PostgreSQL and CockroachDB
 `where(column, 'like', pattern)` ignored case on SQLite, MySQL, MariaDB
 and MongoDB but not on PostgreSQL or CockroachDB, in both backends (the

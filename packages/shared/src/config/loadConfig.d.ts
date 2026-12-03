@@ -77,6 +77,8 @@ export interface ServerConfig {
     workers: number | 'auto';
     /** MAX_BODY_BYTES. Default 1 MB. */
     maxBodyBytes: number;
+    /** KEEP_ALIVE_TIMEOUT_MS: idle keep-alive connections close after this; keep it above your load balancer's idle timeout. Default 65000. */
+    keepAliveTimeoutMs: number;
     csp: {
         /** CSP_MODE. Default report-only in production, off otherwise. */
         mode: CspMode;
