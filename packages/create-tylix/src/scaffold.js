@@ -73,6 +73,7 @@ const DEFAULTS = {
   gitInit: true,
   installNow: true,
   pwa: false,
+  backend: 'node',
 }
 
 async function runWizard(initialProjectName, options = {}) {
@@ -113,6 +114,20 @@ async function runWizard(initialProjectName, options = {}) {
     }),
   )
 
+  // The API server: Node (default) or Rust (rfcs/0001-rust-backend.md).
+  // Rust serves native .tyx pages only, so it is asked only for those.
+  const backend = frontend === 'tylix'
+    ? await resolve(options.backend, DEFAULTS.backend, () =>
+        select({
+          message: 'Choose your backend',
+          choices: [
+            { label: 'Node.js', value: 'node', hint: '(Recommended) JavaScript or TypeScript API' },
+            { label: 'Rust', value: 'rust', hint: 'Preview: API in Rust, one binary; needs cargo' },
+          ],
+        }),
+      )
+    : 'node'
+
   // Angular components need decorators, so Angular is TypeScript-only.
   const language = await resolve(
     frontend === 'angular' ? 'typescript' : options.language,
@@ -143,7 +158,8 @@ async function runWizard(initialProjectName, options = {}) {
           { label: 'MySQL', value: 'mysql', hint: 'Production ready' },
           { label: 'MariaDB', value: 'mariadb', hint: 'Open-source MySQL fork' },
           { label: 'CockroachDB', value: 'cockroach', hint: 'Distributed SQL, PostgreSQL compatible' },
-          { label: 'MongoDB', value: 'mongodb', hint: 'Document database' },
+          // The Rust backend speaks SQL only.
+          ...(backend === 'rust' ? [] : [{ label: 'MongoDB', value: 'mongodb', hint: 'Document database' }]),
         ],
       }),
   )
@@ -195,10 +211,6 @@ async function runWizard(initialProjectName, options = {}) {
       }),
     )
   }
-
-  // The API server: Node (default) or Rust (--backend rust; only from the
-  // command line while it is new).
-  const backend = options.backend ?? 'node'
 
   // Every project is a full Starter App, so authentication (login,
   // register, dashboard, posts) is always included. The steps still read

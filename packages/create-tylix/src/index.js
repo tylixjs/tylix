@@ -98,12 +98,11 @@ function parseCli(argv) {
   const nonInteractive = Boolean(values.yes)
   if (nonInteractive && !projectName) fail('--yes requires a project name.')
   // The Rust backend (rfcs/0001-rust-backend.md) serves native .tyx pages
-  // and, for now, SQLite.
+  // on the SQL databases (not MongoDB).
   if (resolved.backend === 'rust') {
     if (resolved.frontend && resolved.frontend !== 'tylix') fail('--backend rust works with the native .tyx frontend for now. Drop --frontend or use --frontend tylix.')
-    if (resolved.database && resolved.database !== 'sqlite') fail('--backend rust supports SQLite for now. Drop --database or use --database sqlite.')
+    if (resolved.database === 'mongodb') fail('--backend rust supports SQLite, PostgreSQL, MySQL, MariaDB and CockroachDB, not MongoDB. Use another --database or drop --backend rust.')
     resolved.frontend = 'tylix'
-    resolved.database = 'sqlite'
   }
   if (resolved.frontend === 'angular' && resolved.language === 'javascript') {
     fail('Angular projects are TypeScript-only (components need decorators). Drop --language or use --language ts.')

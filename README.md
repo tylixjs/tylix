@@ -35,7 +35,7 @@ first feature. With Tylix they already work together.
 
 ---
 
-**Status: stable (2.1).** Tylix follows [semantic versioning](https://semver.org):
+**Status: stable (2.2).** Tylix follows [semantic versioning](https://semver.org):
 2.x releases add features and fix bugs without breaking your app; anything
 that would break it waits for 3.0. See the [changelog](CHANGELOG.md), and
 [Upgrading from 1.x](#upgrading-from-1x).
@@ -51,6 +51,7 @@ npm create tylix@latest
 Requires Node.js 22.13 or later. The installer asks for:
 
 * Frontend: native Tylix, React, Vue, Svelte or Angular
+* Backend (with the Tylix frontend): Node.js, or Rust (preview)
 * JavaScript or TypeScript
 * SQLite, PostgreSQL, MySQL, MariaDB, CockroachDB or MongoDB
 * Styling: Tailwind CSS or plain CSS

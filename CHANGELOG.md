@@ -2,13 +2,16 @@
 
 All Tylix packages share one version number and are released together.
 
-## Unreleased
+## 2.2.0
 
 ### The Rust backend: `backend: 'rust'` (RFC 0001, steps R2-R5)
 An app can now run its API in Rust: `create-tylix my-app --backend rust`
 writes `backend/` (a Cargo crate on the new `tylix` crate) and sets
 `backend: "rust"` in `tylix.config`. Pages, migrations, the database, the
 auth tables and cookies, and the CLI stay the same.
+- The installer asks for the backend (Node.js or Rust) when the frontend
+  is Tylix, and `--backend rust` now takes any SQL database: SQLite,
+  PostgreSQL, MySQL, MariaDB or CockroachDB (MongoDB stays Node only).
 - `tylix dev` builds `backend/` with cargo, runs it next to the page server
   and proxies the API to it. Saving a `.rs` file rebuilds and restarts it
   and reloads the browser; a compile error is printed and returned by API
@@ -94,8 +97,6 @@ The Rust backend will serve the same bundle (RFC 0001, step R1; format in
   URL, the winner used to depend on the file system's directory order.
 - The server reads `app/head.html`, `app/index.html`, `app/loading.tyx` and
   `app/capabilities` from the app folder rather than the working directory.
-
-## 2.1.2
 
 ### Faster `tylix dev`
 Measured on a 123-page app (Tylix Flux): ready in 1.5 s instead of 4.2 s, a

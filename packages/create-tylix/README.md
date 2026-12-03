@@ -11,6 +11,7 @@ npx create-tylix@latest my-app
 The installer asks for:
 
 - **Frontend**: native Tylix (`.tyx` pages), React, Vue, Svelte or Angular
+- **Backend** (Tylix frontend only): Node.js, or Rust (preview)
 - **Language**: JavaScript or TypeScript (Angular is TypeScript)
 - **Database**: SQLite, PostgreSQL, MySQL, MariaDB, CockroachDB or MongoDB
 - **Styling**: Tailwind CSS or plain CSS
@@ -56,9 +57,10 @@ npx create-tylix@latest my-app --backend rust
 
 Serves the API from Rust instead of Node: writes `backend/` (a Cargo crate
 on the `tylix` crate) and sets `backend: "rust"` in `tylix.config`. Pages,
-migrations, auth and the CLI stay the same. For now the scaffold takes the
-native `.tyx` frontend and SQLite only, and needs a Rust toolchain
-(`cargo`). See the [Rust backend README](../../crates/README.md).
+migrations, auth and the CLI stay the same. Pick it in the installer, or
+pass the flag. It works with the native `.tyx` frontend and SQLite,
+PostgreSQL, MySQL, MariaDB or CockroachDB (not MongoDB), and needs a Rust
+toolchain (`cargo`). See the [Rust backend README](../../crates/README.md).
 
 Use `@latest`: a cached older version would create an app from older
 templates.
