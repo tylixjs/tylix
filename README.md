@@ -461,7 +461,7 @@ pages, migrations, database, auth tables and cookies, and the CLI:
 npx create-tylix@latest my-app --backend rust
 ```
 
-This writes `backend/` (a Cargo crate on the `tylix` crate) and sets
+This writes `server/` (a Cargo crate on the `tylix` crate) and sets
 `backend: "rust"` in `tylix.config`. `tylix dev`, `tylix build` and
 `tylix start` work as usual; the build produces one release binary with the
 pages inside.

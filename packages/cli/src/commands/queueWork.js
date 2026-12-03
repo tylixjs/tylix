@@ -82,7 +82,7 @@ async function queueWorkRust(baseDir, options) {
   const rustJobs = (await describeRust(baseDir, { release })).jobs ?? []
   const jsJobs = (await localJobNames(baseDir)).filter((name) => !rustJobs.includes(name))
   if (rustJobs.length === 0 && jsJobs.length === 0) {
-    console.log('No jobs: register them with App::jobs() in backend/src/main.rs (or add app/jobs).')
+    console.log('No jobs: register them with App::jobs() in server/src/main.rs (or add app/jobs).')
     return
   }
   const runs = []

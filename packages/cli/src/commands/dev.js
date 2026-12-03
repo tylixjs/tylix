@@ -430,7 +430,7 @@ async function runServer({ port } = {}) {
 
   hmr = createHmrChannel(app.router)
 
-  // backend: 'rust': after every rebuild of backend/, the typed client
+  // backend: 'rust': after every rebuild of server/, the typed client
   // follows the new routes and the open tabs reload.
   app.rust?.onRestarted(async (state) => {
     if (state.status === 'ready' && app.config.typedRoutes !== false) {

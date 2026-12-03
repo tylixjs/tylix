@@ -72,7 +72,7 @@ export async function writeDatabaseConfig(config) {
     TYLIX_CONFIG.replace('__FRONTEND__', frontend).replace(
       '__BACKEND__',
       config.backend === 'rust'
-        ? '  // The API runs in Rust: backend/ (tylix dev builds and runs it; tylix\n  // build makes one binary with the pages inside; tylix start runs it).\n  backend: "rust",\n'
+        ? '  // The API runs in Rust: server/ (tylix dev builds and runs it; tylix\n  // build makes one binary with the pages inside; tylix start runs it).\n  backend: "rust",\n'
         : '',
     ),
   )

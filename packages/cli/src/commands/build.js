@@ -135,7 +135,7 @@ async function bundlePages(baseDir, config) {
   }
 }
 
-// backend: 'rust': `cargo build --release` of backend/, whose build.rs
+// backend: 'rust': `cargo build --release` of server/, whose build.rs
 // embeds .tylix/pages and public/ in the binary (so it runs after
 // bundlePages). Also refreshes the typed client from the binary's routes.
 async function buildRust(baseDir, config) {

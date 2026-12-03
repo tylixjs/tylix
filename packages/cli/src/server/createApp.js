@@ -762,7 +762,7 @@ export async function createApp(
   const features = await discoverFeatures(baseDir)
   const router = new Router()
 
-  // backend: 'rust' in development: the API is the app's backend/ crate,
+  // backend: 'rust' in development: the API is the app's server/ crate,
   // built and run by cargo; Node keeps the pages and the dev tools.
   // (Production runs the Rust binary alone: see `tylix start`.)
   const rust = config.backend === 'rust' && !production && frontend && !staticExport ? createRustSupervisor(baseDir) : null

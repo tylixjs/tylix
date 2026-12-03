@@ -1,10 +1,10 @@
 // The Rust backend (backend: 'rust' in tylix.config; rfcs/0001-rust-backend.md).
 //
-// The app's API lives in backend/, a Cargo crate built on the `tylix`
+// The app's API lives in server/, a Cargo crate built on the `tylix`
 // crate. The Node CLI keeps doing what it does for every app (pages, the
 // compiler, Tailwind, HMR, migrations) and:
 //
-//   tylix dev         builds backend/ with cargo, runs the binary on a
+//   tylix dev         builds server/ with cargo, runs the binary on a
 //                     private port and proxies the API to it; rebuilds and
 //                     restarts it when a .rs file is saved, then reloads
 //                     the browser. A compile error is shown in the terminal,
@@ -23,13 +23,22 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { detectLanguage } from '@tylix/shared'
+import { detectLanguage, loadEnv } from '@tylix/shared'
 import { readUserConfig, writeRustConfig } from './rustConfig.js'
 
-export const RUST_DIR = 'backend'
+// The crate's folder. Apps made by create-tylix 2.2.0 have it in
+// backend/; that still works when there is no server/Cargo.toml.
+export const RUST_DIR = 'server'
+const LEGACY_RUST_DIR = 'backend'
+
+export function rustDir(baseDir) {
+  if (existsSync(path.join(baseDir, RUST_DIR, 'Cargo.toml'))) return RUST_DIR
+  if (existsSync(path.join(baseDir, LEGACY_RUST_DIR, 'Cargo.toml'))) return LEGACY_RUST_DIR
+  return RUST_DIR
+}
 
 export function rustManifest(baseDir) {
-  return path.join(baseDir, RUST_DIR, 'Cargo.toml')
+  return path.join(baseDir, rustDir(baseDir), 'Cargo.toml')
 }
 
 export function hasRustBackend(baseDir) {
@@ -45,20 +54,20 @@ export function cargoCommand() {
   throw new Error('backend: "rust" needs Rust and cargo. Install them from https://rustup.rs, then run this again.')
 }
 
-// The binary's name: the [package] name in backend/Cargo.toml.
+// The binary's name: the [package] name in server/Cargo.toml.
 export async function crateName(baseDir) {
   const text = await fs.readFile(rustManifest(baseDir), 'utf8')
   const section = /^\[package\]([\s\S]*?)(^\[|(?![\s\S]))/m.exec(text)?.[1] ?? ''
   const name = /^\s*name\s*=\s*"([^"]+)"/m.exec(section)?.[1]
-  if (!name) throw new Error(`${RUST_DIR}/Cargo.toml has no [package] name.`)
+  if (!name) throw new Error(`${rustDir(baseDir)}/Cargo.toml has no [package] name.`)
   return name
 }
 
-// Where cargo puts the binary: backend/target, or CARGO_TARGET_DIR
+// Where cargo puts the binary: server/target, or CARGO_TARGET_DIR
 // (relative to the app folder, where cargo runs).
 export async function binaryPath(baseDir, { release = false } = {}) {
   const exe = process.platform === 'win32' ? '.exe' : ''
-  const target = process.env.CARGO_TARGET_DIR ? path.resolve(baseDir, process.env.CARGO_TARGET_DIR) : path.join(baseDir, RUST_DIR, 'target')
+  const target = process.env.CARGO_TARGET_DIR ? path.resolve(baseDir, process.env.CARGO_TARGET_DIR) : path.join(baseDir, rustDir(baseDir), 'target')
   return path.join(target, release ? 'release' : 'debug', `${await crateName(baseDir)}${exe}`)
 }
 
@@ -79,7 +88,7 @@ export async function cargoBuild(baseDir, options = {}) {
 // One rustc message (cargo --message-format=json) as the dev error page's
 // diagnostics: [{ file, source, line, column, endLine, endColumn, message,
 // origin: 'rust', rendered }] for its primary span. Paths in the app's
-// crate are relative to backend/.
+// crate are relative to server/.
 export async function rustDiagnostic(baseDir, message) {
   if (message?.level !== 'error' || !Array.isArray(message.spans)) return null
   const span = message.spans.find((s) => s.is_primary) ?? message.spans[0]
@@ -87,7 +96,7 @@ export async function rustDiagnostic(baseDir, message) {
   const label = span?.label ? ` (${span.label})` : ''
   const diagnostic = { message: `${code}${message.message}${label}`, origin: 'rust', rendered: message.rendered ?? '' }
   if (!span) return diagnostic
-  const file = path.isAbsolute(span.file_name) ? span.file_name : path.join(baseDir, RUST_DIR, span.file_name)
+  const file = path.isAbsolute(span.file_name) ? span.file_name : path.join(baseDir, rustDir(baseDir), span.file_name)
   return {
     ...diagnostic,
     file,
@@ -228,7 +237,7 @@ function waitForHealth(port, child, timeoutMs = 30000) {
 
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer'])
 
-// Builds, runs and watches backend/ for `tylix dev`.
+// Builds, runs and watches server/ for `tylix dev`.
 //   const rust = createRustSupervisor(baseDir)
 //   await rust.start()          first build (resolves even when it fails)
 //   rust.routes                 the routes of the running binary
@@ -326,7 +335,8 @@ export function createRustSupervisor(baseDir, { log = console.log } = {}) {
   }
 
   function watchSources() {
-    const dir = path.join(baseDir, RUST_DIR)
+    const crate = rustDir(baseDir)
+    const dir = path.join(baseDir, crate)
     let timer = null
     watcher = watch(dir, { recursive: true }, (_event, file) => {
       if (!file) return
@@ -334,7 +344,7 @@ export function createRustSupervisor(baseDir, { log = console.log } = {}) {
       if (rel.startsWith('target') || !(rel.endsWith('.rs') || rel === 'Cargo.toml' || rel.endsWith('.toml'))) return
       clearTimeout(timer)
       timer = setTimeout(() => {
-        log(`  ↻ ${path.join(RUST_DIR, rel)} changed, rebuilding the Rust backend...`)
+        log(`  ↻ ${path.join(crate, rel)} changed, rebuilding the Rust backend...`)
         rebuild().then(() => onRestarted(state))
       }, 150)
     })
@@ -451,9 +461,19 @@ export function missingFromRust(nodeRoutes, rust) {
   return nodeRoutes.filter((r) => r.pattern.startsWith('/api/') && !r.pattern.startsWith('/api/_tylix/') && !have.has(`${r.method} ${r.pattern}`))
 }
 
+// Production for a worker: NODE_ENV or APP_ENV is "production", in the
+// environment or in .env. A worker started by supervisor or systemd often
+// has no NODE_ENV of its own; without reading .env it would compile a debug
+// build on the server instead of running the release binary.
+export async function isProductionWorker(baseDir) {
+  await loadEnv(baseDir)
+  return process.env.NODE_ENV === 'production' || process.env.APP_ENV === 'production'
+}
+
 // The binary a worker command runs: the release build in production
 // (`tylix build` made it), else a fresh debug build.
-export async function rustWorkerBinary(baseDir, { production = process.env.NODE_ENV === 'production' } = {}) {
+export async function rustWorkerBinary(baseDir, { production } = {}) {
+  if (production === undefined) production = await isProductionWorker(baseDir)
   if (production) {
     const bin = await binaryPath(baseDir, { release: true })
     if (!existsSync(bin)) throw new Error(`${path.relative(baseDir, bin)} doesn't exist yet. Run "tylix build" first.`)

@@ -272,7 +272,7 @@ async function runWizard(initialProjectName, options = {}) {
     console.log(`Database User     ${accent(databaseUser)}`)
   }
   console.log(`Authentication    ${green('Included')}`)
-  if (backend === 'rust') console.log(`Backend           ${accent('Rust')} ${dim('(backend/)')}`)
+  if (backend === 'rust') console.log(`Backend           ${accent('Rust')} ${dim('(server/)')}`)
   console.log(`Styling           ${accent(styling)}`)
   console.log(`PWA               ${pwa ? green('Yes') : dim('No')}`)
   console.log(`Package Manager   ${accent(packageManager)}`)

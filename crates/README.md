@@ -17,7 +17,7 @@ in production the pages too, from one binary.
 
 ## An app
 
-`create-tylix my-app --backend rust` writes `backend/` (a crate on
+`create-tylix my-app --backend rust` writes `server/` (a crate on
 `tylix`) and `backend: "rust"` in `tylix.config`. Then, as for any app:
 
 ```sh

@@ -31,27 +31,27 @@ function dependency(crate) {
   return `{ git = "${REPOSITORY}", branch = "main" }`
 }
 
-// backend/: the app's API in Rust (backend: "rust" in tylix.config). It
+// server/: the app's API in Rust (backend: "rust" in tylix.config). It
 // serves the same routes the Node starter has (auth, posts, uploads), so
 // the starter's pages work on it unchanged.
 export async function writeRustBackend(config) {
   const targetDir = path.join(process.cwd(), config.projectName)
-  const backendDir = path.join(targetDir, 'backend')
-  await fs.mkdir(path.join(backendDir, 'src', 'routes'), { recursive: true })
+  const serverDir = path.join(targetDir, 'server')
+  await fs.mkdir(path.join(serverDir, 'src', 'routes'), { recursive: true })
 
   const manifest = (await fs.readFile(path.join(TEMPLATES, 'Cargo.toml.template'), 'utf8'))
     .replace('__CRATE__', crateName(config.projectName))
     .replace('__TYLIX__', dependency('tylix'))
     .replace('__TYLIX_PAGES__', dependency('tylix-pages'))
-  await fs.writeFile(path.join(backendDir, 'Cargo.toml'), manifest)
+  await fs.writeFile(path.join(serverDir, 'Cargo.toml'), manifest)
   for (const file of FILES) {
-    await fs.copyFile(path.join(TEMPLATES, file), path.join(backendDir, file))
+    await fs.copyFile(path.join(TEMPLATES, file), path.join(serverDir, file))
   }
 
   const gitignore = path.join(targetDir, '.gitignore')
   const current = await fs.readFile(gitignore, 'utf8').catch(() => '')
-  if (!current.includes('backend/target')) {
-    await fs.writeFile(gitignore, `${current.replace(/\n*$/, '\n')}\n# Rust build output\nbackend/target/\n`)
+  if (!current.includes('server/target')) {
+    await fs.writeFile(gitignore, `${current.replace(/\n*$/, '\n')}\n# Rust build output\nserver/target/\n`)
   }
-  return backendDir
+  return serverDir
 }

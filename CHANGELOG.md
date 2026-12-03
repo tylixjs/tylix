@@ -2,6 +2,23 @@
 
 All Tylix packages share one version number and are released together.
 
+## 2.2.1
+
+### The Rust crate moves from `backend/` to `server/`
+`create-tylix --backend rust` now writes the app's Cargo crate to
+`server/` (and ignores `server/target/`). `tylix dev`, `build`, `start`,
+`routes:types`, `queue:work` and `channels:work` look for
+`server/Cargo.toml` first and fall back to `backend/Cargo.toml`, so apps
+made with 2.2.0 keep working unchanged. To move one over, rename the
+folder and change `backend/target/` to `server/target/` in `.gitignore`.
+The `backend: "rust"` setting in `tylix.config` is unchanged.
+
+### Fixes
+- A Rust queue or channels worker reads `.env` to decide whether it runs
+  in production. Started by supervisor or systemd without `NODE_ENV`, a
+  worker with `APP_ENV=production` (or `NODE_ENV=production`) in `.env`
+  now runs the release binary instead of compiling a debug build.
+
 ## 2.2.0
 
 ### The Rust backend: `backend: 'rust'` (RFC 0001, steps R2-R5)

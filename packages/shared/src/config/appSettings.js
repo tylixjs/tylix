@@ -278,7 +278,7 @@ export function resolveAppSettings(userConfig = {}, sources = {}) {
   }
 
   // Which server runs the API: "node" (the default) or "rust", the app's
-  // backend/ crate (rfcs/0001-rust-backend.md). Pages are the same either way.
+  // server/ crate (rfcs/0001-rust-backend.md). Pages are the same either way.
   const backend = setting(sources, 'backend', { env: 'TYLIX_BACKEND', fileValue: userConfig.backend, fallback: 'node', type: 'backend' })
 
   return {

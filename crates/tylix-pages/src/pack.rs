@@ -570,7 +570,7 @@ pub fn write_pack(app_dir: &Path, out: &Path, options: &PackOptions) -> io::Resu
 /// [`include_pack!`](crate::include_pack).
 ///
 /// The app folder is `TYLIX_APP_DIR`, else the folder above the crate
-/// (`backend/`'s parent). Release builds pack the page bundle and
+/// (`server/`'s parent). Release builds pack the page bundle and
 /// `public/`; debug builds write an empty pack (`tylix dev` serves pages
 /// from Node), unless `TYLIX_EMBED=1`.
 pub fn build_script() {

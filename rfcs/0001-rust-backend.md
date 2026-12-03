@@ -72,7 +72,7 @@ problem. Tylix's Rust backend is designed around four things neither has:
  app/pages/*.tyx ──compile──► .tylix/pages/   ┐
  app/pages/errors/*.tyx  ──►  .tylix/errors/  ├─ embedded ─► tylix-rs binary
  public/*                 ──► (hashed names)  ┘                │
- backend/src/**/*.rs ── cargo build --release ────────────────┘
+  server/src/**/*.rs ── cargo build --release ────────────────┘
 ```
 
 ### Page bundle (the contract between the compiler and any server)
@@ -141,7 +141,7 @@ my-app/
   app/pages/...            unchanged (.tyx)
   app/pages/errors/...     unchanged
   database/migrations/...  unchanged (run by `tylix migrate`)
-  backend/
+  server/
     Cargo.toml             depends on `tylix`
     src/main.rs            tylix::App::new().routes(routes::all).run()
     src/routes/posts.rs
@@ -221,7 +221,7 @@ Pinned by `contract/auth/vectors.json` (generated from `@tylix/auth`):
 
 1. Starts the Node page server as today (compiler, HMR, Tailwind watcher,
    type checks), with the API routes replaced by a proxy.
-2. Runs `cargo build` for `backend/`, starts the binary on a private port,
+2. Runs `cargo build` for `server/`, starts the binary on a private port,
    and proxies `/api/*` (and any route the Rust router claims) to it.
 3. On a `.rs` save, rebuilds and restarts the binary; the browser reloads
    when the new one is up. A compile error shows in the same dev error
@@ -285,7 +285,7 @@ What exists, and where it still falls short of the design above:
   jobs of one app side by side. The cache and `broadcast()` go through the
   app's store (database, Redis or memory, with Node's keys), and the
   binary runs a channel server with Node's protocol (`tylix channels:work`).
-- **Development.** `tylix dev` builds `backend/` with cargo, runs it on a
+- **Development.** `tylix dev` builds `server/` with cargo, runs it on a
   private port and proxies the API to it. A saved `.rs` file rebuilds and
   restarts it, refreshes the typed client and reloads the tabs. A compile
   error shows on every page in the dev error page, with the Rust file,

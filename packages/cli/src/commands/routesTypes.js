@@ -39,7 +39,7 @@ export async function writeRouteClient(baseDir, app, { check = false } = {}) {
   return { changed, routes: generated.routes }
 }
 
-// The Rust backend's routes, from a fresh `cargo build` of backend/.
+// The Rust backend's routes, from a fresh `cargo build` of server/.
 async function rustApp(baseDir) {
   const { cargoBuild, compileErrors, describeRust, rustRoutes } = await import('../server/rustBackend.js')
   const built = await cargoBuild(baseDir)

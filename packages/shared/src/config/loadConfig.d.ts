@@ -161,7 +161,7 @@ export interface TylixConfig {
 export interface UserConfig {
     /**
      * Which server runs the API: 'node' (default) or 'rust', the app's
-     * backend/ crate. Pages, migrations, the database and auth are shared.
+     * server/ crate. Pages, migrations, the database and auth are shared.
      */
     backend?: 'node' | 'rust';
     app?: Partial<Omit<AppConfig, 'production'>>;

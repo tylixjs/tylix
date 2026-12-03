@@ -55,7 +55,7 @@ bigger than the image.
 npx create-tylix@latest my-app --backend rust
 ```
 
-Serves the API from Rust instead of Node: writes `backend/` (a Cargo crate
+Serves the API from Rust instead of Node: writes `server/` (a Cargo crate
 on the `tylix` crate) and sets `backend: "rust"` in `tylix.config`. Pages,
 migrations, auth and the CLI stay the same. Pick it in the installer, or
 pass the flag. It works with the native `.tyx` frontend and SQLite,

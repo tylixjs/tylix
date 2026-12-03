@@ -170,10 +170,10 @@ try {
 
   await report.step('the project is set up for Rust', async () => {
     check(/backend: "rust"/.test(fs.readFileSync(path.join(APP, 'tylix.config.ts'), 'utf8')), 'tylix.config.ts lacks backend: "rust"')
-    for (const file of ['backend/Cargo.toml', 'backend/build.rs', 'backend/src/main.rs', 'backend/src/routes/posts.rs']) {
+    for (const file of ['server/Cargo.toml', 'server/build.rs', 'server/src/main.rs', 'server/src/routes/posts.rs']) {
       check(fs.existsSync(path.join(APP, file)), `${file} is missing`)
     }
-    check(fs.readFileSync(path.join(APP, '.gitignore'), 'utf8').includes('backend/target/'), '.gitignore lacks backend/target/')
+    check(fs.readFileSync(path.join(APP, '.gitignore'), 'utf8').includes('server/target/'), '.gitignore lacks server/target/')
   })
 
   await report.step('tylix routes:types writes the Rust routes and types', async () => {
@@ -227,7 +227,7 @@ try {
   })
   await accountFlow(report, dev, server, 'development')
 
-  const routesFile = path.join(APP, 'backend', 'src', 'routes', 'mod.rs')
+  const routesFile = path.join(APP, 'server', 'src', 'routes', 'mod.rs')
   const original = fs.readFileSync(routesFile, 'utf8')
   try {
     await report.step('a saved .rs file rebuilds and restarts the backend', async () => {
