@@ -1,0 +1,9 @@
+component IconPackageOpen
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 2.5l9 4-9 4-9-4z"/><path d="M3 10v6.5l9 4.5 9-4.5V10M3 10l9 4.5 9-4.5M12 14.5V21"/>
+  </svg>

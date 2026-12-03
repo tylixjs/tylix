@@ -1,0 +1,9 @@
+component IconSchool
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 21h18M5 21V11l7-4 7 4v10M10 21v-4h4v4"/><path d="M12 7V3l3 1.2L12 5.4"/><circle cx="12" cy="12.5" r="1.5"/>
+  </svg>

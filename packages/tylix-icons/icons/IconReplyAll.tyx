@@ -1,0 +1,9 @@
+component IconReplyAll
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7 15l-5-5 5-5"/><path d="M12 15l-5-5 5-5M7 10h9a4 4 0 0 1 4 4v4"/>
+  </svg>

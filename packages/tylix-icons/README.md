@@ -1,6 +1,6 @@
 # tylix-icons
 
-537 outline icons (24×24, stroke 1.5, round caps) for every Tylix frontend.
+571 outline icons (24×24, stroke 1.5, round caps) for every Tylix frontend.
 Every new Tylix app already depends on it, so you don't need another icon
 package.
 

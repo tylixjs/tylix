@@ -1,0 +1,9 @@
+component IconStarHalf
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3v13.2L6.6 19l1.3-6-4.5-4.1 6-.6L12 3z"/>
+  </svg>

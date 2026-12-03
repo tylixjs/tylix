@@ -30,7 +30,7 @@ first feature. With Tylix they already work together.
 * 🧵 Several workers or servers acting as one (shared store, `--workers`)
 * 🦀 Optional Rust backend (preview): the same API, auth and database from one binary (`--backend rust`)
 * 🚀 Generators for features, pages, components, jobs and more
-* 🎨 537 icons for every frontend in `tylix-icons`
+* 🎨 571 icons for every frontend in `tylix-icons`
 * 🩺 `tylix doctor` and 🖥️ `tylix tinker`
 
 ---

@@ -1,0 +1,9 @@
+component IconAtom
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="1"/><path d="M2.5 12A9.5 3.8 0 0 1 21.5 12A9.5 3.8 0 0 1 2.5 12z"/><path d="M7.25 3.77A9.5 3.8 60 0 1 16.75 20.23A9.5 3.8 60 0 1 7.25 3.77z"/><path d="M16.75 3.77A9.5 3.8 120 0 1 7.25 20.23A9.5 3.8 120 0 1 16.75 3.77z"/>
+  </svg>

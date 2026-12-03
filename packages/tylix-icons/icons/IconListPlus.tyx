@@ -1,0 +1,9 @@
+component IconListPlus
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 6h13M3 12h13M3 18h8M18 15v6M15 18h6"/>
+  </svg>

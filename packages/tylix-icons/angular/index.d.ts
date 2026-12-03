@@ -136,6 +136,10 @@ export declare class IconArrowsExpand extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconArrowsExpand, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconArrowsExpand, 'icon-arrows-expand', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconArrowsUpDown extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconArrowsUpDown, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconArrowsUpDown, 'icon-arrows-up-down', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconAsterisk extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconAsterisk, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconAsterisk, 'icon-asterisk', never, IconInputs, {}, never, never, true, never>
@@ -143,6 +147,10 @@ export declare class IconAsterisk extends TylixIcon {
 export declare class IconAt extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconAt, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconAt, 'icon-at', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconAtom extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconAtom, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconAtom, 'icon-atom', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconAward extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconAward, never>
@@ -216,6 +224,10 @@ export declare class IconBell extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconBell, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconBell, 'icon-bell', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconBellDot extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconBellDot, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconBellDot, 'icon-bell-dot', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconBellOff extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconBellOff, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconBellOff, 'icon-bell-off', never, IconInputs, {}, never, never, true, never>
@@ -235,6 +247,10 @@ export declare class IconBike extends TylixIcon {
 export declare class IconBinary extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconBinary, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconBinary, 'icon-binary', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconBitcoin extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconBitcoin, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconBitcoin, 'icon-bitcoin', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconBlocks extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconBlocks, never>
@@ -376,6 +392,10 @@ export declare class IconChartBarHorizontal extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconChartBarHorizontal, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconChartBarHorizontal, 'icon-chart-bar-horizontal', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconChartCandlestick extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconChartCandlestick, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconChartCandlestick, 'icon-chart-candlestick', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconChartColumn extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconChartColumn, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconChartColumn, 'icon-chart-column', never, IconInputs, {}, never, never, true, never>
@@ -504,6 +524,10 @@ export declare class IconCloud extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconCloud, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconCloud, 'icon-cloud', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconCloudDrizzle extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconCloudDrizzle, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconCloudDrizzle, 'icon-cloud-drizzle', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconCloudLightning extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconCloudLightning, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconCloudLightning, 'icon-cloud-lightning', never, IconInputs, {}, never, never, true, never>
@@ -519,6 +543,10 @@ export declare class IconCloudRain extends TylixIcon {
 export declare class IconCloudSnow extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconCloudSnow, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconCloudSnow, 'icon-cloud-snow', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconCloudSun extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconCloudSun, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconCloudSun, 'icon-cloud-sun', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconCode extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconCode, never>
@@ -700,6 +728,10 @@ export declare class IconDroplets extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconDroplets, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconDroplets, 'icon-droplets', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconDumbbell extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconDumbbell, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconDumbbell, 'icon-dumbbell', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconDuplicate extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconDuplicate, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconDuplicate, 'icon-duplicate', never, IconInputs, {}, never, never, true, never>
@@ -852,6 +884,10 @@ export declare class IconFlipVertical extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconFlipVertical, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconFlipVertical, 'icon-flip-vertical', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconFlower extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconFlower, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconFlower, 'icon-flower', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconFocus extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconFocus, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconFocus, 'icon-focus', never, IconInputs, {}, never, never, true, never>
@@ -891,6 +927,10 @@ export declare class IconFont extends TylixIcon {
 export declare class IconForklift extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconForklift, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconForklift, 'icon-forklift', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconForward extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconForward, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconForward, 'icon-forward', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconFrown extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconFrown, never>
@@ -963,6 +1003,10 @@ export declare class IconGoogle extends TylixIcon {
 export declare class IconGrid3x3 extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconGrid3x3, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconGrid3x3, 'icon-grid3x3', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconHammer extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconHammer, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconHammer, 'icon-hammer', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconHand extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconHand, never>
@@ -1168,6 +1212,10 @@ export declare class IconListOrdered extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconListOrdered, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconListOrdered, 'icon-list-ordered', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconListPlus extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconListPlus, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconListPlus, 'icon-list-plus', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconListTodo extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconListTodo, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconListTodo, 'icon-list-todo', never, IconInputs, {}, never, never, true, never>
@@ -1208,6 +1256,10 @@ export declare class IconLogout extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconLogout, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconLogout, 'icon-logout', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconLuggage extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconLuggage, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconLuggage, 'icon-luggage', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconMagnet extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconMagnet, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconMagnet, 'icon-magnet', never, IconInputs, {}, never, never, true, never>
@@ -1216,9 +1268,17 @@ export declare class IconMail extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconMail, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconMail, 'icon-mail', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconMailCheck extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconMailCheck, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconMailCheck, 'icon-mail-check', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconMailOpen extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconMailOpen, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconMailOpen, 'icon-mail-open', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconMailPlus extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconMailPlus, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconMailPlus, 'icon-mail-plus', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconMap extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconMap, never>
@@ -1324,6 +1384,10 @@ export declare class IconMusicNote extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconMusicNote, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconMusicNote, 'icon-music-note', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconNaira extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconNaira, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconNaira, 'icon-naira', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconNavigation extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconNavigation, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconNavigation, 'icon-navigation', never, IconInputs, {}, never, never, true, never>
@@ -1355,6 +1419,10 @@ export declare class IconPackage extends TylixIcon {
 export declare class IconPackageCheck extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconPackageCheck, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconPackageCheck, 'icon-package-check', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconPackageOpen extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconPackageOpen, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconPackageOpen, 'icon-package-open', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconPaintBrush extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconPaintBrush, never>
@@ -1452,6 +1520,10 @@ export declare class IconPhotograph extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconPhotograph, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconPhotograph, 'icon-photograph', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconPictureInPicture extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconPictureInPicture, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconPictureInPicture, 'icon-picture-in-picture', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconPiggyBank extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconPiggyBank, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconPiggyBank, 'icon-piggy-bank', never, IconInputs, {}, never, never, true, never>
@@ -1475,6 +1547,10 @@ export declare class IconPinOff extends TylixIcon {
 export declare class IconPipette extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconPipette, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconPipette, 'icon-pipette', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconPizza extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconPizza, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconPizza, 'icon-pizza', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconPlane extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconPlane, never>
@@ -1580,6 +1656,10 @@ export declare class IconReply extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconReply, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconReply, 'icon-reply', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconReplyAll extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconReplyAll, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconReplyAll, 'icon-reply-all', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconRewind extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconRewind, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconRewind, 'icon-rewind', never, IconInputs, {}, never, never, true, never>
@@ -1620,6 +1700,10 @@ export declare class IconRuler extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconRuler, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconRuler, 'icon-ruler', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconRupee extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconRupee, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconRupee, 'icon-rupee', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconSafe extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconSafe, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconSafe, 'icon-safe', never, IconInputs, {}, never, never, true, never>
@@ -1643,6 +1727,10 @@ export declare class IconScanFace extends TylixIcon {
 export declare class IconScanLine extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconScanLine, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconScanLine, 'icon-scan-line', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconSchool extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconSchool, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconSchool, 'icon-school', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconScissors extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconScissors, never>
@@ -1708,6 +1796,10 @@ export declare class IconShip extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconShip, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconShip, 'icon-ship', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconShirt extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconShirt, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconShirt, 'icon-shirt', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconShoppingBag extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconShoppingBag, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconShoppingBag, 'icon-shopping-bag', never, IconInputs, {}, never, never, true, never>
@@ -1744,6 +1836,10 @@ export declare class IconSignpost extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconSignpost, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconSignpost, 'icon-signpost', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconSiren extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconSiren, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconSiren, 'icon-siren', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconSkipBack extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconSkipBack, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconSkipBack, 'icon-skip-back', never, IconInputs, {}, never, never, true, never>
@@ -1763,6 +1859,14 @@ export declare class IconSmile extends TylixIcon {
 export declare class IconSnow extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconSnow, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconSnow, 'icon-snow', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconSofa extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconSofa, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconSofa, 'icon-sofa', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconSolarPanel extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconSolarPanel, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconSolarPanel, 'icon-solar-panel', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconSortAscending extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconSortAscending, never>
@@ -1800,6 +1904,10 @@ export declare class IconStar extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconStar, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconStar, 'icon-star', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconStarHalf extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconStarHalf, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconStarHalf, 'icon-star-half', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconStethoscope extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconStethoscope, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconStethoscope, 'icon-stethoscope', never, IconInputs, {}, never, never, true, never>
@@ -1828,6 +1936,10 @@ export declare class IconStrikethrough extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconStrikethrough, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconStrikethrough, 'icon-strikethrough', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconSubscript extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconSubscript, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconSubscript, 'icon-subscript', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconSubtitles extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconSubtitles, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconSubtitles, 'icon-subtitles', never, IconInputs, {}, never, never, true, never>
@@ -1843,6 +1955,10 @@ export declare class IconSunrise extends TylixIcon {
 export declare class IconSunset extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconSunset, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconSunset, 'icon-sunset', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconSuperscript extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconSuperscript, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconSuperscript, 'icon-superscript', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconSwitchHorizontal extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconSwitchHorizontal, never>
@@ -1923,6 +2039,14 @@ export declare class IconToggleRight extends TylixIcon {
 export declare class IconTool extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconTool, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconTool, 'icon-tool', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconTractor extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconTractor, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconTractor, 'icon-tractor', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconTrafficCone extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconTrafficCone, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconTrafficCone, 'icon-traffic-cone', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconTrain extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconTrain, never>
@@ -2112,6 +2236,10 @@ export declare class IconWhatsapp extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconWhatsapp, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconWhatsapp, 'icon-whatsapp', never, IconInputs, {}, never, never, true, never>
 }
+export declare class IconWheat extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconWheat, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconWheat, 'icon-wheat', never, IconInputs, {}, never, never, true, never>
+}
 export declare class IconWifi extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconWifi, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconWifi, 'icon-wifi', never, IconInputs, {}, never, never, true, never>
@@ -2127,6 +2255,10 @@ export declare class IconWind extends TylixIcon {
 export declare class IconWindow extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconWindow, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconWindow, 'icon-window', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconWine extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconWine, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconWine, 'icon-wine', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconWorkflow extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconWorkflow, never>
@@ -2151,6 +2283,10 @@ export declare class IconXRay extends TylixIcon {
 export declare class IconXSquare extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconXSquare, never>
   static ɵcmp: i0.ɵɵComponentDeclaration<IconXSquare, 'icon-x-square', never, IconInputs, {}, never, never, true, never>
+}
+export declare class IconYen extends TylixIcon {
+  static ɵfac: i0.ɵɵFactoryDeclaration<IconYen, never>
+  static ɵcmp: i0.ɵɵComponentDeclaration<IconYen, 'icon-yen', never, IconInputs, {}, never, never, true, never>
 }
 export declare class IconYoutube extends TylixIcon {
   static ɵfac: i0.ɵɵFactoryDeclaration<IconYoutube, never>

@@ -1,0 +1,9 @@
+component IconSolarPanel
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 4h16l2 10H2z"/><path d="M3 9h18M9.3 4l-.6 10M14.7 4l.6 10M12 14v6M8 20h8"/>
+  </svg>

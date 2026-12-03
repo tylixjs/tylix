@@ -1,0 +1,9 @@
+component IconHammer
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2.1 10.59L10.59 2.1L14.12 5.64L5.64 14.12z"/><path d="M8.99 10.76L10.76 8.99L19.25 17.48L17.48 19.25z"/>
+  </svg>

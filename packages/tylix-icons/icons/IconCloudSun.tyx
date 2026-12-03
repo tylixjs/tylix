@@ -1,0 +1,9 @@
+component IconCloudSun
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 4.5a3.5 3.5 0 0 0-3.2 5"/><path d="M8 1.5v1M2.5 7H1.5M3.8 2.8l.7.7M12.2 2.8l-.7.7"/><path d="M11.3 9.2A3.5 3.5 0 0 0 8 4.5"/><path d="M10 20h8a3.5 3.5 0 0 0 .5-7A5 5 0 0 0 9 12a4 4 0 0 0 1 8z"/>
+  </svg>

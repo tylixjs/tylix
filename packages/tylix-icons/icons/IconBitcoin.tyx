@@ -1,0 +1,9 @@
+component IconBitcoin
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 5h7.5a3.5 3.5 0 0 1 0 7H8M8 12h6.5a3.5 3.5 0 0 1 0 7H6M8 5v14M10 3v2M13 3v2M10 19v2M13 19v2"/>
+  </svg>

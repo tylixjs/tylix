@@ -1,0 +1,9 @@
+component IconBellDot
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 10a6 6 0 0 1 9-5.2M18 10c0 4 1.5 5.5 1.5 5.5H4.5S6 14 6 10"/><path d="M10 18a2 2 0 0 0 4 0"/><circle cx="18.5" cy="5" r="2.5"/>
+  </svg>

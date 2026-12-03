@@ -1,0 +1,9 @@
+component IconShirt
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 3 3 6l2 4 2-1v12h10V9l2 1 2-4-5-3a4 2.5 0 0 1-8 0z"/>
+  </svg>
