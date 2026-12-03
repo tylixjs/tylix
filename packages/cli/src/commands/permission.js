@@ -26,13 +26,24 @@ async function loadApp(baseDir) {
   return { permissions: mod.permissions, definition: mod.definition, ext }
 }
 
+// The users table, for apps without app/models/User (a Rust backend).
+async function usersTable() {
+  const { Model } = await import('@tylix/orm')
+  return class User extends Model {
+    static table = 'users'
+  }
+}
+
 async function findUser(baseDir, ext, who) {
   const file = path.join(baseDir, 'app', 'models', `User.${ext}`)
-  if (!(await exists(file))) return { id: who, label: who }
-  const { User } = await import(pathToFileURL(file).href)
-  const row = String(who).includes('@')
-    ? await User.where('email', String(who).trim().toLowerCase()).first()
-    : await User.find(who)
+  const model = await exists(file)
+  const User = model ? (await import(pathToFileURL(file).href)).User : await usersTable()
+  const lookup = () =>
+    String(who).includes('@') ? User.where('email', String(who).trim().toLowerCase()).first() : User.find(who)
+  // No model and no users table (an app without auth): the id as given.
+  const NO_TABLE = Symbol('no users table')
+  const row = model ? await lookup() : await lookup().catch(() => NO_TABLE)
+  if (row === NO_TABLE) return { id: who, label: who }
   if (!row) throw new Error(`No user with ${String(who).includes('@') ? 'email' : 'id'} ${who}.`)
   return { id: row.id, label: row.email ?? row.name ?? String(row.id) }
 }

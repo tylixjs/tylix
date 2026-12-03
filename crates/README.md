@@ -6,7 +6,7 @@ in production the pages too, from one binary.
 
 | Crate | Status |
 |---|---|
-| `tylix` | The crate apps depend on: `App`, `Router` (typed routes, `.auth()`, `.permission()`), `Ctx`, `AuthUser`, `Body<T>`, `Valid<T>`, the built-in auth routes (with OAuth and password resets), permissions, mail, queue, cache, channels, the store (database, Redis, memory) and rate limits. R3-R5. |
+| `tylix` | The crate apps depend on: `App`, `Router` (typed routes, `.auth()`, `.permission()`), `Ctx`, `AuthUser`, `Body<T>`, `Valid<T>`, the built-in auth routes (with OAuth and password resets), permissions, mail, queue, seeders and scheduled tasks (`db:seed`, `schedule:work`), cache, channels, the store (database, Redis, memory) and rate limits. R3-R5. |
 | `tylix-macros` | `#[derive(Api)]` (a Rust type as TypeScript, for the typed client), `#[derive(Model)]`, `#[derive(Validate)]`. R4. |
 | `tylix-http` | The server: routes, pages, `public/`, error pages, security headers, CSP, cross-site write check, body limits, JSON compression, PWA files, `/health`, `/ready`. Passes `contract/http`. R2. |
 | `tylix-pages` | The page bundle (`.tylix/pages`), `public/` and the pack a release binary embeds. R2. |
@@ -57,7 +57,7 @@ cargo fmt --check
 cd ..
 node contract/http/run.mjs                  # HTTP: Node vs Rust, byte for byte
 node contract/auth/run.mjs                  # auth: both servers on one database
-node contract/subsystems/run.mjs            # cache, queue, mail, channels
+node contract/subsystems/run.mjs            # cache, queue, mail, channels, seeders
 node e2e/rust-backend.mjs                   # scaffold, dev, build, start
 ```
 

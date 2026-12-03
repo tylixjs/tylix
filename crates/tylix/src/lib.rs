@@ -45,6 +45,7 @@ pub mod queue;
 pub mod ratelimit;
 mod shared;
 pub mod store;
+pub mod tasks;
 pub mod validate;
 
 pub use api::{Body, Router};
@@ -68,6 +69,7 @@ pub mod prelude {
     pub use crate::cache::Cache;
     pub use crate::mail::{Attachment, Message};
     pub use crate::queue::{Backoff, Delay, Job, JobError};
+    pub use crate::tasks::{Schedule, Seeders, TaskError};
     pub use crate::{Api, App, AuthUser, Body, Ctx, Model, Router, Valid, Validate};
     pub use axum::Json;
     pub use axum::extract::{Path, Query};

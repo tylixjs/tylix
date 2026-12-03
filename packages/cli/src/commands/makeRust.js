@@ -4,11 +4,10 @@ import { detectLanguage, exists, loadConfig } from '@tylix/shared'
 import { hasRustBackend, rustDir } from '../server/rustBackend.js'
 
 // The make:* commands for an app with backend: "rust" in tylix.config.
-// Its API is the Cargo crate in server/ (backend/ in apps from 2.2.0), so
-// make:feature, make:api and make:service write Rust there. Migrations and
-// the app/models classes stay in TypeScript or JavaScript: `tylix migrate`
-// runs the migrations for both backends, and tinker, seeders and Node jobs
-// use the models.
+// Its server code is the Cargo crate in server/ (backend/ in apps from
+// 2.2.0), so make:feature, make:api, make:service and make:job write Rust
+// there. Only migrations stay in TypeScript or JavaScript: `tylix migrate`
+// runs them for both backends.
 
 // The crate's folder when this is a Rust app, else null.
 export async function rustCrate(baseDir) {
@@ -18,12 +17,15 @@ export async function rustCrate(baseDir) {
   return path.join(baseDir, rustDir(baseDir))
 }
 
-// Commands that only write Node API code (app/controllers, app/validators,
-// app/Features). Each says what to do instead in a Rust app.
+// Commands that only write Node code (app/controllers, app/validators,
+// app/models, app/Features, ...). Each says what to do instead in a Rust
+// app.
 export const NODE_API_COMMANDS = {
   'make:controller': 'Routes and their handlers are Rust: run "tylix make:api <name>" or "tylix make:feature <Name> field:type ...", which write server/src/routes/.',
   'make:validator': 'Validate in Rust: a #[derive(Deserialize, Validate)] struct taken as Valid<T> by the route answers 422 with the same errors as the Node validators. "tylix make:feature" writes one.',
-  'make:observer': 'Model observers run only for writes made by Node code, and the API writes from Rust. Put the work in the route (or queue a job) instead.',
+  'make:observer': 'Model observers run only for writes made by Node code, and the API writes from Rust. Put the work in the route (or queue a job: "tylix make:job <Name>") instead.',
+  'make:model': 'Models are Rust structs: #[derive(Model, Serialize, Deserialize)] with #[model(table = "...")]. "tylix make:feature <Name> field:type ..." writes one with its migration and routes; "tylix make:migration <name>" makes just the table.',
+  'make:trait': 'Traits add behaviour to Node ORM models, which a Rust app doesn\'t use. Share code between routes with "tylix make:service <Name>".',
   'field:add': 'Run "tylix make:migration <name>" for the column, then add the field to the structs in server/src/routes/.',
   'field:remove': 'Run "tylix make:migration <name>" to drop the column, then remove the field from the structs in server/src/routes/.',
   'remove:feature': 'Delete server/src/routes/<name>.rs and its line in server/src/routes/mod.rs, then add a migration that drops the table.',
@@ -35,7 +37,7 @@ export async function refuseInRustApp(command, baseDir = process.cwd()) {
   if (!hint) return
   const crate = await rustCrate(baseDir)
   if (!crate) return
-  throw new Error(`${command} writes Node API code, which this app doesn't run: its API is Rust (${path.relative(baseDir, crate)}/). ${hint}`)
+  throw new Error(`${command} writes Node code, which this app doesn't run: its server code is Rust (${path.relative(baseDir, crate)}/). ${hint}`)
 }
 
 const KEYWORDS = new Set(
@@ -341,11 +343,85 @@ export function registerRouteModule(source, module) {
   return lines.join('\n')
 }
 
-// Adds "mod services;" to main.rs, after "mod routes;".
-export function registerServicesModule(source) {
-  if (/^\s*(pub\s+)?mod\s+services\s*;/m.test(source)) return source
+// Adds "mod <module>;" to main.rs, among its other mod lines (sorted when
+// they are). Returns null when main.rs has no "mod routes;".
+export function registerMainModule(source, module) {
+  if (new RegExp(`^\\s*(pub\\s+)?mod\\s+${module}\\s*;`, 'm').test(source)) return source
   if (!/^mod routes;$/m.test(source)) return null
-  return source.replace(/^mod routes;$/m, 'mod routes;\nmod services;')
+  const lines = source.split('\n')
+  const mods = lines.map((l, i) => (/^mod \w+;$/.test(l) ? i : -1)).filter((i) => i !== -1)
+  const after = mods.filter((i) => lines[i].slice(4, -1) < module).pop()
+  const at = after === undefined ? mods[0] : after + 1
+  lines.splice(at, 0, `mod ${module};`)
+  return lines.join('\n')
+}
+
+// Adds "mod services;" to main.rs.
+export function registerServicesModule(source) {
+  return registerMainModule(source, 'services')
+}
+
+// Adds `.<method>(<module>::all)` to the App builder in main.rs, before
+// `.run();`. Returns null when main.rs isn't the starter's shape (one
+// `.run();` on a line of its own).
+export function registerAppCall(source, method, module) {
+  if (new RegExp(`\\.${method}\\(\\s*${module}::all\\s*\\)`).test(source)) return source
+  const runs = [...source.matchAll(/^([ \t]*)\.run\(\);[ \t]*$/gm)]
+  if (runs.length !== 1) return null
+  const [line, indent] = runs[0]
+  const at = runs[0].index
+  return `${source.slice(0, at)}${indent}.${method}(${module}::all)\n${line}${source.slice(at + line.length)}`
+}
+
+// A make:job job: `pub async fn handle(job: Job)`, registered by name in
+// jobs/mod.rs.
+export function jobSource(name) {
+  return `//! ${name} (written by \`tylix make:job\`): runs in the background,
+//! outside any request, under \`tylix queue:work\`. Queue it from a route:
+//!
+//!     tylix::queue::dispatch(ctx.db()?, "${name}", json!({ "id": 7 }), Delay::none()).await?;
+//!
+//! An error retries it (QUEUE_TRIES, default 3), then marks it failed with
+//! the error on its row in the jobs table: \`tylix queue:failed\`.
+
+use tylix::prelude::*;
+
+pub async fn handle(job: Job) -> Result<(), JobError> {
+    // job.payload is what was dispatched, job.ctx the app (db, mail, cache).
+    let db = job.ctx.db()?;
+    let _ = (db, &job.payload);
+    Ok(())
+}
+`
+}
+
+const JOBS_MOD = `//! Background jobs: \`tylix queue:work\` runs them. \`tylix make:job <Name>\`
+//! adds one here.
+
+use tylix::queue::Jobs;
+
+pub fn all(q: &mut Jobs) {
+}
+`
+
+// Adds "mod <module>;" and `q.job("<Name>", <module>::handle);` to
+// jobs/mod.rs. Null when it hasn't the starter's shape.
+export function registerJobModule(source, name, module) {
+  if (new RegExp(`^\\s*(pub\\s+)?mod\\s+${module}\\s*;`, 'm').test(source)) return source
+  const lines = source.split('\n')
+  const start = lines.findIndex((l) => /^pub fn all\s*\(\s*q\s*:\s*&mut Jobs\s*\)\s*\{\s*$/.test(l))
+  if (start === -1) return null
+  const end = lines.findIndex((l, i) => i > start && l === '}')
+  if (end === -1) return null
+  lines.splice(end, 0, `    q.job("${name}", ${module}::handle);`)
+  const lastMod = lines.reduce((last, l, i) => (i < start && /^\s*(pub\s+)?mod\s+\w+\s*;/.test(l) ? i : last), -1)
+  if (lastMod !== -1) lines.splice(lastMod + 1, 0, `mod ${module};`)
+  else {
+    let at = 0
+    while (at < lines.length && lines[at].startsWith('//!')) at++
+    lines.splice(at, 0, ...(at > 0 ? ['', `mod ${module};`] : [`mod ${module};`]))
+  }
+  return lines.join('\n')
 }
 
 // "get /api/posts" -> true when a .rs file in routes/ already registers
@@ -386,7 +462,7 @@ function printRegistration(baseDir, { registered, modFile }, module) {
 }
 
 export async function makeRustFeature(blueprint, { baseDir, crate, dashboard }) {
-  const { ModelGenerator, MigrationGenerator, DashboardGenerator } = await import('@tylix/generator')
+  const { MigrationGenerator, DashboardGenerator } = await import('@tylix/generator')
   const language = await detectLanguage(baseDir)
   const module = rustIdent(blueprint.tableName)
   const routesDir = path.join(crate, 'src', 'routes')
@@ -398,14 +474,12 @@ export async function makeRustFeature(blueprint, { baseDir, crate, dashboard }) 
   const source = (migration) => featureSource(blueprint, { migration })
   source('')
 
-  const model = await new ModelGenerator().generate(blueprint, path.join(baseDir, 'app', 'models'), language)
   const migration = await new MigrationGenerator().generate(blueprint, path.join(baseDir, 'database', 'migrations'), language)
   const written = await writeRouteModule(baseDir, crate, module, source(path.relative(baseDir, migration)))
 
   console.log(`\n✔ Feature "${blueprint.name}" created (Rust API):\n`)
   console.log(`  Routes:     ${path.relative(baseDir, written.file)}`)
   console.log(`  Migration:  ${path.relative(baseDir, migration)}`)
-  console.log(`  Model:      ${path.relative(baseDir, model)}  (for tinker, seeders and Node jobs)`)
   if (dashboard) {
     const page = await new DashboardGenerator().generate(blueprint, baseDir)
     console.log(`  Dashboard:  ${path.relative(baseDir, page)}`)
@@ -454,4 +528,33 @@ export async function makeRustService(name, { baseDir, crate }) {
 
   console.log(`\n✔ Service created: ${path.relative(baseDir, file)} (Rust)\n`)
   if (updated === null) console.log(`⚠ Add "mod services;" to ${path.relative(baseDir, mainFile)} so it is compiled.\n`)
+}
+
+export async function makeRustJob(name, { baseDir, crate }) {
+  if (!/^[A-Z][A-Za-z0-9]*$/.test(name ?? '')) {
+    throw new Error(`"${name}" is not a valid job name. Use PascalCase letters and digits, e.g. SendInvoice.`)
+  }
+  const module = rustIdent(name)
+  const dir = path.join(crate, 'src', 'jobs')
+  const file = path.join(dir, `${module}.rs`)
+  if (await exists(file)) throw new Error(`${path.relative(baseDir, file)} already exists.`)
+  const modFile = path.join(dir, 'mod.rs')
+  const mods = await fs.readFile(modFile, 'utf8').catch(() => null)
+  const updated = registerJobModule(mods ?? JOBS_MOD, name, module)
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(file, jobSource(name))
+  if (updated !== null && updated !== mods) await fs.writeFile(modFile, updated)
+
+  // A crate from before 2.4 has no jobs module: wire it into main.rs.
+  const mainFile = path.join(crate, 'src', 'main.rs')
+  const main = await fs.readFile(mainFile, 'utf8').catch(() => null)
+  let wired = main === null ? null : registerMainModule(main, 'jobs')
+  if (wired !== null) wired = registerAppCall(wired, 'jobs', 'jobs')
+  if (wired !== null && wired !== main) await fs.writeFile(mainFile, wired)
+
+  console.log(`\n✔ Job created: ${path.relative(baseDir, file)} (Rust)`)
+  console.log(`  Queue it:  tylix::queue::dispatch(ctx.db()?, "${name}", json!({ ... }), Delay::none()).await?`)
+  console.log(`  Run jobs:  tylix queue:work\n`)
+  if (updated === null) console.log(`⚠ Add to ${path.relative(baseDir, modFile)}: "mod ${module};" and, in pub fn all, q.job("${name}", ${module}::handle);\n`)
+  if (wired === null) console.log(`⚠ Add "mod jobs;" and .jobs(jobs::all) to the App in ${path.relative(baseDir, mainFile)}.\n`)
 }

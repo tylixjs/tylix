@@ -2,7 +2,10 @@
 //! the same ones the Node backend uses; see rfcs/0001-rust-backend.md in
 //! the Tylix repository.
 
+mod jobs;
 mod routes;
+mod schedule;
+mod seeders;
 
 // The pages and public/ files `tylix build` compiled (empty in debug
 // builds, where `tylix dev` serves them).
@@ -15,5 +18,11 @@ fn main() {
         // /api/auth/refresh, /api/auth/logout, GET /api/me, ...
         .auth()
         .routes(routes::all)
+        // tylix queue:work
+        .jobs(jobs::all)
+        // tylix db:seed
+        .seeders(seeders::all)
+        // tylix schedule:work
+        .schedule(schedule::all)
         .run();
 }

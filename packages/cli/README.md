@@ -70,7 +70,17 @@ With `backend: "rust"` in `tylix.config` (from `create-tylix --backend rust`):
 - `tylix queue:work` runs Rust jobs in the binary and `app/jobs` in Node,
   each claiming only its own; `tylix channels:work` runs the binary's
   channel server when the app has Rust channels.
-- Migrations, seeders and `permission:*` commands are unchanged.
+- `tylix db:seed` runs the binary's seeders (`App::seeders`, `--class Name`
+  for one), then `app/seeders/DatabaseSeeder` if the app still has it;
+  `tylix schedule:work` runs the binary's tasks (`App::schedule`), else
+  `app/schedule`.
+- `make:feature`, `make:api`, `make:service` and `make:job` write Rust in
+  `server/src/`; `make:mail` writes only the view; `make:auth` and
+  `make:permissions` write only migrations, views and `app/permissions`.
+  `make:controller`, `make:validator`, `make:model`, `make:observer` and
+  `make:trait` say what to do instead.
+- Migrations stay TypeScript or JavaScript: `tylix migrate` runs them for
+  both backends.
 
 See the [Rust backend README](../../crates/README.md).
 

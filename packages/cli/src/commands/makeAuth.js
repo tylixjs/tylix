@@ -4,8 +4,22 @@ import { AuthGenerator } from '@tylix/auth'
 export async function makeAuth() {
   const baseDir = process.cwd()
   const generator = new AuthGenerator()
-  const results = await generator.generate(baseDir)
+  const { rustCrate } = await import('./makeRust.js')
+  const rust = Boolean(await rustCrate(baseDir))
+  const results = await generator.generate(baseDir, { rust })
   const rel = (p) => path.relative(baseDir, p)
+
+  if (rust) {
+    console.log(`\n✔ Auth tables and mail views created (the Rust backend has the auth code):\n`)
+    console.log(`  Migrations`)
+    console.log(`    users:            ${rel(results.userMigration)}`)
+    console.log(`    auth_sessions:    ${rel(results.sessionMigration)}`)
+    console.log(`    password_resets:  ${rel(results.passwordResetMigration)}`)
+    console.log(`    oauth_accounts:   ${rel(results.oauthAccountMigration)}`)
+    console.log(`  Mail views:         ${rel(path.dirname(results.verifyEmailView))}/`)
+    console.log(`\nRun "tylix migrate". The routes come from .auth() on the App in server/src/main.rs.\n`)
+    return
+  }
 
   console.log(`\n✔ Auth scaffolding created:\n`)
   console.log(`  Models`)

@@ -29,7 +29,7 @@ async function findExistingMigration(migrationsDir, name) {
 }
 
 export class AuthGenerator {
-  async generate(baseDir) {
+  async generate(baseDir, { rust = false } = {}) {
     const results = {}
     const language = await detectLanguage(baseDir)
     const ext = language === 'typescript' ? 'ts' : 'js'
@@ -38,79 +38,84 @@ export class AuthGenerator {
     const read = (name) =>
       fs.readFile(path.join(TEMPLATES_DIR, `${name}${suffix}.tyx`), 'utf-8')
 
-    results.userModel = await writeFile(
-      path.join(baseDir, 'app', 'models', `User.${ext}`),
-      await read('user-model'),
-      { overwrite: true },
-    )
+    // A Rust app (backend: 'rust') gets only the tables and the mail views:
+    // its sign-up, login, sessions and mail are in the tylix crate, and its
+    // welcome job is server/src/jobs/send_welcome_email.rs.
+    if (!rust) {
+      results.userModel = await writeFile(
+        path.join(baseDir, 'app', 'models', `User.${ext}`),
+        await read('user-model'),
+        { overwrite: true },
+      )
 
-    // The user observer and the job it queues. Kept if they already exist
-    // (make:auth may run again in an app whose own versions they are).
-    const writeIfMissing = async (file, template) => {
-      const existing = await fs.access(file).then(() => true, () => false)
-      if (!existing) await writeFile(file, await read(template))
-      return file
+      // The user observer and the job it queues. Kept if they already exist
+      // (make:auth may run again in an app whose own versions they are).
+      const writeIfMissing = async (file, template) => {
+        const existing = await fs.access(file).then(() => true, () => false)
+        if (!existing) await writeFile(file, await read(template))
+        return file
+      }
+      results.userObserver = await writeIfMissing(
+        path.join(baseDir, 'app', 'observers', `UserObserver.${ext}`),
+        'user-observer',
+      )
+      results.welcomeJob = await writeIfMissing(
+        path.join(baseDir, 'app', 'jobs', `SendWelcomeEmail.${ext}`),
+        'welcome-job',
+      )
+
+      // Server-side sessions (rotating refresh tokens, revocation, device
+      // list). Replaces the RefreshToken model of apps generated before 1.5;
+      // an existing RefreshToken file is left alone (nothing reads it now).
+      results.sessionModel = await writeFile(
+        path.join(baseDir, 'app', 'models', `AuthSession.${ext}`),
+        await read('auth-session-model'),
+        { overwrite: true },
+      )
+
+      // Social sign-in: which provider accounts belong to which user.
+      results.oauthAccountModel = await writeFile(
+        path.join(baseDir, 'app', 'models', `OAuthAccount.${ext}`),
+        await read('oauth-account-model'),
+        { overwrite: true },
+      )
+
+      results.passwordResetModel = await writeFile(
+        path.join(baseDir, 'app', 'models', `PasswordReset.${ext}`),
+        await read('password-reset-model'),
+        { overwrite: true },
+      )
+
+      results.validator = await writeFile(
+        path.join(baseDir, 'app', 'validators', `AuthValidator.${ext}`),
+        await read('auth-validator'),
+        { overwrite: true },
+      )
+
+      results.controller = await writeFile(
+        path.join(baseDir, 'app', 'controllers', `AuthController.${ext}`),
+        await read('auth-controller'),
+        { overwrite: true },
+      )
+
+      results.mailer = await writeFile(
+        path.join(baseDir, 'app', 'mail', `mailer.${ext}`),
+        await read('mailer'),
+        { overwrite: true },
+      )
+
+      results.verifyEmailMail = await writeFile(
+        path.join(baseDir, 'app', 'mail', `VerifyEmailMail.${ext}`),
+        await read('verify-email-mail'),
+        { overwrite: true },
+      )
+
+      results.resetPasswordMail = await writeFile(
+        path.join(baseDir, 'app', 'mail', `ResetPasswordMail.${ext}`),
+        await read('reset-password-mail'),
+        { overwrite: true },
+      )
     }
-    results.userObserver = await writeIfMissing(
-      path.join(baseDir, 'app', 'observers', `UserObserver.${ext}`),
-      'user-observer',
-    )
-    results.welcomeJob = await writeIfMissing(
-      path.join(baseDir, 'app', 'jobs', `SendWelcomeEmail.${ext}`),
-      'welcome-job',
-    )
-
-    // Server-side sessions (rotating refresh tokens, revocation, device
-    // list). Replaces the RefreshToken model of apps generated before 1.5;
-    // an existing RefreshToken file is left alone (nothing reads it now).
-    results.sessionModel = await writeFile(
-      path.join(baseDir, 'app', 'models', `AuthSession.${ext}`),
-      await read('auth-session-model'),
-      { overwrite: true },
-    )
-
-    // Social sign-in: which provider accounts belong to which user.
-    results.oauthAccountModel = await writeFile(
-      path.join(baseDir, 'app', 'models', `OAuthAccount.${ext}`),
-      await read('oauth-account-model'),
-      { overwrite: true },
-    )
-
-    results.passwordResetModel = await writeFile(
-      path.join(baseDir, 'app', 'models', `PasswordReset.${ext}`),
-      await read('password-reset-model'),
-      { overwrite: true },
-    )
-
-    results.validator = await writeFile(
-      path.join(baseDir, 'app', 'validators', `AuthValidator.${ext}`),
-      await read('auth-validator'),
-      { overwrite: true },
-    )
-
-    results.controller = await writeFile(
-      path.join(baseDir, 'app', 'controllers', `AuthController.${ext}`),
-      await read('auth-controller'),
-      { overwrite: true },
-    )
-
-    results.mailer = await writeFile(
-      path.join(baseDir, 'app', 'mail', `mailer.${ext}`),
-      await read('mailer'),
-      { overwrite: true },
-    )
-
-    results.verifyEmailMail = await writeFile(
-      path.join(baseDir, 'app', 'mail', `VerifyEmailMail.${ext}`),
-      await read('verify-email-mail'),
-      { overwrite: true },
-    )
-
-    results.resetPasswordMail = await writeFile(
-      path.join(baseDir, 'app', 'mail', `ResetPasswordMail.${ext}`),
-      await read('reset-password-mail'),
-      { overwrite: true },
-    )
 
     await fs.mkdir(path.join(baseDir, 'resources', 'mail'), { recursive: true })
 

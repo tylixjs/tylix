@@ -5,10 +5,10 @@ import { Scheduler } from '@tylix/core'
 import { detectLanguage } from '@tylix/shared'
 import { bootstrapDatabase } from '../bootstrap.js'
 
+// Runs the app's scheduled tasks: in an app with backend: 'rust', the ones
+// its binary registers with App::schedule(), else app/schedule.{ts,js}.
 export async function scheduleWork() {
   const baseDir = process.cwd()
-
-  await bootstrapDatabase()
 
   const language = await detectLanguage(baseDir)
   const ext = language === 'typescript' ? 'ts' : 'js'
@@ -18,6 +18,21 @@ export async function scheduleWork() {
     .access(schedulePath)
     .then(() => true)
     .catch(() => false)
+
+  const { hasRustBackend } = await import('../server/rustBackend.js')
+  if (hasRustBackend(baseDir)) {
+    const { rustBackendApp, runRustCommand } = await import('../server/rustBackend.js')
+    const rust = await rustBackendApp(baseDir)
+    if (rust?.description.schedule?.length) {
+      if (exists) console.log(`Scheduled tasks come from the Rust backend; app/schedule.${ext} is not run.`)
+      process.exit(await runRustCommand(baseDir, rust.bin, ['schedule:work']))
+    }
+    if (rust && !exists) {
+      console.error('Nothing is scheduled: register tasks with App::schedule() in server/src/main.rs (see server/src/schedule.rs).')
+      process.exit(1)
+    }
+  }
+
   if (!exists) {
     console.error(
       `No app/schedule.${ext} found at ${schedulePath}. Create one exporting an async "schedule(scheduler)" function.`,
@@ -33,6 +48,7 @@ export async function scheduleWork() {
     process.exit(1)
   }
 
+  await bootstrapDatabase()
   const scheduler = new Scheduler()
   await mod.schedule(scheduler)
 

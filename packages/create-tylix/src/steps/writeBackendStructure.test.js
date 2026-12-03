@@ -59,14 +59,12 @@ test('never replaces files that already exist', () =>
 test('backend: rust leaves out the Node API folders and tests, and the README points at server/', () =>
   inTempDir(async (dir) => {
     await writeBackendStructure({ projectName: 'app1', frontend: 'tylix', language: 'typescript', authEnabled: true, backend: 'rust' })
-    for (const folder of ['models', 'jobs', 'mail', 'seeders', 'traits']) {
-      assert.match(await read(dir, `app/${folder}/README.md`), /^# /, folder)
-    }
-    for (const gone of ['app/routes', 'app/controllers', 'app/validators', 'app/middleware', 'app/services', 'app/observers', 'tests']) {
+    for (const gone of ['app/routes', 'app/controllers', 'app/validators', 'app/middleware', 'app/services', 'app/observers', 'app/models', 'app/jobs', 'app/mail', 'app/seeders', 'app/traits', 'tests']) {
       await assert.rejects(fs.access(path.join(dir, 'app1', gone)), { code: 'ENOENT' }, gone)
     }
     const readme = await read(dir, 'README.md')
     assert.match(readme, /server\/src\/routes\//)
     assert.match(readme, /make:feature Invoice .*Rust CRUD routes/)
-    assert.doesNotMatch(readme, /app\/routes\/|app\/controllers\//)
+    assert.match(readme, /server\/src\/jobs\/[\s\S]*server\/src\/seeders\/[\s\S]*server\/src\/schedule\.rs/)
+    assert.doesNotMatch(readme, /app\/routes\/|app\/controllers\/|app\/models\/|app\/seeders\/|app\/schedule/)
   }))

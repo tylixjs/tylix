@@ -92,3 +92,23 @@ test('running make:auth again keeps the existing migrations instead of adding co
     await fs.rm(outputDir, { recursive: true, force: true })
   }
 })
+test('a Rust app gets only the auth tables and the mail views', async () => {
+  const outputDir = path.join(__dirname, '.tmp-test-output-rust')
+  await fs.rm(outputDir, { recursive: true, force: true })
+  await fs.mkdir(outputDir, { recursive: true })
+  try {
+    const results = await new AuthGenerator().generate(outputDir, { rust: true })
+    assert.deepEqual(Object.keys(results).sort(), [
+      'oauthAccountMigration',
+      'passwordResetMigration',
+      'resetPasswordView',
+      'sessionMigration',
+      'userMigration',
+      'verifyEmailView',
+    ])
+    const top = (await fs.readdir(outputDir)).sort()
+    assert.deepEqual(top, ['database', 'resources'])
+  } finally {
+    await fs.rm(outputDir, { recursive: true, force: true })
+  }
+})

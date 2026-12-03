@@ -1030,10 +1030,19 @@ export async function makePermissions({ baseDir = process.cwd(), quiet = false }
   const notes = []
   const app = (...p) => path.join(baseDir, 'app', ...p)
 
+  // A Rust app checks roles in the tylix crate (ctx.permissions(),
+  // .permission() on routes): it needs app/permissions (the definition the
+  // permission:* commands read) and the tables, not the Node models,
+  // seeder or admin API.
+  const { rustCrate } = await import('./makeRust.js')
+  const rust = Boolean(await rustCrate(baseDir))
+
   await writeIfMissing(baseDir, app(`permissions.${ext}`), permissionsConfigSource(ts), written, kept)
-  await writeIfMissing(baseDir, app('models', `Role.${ext}`), roleModelSource(ts), written, kept)
-  await writeIfMissing(baseDir, app('models', `Permission.${ext}`), permissionModelSource(ts), written, kept)
-  await writeIfMissing(baseDir, app('seeders', `PermissionSeeder.${ext}`), seederSource(ts), written, kept)
+  if (!rust) {
+    await writeIfMissing(baseDir, app('models', `Role.${ext}`), roleModelSource(ts), written, kept)
+    await writeIfMissing(baseDir, app('models', `Permission.${ext}`), permissionModelSource(ts), written, kept)
+    await writeIfMissing(baseDir, app('seeders', `PermissionSeeder.${ext}`), seederSource(ts), written, kept)
+  }
 
   const migrationsDir = path.join(baseDir, 'database', 'migrations')
   const existingMigration = (await fs.readdir(migrationsDir).catch(() => [])).find((f) => /^\d{14}_create_permission_tables\.(js|ts)$/.test(f))
@@ -1041,7 +1050,9 @@ export async function makePermissions({ baseDir = process.cwd(), quiet = false }
   else await writeIfMissing(baseDir, path.join(migrationsDir, `${timestamp()}_create_permission_tables.${ext}`), migrationSource(ts), written, kept)
 
   const hasUsers = await exists(app('models', `User.${ext}`))
-  if (hasUsers) {
+  if (rust) {
+    notes.push('Load the roles in app/permissions into the database with "tylix permission:sync" (after "tylix migrate"); run it again when you change them.')
+  } else if (hasUsers) {
     await writeIfMissing(baseDir, app('controllers', `AccessController.${ext}`), controllerSource(ts), written, kept)
     await writeIfMissing(baseDir, app('routes', `access.${ext}`), routesSource(ts), written, kept)
     const webFile = app('routes', `web.${ext}`)
@@ -1063,7 +1074,7 @@ export async function makePermissions({ baseDir = process.cwd(), quiet = false }
   }
 
   const seederFile = app('seeders', `DatabaseSeeder.${ext}`)
-  if (await exists(seederFile)) {
+  if (!rust && (await exists(seederFile))) {
     const patched = patchDatabaseSeeder(await fs.readFile(seederFile, 'utf-8'))
     if (patched === null) notes.push(`Call seed() from app/seeders/PermissionSeeder.${ext} in your DatabaseSeeder.`)
     else if (patched !== (await fs.readFile(seederFile, 'utf-8'))) {

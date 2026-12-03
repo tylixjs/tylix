@@ -88,6 +88,14 @@ async fn broadcast(ctx: Ctx, JsonBody(b): JsonBody) -> Result<Json<Value>, Error
     Ok(Json(json!({ "ok": true })))
 }
 
+async fn seeded(ctx: Ctx, name: &'static str) -> Result<(), TaskError> {
+    ctx.db()?
+        .table("job_results")
+        .create(row! { "worker" => "rust-seeder", "job" => name, "payload" => "{}", "attempt" => 1 })
+        .await?;
+    Ok(())
+}
+
 async fn record(job: &Job) -> Result<(), JobError> {
     job.ctx
         .db()
@@ -153,6 +161,11 @@ fn main() {
         })
         .channels(|c| {
             c.channel("chat").relay();
+        })
+        // db:seed: each seeder records itself, so the order shows.
+        .seeders(|s| {
+            s.seeder("First", |ctx: Ctx| seeded(ctx, "First"));
+            s.seeder("Second", |ctx: Ctx| seeded(ctx, "Second"));
         })
         .run();
 }

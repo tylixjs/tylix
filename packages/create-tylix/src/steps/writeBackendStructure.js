@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { NODE_API_PATHS } from './writeRustBackend.js'
+import { NODE_ONLY_PATHS } from './writeRustBackend.js'
 
 // The backend layout every Tylix app gets, whatever its frontend: one
 // folder per kind of server code, each with a short guide (which also keeps
@@ -216,10 +216,9 @@ tylix make:channel chat                                 # live channel + demo pa
 `
 }
 
-// Folders a Rust app doesn't get: the Node API, plus services (make:service
-// writes Rust in server/src/services/) and observers (they only see writes
-// made by Node code).
-const RUST_SKIPPED = [...NODE_API_PATHS, 'app/services', 'app/observers']
+// Folders a Rust app doesn't get: the Node code (see NODE_ONLY_PATHS), and
+// services, which make:service writes in server/src/services/.
+const RUST_SKIPPED = [...NODE_ONLY_PATHS, 'app/services']
 
 // backend: "rust": the API is the Cargo crate in server/; app/ keeps the
 // pages and the Node code the CLI still runs for both backends.
@@ -242,17 +241,16 @@ npm start          # runs that binary (after build and migrate)
 ## Layout
 
 \`\`\`
-server/src/main.rs    the API: tylix::App with auth, routes, jobs
-server/src/routes/    API routes, everything under /api/
-app/pages/            .tyx pages (the file name is the URL) and components/
-server/src/services/  logic shared by routes (tylix make:service)
-app/models/           ORM models for tylix tinker and seeders
-app/jobs/             Node jobs (tylix queue:work runs them beside Rust jobs)
-app/mail/             mailables and the mailer
-app/schedule.${ext}         scheduled tasks (tylix schedule:work)
-app/seeders/          sample data (tylix db:seed)
-database/migrations/  schema changes (tylix migrate, for both backends)
-public/               static files, served as-is
+server/src/main.rs      the app: tylix::App with auth, routes, jobs, seeders, schedule
+server/src/routes/      API routes, everything under /api/
+server/src/jobs/        background jobs (tylix queue:work)
+server/src/seeders/     sample data (tylix db:seed)
+server/src/schedule.rs  scheduled tasks (tylix schedule:work)
+server/src/services/    logic shared by routes and jobs (tylix make:service)
+app/pages/              .tyx pages (the file name is the URL) and components/
+resources/mail/         mail views (ctx.mail() in Rust)
+database/migrations/    schema changes (tylix migrate)
+public/                 static files, served as-is
 \`\`\`
 
 Routes in server/src/routes/ get typed clients in app/types/api.d.ts
@@ -261,11 +259,13 @@ Routes in server/src/routes/ get typed clients in app/types/api.d.ts
 ## Make things
 
 \`\`\`sh
-tylix make:feature Invoice title:string total:number   # migration, model, Rust CRUD routes
+tylix make:feature Invoice title:string total:number   # migration and Rust CRUD routes
 tylix make:api contact --method=post                    # one Rust route
 tylix make:service Billing                              # server/src/services/billing.rs
+tylix make:job SendInvoice                              # server/src/jobs/send_invoice.rs
+tylix make:mail Invoice                                 # resources/mail/invoice.html
+tylix make:migration add_status_to_invoices             # a schema change
 tylix make:page Reports --auth                          # a page and its route
-tylix make:job SendInvoice                              # a Node job (tylix queue:work)
 \`\`\`
 `
 }

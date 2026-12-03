@@ -4,6 +4,42 @@ All Tylix packages share one version number and are released together.
 
 ## Unreleased
 
+### A Rust app is Rust, apart from its migrations
+`create-tylix --backend rust` wrote the API in Rust but its models,
+seeders, schedule, jobs, mail classes and observers in TypeScript. Now:
+
+- The `tylix` crate has seeders and scheduled tasks:
+  `App::seeders(|s| s.seeder("DatabaseSeeder", f))` and
+  `App::schedule(|s| s.every("5m", "name", f).daily("03:00", "name", f))`
+  (server local time, checked every 30 s as in Node; a bad interval
+  panics at startup, a failing task is logged). The binary runs them as
+  `db:seed [--class Name]` and `schedule:work`, and `TYLIX_DESCRIBE=1`
+  lists them.
+- `tylix db:seed` runs the binary's seeders, then
+  `app/seeders/DatabaseSeeder` if it exists. `tylix schedule:work` runs the
+  binary's tasks when it has any, else `app/schedule`.
+- New Rust apps get `server/src/jobs/` (with `SendWelcomeEmail`, which
+  sign-up queues), `server/src/seeders/` and `server/src/schedule.rs`,
+  wired into `main.rs`. They no longer get `app/models`, `app/seeders`,
+  `app/jobs`, `app/mail`, `app/observers`, `app/traits` or
+  `app/schedule.ts`. `tylix doctor` checks `server/` instead.
+- In a Rust app: `make:job` writes `server/src/jobs/<name>.rs` and
+  registers it (adding the jobs module to an older `main.rs`);
+  `make:feature` no longer writes a TypeScript model; `make:mail` writes
+  only the view; `make:auth` writes only the migrations and mail views;
+  `make:permissions` skips the Node models, seeder and admin API (load
+  roles with `permission:sync`); `make:model` and `make:trait` stop with
+  what to do instead. `permission:assign` finds users by email without an
+  `app/models/User`.
+
+Existing Rust apps keep working unchanged: TypeScript jobs and seeders
+still run next to the Rust ones. To move one over, copy the three new
+folders' files from a fresh `create-tylix --backend rust` app (or run
+`tylix make:job SendWelcomeEmail` and port its body), then delete
+`app/models`, `app/observers`, `app/traits`, `app/mail`, `app/jobs`,
+`app/seeders` and `app/schedule.ts`. Keep `database/migrations`,
+`resources/mail` and `app/permissions`.
+
 ### SQLite runs in WAL mode
 Both backends now open a SQLite file with `journal_mode = WAL` and
 `synchronous = NORMAL`. A write no longer waits for another process's read

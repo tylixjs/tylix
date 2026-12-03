@@ -9,7 +9,12 @@ import {
   featureSource,
   refuseInRustApp,
   registerRouteModule,
+  registerAppCall,
+  registerJobModule,
+  registerMainModule,
   registerServicesModule,
+  jobSource,
+  makeRustJob,
   rustCrate,
   rustIdent,
   serviceSource,
@@ -65,6 +70,52 @@ test('registerServicesModule adds mod services after mod routes', () => {
   assert.equal(out, 'mod routes;\nmod services;\n\nfn main() {}\n')
   assert.equal(registerServicesModule(out), out)
   assert.equal(registerServicesModule('fn main() {}\n'), null)
+})
+
+test('registerMainModule keeps the mod lines sorted; registerAppCall goes before .run()', () => {
+  const main = 'mod jobs;\nmod routes;\nmod seeders;\n\nfn main() {\n    tylix::App::new()\n        .routes(routes::all)\n        .run();\n}\n'
+  assert.match(registerMainModule(main, 'schedule'), /^mod routes;\nmod schedule;\nmod seeders;$/m)
+  assert.match(registerMainModule(main, 'auth'), /^mod auth;\nmod jobs;$/m)
+  assert.equal(registerMainModule(main, 'jobs'), main)
+  const wired = registerAppCall(main, 'schedule', 'schedule')
+  assert.match(wired, /\.routes\(routes::all\)\n {8}\.schedule\(schedule::all\)\n {8}\.run\(\);/)
+  assert.equal(registerAppCall(wired, 'schedule', 'schedule'), wired)
+  assert.equal(registerAppCall('fn main() { App::new().run(); }\n', 'jobs', 'jobs'), null)
+})
+
+test('registerJobModule adds the mod line and the q.job call once', () => {
+  const mods = '//! Jobs.\n\nmod send_welcome_email;\n\nuse tylix::queue::Jobs;\n\npub fn all(q: &mut Jobs) {\n    q.job("SendWelcomeEmail", send_welcome_email::handle);\n}\n'
+  const out = registerJobModule(mods, 'SendInvoice', 'send_invoice')
+  assert.match(out, /^mod send_welcome_email;\nmod send_invoice;$/m)
+  assert.match(out, /handle\);\n {4}q\.job\("SendInvoice", send_invoice::handle\);\n\}/)
+  assert.equal(registerJobModule(out, 'SendInvoice', 'send_invoice'), out)
+  assert.equal(registerJobModule('fn x() {}\n', 'A', 'a'), null)
+  assert.match(jobSource('SendInvoice'), /pub async fn handle\(job: Job\) -> Result<\(\), JobError>/)
+})
+
+test('make:job in a Rust app writes server/src/jobs and wires an older main.rs', async () => {
+  const dir = await app({
+    'package.json': '{"type":"module"}',
+    'tylix.config.js': 'export default { backend: "rust" }\n',
+    'server/Cargo.toml': '[package]\nname = "a"\n',
+    'server/src/main.rs': 'mod routes;\n\nfn main() {\n    tylix::App::new()\n        .routes(routes::all)\n        .run();\n}\n',
+  })
+  const log = console.log
+  console.log = () => {}
+  try {
+    await makeRustJob('SendInvoice', { baseDir: dir, crate: path.join(dir, 'server') })
+    const read = (f) => fs.readFile(path.join(dir, 'server', 'src', f), 'utf8')
+    assert.match(await read('jobs/send_invoice.rs'), /pub async fn handle/)
+    assert.match(await read('jobs/mod.rs'), /mod send_invoice;[\s\S]*q\.job\("SendInvoice", send_invoice::handle\);/)
+    const main = await read('main.rs')
+    assert.match(main, /^mod jobs;\nmod routes;$/m)
+    assert.match(main, /\.jobs\(jobs::all\)\n {8}\.run\(\);/)
+    await assert.rejects(makeRustJob('SendInvoice', { baseDir: dir, crate: path.join(dir, 'server') }), /already exists/)
+    await assert.rejects(makeRustJob('send', { baseDir: dir, crate: path.join(dir, 'server') }), /not a valid job name/)
+  } finally {
+    console.log = log
+    await fs.rm(dir, { recursive: true, force: true })
+  }
 })
 
 function blueprint(name, fields, { publicActions } = {}) {
@@ -142,8 +193,10 @@ test('rustCrate and refuseInRustApp: only for backend "rust" with a crate', asyn
     assert.equal(await rustCrate(rust), path.join(rust, 'server'))
     assert.equal(await rustCrate(legacy), path.join(legacy, 'backend'))
     assert.equal(await rustCrate(node), null)
-    await assert.rejects(refuseInRustApp('make:controller', rust), /its API is Rust \(server\/\)\. Routes and their handlers are Rust/)
+    await assert.rejects(refuseInRustApp('make:controller', rust), /its server code is Rust \(server\/\)\. Routes and their handlers are Rust/)
     await refuseInRustApp('make:controller', node)
+    await assert.rejects(refuseInRustApp('make:model', rust), /Models are Rust structs/)
+    await assert.rejects(refuseInRustApp('make:trait', rust), /make:service/)
     await refuseInRustApp('make:job', rust)
   } finally {
     for (const dir of [rust, legacy, node]) await fs.rm(dir, { recursive: true, force: true })

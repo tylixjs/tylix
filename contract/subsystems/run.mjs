@@ -255,7 +255,7 @@ function client(port, channel) {
 
 // ---- The modules ---------------------------------------------------------------
 
-async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store, seeds }) {
+async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store, seeds, seed }) {
   let passed = 0
   let failed = 0
   async function step(id, fn) {
@@ -452,6 +452,28 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
   }
   for (const c of clients) c.ws.close()
 
+  // ---- Seeders: the binary's db:seed (tylix db:seed runs it) -------------
+  const seeded = async () => (await db.all("SELECT job FROM job_results WHERE worker = 'rust-seeder' ORDER BY id")).map((r) => r.job)
+  await step('seeders.all-in-order', async () => {
+    const out = seed([])
+    check(out.includes('Seeding First...') && out.includes('✔ Database seeded'), `output: ${out}`)
+    eq(await seeded(), ['First', 'Second'], 'seeded')
+  })
+  await step('seeders.one-by-class', async () => {
+    seed(['--class', 'Second'])
+    eq(await seeded(), ['First', 'Second', 'Second'], 'seeded')
+  })
+  await step('seeders.unknown-class-fails', async () => {
+    let error = null
+    try {
+      seed(['--class', 'Nope'])
+    } catch (err) {
+      error = err
+    }
+    check(error && /No seeder named "Nope"\. Registered: First, Second\./.test(error.message), `error: ${error?.message}`)
+    eq(await seeded(), ['First', 'Second', 'Second'], 'nothing more seeded')
+  })
+
   return { passed, failed }
 }
 
@@ -590,8 +612,9 @@ async function runWith(driver, store) {
     await waitForPort(nodeChannels, nodeChannelsPort)
     await waitForPort(rustChannels, rustChannelsPort)
 
-    const result = await modules({ node, rust, nodeChannels, rustChannels, smtp, db, store, seeds })
-    console.log(`${result.failed === 0 ? '✔' : '✘'} ${label}: ${result.passed}/${result.passed + result.failed} cache + queue + mail + channels steps`)
+    const seed = (args) => run(bin, ['db:seed', '--app', dir, ...args], { cwd: dir, env: { ...process.env, ...ENV, NODE_ENV: 'production' } })
+    const result = await modules({ node, rust, nodeChannels, rustChannels, smtp, db, store, seeds, seed })
+    console.log(`${result.failed === 0 ? '✔' : '✘'} ${label}: ${result.passed}/${result.passed + result.failed} cache + queue + mail + channels + seeders steps`)
     if (result.failed > 0) ok = false
   } catch (err) {
     console.error(err)

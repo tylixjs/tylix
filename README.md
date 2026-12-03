@@ -493,7 +493,9 @@ pub fn routes(r: &mut Router) {
 The Rust side covers the whole AuthController (including password resets,
 social sign-in and permissions), SQLite, MySQL, MariaDB and PostgreSQL,
 models and validation (`#[derive(Model)]`, `#[derive(Validate)]`), mail,
-queues, cache and channels. Node and Rust share tables and the store, so
+queues, seeders, scheduled tasks, cache and channels. A Rust app's server
+code is all Rust (`server/src/routes`, `jobs`, `seeders`, `schedule.rs`);
+only its migrations stay TypeScript or JavaScript. Node and Rust share tables and the store, so
 both can run against one database. The conformance suites in `contract/`
 check that both backends answer the same.
 

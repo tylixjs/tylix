@@ -32,6 +32,8 @@ pub struct App {
     permission_rules: Vec<(String, crate::permissions::Rule)>,
     jobs: crate::queue::Jobs,
     channels: crate::channels::Channels,
+    seeders: crate::tasks::Seeders,
+    schedule: crate::tasks::Schedule,
 }
 
 impl Default for App {
@@ -52,6 +54,8 @@ impl App {
             permission_rules: Vec::new(),
             jobs: Default::default(),
             channels: Default::default(),
+            seeders: Default::default(),
+            schedule: Default::default(),
         }
     }
 
@@ -66,6 +70,8 @@ impl App {
             permission_rules: Vec::new(),
             jobs: Default::default(),
             channels: Default::default(),
+            seeders: Default::default(),
+            schedule: Default::default(),
         }
     }
 
@@ -150,8 +156,21 @@ impl App {
         self
     }
 
+    /// The seeders `db:seed` runs, in order (see [`crate::tasks`]).
+    pub fn seeders(mut self, f: impl FnOnce(&mut crate::tasks::Seeders)) -> Self {
+        f(&mut self.seeders);
+        self
+    }
+
+    /// The tasks `schedule:work` runs (see [`crate::tasks`]).
+    pub fn schedule(mut self, f: impl FnOnce(&mut crate::tasks::Schedule)) -> Self {
+        f(&mut self.schedule);
+        self
+    }
+
     /// What the app's routes take and return, as `TYLIX_DESCRIBE=1`
-    /// prints it (see [`crate::api`]), with its job and channel names.
+    /// prints it (see [`crate::api`]), with its job, channel and seeder
+    /// names and its scheduled tasks.
     pub fn describe(mut self) -> serde_json::Value {
         if self.auth.is_some() {
             auth::routes(&mut self.router);
@@ -159,6 +178,8 @@ impl App {
         let mut description = self.router.describe();
         description["jobs"] = serde_json::json!(self.jobs.names());
         description["channels"] = serde_json::json!(self.channels.names());
+        description["seeders"] = serde_json::json!(self.seeders.names());
+        description["schedule"] = serde_json::json!(self.schedule.describe());
         description
     }
 
@@ -278,7 +299,9 @@ impl App {
     /// and exits (the Tylix CLI reads it for the typed client).
     ///
     /// `queue:work` runs the queue worker instead (`--poll <ms>`, default
-    /// 2000), and `channels:work` the channel server on `CHANNELS_PORT`.
+    /// 2000), `channels:work` the channel server on `CHANNELS_PORT`,
+    /// `db:seed` the seeders (`--class <name>` for one) and
+    /// `schedule:work` the scheduler.
     pub fn run(self) {
         if std::env::var("TYLIX_DESCRIBE").as_deref() == Ok("1") {
             println!("{}", self.describe());
@@ -288,9 +311,11 @@ impl App {
         match args.first().map(String::as_str) {
             Some("queue:work") => self.run_worker(&args[1..]),
             Some("channels:work") => self.run_channels(),
+            Some("db:seed") => self.run_seeders(&args[1..]),
+            Some("schedule:work") => self.run_schedule(),
             Some(other) if !other.starts_with('-') => {
                 eprintln!(
-                    "✘ Unknown command \"{other}\". Run with no arguments for the server, or queue:work / channels:work."
+                    "✘ Unknown command \"{other}\". Run with no arguments for the server, or queue:work / channels:work / db:seed / schedule:work."
                 );
                 std::process::exit(2);
             }
@@ -333,6 +358,39 @@ impl App {
             .run()
             .await
             .map_err(|e| e.to_string())
+        });
+        if let Err(err) = result {
+            eprintln!("✘ {err}");
+            std::process::exit(1);
+        }
+    }
+
+    fn run_seeders(mut self, args: &[String]) {
+        let production = self.config().production;
+        let only = args
+            .windows(2)
+            .find(|w| w[0] == "--class")
+            .map(|w| w[1].clone())
+            .or_else(|| args.iter().find_map(|a| a.strip_prefix("--class=").map(str::to_string)));
+        let seeders = std::mem::take(&mut self.seeders);
+        let rt = Self::runtime(self.env(), production);
+        let result = rt.block_on(async move {
+            let (_, shared, _, _) = self.build();
+            seeders.run(shared, only.as_deref()).await
+        });
+        if let Err(err) = result {
+            eprintln!("✘ {err}");
+            std::process::exit(1);
+        }
+    }
+
+    fn run_schedule(mut self) {
+        let production = self.config().production;
+        let schedule = std::mem::take(&mut self.schedule);
+        let rt = Self::runtime(self.env(), production);
+        let result = rt.block_on(async move {
+            let (_, shared, _, _) = self.build();
+            schedule.run(shared).await
         });
         if let Err(err) = result {
             eprintln!("✘ {err}");

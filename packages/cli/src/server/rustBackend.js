@@ -23,7 +23,7 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { detectLanguage, loadEnv } from '@tylix/shared'
+import { detectLanguage, loadConfig, loadEnv } from '@tylix/shared'
 import { readUserConfig, writeRustConfig } from './rustConfig.js'
 
 // The crate's folder. Apps made by create-tylix 2.2.0 have it in
@@ -483,6 +483,17 @@ export async function rustWorkerBinary(baseDir, { production } = {}) {
   const result = await cargoBuild(baseDir)
   if (!result.ok) throw new Error(`The Rust backend failed to compile:\n\n${compileErrors(result.output)}`)
   return { bin: await binaryPath(baseDir), release: false }
+}
+
+// For an app with backend: 'rust': the binary a command runs and what it
+// registers (TYLIX_DESCRIBE=1: jobs, channels, seeders, schedule). Null
+// for a Node app.
+export async function rustBackendApp(baseDir) {
+  if (!hasRustBackend(baseDir)) return null
+  const config = await loadConfig(baseDir, await detectLanguage(baseDir))
+  if (config.backend !== 'rust') return null
+  const { bin, release } = await rustWorkerBinary(baseDir)
+  return { bin, description: await describeRust(baseDir, { release }) }
 }
 
 // Runs `<binary> <command>` in this terminal: signals are passed on and the

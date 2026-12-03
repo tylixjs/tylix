@@ -1,9 +1,23 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { detectLanguage } from '@tylix/shared'
+import { detectLanguage, exists } from '@tylix/shared'
+
+// A Rust app sends mail with ctx.mail() and needs only the view.
+async function makeRustMail(name, baseDir) {
+  const viewName = name.charAt(0).toLowerCase() + name.slice(1)
+  const viewPath = path.join(baseDir, 'resources', 'mail', `${viewName}.html`)
+  if (await exists(viewPath)) throw new Error(`${path.relative(baseDir, viewPath)} already exists.`)
+  await fs.mkdir(path.dirname(viewPath), { recursive: true })
+  await fs.writeFile(viewPath, `<h1>${name}</h1>\n<p>{{ message }}</p>\n`)
+  console.log(`\n✔ Mail view created: ${path.relative(baseDir, viewPath)}`)
+  console.log(`  Send it from a route or job (Rust):`)
+  console.log(`    ctx.mail()?.send(Message::new().to(email).subject("${name}").view("${viewName}", json!({ "message": "..." }))).await?;\n`)
+}
 
 export async function makeMail(name) {
   const baseDir = process.cwd()
+  const { rustCrate } = await import('./makeRust.js')
+  if (await rustCrate(baseDir)) return makeRustMail(name, baseDir)
   const mailDir = path.join(baseDir, 'app', 'mail')
   const viewsDir = path.join(baseDir, 'resources', 'mail')
   await fs.mkdir(mailDir, { recursive: true })

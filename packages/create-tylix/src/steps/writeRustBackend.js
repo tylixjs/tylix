@@ -7,7 +7,17 @@ const TEMPLATES = path.resolve(__dirname, '..', 'templates', 'rust')
 const MONOREPO_CRATES = path.resolve(__dirname, '..', '..', '..', '..', 'crates')
 const REPOSITORY = 'https://github.com/tylixjs/tylix'
 
-const FILES = ['build.rs', 'src/main.rs', 'src/routes/mod.rs', 'src/routes/posts.rs', 'src/routes/uploads.rs']
+const FILES = [
+  'build.rs',
+  'src/main.rs',
+  'src/routes/mod.rs',
+  'src/routes/posts.rs',
+  'src/routes/uploads.rs',
+  'src/jobs/mod.rs',
+  'src/jobs/send_welcome_email.rs',
+  'src/seeders/mod.rs',
+  'src/schedule.rs',
+]
 
 // A Cargo package name from the project name: lowercase letters, digits,
 // "-" and "_", starting with a letter.
@@ -37,7 +47,9 @@ function dependency(crate) {
 export async function writeRustBackend(config) {
   const targetDir = path.join(process.cwd(), config.projectName)
   const serverDir = path.join(targetDir, 'server')
-  await fs.mkdir(path.join(serverDir, 'src', 'routes'), { recursive: true })
+  for (const dir of ['routes', 'jobs', 'seeders']) {
+    await fs.mkdir(path.join(serverDir, 'src', dir), { recursive: true })
+  }
 
   const manifest = (await fs.readFile(path.join(TEMPLATES, 'Cargo.toml.template'), 'utf8'))
     .replace('__CRATE__', crateName(config.projectName))
@@ -56,18 +68,28 @@ export async function writeRustBackend(config) {
   return serverDir
 }
 
-// The Node API code an app with backend: "rust" never runs: createApp
-// skips app/routes and app/Features when the API is the Rust binary. The
-// starter's generators (make:auth, the Post feature) still write these
-// next to the models and migrations the Rust app does use, so they are
-// removed once those have run. app/models, app/jobs, app/mail, seeders
-// and migrations stay: tylix migrate, db:seed, tinker and the Node queue
-// worker (SendWelcomeEmail) run them for both backends.
+// The Node code an app with backend: "rust" never runs. Its API, jobs,
+// seeders, scheduled tasks and mail are in server/; createApp skips
+// app/routes and app/Features when the API is the Rust binary. The
+// starter's generators (make:auth, the Post feature) and the shared
+// project structure still write these, so they are removed once those have
+// run. Migrations stay: `tylix migrate` runs them for both backends.
 export const NODE_API_PATHS = ['app/routes', 'app/controllers', 'app/validators', 'app/middleware', 'app/Features', 'tests']
+export const NODE_ONLY_PATHS = [
+  ...NODE_API_PATHS,
+  'app/models',
+  'app/observers',
+  'app/traits',
+  'app/jobs',
+  'app/mail',
+  'app/seeders',
+  'app/schedule.ts',
+  'app/schedule.js',
+]
 
 export async function pruneNodeApi(config) {
   const targetDir = path.join(process.cwd(), config.projectName)
-  for (const relative of NODE_API_PATHS) {
+  for (const relative of NODE_ONLY_PATHS) {
     await fs.rm(path.join(targetDir, relative), { recursive: true, force: true })
   }
 }

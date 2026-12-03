@@ -162,29 +162,38 @@ export async function doctor() {
     })
   }
 
-  await check(`routes/web.${ext}`, async () => {
-    const file = path.join(baseDir, 'app', 'routes', `web.${ext}`)
-    if (!(await pathExists(file))) return warn(`app/routes/web.${ext} is missing (optional)`)
-    const mod = await import(pathToFileURL(file).href)
-    const exported = ['publicRoutes', 'protectedRoutes', 'routes'].filter((name) => typeof mod[name] === 'function')
-    if (exported.length === 0) throw new Error('exports none of publicRoutes(), protectedRoutes() or routes()')
-    return exported.map((name) => `${name}()`).join(', ')
-  })
-  await check(`schedule.${ext}`, async () => {
-    const file = path.join(baseDir, 'app', `schedule.${ext}`)
-    if (!(await pathExists(file))) return warn(`app/schedule.${ext} is missing (only needed for scheduled tasks)`)
-    const mod = await import(pathToFileURL(file).href)
-    if (typeof mod.schedule !== 'function') throw new Error('does not export a schedule() function')
-    return 'schedule()'
-  })
-  await check('app folders', async () => {
-    const missing = []
-    for (const folder of APP_FOLDERS) {
-      if (!(await pathExists(path.join(baseDir, 'app', folder)))) missing.push(folder)
-    }
-    if (missing.length) return warn(`no app/${missing.join(', app/')} yet (make:* commands create them)`)
-    return `${APP_FOLDERS.length} present`
-  })
+  // backend: 'rust': routes, jobs, seeders and the schedule are in server/.
+  if (config?.backend === 'rust') {
+    await check('server/', async () => {
+      const { hasRustBackend, rustDir } = await import('../server/rustBackend.js')
+      if (!hasRustBackend(baseDir)) throw new Error('backend is "rust" but server/Cargo.toml is missing')
+      return `${rustDir(baseDir)}/Cargo.toml (Rust backend)`
+    })
+  } else {
+    await check(`routes/web.${ext}`, async () => {
+      const file = path.join(baseDir, 'app', 'routes', `web.${ext}`)
+      if (!(await pathExists(file))) return warn(`app/routes/web.${ext} is missing (optional)`)
+      const mod = await import(pathToFileURL(file).href)
+      const exported = ['publicRoutes', 'protectedRoutes', 'routes'].filter((name) => typeof mod[name] === 'function')
+      if (exported.length === 0) throw new Error('exports none of publicRoutes(), protectedRoutes() or routes()')
+      return exported.map((name) => `${name}()`).join(', ')
+    })
+    await check(`schedule.${ext}`, async () => {
+      const file = path.join(baseDir, 'app', `schedule.${ext}`)
+      if (!(await pathExists(file))) return warn(`app/schedule.${ext} is missing (only needed for scheduled tasks)`)
+      const mod = await import(pathToFileURL(file).href)
+      if (typeof mod.schedule !== 'function') throw new Error('does not export a schedule() function')
+      return 'schedule()'
+    })
+    await check('app folders', async () => {
+      const missing = []
+      for (const folder of APP_FOLDERS) {
+        if (!(await pathExists(path.join(baseDir, 'app', folder)))) missing.push(folder)
+      }
+      if (missing.length) return warn(`no app/${missing.join(', app/')} yet (make:* commands create them)`)
+      return `${APP_FOLDERS.length} present`
+    })
+  }
   console.log()
 
   // ---- Settings: each value and where it came from ----

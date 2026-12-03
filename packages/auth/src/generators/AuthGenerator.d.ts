@@ -1,21 +1,23 @@
+/** Paths written. With rust: true only the views and migrations. */
 export interface AuthGeneratorResults {
-  userModel: string
-  sessionModel: string
-  passwordResetModel: string
-  validator: string
-  controller: string
-  mailer: string
-  verifyEmailMail: string
-  resetPasswordMail: string
+  userModel?: string
+  sessionModel?: string
+  passwordResetModel?: string
+  validator?: string
+  controller?: string
+  mailer?: string
+  verifyEmailMail?: string
+  resetPasswordMail?: string
   verifyEmailView: string
   resetPasswordView: string
   userMigration: string
   sessionMigration: string
   passwordResetMigration: string
-  userObserver: string
-  welcomeJob: string
+  userObserver?: string
+  welcomeJob?: string
 }
 
 export declare class AuthGenerator {
-  generate(baseDir: string): Promise<AuthGeneratorResults>
+  /** rust: an app with backend: 'rust' (the tylix crate has the auth code): writes only the migrations and mail views. */
+  generate(baseDir: string, options?: { rust?: boolean }): Promise<AuthGeneratorResults>
 }

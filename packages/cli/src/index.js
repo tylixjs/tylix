@@ -120,7 +120,7 @@ function positionalArgs(args, valueFlags) {
 async function main() {
   // Commands that only write Node API code stop in a Rust app, saying what
   // to do instead.
-  if (['make:controller', 'make:validator', 'make:observer', 'field:add', 'field:remove', 'remove:feature'].includes(command)) {
+  if (['make:controller', 'make:validator', 'make:observer', 'make:model', 'make:trait', 'field:add', 'field:remove', 'remove:feature'].includes(command)) {
     const { refuseInRustApp } = await import('./commands/makeRust.js')
     await refuseInRustApp(command)
   }
@@ -242,7 +242,7 @@ async function main() {
   }
 
   if (command === 'db:seed') {
-    await dbSeed()
+    await dbSeed({ only: flagValue(rest, 'class') ?? null })
     return
   }
 

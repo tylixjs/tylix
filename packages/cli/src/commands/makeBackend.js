@@ -137,6 +137,9 @@ export const down = async (schema${ts ? ': Schema' : ''}) => {
 export async function makeJob(name) {
   checkName('job', name)
   const { baseDir, ts, ext } = await project()
+  const { makeRustJob, rustCrate } = await import('./makeRust.js')
+  const crate = await rustCrate(baseDir)
+  if (crate) return makeRustJob(name, { baseDir, crate })
   const file = path.join(baseDir, 'app', 'jobs', `${name}.${ext}`)
   await writeNew(baseDir, file, jobSource(name, ts))
   console.log(`\n✔ Job created: ${path.relative(baseDir, file)}`)

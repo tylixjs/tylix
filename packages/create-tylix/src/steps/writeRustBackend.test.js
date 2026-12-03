@@ -25,9 +25,11 @@ test('writes server/ with the tylix crates by path from a checkout, and ignores 
     assert.match(manifest, /^name = "app1"$/m)
     assert.match(manifest, /^tylix = \{ path = ".*crates\/tylix" \}$/m)
     assert.match(manifest, /^tylix-pages = \{ path = ".*crates\/tylix-pages" \}$/m)
-    for (const file of ['build.rs', 'src/main.rs', 'src/routes/mod.rs', 'src/routes/posts.rs', 'src/routes/uploads.rs']) {
+    for (const file of ['build.rs', 'src/main.rs', 'src/routes/mod.rs', 'src/routes/posts.rs', 'src/routes/uploads.rs', 'src/jobs/mod.rs', 'src/jobs/send_welcome_email.rs', 'src/seeders/mod.rs', 'src/schedule.rs']) {
       await fs.access(path.join('app1', 'server', file))
     }
+    const main = await fs.readFile(path.join('app1', 'server', 'src', 'main.rs'), 'utf8')
+    for (const call of ['.jobs(jobs::all)', '.seeders(seeders::all)', '.schedule(schedule::all)']) assert.ok(main.includes(call), call)
     assert.match(await fs.readFile(path.join('app1', '.gitignore'), 'utf8'), /^server\/target\/$/m)
   } finally {
     process.chdir(cwd)
@@ -37,7 +39,7 @@ test('writes server/ with the tylix crates by path from a checkout, and ignores 
   }
 })
 
-test('pruneNodeApi removes the Node API code and keeps what the CLI still runs', async () => {
+test('pruneNodeApi removes the Node code and keeps migrations and pages', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-rust-prune-'))
   const cwd = process.cwd()
   process.chdir(dir)
@@ -51,7 +53,13 @@ test('pruneNodeApi removes the Node API code and keeps what the CLI still runs',
       'tests/api.test.ts',
       'app/models/Post.ts',
       'app/jobs/SendWelcomeEmail.ts',
+      'app/observers/UserObserver.ts',
+      'app/traits/README.md',
+      'app/mail/mailer.ts',
+      'app/seeders/DatabaseSeeder.ts',
+      'app/schedule.ts',
       'database/migrations/1_create_posts_table.ts',
+      'resources/mail/verify-email.html',
       'app/pages/Home.tyx',
     ]
     for (const file of files) {
@@ -59,10 +67,10 @@ test('pruneNodeApi removes the Node API code and keeps what the CLI still runs',
       await fs.writeFile(path.join('app1', file), '')
     }
     await pruneNodeApi({ projectName: 'app1' })
-    for (const gone of ['app/routes', 'app/controllers', 'app/validators', 'app/middleware', 'app/Features', 'tests']) {
+    for (const gone of ['app/routes', 'app/controllers', 'app/validators', 'app/middleware', 'app/Features', 'tests', 'app/models', 'app/jobs', 'app/observers', 'app/traits', 'app/mail', 'app/seeders', 'app/schedule.ts']) {
       await assert.rejects(fs.access(path.join('app1', gone)), { code: 'ENOENT' }, gone)
     }
-    for (const kept of files.slice(6)) await fs.access(path.join('app1', kept))
+    for (const kept of files.slice(13)) await fs.access(path.join('app1', kept))
   } finally {
     process.chdir(cwd)
     await fs.rm(dir, { recursive: true, force: true })
