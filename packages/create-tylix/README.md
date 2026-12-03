@@ -48,6 +48,18 @@ Image uploads (up to 2 MB) work out of the box: `.env` sets
 `MAX_BODY_BYTES=4194304` because base64 makes an upload about a third
 bigger than the image.
 
+## Rust backend (preview)
+
+```sh
+npx create-tylix@latest my-app --backend rust
+```
+
+Serves the API from Rust instead of Node: writes `backend/` (a Cargo crate
+on the `tylix` crate) and sets `backend: "rust"` in `tylix.config`. Pages,
+migrations, auth and the CLI stay the same. For now the scaffold takes the
+native `.tyx` frontend and SQLite only, and needs a Rust toolchain
+(`cargo`). See the [Rust backend README](../../crates/README.md).
+
 Use `@latest`: a cached older version would create an app from older
 templates.
 

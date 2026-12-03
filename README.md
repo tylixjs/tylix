@@ -28,6 +28,7 @@ first feature. With Tylix they already work together.
 * 📈 Laravel-style log channels, request ids, metrics, health checks
 * 🧩 Plugins, static site export and deployment adapters
 * 🧵 Several workers or servers acting as one (shared store, `--workers`)
+* 🦀 Optional Rust backend (preview): the same API, auth and database from one binary (`--backend rust`)
 * 🚀 Generators for features, pages, components, jobs and more
 * 🎨 537 icons for every frontend in `tylix-icons`
 * 🩺 `tylix doctor` and 🖥️ `tylix tinker`
@@ -450,6 +451,49 @@ still needs the backend.
 
 ---
 
+# Rust Backend (preview)
+
+An app can serve its API in Rust instead of Node, while keeping its `.tyx`
+pages, migrations, database, auth tables and cookies, and the CLI:
+
+```bash
+npx create-tylix@latest my-app --backend rust
+```
+
+This writes `backend/` (a Cargo crate on the `tylix` crate) and sets
+`backend: "rust"` in `tylix.config`. `tylix dev`, `tylix build` and
+`tylix start` work as usual; the build produces one release binary with the
+pages inside.
+
+```rust
+use tylix::prelude::*;
+
+#[derive(Serialize, Deserialize, Api)]
+pub struct Post { id: i64, title: String }
+
+async fn mine(ctx: Ctx, user: AuthUser) -> Result<Json<Vec<Post>>, Error> {
+    Ok(Json(ctx.db()?.table("posts").where_eq("user_id", user.user_id).get_as().await?))
+}
+
+pub fn routes(r: &mut Router) {
+    r.get("/api/posts/mine", mine);
+}
+```
+
+The Rust side covers the whole AuthController (including password resets,
+social sign-in and permissions), SQLite, MySQL, MariaDB and PostgreSQL,
+models and validation (`#[derive(Model)]`, `#[derive(Validate)]`), mail,
+queues, cache and channels. Node and Rust share tables and the store, so
+both can run against one database. The conformance suites in `contract/`
+check that both backends answer the same.
+
+Still Node only: React, Vue, Svelte and Angular frontends, and resource
+rules written in JavaScript. The crates are not on crates.io yet; the
+scaffold depends on them by git. See [`crates/`](crates) and
+[RFC 0001](rfcs/0001-rust-backend.md).
+
+---
+
 # CLI
 
 ```bash
@@ -574,6 +618,7 @@ Each folder has a README saying what goes there and which command makes it.
 | [`@tylix/react`](packages/react), [`@tylix/vue`](packages/vue), [`@tylix/svelte`](packages/svelte), [`@tylix/angular`](packages/angular) | frontend bindings and SSR |
 | [`tylix-icons`](packages/tylix-icons) | icons for every frontend |
 | [`@tylix/charts`](packages/charts) | SVG charts for `.tyx` pages |
+| [`crates/`](crates) | the Rust backend (`tylix`, `tylix-http`, `tylix-db`, `tylix-auth`, `tylix-mail`, ...) |
 
 ---
 
@@ -598,6 +643,10 @@ Each folder has a README saying what goes there and which command makes it.
 * Deployment adapters
 * Roles and permissions (`@tylix/permissions`, `tylix make:permissions`)
 * Installable, offline-ready PWAs (`@tylix/pwa`, `tylix make:pwa`)
+
+## In progress
+
+* Rust backend ([RFC 0001](rfcs/0001-rust-backend.md)): steps R2-R5 done, crates.io release next. See [docs/ROADMAP.md](docs/ROADMAP.md)
 
 ---
 

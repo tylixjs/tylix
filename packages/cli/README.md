@@ -56,6 +56,22 @@ Fields take modifiers after their type: `slug:string:unique`,
 
 Commands that plugins add run as `tylix <command>`.
 
+## Rust backend (preview)
+
+With `backend: "rust"` in `tylix.config` (from `create-tylix --backend rust`):
+
+- `tylix dev` serves pages from Node and the API from cargo's build of
+  `backend/`, rebuilt on save; a Rust compile error shows in the dev error
+  page with its file and line.
+- `tylix build` compiles the pages, then one release binary with them
+  inside; `tylix start` runs that binary.
+- `tylix queue:work` runs Rust jobs in the binary and `app/jobs` in Node,
+  each claiming only its own; `tylix channels:work` runs the binary's
+  channel server when the app has Rust channels.
+- Migrations, seeders and `permission:*` commands are unchanged.
+
+See the [Rust backend README](../../crates/README.md).
+
 ## Testing
 
 ```js
