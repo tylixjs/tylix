@@ -55,3 +55,19 @@ export async function writeRustBackend(config) {
   }
   return serverDir
 }
+
+// The Node API code an app with backend: "rust" never runs: createApp
+// skips app/routes and app/Features when the API is the Rust binary. The
+// starter's generators (make:auth, the Post feature) still write these
+// next to the models and migrations the Rust app does use, so they are
+// removed once those have run. app/models, app/jobs, app/mail, seeders
+// and migrations stay: tylix migrate, db:seed, tinker and the Node queue
+// worker (SendWelcomeEmail) run them for both backends.
+export const NODE_API_PATHS = ['app/routes', 'app/controllers', 'app/validators', 'app/middleware', 'app/Features', 'tests']
+
+export async function pruneNodeApi(config) {
+  const targetDir = path.join(process.cwd(), config.projectName)
+  for (const relative of NODE_API_PATHS) {
+    await fs.rm(path.join(targetDir, relative), { recursive: true, force: true })
+  }
+}

@@ -56,8 +56,10 @@ npx create-tylix@latest my-app --backend rust
 ```
 
 Serves the API from Rust instead of Node: writes `server/` (a Cargo crate
-on the `tylix` crate) and sets `backend: "rust"` in `tylix.config`. Pages,
-migrations, auth and the CLI stay the same. Pick it in the installer, or
+on the `tylix` crate) and sets `backend: "rust"` in `tylix.config`. The
+API lives only in `server/src/routes/`: there is no `app/routes`,
+controllers or validators. Pages, models, jobs, migrations, auth and the
+CLI stay the same. Pick it in the installer, or
 pass the flag. It works with the native `.tyx` frontend and SQLite,
 PostgreSQL, MySQL, MariaDB or CockroachDB (not MongoDB), and needs a Rust
 toolchain (`cargo`). See the [Rust backend README](../../crates/README.md).

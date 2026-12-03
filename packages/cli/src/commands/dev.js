@@ -124,9 +124,16 @@ function printRouteGroup(title, routes) {
   }
 }
 
+// The Rust backend's built-in auth routes (App::auth()), listed under Auth
+// in the banner like Node's.
+function isRustAuthRoute(pattern) {
+  return pattern.startsWith('/api/auth/') || ['/api/login', '/api/register', '/api/me'].includes(pattern)
+}
+
 function printBanner({
   frontendLabel,
   hosted,
+  rust,
   version,
   port,
   environment,
@@ -146,8 +153,8 @@ function printBanner({
     ['Environment', environment],
     ['Database', DRIVER_LABELS[driver] ?? driver],
     hosted ? ['Frontend', `${frontendLabel} (Vite)`] : ['Compiler', 'Ready'],
-    ['ORM', 'Ready'],
-    ['Features', String(featureCount)],
+    // A Rust app's API is server/; Node features and the ORM don't serve it.
+    ...(rust ? [['Backend', 'Rust (server/)']] : [['ORM', 'Ready'], ['Features', String(featureCount)]]),
     ...(hosted ? [] : [['Pages', String(pageCount)]]),
   ])
 
@@ -165,6 +172,16 @@ function printBanner({
   //   routes   app/routes/*.ts, web.ts and make:api files
   //   auth     the built-in login/register routes
   //   plugin   routes added by plugins
+  //   rust     the Rust backend's routes (server/), auth ones included
+  const rustRoutes = routes.filter((r) => r.source === 'rust')
+  printRouteGroup(
+    'API (Rust)',
+    rustRoutes.filter((r) => !isRustAuthRoute(r.pattern)),
+  )
+  printRouteGroup(
+    'Auth',
+    rustRoutes.filter((r) => isRustAuthRoute(r.pattern)),
+  )
   printRouteGroup(
     'Features',
     routes.filter((r) => r.source === 'feature'),
@@ -575,6 +592,7 @@ async function runServer({ port } = {}) {
       pageRoutes: app.pageRoutes,
       authEnabled: app.authEnabled,
       hosted: Boolean(hostedFrontend),
+      rust: Boolean(app.rust),
       frontendLabel: app.frontend.label,
     })
   })

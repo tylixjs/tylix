@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { NODE_API_PATHS } from './writeRustBackend.js'
 
 // The backend layout every Tylix app gets, whatever its frontend: one
 // folder per kind of server code, each with a short guide (which also keeps
@@ -154,6 +155,7 @@ ${cases.join('\n\n')}
 }
 
 function readme(config, ext) {
+  if (config.backend === 'rust') return rustReadme(config, ext)
   const hosted = config.frontend !== 'tylix'
   const frontend = FRONTEND_NAMES[config.frontend] ?? config.frontend
   const pages = hosted
@@ -214,6 +216,60 @@ tylix make:channel chat                                 # live channel + demo pa
 `
 }
 
+// Folders a Rust app doesn't get: the Node API, plus services (make:service
+// writes Rust in server/src/services/) and observers (they only see writes
+// made by Node code).
+const RUST_SKIPPED = [...NODE_API_PATHS, 'app/services', 'app/observers']
+
+// backend: "rust": the API is the Cargo crate in server/; app/ keeps the
+// pages and the Node code the CLI still runs for both backends.
+function rustReadme(config, ext) {
+  return `# ${config.projectName}
+
+A Tylix app: .tyx pages with the API in Rust (server/). Needs cargo
+(https://rustup.rs).
+
+## Run it
+
+\`\`\`sh
+npm run dev        # http://localhost:3000; rebuilds server/ when a .rs file is saved
+npm test           # cargo test in server/
+npm run doctor     # checks config, database, migrations and frontend
+npm run build      # pages, then cargo build --release (one binary)
+npm start          # runs that binary (after build and migrate)
+\`\`\`
+
+## Layout
+
+\`\`\`
+server/src/main.rs    the API: tylix::App with auth, routes, jobs
+server/src/routes/    API routes, everything under /api/
+app/pages/            .tyx pages (the file name is the URL) and components/
+server/src/services/  logic shared by routes (tylix make:service)
+app/models/           ORM models for tylix tinker and seeders
+app/jobs/             Node jobs (tylix queue:work runs them beside Rust jobs)
+app/mail/             mailables and the mailer
+app/schedule.${ext}         scheduled tasks (tylix schedule:work)
+app/seeders/          sample data (tylix db:seed)
+database/migrations/  schema changes (tylix migrate, for both backends)
+public/               static files, served as-is
+\`\`\`
+
+Routes in server/src/routes/ get typed clients in app/types/api.d.ts
+(\`tylix routes:types\`, and on every rebuild in dev).
+
+## Make things
+
+\`\`\`sh
+tylix make:feature Invoice title:string total:number   # migration, model, Rust CRUD routes
+tylix make:api contact --method=post                    # one Rust route
+tylix make:service Billing                              # server/src/services/billing.rs
+tylix make:page Reports --auth                          # a page and its route
+tylix make:job SendInvoice                              # a Node job (tylix queue:work)
+\`\`\`
+`
+}
+
 export async function writeBackendStructure(config) {
   const targetDir = path.join(process.cwd(), config.projectName)
   const isTs = config.language === 'typescript'
@@ -227,13 +283,19 @@ export async function writeBackendStructure(config) {
     })
   }
 
+  // A Rust app's API is server/: no Node routes, controllers, validators,
+  // middleware or in-process API tests (they would test Node, not Rust).
+  const rust = config.backend === 'rust'
   for (const folder of Object.keys(GUIDES)) {
+    if (rust && RUST_SKIPPED.includes(folder)) continue
     await write(path.join(folder, 'README.md'), guide(folder, ext))
   }
-  await write(`app/middleware/logRequests.${ext}`, isTs ? MIDDLEWARE.ts : MIDDLEWARE.js)
-  await write(
-    `tests/api.test.${ext}`,
-    apiTest({ authEnabled: config.authEnabled, posts: config.authEnabled, ts: isTs }),
-  )
+  if (!rust) {
+    await write(`app/middleware/logRequests.${ext}`, isTs ? MIDDLEWARE.ts : MIDDLEWARE.js)
+    await write(
+      `tests/api.test.${ext}`,
+      apiTest({ authEnabled: config.authEnabled, posts: config.authEnabled, ts: isTs }),
+    )
+  }
   await write('README.md', readme(config, ext))
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { crateName, writeRustBackend } from './writeRustBackend.js'
+import { crateName, pruneNodeApi, writeRustBackend } from './writeRustBackend.js'
 
 test('crateName: a valid Cargo package name from the project name', () => {
   assert.equal(crateName('My App'), 'my-app')
@@ -33,6 +33,38 @@ test('writes server/ with the tylix crates by path from a checkout, and ignores 
     process.chdir(cwd)
     if (local === undefined) delete process.env.TYLIX_LOCAL
     else process.env.TYLIX_LOCAL = local
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('pruneNodeApi removes the Node API code and keeps what the CLI still runs', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-rust-prune-'))
+  const cwd = process.cwd()
+  process.chdir(dir)
+  try {
+    const files = [
+      'app/routes/web.ts',
+      'app/controllers/PostController.ts',
+      'app/validators/PostValidator.ts',
+      'app/middleware/README.md',
+      'app/Features/Post/feature.json',
+      'tests/api.test.ts',
+      'app/models/Post.ts',
+      'app/jobs/SendWelcomeEmail.ts',
+      'database/migrations/1_create_posts_table.ts',
+      'app/pages/Home.tyx',
+    ]
+    for (const file of files) {
+      await fs.mkdir(path.join('app1', path.dirname(file)), { recursive: true })
+      await fs.writeFile(path.join('app1', file), '')
+    }
+    await pruneNodeApi({ projectName: 'app1' })
+    for (const gone of ['app/routes', 'app/controllers', 'app/validators', 'app/middleware', 'app/Features', 'tests']) {
+      await assert.rejects(fs.access(path.join('app1', gone)), { code: 'ENOENT' }, gone)
+    }
+    for (const kept of files.slice(6)) await fs.access(path.join('app1', kept))
+  } finally {
+    process.chdir(cwd)
     await fs.rm(dir, { recursive: true, force: true })
   }
 })

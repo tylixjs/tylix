@@ -45,7 +45,7 @@ import { runMigrations } from './steps/runMigrations.js'
 import { writeCapabilities } from './steps/writeCapabilities.js'
 import { writeFrontend } from './steps/writeFrontend.js'
 import { writeBackendStructure } from './steps/writeBackendStructure.js'
-import { writeRustBackend } from './steps/writeRustBackend.js'
+import { writeRustBackend, pruneNodeApi } from './steps/writeRustBackend.js'
 import { initGit } from './steps/initGit.js'
 
 // Values and links in the brand blue; commands keep cyan so they read as
@@ -409,17 +409,26 @@ async function runBuildSteps(config) {
     )
   }
 
-  steps.push({ label: 'Creating middleware', fn: () => writeMiddleware(config) })
+  // backend: 'rust': the API is server/ (Rust), so the Node API folders
+  // (routes, controllers, validators, middleware) are left out.
+  const rust = config.backend === 'rust'
+  if (!rust) steps.push({ label: 'Creating middleware', fn: () => writeMiddleware(config) })
   if (!hosted) {
     steps.push(
       { label: 'Creating layouts', fn: () => writeLayout(config) },
       { label: 'Creating components', fn: () => writeComponents(config) },
     )
   }
-  steps.push({ label: 'Creating API routes', fn: () => writeApiRoutes(config) })
-  steps.push({ label: 'Creating backend folders and tests', fn: () => writeBackendStructure(config) })
-  if (config.backend === 'rust') {
-    steps.push({ label: 'Creating the Rust backend', fn: () => writeRustBackend(config) })
+  if (rust) {
+    steps.push(
+      { label: 'Creating backend folders', fn: () => writeBackendStructure(config) },
+      { label: 'Creating the Rust backend', fn: () => writeRustBackend(config) },
+    )
+  } else {
+    steps.push(
+      { label: 'Creating API routes', fn: () => writeApiRoutes(config) },
+      { label: 'Creating backend folders and tests', fn: () => writeBackendStructure(config) },
+    )
   }
 
   if (config.authEnabled) {
@@ -435,10 +444,15 @@ async function runBuildSteps(config) {
             await writePage(config, 'posts/Index')
             await writePage(config, 'posts/[id]')
           }
-          await writePublicPostRoutes(config)
+          if (!rust) await writePublicPostRoutes(config)
         },
       },
     )
+  }
+  if (rust) {
+    // After make:auth and the Post feature: they write the posts and users
+    // models and migrations the Rust app uses, and Node controllers it doesn't.
+    steps.push({ label: 'Removing the Node API (served by server/)', fn: () => pruneNodeApi(config) })
   }
   if (config.pwa) {
     steps.push({
@@ -544,8 +558,14 @@ function printSuccessScreen(config) {
   console.log(`${green('✓')} ${DATABASE_LABELS[config.database] ?? config.database}\n`)
 
   // Only list routes that actually exist for this configuration.
+  if (config.backend === 'rust') {
+    console.log(bold('Backend'))
+    console.log(`${green('✓')} Rust ${dim('server/ (routes in server/src/routes/)')}\n`)
+  }
+
   if (config.authEnabled) {
     console.log(bold('API'))
+    if (config.backend === 'rust') console.log('GET    /api/hello')
     console.log('POST   /api/register')
     console.log('POST   /api/login')
     console.log('POST   /api/auth/refresh')
@@ -578,6 +598,9 @@ function printSuccessScreen(config) {
     console.log(cyan(installCommand(pm)))
   }
   console.log(cyan(runScriptCommand(pm, 'dev')))
+  if (config.backend === 'rust') {
+    console.log(dim('\nThe first "dev" compiles server/ with cargo, which takes a minute or two.'))
+  }
   if (config.authEnabled) {
     console.log(
       dim('\nSocial sign-in: add GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET and'),
