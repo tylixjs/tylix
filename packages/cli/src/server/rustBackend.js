@@ -359,7 +359,7 @@ export function createRustSupervisor(baseDir, { log = console.log } = {}) {
 
   function sendProblem(req, res, error, renderStatusPage) {
     const accept = String(req.headers?.accept ?? '')
-    const html = req.method === 'GET' && (req.headers?.['sec-fetch-dest'] === 'document' || (!String(req.url).startsWith('/api/') && accept.includes('text/html')))
+    const html = req.method === 'GET' && (req.headers?.['sec-fetch-mode'] === 'navigate' || req.headers?.['sec-fetch-dest'] === 'document' || (!String(req.url).startsWith('/api/') && accept.includes('text/html')))
     res.status(502)
     if (html && renderStatusPage && typeof res.writeHead === 'function') {
       res.setHeader('Content-Type', 'text/html; charset=utf-8')

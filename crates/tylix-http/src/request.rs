@@ -61,11 +61,16 @@ fn is_request_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
-/// A browser opening a page: `Sec-Fetch-Dest: document`, or without that
-/// header an `Accept` with `text/html` outside `/api/`. GET only.
+/// A browser opening a page: `Sec-Fetch-Mode: navigate` (also a page load a
+/// service worker passes on, which Chrome sends with `Sec-Fetch-Dest: empty`),
+/// `Sec-Fetch-Dest: document`, or without those an `Accept` with `text/html`
+/// outside `/api/`. GET only. Same rule as Server.js in @tylix/core.
 pub(crate) fn wants_html(method: &Method, path: &str, headers: &HeaderMap) -> bool {
     if method != Method::GET {
         return false;
+    }
+    if header(headers, "sec-fetch-mode") == Some("navigate") {
+        return true;
     }
     match header(headers, "sec-fetch-dest") {
         Some(dest) if !dest.is_empty() => dest == "document",
@@ -145,5 +150,9 @@ mod tests {
         assert!(wants_html(&Method::GET, "/api/x", &h));
         h.insert("sec-fetch-dest", "empty".parse().unwrap());
         assert!(!wants_html(&Method::GET, "/x", &h));
+        // A navigation a service worker passed on with fetch(event.request).
+        h.insert("sec-fetch-mode", "navigate".parse().unwrap());
+        assert!(wants_html(&Method::GET, "/x", &h));
+        assert!(!wants_html(&Method::POST, "/x", &h));
     }
 }

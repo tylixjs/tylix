@@ -2,6 +2,17 @@
 
 All Tylix packages share one version number and are released together.
 
+## Unreleased
+
+### Fix: pages served through the service worker got JSON
+- With `@tylix/pwa`, page loads go through the service worker, and Chrome
+  sends them on with `Sec-Fetch-Dest: empty`. The server took that for an
+  API call: the maintenance page (and the error pages) came back as 503
+  JSON text. `Sec-Fetch-Mode: navigate` now counts as a page load too, in
+  the Node server, the Rust server (contract/http case
+  `http.maintenance.page-via-service-worker`), the dev status page and the
+  Rust backend proxy.
+
 ## 2.4.2
 
 ### Maintenance mode follows open tabs

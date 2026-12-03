@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import http from 'node:http'
 import { Router } from '../router/Router.js'
 import { Server } from './Server.js'
 import {
@@ -32,6 +33,19 @@ async function setup(t) {
   return { dir, url }
 }
 
+function rawGet(url, headers) {
+  return new Promise((resolve, reject) => {
+    http
+      .get(url, { headers }, (res) => {
+        let body = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk) => (body += chunk))
+        res.on('end', () => resolve({ status: res.statusCode, type: res.headers['content-type'], body }))
+      })
+      .on('error', reject)
+  })
+}
+
 // The server looks at the file at most once a second.
 const settle = () => new Promise((resolve) => setTimeout(resolve, 1100))
 
@@ -59,6 +73,14 @@ test('offline: 503 JSON for API calls, a page for browsers, health checks still 
   assert.match(html, /Down for maintenance/)
   assert.match(html, /Back at 10\./)
   assert.doesNotMatch(html, /<form/, 'no password: no form')
+
+  // A page load passed on by a service worker (@tylix/pwa): Chrome sends
+  // Sec-Fetch-Dest: empty, but the mode stays navigate. Still the page.
+  // (node:http, because fetch sets Sec-Fetch-Mode itself.)
+  const viaWorker = await rawGet(`${url}/dashboard`, { accept: 'text/html', 'sec-fetch-dest': 'empty', 'sec-fetch-mode': 'navigate' })
+  assert.equal(viaWorker.status, 503)
+  assert.match(viaWorker.type, /text\/html/)
+  assert.match(viaWorker.body, /Down for maintenance/)
 
   const health = await fetch(`${url}/health`)
   assert.equal(health.status, 200)

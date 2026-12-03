@@ -140,6 +140,10 @@ function httpMetrics(registry) {
 
 function wantsHtml(req) {
   if (req.method !== 'GET') return false
+  // A page load. Also when a service worker (@tylix/pwa) passes it on with
+  // fetch(event.request): Chrome then sends Sec-Fetch-Dest: empty, but the
+  // mode stays "navigate".
+  if (req.headers['sec-fetch-mode'] === 'navigate') return true
   const dest = req.headers['sec-fetch-dest']
   if (dest) return dest === 'document'
   const url = String(req.url).split('?')[0]

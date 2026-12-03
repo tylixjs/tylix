@@ -538,6 +538,17 @@ const maintenanceCases = (token) => [
     },
   },
   {
+    // A service worker (@tylix/pwa) passing a page load on with
+    // fetch(event.request): Chrome sends Sec-Fetch-Dest: empty, mode navigate.
+    id: 'http.maintenance.page-via-service-worker',
+    req: { path: '/posts', headers: { accept: 'text/html', 'sec-fetch-dest': 'empty', 'sec-fetch-mode': 'navigate' } },
+    expect: (r) => {
+      eq(r.status, 503, 'status')
+      eq(r.headers['content-type'], 'text/html; charset=utf-8', 'content-type')
+      check(r.text.includes('Down for maintenance'), 'not the maintenance page')
+    },
+  },
+  {
     id: 'http.maintenance.health-exempt',
     req: { path: '/health' },
     expect: (r) => eq(r.status, 200, 'status'),
