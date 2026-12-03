@@ -46,6 +46,8 @@ const migrateReset = lazy('./commands/migrate.js', 'migrateReset')
 const migrateRollback = lazy('./commands/migrate.js', 'migrateRollback')
 const migrateStatus = lazy('./commands/migrate.js', 'migrateStatus')
 const makeIcon = lazy('./commands/makeIcon.js', 'makeIcon')
+const maintenanceOff = lazy('./commands/maintenance.js', 'maintenanceOff')
+const maintenanceOn = lazy('./commands/maintenance.js', 'maintenanceOn')
 const makeErrorPage = lazy('./commands/makeErrorPage.js', 'makeErrorPage')
 const makeService = lazy('./commands/makeService.js', 'makeService')
 const makeMail = lazy('./commands/makeMail.js', 'makeMail')
@@ -299,6 +301,32 @@ async function main() {
     return
   }
 
+  // Maintenance mode: "tylix off" takes the site offline, "tylix on" brings
+  // it back ("down" and "up" work too).
+  if (command === 'off' || command === 'down') {
+    const values = (name) => {
+      const out = []
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i].startsWith(`--${name}=`)) out.push(rest[i].slice(name.length + 3))
+        else if (rest[i] === `--${name}` && rest[i + 1] !== undefined && !rest[i + 1].startsWith('--')) out.push(rest[++i])
+      }
+      return out
+    }
+    const password = flagValue(rest, 'password') ?? (rest.includes('--password') ? true : undefined)
+    await maintenanceOff({
+      password,
+      message: flagValue(rest, 'message'),
+      retry: flagValue(rest, 'retry'),
+      allow: values('allow').flatMap((v) => v.split(',')).map((v) => v.trim()).filter(Boolean),
+    })
+    return
+  }
+
+  if (command === 'on' || command === 'up') {
+    await maintenanceOn()
+    return
+  }
+
   if (command === 'schedule:work') {
     await scheduleWork()
     return
@@ -517,7 +545,7 @@ async function main() {
     console.error(`Unknown command: ${command}`)
     if (pluginCommands.length) console.error(`Plugin commands: ${pluginCommands.join(', ')}`)
     console.error(
-      `Available commands: dev, build, start, check, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, make:icon, make:error-page, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, queue:prune, make:queue-retries, make:queue-index, channels:work, log:tail, log:clear, routes:types, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, ${Object.keys(COMMANDS).join(', ')}`,
+      `Available commands: dev, build, start, check, off, on, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, make:icon, make:error-page, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, queue:prune, make:queue-retries, make:queue-index, channels:work, log:tail, log:clear, routes:types, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, ${Object.keys(COMMANDS).join(', ')}`,
     )
     process.exit(1)
   }

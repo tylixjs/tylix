@@ -2,6 +2,7 @@ import http from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { TylixResponse, enhanceResponse } from './enhanceResponse.js'
+import { createMaintenanceGate } from './maintenance.js'
 import { requestContext } from '../observability/context.js'
 import { logger as defaultLogger } from '../observability/logger.js'
 import { metrics as defaultMetrics } from '../observability/metrics.js'
@@ -177,9 +178,14 @@ export class Server {
       metrics,
       compression,
       errorPage,
+      maintenance,
     } = {},
   ) {
     this.router = router
+    // Maintenance mode ("tylix off"): the app folder whose
+    // storage/framework/maintenance.json takes the site offline. null
+    // turns the check off (a Server used outside a Tylix app).
+    this.maintenance = maintenance ? createMaintenanceGate(maintenance) : null
     // Renders the app's own page for an error status (app/pages/errors/
     // <status>.tyx). Called as errorPage(req, status, info) and returns
     // the HTML, or null to use the built-in status page.
@@ -358,6 +364,8 @@ export class Server {
       res.status(403).json({ error: 'Cross-site request blocked.' })
       return
     }
+
+    if (this.maintenance && (await this.maintenance.intercept(req, res, { wantsHtml: wantsHtml(req) }))) return
 
     let match = this.router.match(req.method, req.url)
     // HEAD is GET without a body; Node drops the body for us.

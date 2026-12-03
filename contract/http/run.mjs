@@ -3,7 +3,7 @@
 // Black-box cases for what every Tylix backend must answer the same way:
 // pages from the page bundle, not-found and error pages, public/ files,
 // security headers, cross-site write checks, request bodies, JSON
-// compression, the PWA files and /health. Each case states what the
+// compression, the PWA files, /health and maintenance mode. Each case states what the
 // response must be; on top of that, every backend's response must match
 // the Node backend's (status, headers, body) byte for byte.
 //
@@ -26,7 +26,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const fixture = path.join(root, 'contract', 'http', 'fixture')
@@ -509,6 +509,91 @@ const CASES = [
   },
 ]
 
+// Maintenance mode (`tylix off`): a second phase, run after CASES with
+// storage/framework/maintenance.json written once for every server, so all
+// of them hold the same password hash and cookie token.
+const MAINTENANCE = { password: 'conformance pass', message: "Back at 10 — we're <upgrading>.", retryAfter: 120 }
+const FORM = { ...NAV, 'content-type': 'application/x-www-form-urlencoded' }
+const maintenanceCases = (token) => [
+  {
+    id: 'http.maintenance.json',
+    req: { path: '/api/conformance/small', headers: JSON_ACCEPT },
+    expect: (r) => {
+      json(r, 503, { error: MAINTENANCE.message, maintenance: true })
+      eq(r.headers['retry-after'], '120', 'retry-after')
+      eq(r.headers['cache-control'], 'no-store', 'cache-control')
+    },
+  },
+  {
+    id: 'http.maintenance.page',
+    req: { path: '/posts?page=2', headers: NAV },
+    expect: (r) => {
+      eq(r.status, 503, 'status')
+      eq(r.headers['content-type'], 'text/html; charset=utf-8', 'content-type')
+      eq(r.headers['retry-after'], '120', 'retry-after')
+      for (const text of ['Down for maintenance', "Back at 10 — we're &lt;upgrading&gt;.", '<form method="post" action="/_maintenance">', 'name="next" value="/posts?page=2"']) {
+        check(r.text.includes(text), `page lacks ${JSON.stringify(text)}`)
+      }
+      secured(r)
+    },
+  },
+  {
+    id: 'http.maintenance.health-exempt',
+    req: { path: '/health' },
+    expect: (r) => eq(r.status, 200, 'status'),
+    parity: 'status',
+  },
+  {
+    id: 'http.maintenance.wrong-password-form',
+    req: { method: 'POST', path: '/_maintenance', headers: FORM, body: 'password=nope&next=%2Fposts%3Fpage%3D2' },
+    expect: (r) => {
+      eq(r.status, 401, 'status')
+      check(r.text.includes("That password isn't right."), 'no error on the page')
+      check(!('set-cookie' in r.headers), 'a cookie for a wrong password')
+    },
+  },
+  {
+    id: 'http.maintenance.wrong-password-json',
+    req: { method: 'POST', path: '/_maintenance', headers: { 'content-type': 'application/json' }, body: '{"password":"nope"}' },
+    expect: (r) => json(r, 401, { error: "That password isn't right.", maintenance: true }),
+  },
+  {
+    id: 'http.maintenance.right-password-form',
+    req: { method: 'POST', path: '/_maintenance', headers: FORM, body: 'password=conformance+pass&next=%2Fposts%3Fpage%3D2' },
+    expect: (r) => {
+      eq(r.status, 303, 'status')
+      eq(r.headers.location, '/posts?page=2', 'location')
+      eq(r.headers['set-cookie'], [`tylix_maintenance=${token}; Path=/; Max-Age=43200; HttpOnly; SameSite=Lax`], 'set-cookie')
+    },
+  },
+  {
+    id: 'http.maintenance.right-password-json',
+    req: { method: 'POST', path: '/_maintenance', headers: { 'content-type': 'application/json' }, body: '{"password":"conformance pass"}' },
+    expect: (r) => {
+      json(r, 200, { ok: true })
+      eq(r.headers['set-cookie'], [`tylix_maintenance=${token}; Path=/; Max-Age=43200; HttpOnly; SameSite=Lax`], 'set-cookie')
+    },
+  },
+  {
+    id: 'http.maintenance.offsite-next',
+    req: { method: 'POST', path: '/_maintenance', headers: FORM, body: 'password=conformance%20pass&next=%2F%2Fevil.example' },
+    expect: (r) => {
+      eq(r.status, 303, 'status')
+      eq(r.headers.location, '/', 'location')
+    },
+  },
+  {
+    id: 'http.maintenance.cookie-lets-in',
+    req: { path: '/api/conformance/small', headers: { cookie: `theme=dark; tylix_maintenance=${token}` } },
+    expect: (r) => json(r, 200, { ok: true }),
+  },
+  {
+    id: 'http.maintenance.forged-cookie',
+    req: { path: '/api/conformance/small', headers: { cookie: `tylix_maintenance=${'0'.repeat(64)}` } },
+    expect: (r) => eq(r.status, 503, 'status'),
+  },
+]
+
 // What a backend's response must share with Node's.
 const COMPARED_HEADERS = [
   'content-type',
@@ -517,6 +602,8 @@ const COMPARED_HEADERS = [
   'vary',
   'retry-after',
   'service-worker-allowed',
+  'location',
+  'set-cookie',
   'x-request-id',
   'connection',
   ...Object.keys(SECURITY),
@@ -532,8 +619,8 @@ function differences(reference, other, parity) {
   for (const name of headers) {
     // Node closes after every response on these fresh connections; only
     // "close" is part of the contract.
-    const value = (r) => (name === 'connection' && r.headers[name] !== 'close' ? undefined : r.headers[name])
-    if (value(reference) !== value(other)) out.push(`${name}: ${JSON.stringify(value(other))}, Node ${JSON.stringify(value(reference))}`)
+    const value = (r) => (name === 'connection' && r.headers[name] !== 'close' ? undefined : JSON.stringify(r.headers[name]))
+    if (value(reference) !== value(other)) out.push(`${name}: ${value(other)}, Node ${value(reference)}`)
   }
   if (parity !== 'status' && !reference.body.equals(other.body)) {
     let at = 0
@@ -633,12 +720,12 @@ function startServer(label, cmd, cmdArgs, { cwd, port }) {
 
 // ---- Main ----------------------------------------------------------------
 
-async function runCases(target) {
+async function runCases(target, cases = CASES) {
   // Request ids restart for every backend, so their responses compare.
   counter = 0
   const results = new Map()
   let failed = 0
-  for (const c of CASES) {
+  for (const c of cases) {
     let response
     try {
       response = await send(target.base, c.req)
@@ -650,7 +737,7 @@ async function runCases(target) {
       console.log(`  ✘ ${c.id}: ${err instanceof Failed ? err.message : err.stack}`)
     }
   }
-  console.log(`${failed === 0 ? '✔' : '✘'} ${target.label}: ${CASES.length - failed}/${CASES.length} cases`)
+  console.log(`${failed === 0 ? '✔' : '✘'} ${target.label}: ${cases.length - failed}/${cases.length} cases`)
   return { results, failed }
 }
 
@@ -680,14 +767,29 @@ try {
 
   const runs = []
   for (const t of targets) runs.push({ target: t, ...(await runCases(t)) })
+
+  // Maintenance mode: one state file for every server, then the same cases.
+  const { goOffline, goOnline } = await import(pathToFileURL(path.join(root, 'packages', 'core', 'src', 'http', 'maintenance.js')).href)
+  const { token } = await goOffline(dir, MAINTENANCE)
+  await new Promise((r) => setTimeout(r, 1200)) // servers look at the file once a second
+  const maintenance = maintenanceCases(token)
+  console.log('Maintenance mode')
+  for (const t of targets) {
+    const run = await runCases(t, maintenance)
+    const r = runs.find((r) => r.target === t)
+    for (const [id, response] of run.results) r.results.set(id, response)
+    r.failed += run.failed
+  }
+  await goOnline(dir)
   for (const r of runs) if (r.failed > 0) exitCode = 1
 
   // Every backend against Node.
+  const all = [...CASES, ...maintenance]
   const node = runs.find((r) => r.target.label === 'node')
   for (const r of runs) {
     if (r === node) continue
     let differ = 0
-    for (const c of CASES) {
+    for (const c of all) {
       const reference = node.results.get(c.id)
       const other = r.results.get(c.id)
       if (!reference || !other) continue
@@ -697,7 +799,7 @@ try {
         console.log(`  ✘ ${c.id} (${r.target.label} vs node):\n      ${diffs.join('\n      ')}`)
       }
     }
-    console.log(`${differ === 0 ? '✔' : '✘'} ${r.target.label} matches node on ${CASES.length - differ}/${CASES.length} cases`)
+    console.log(`${differ === 0 ? '✔' : '✘'} ${r.target.label} matches node on ${all.length - differ}/${all.length} cases`)
     if (differ > 0) exitCode = 1
   }
 } catch (err) {

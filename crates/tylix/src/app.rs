@@ -62,9 +62,12 @@ impl App {
     /// An app in `base_dir` configured from `env` (relative paths, such as
     /// a SQLite file, are relative to `base_dir`).
     pub fn with_env(env: Env, base_dir: impl Into<PathBuf>) -> Self {
+        let base_dir = base_dir.into();
         Self {
-            http: tylix_http::App::with_env(env),
-            base_dir: base_dir.into(),
+            // "tylix off": the app folder's storage/framework/maintenance.json.
+            http: tylix_http::App::with_env(env)
+                .maintenance_file(base_dir.join(tylix_http::maintenance::MAINTENANCE_FILE)),
+            base_dir,
             router: Router::new(),
             auth: None,
             permission_rules: Vec::new(),

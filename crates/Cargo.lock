@@ -2998,6 +2998,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "tylix-auth",
  "tylix-core",
  "tylix-pages",
  "uuid",

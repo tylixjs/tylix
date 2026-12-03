@@ -22,6 +22,7 @@ use crate::body::read_body;
 use crate::compress::compress_json;
 use crate::config::{AccessLog, CspMode, ServerConfig, origin_of};
 use crate::error::{Failure, failure_response};
+use crate::maintenance::{MAINTENANCE_FILE, Maintenance};
 use crate::request::{RequestInfo, request_host, request_info};
 use crate::router::Router;
 use crate::status_page::{StatusPage, Tone};
@@ -53,6 +54,7 @@ pub(crate) struct Inner {
     checks: Vec<(String, Check)>,
     document: Option<DocumentFn>,
     started: Instant,
+    maintenance: Maintenance,
 }
 
 /// What every request shares.
@@ -97,6 +99,7 @@ pub struct App {
     port_cell: Option<Arc<std::sync::atomic::AtomicU16>>,
     layers: Vec<Layer>,
     errors: Vec<String>,
+    maintenance_file: PathBuf,
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -571,6 +574,9 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
 
     let mut res = if shared.is_cross_site_write(req.method(), req.headers()) {
         json_response(StatusCode::FORBIDDEN, json!({ "error": "Cross-site request blocked." }))
+    } else if let Some(down) = shared.maintenance.holds(&info, req.headers()) {
+        // "tylix off": the site is offline and this visitor isn't let through.
+        shared.maintenance.respond(down, &info, req).await
     } else {
         match AssertUnwindSafe(next.run(req)).catch_unwind().await {
             Ok(res) => res,
@@ -692,6 +698,7 @@ impl App {
             port_cell: None,
             layers: Vec::new(),
             errors: Vec::new(),
+            maintenance_file: PathBuf::from(MAINTENANCE_FILE),
         }
     }
 
@@ -746,10 +753,19 @@ impl App {
         self
     }
 
+    /// The file whose presence takes the site offline ("tylix off"):
+    /// `storage/framework/maintenance.json` in the current folder, or in
+    /// the folder given to [`App::app_dir`].
+    pub fn maintenance_file(mut self, file: impl Into<PathBuf>) -> Self {
+        self.maintenance_file = file.into();
+        self
+    }
+
     /// Serves an app folder from disk: its `.tylix/pages` (when built) and
     /// `public/`.
     pub fn app_dir(mut self, dir: impl AsRef<Path>) -> Self {
         let dir = dir.as_ref();
+        self.maintenance_file = dir.join(MAINTENANCE_FILE);
         let pages = dir.join(".tylix").join("pages");
         if pages.join("manifest.json").exists() {
             match Bundle::from_dir(&pages) {
@@ -821,6 +837,7 @@ impl App {
             checks: self.checks,
             document: self.document,
             started: Instant::now(),
+            maintenance: Maintenance::new(self.maintenance_file),
         }));
         let fallback = {
             let shared = shared.clone();

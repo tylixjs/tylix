@@ -564,6 +564,8 @@ async function runServer({ port } = {}) {
     appUrl: app.config.app.url,
     cspMode: settings.csp.mode,
     csp: settings.csp.policy,
+    // "tylix off" / "tylix on": storage/framework/maintenance.json.
+    maintenance: baseDir,
     ...app.serverOptions,
   })
 

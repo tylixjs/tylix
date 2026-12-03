@@ -46,6 +46,12 @@ export interface ServerOptions {
    * null for the built-in status page.
    */
   errorPage?: (req: unknown, status: number, info: ErrorPageInfo) => Promise<string | null> | string | null
+  /**
+   * The app folder whose storage/framework/maintenance.json takes the site
+   * offline ("tylix off" / "tylix on"). tylix dev and tylix start pass the
+   * app's folder; leave it out to never check.
+   */
+  maintenance?: string | null
 
   /** Other origins allowed to send browser writes. Defaults to TRUSTED_ORIGINS. */
   trustedOrigins?: string[]
