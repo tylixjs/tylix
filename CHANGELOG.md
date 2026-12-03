@@ -2,6 +2,60 @@
 
 All Tylix packages share one version number and are released together.
 
+## 2.3.0
+
+### A Rust app no longer ships an unused Node API
+`create-tylix --backend rust` used to write the Node starter's API too:
+`app/routes/web.ts`, the Post, Upload and Auth controllers and
+validators, `app/middleware`, `app/Features/Post` and `tests/api.test.ts`.
+`tylix dev` never loads them when `backend: "rust"` is set (the API is
+`server/`), and `npm test` ran them in-process, testing Node code instead
+of the Rust routes. A Rust app now gets only `server/` for its API. It
+keeps what the CLI still runs for both backends: `app/pages`,
+`app/models`, `app/jobs` (the Node queue worker runs `SendWelcomeEmail`
+beside Rust jobs), `app/mail`, seeders, `app/schedule` and
+`database/migrations`. Its `test` script is
+`cargo test --manifest-path server/Cargo.toml`, and its README shows the
+Rust layout. Existing apps can delete those folders by hand.
+
+### `make:feature`, `make:api` and `make:service` write Rust in a Rust app
+With `backend: "rust"` they wrote TypeScript or JavaScript controllers,
+validators and route files the app never runs. In a Rust app (crate in
+`server/`, or `backend/` from 2.2.0) they now write Rust:
+- `make:feature Name field:type ...` writes the migration and the
+  `app/models` class as before (for `tylix migrate`, tinker, seeders and
+  Node jobs), plus `server/src/routes/<name>.rs`: CRUD on the table with
+  `#[derive(Model)]`, input checked by `#[derive(Validate)]`, and the same
+  answers as the Node feature controller (`{ data, meta }` lists,
+  `{ data }` rows, 422 `{ errors }`, 404). `--public` / `--public=index,show`
+  and `--dashboard` work as before. Nullable fields are optional in the
+  input, `email` fields are checked, and booleans read correctly from
+  SQLite and MySQL (stored as 0/1).
+- `make:api name [--method] [--path] [--public]` writes one Rust route,
+  with its path params and body.
+- `make:service Name` writes `server/src/services/<name>.rs`.
+Each new module is added to `server/src/routes/mod.rs` (or `main.rs` for
+services). A route already registered on the same method and path is
+refused, because it would stop the binary at startup.
+`make:controller`, `make:validator`, `make:observer`, `field:add`,
+`field:remove` and `remove:feature` stop in a Rust app and say what to do
+instead. Node apps are unchanged.
+
+### 34 new icons in `tylix-icons` (571 in all)
+For every frontend (`.tyx`, React, Vue, Svelte, Angular): ArrowsUpDown,
+Atom, BellDot, Bitcoin, ChartCandlestick, CloudDrizzle, CloudSun,
+Dumbbell, Flower, Forward, Hammer, ListPlus, Luggage, MailCheck,
+MailPlus, Naira, PackageOpen, PictureInPicture, Pizza, ReplyAll, Rupee,
+School, Shirt, Siren, Sofa, SolarPanel, StarHalf, Subscript,
+Superscript, Tractor, TrafficCone, Wheat, Wine and Yen.
+
+### The `tylix dev` banner shows the Rust backend
+For a Rust app the banner listed no API routes at all (Rust routes were
+recorded but no group printed them) and showed Node's ORM and Features
+rows. It now shows `Backend  Rust (server/)` and lists the binary's
+routes under API (Rust) and Auth. The create-tylix success screen names
+`server/src/routes/` and says the first `dev` compiles the crate.
+
 ## 2.2.1
 
 ### The Rust crate moves from `backend/` to `server/`

@@ -1,6 +1,6 @@
 {
   "name": "tylix-icons",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "description": "Icons for Tylix apps: native .tyx components plus React, Vue, Svelte and Angular components, from one source.",
   "license": "MIT",
   "author": "Mbiyrukzz",

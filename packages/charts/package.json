@@ -1,6 +1,6 @@
 {
   "name": "@tylix/charts",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "description": "SVG charts for Tylix .tyx pages, React, Vue, Svelte or plain JS: line, area, bar, pie, donut, scatter/bubble, gauge, calendar heatmap and sparklines, with time axes, tooltips and accessible output. No dependencies.",
   "license": "MIT",
   "author": "Mbiyrukzz",
@@ -60,7 +60,7 @@
     "test": "node --test test/*.test.js"
   },
   "devDependencies": {
-    "@tylix/compiler": "^2.2.1",
+    "@tylix/compiler": "^2.3.0",
     "jsdom": "^29.1.1"
   },
   "peerDependencies": {
