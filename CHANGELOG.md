@@ -2,7 +2,7 @@
 
 All Tylix packages share one version number and are released together.
 
-## Unreleased
+## 2.4.2
 
 ### Maintenance mode follows open tabs
 - A tab that is already open when you run `tylix off` now switches to the

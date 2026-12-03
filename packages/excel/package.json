@@ -1,6 +1,6 @@
 {
   "name": "@tylix/excel",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "description": "Excel (.xlsx) and CSV for any JavaScript runtime: write styled sheets from objects in one call, read workbooks back into objects, formats, formulas, totals, tables, filters, dropdowns, conditional formatting, images and print setup. No dependencies.",
   "license": "MIT",
   "author": "Mbiyrukzz",

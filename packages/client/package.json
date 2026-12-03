@@ -1,6 +1,6 @@
 {
   "name": "@tylix/client",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "description": "Browser client for Tylix apps: API requests, the auth session, live channels and the typed route client, with no framework dependency.",
   "license": "MIT",
   "author": "Mbiyrukzz",
