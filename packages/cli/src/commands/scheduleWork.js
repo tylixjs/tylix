@@ -2,8 +2,11 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Scheduler } from '@tylix/core'
-import { detectLanguage } from '@tylix/shared'
+import { detectLanguage, loadConfig } from '@tylix/shared'
 import { bootstrapDatabase } from '../bootstrap.js'
+import { configureObservability } from '../server/observability.js'
+import { openStore } from '../server/store.js'
+import { preparePlugins } from '../server/plugins.js'
 
 // Runs the app's scheduled tasks: in an app with backend: 'rust', the ones
 // its binary registers with App::schedule(), else app/schedule.{ts,js}.
@@ -49,6 +52,15 @@ export async function scheduleWork() {
   }
 
   await bootstrapDatabase()
+  const config = await loadConfig(baseDir, language)
+  await preparePlugins(baseDir, config)
+  configureObservability(config)
+  // Tasks may use the cache or broadcast() to channels: both go through the
+  // app's store (STORE_DRIVER), which the web server, queue workers and
+  // channel servers share. Without this, they would use a store private to
+  // this process.
+  await openStore(config, { role: 'schedule' })
+
   const scheduler = new Scheduler()
   await mod.schedule(scheduler)
 
