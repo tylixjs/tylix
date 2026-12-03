@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { detectLanguage, exists as pathExists, kebabCase } from '@tylix/shared'
+import { makeRustApi, rustCrate } from './makeRust.js'
 
 const METHODS = ['get', 'post', 'put', 'delete']
 const BODY_METHODS = ['post', 'put']
@@ -103,6 +104,10 @@ export async function makeApi(name, options = {}) {
         `Pick another name or --path, or edit the feature's controller instead.`,
     )
   }
+
+  // backend: "rust": the route is Rust, in server/src/routes/.
+  const crate = await rustCrate(baseDir)
+  if (crate) return makeRustApi({ name, method, route, isPublic, params }, { baseDir, crate })
 
   const language = await detectLanguage(baseDir)
   const isTs = language === 'typescript'

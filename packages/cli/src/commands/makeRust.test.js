@@ -1,0 +1,151 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { Blueprint } from '@tylix/generator'
+import {
+  apiSource,
+  featureSource,
+  refuseInRustApp,
+  registerRouteModule,
+  registerServicesModule,
+  rustCrate,
+  rustIdent,
+  serviceSource,
+  snakeCase,
+} from './makeRust.js'
+
+const STARTER_MOD = `//! The app's routes.
+
+mod posts;
+mod uploads;
+
+use tylix::prelude::*;
+
+pub fn all(r: &mut Router) {
+    r.get("/api/hello", hello);
+    posts::routes(r);
+    uploads::routes(r);
+}
+
+async fn hello() -> Json<Value> {
+    Json(json!({}))
+}
+`
+
+test('Rust names: snake_case identifiers that are never keywords', () => {
+  assert.equal(snakeCase('RustTest'), 'rust_test')
+  assert.equal(snakeCase('coverImage'), 'cover_image')
+  assert.equal(snakeCase('HTMLParser'), 'html_parser')
+  assert.equal(rustIdent('type'), 'type_')
+  assert.equal(rustIdent('getPost'), 'get_post')
+  assert.equal(rustIdent('3d'), '_3d')
+})
+
+test('registerRouteModule adds the mod line and the routes call once', () => {
+  const once = registerRouteModule(STARTER_MOD, 'rusttest')
+  assert.match(once, /^mod uploads;\nmod rusttest;$/m)
+  assert.match(once, /    uploads::routes\(r\);\n    rusttest::routes\(r\);\n\}/)
+  assert.equal(registerRouteModule(once, 'rusttest'), once)
+  // Not the starter's shape: left to the user.
+  assert.equal(registerRouteModule('pub fn routes(r: &mut Router) {}\n', 'x'), null)
+})
+
+test('registerRouteModule puts the first mod after the doc comment', () => {
+  const source = '//! Routes.\n\nuse tylix::prelude::*;\n\npub fn all(r: &mut Router) {\n}\n'
+  const out = registerRouteModule(source, 'orders')
+  assert.match(out, /^\/\/! Routes\.\n\nmod orders;\n/)
+  assert.match(out, /pub fn all\(r: &mut Router\) \{\n    orders::routes\(r\);\n\}/)
+})
+
+test('registerServicesModule adds mod services after mod routes', () => {
+  const main = 'mod routes;\n\nfn main() {}\n'
+  const out = registerServicesModule(main)
+  assert.equal(out, 'mod routes;\nmod services;\n\nfn main() {}\n')
+  assert.equal(registerServicesModule(out), out)
+  assert.equal(registerServicesModule('fn main() {}\n'), null)
+})
+
+function blueprint(name, fields, { publicActions } = {}) {
+  const b = new Blueprint(name).table(name.toLowerCase())
+  for (const f of fields) b.field(f.name, f.type, f)
+  b.timestamps().api().crud()
+  if (publicActions) b.public(publicActions)
+  return b
+}
+
+test('featureSource: CRUD routes, typed input, login per action', () => {
+  const source = featureSource(
+    blueprint('Gadget', [
+      { name: 'title', type: 'string' },
+      { name: 'note', type: 'text', nullable: true },
+      { name: 'active', type: 'boolean' },
+      { name: 'contact', type: 'email' },
+      { name: 'type', type: 'integer', nullable: false },
+    ], { publicActions: ['index', 'show'] }),
+    { migration: 'database/migrations/1_create_gadget_table.ts' },
+  )
+  for (const route of ['r.get("/api/gadget", index)', 'r.post("/api/gadget", store)', 'r.put("/api/gadget/:id", update)', 'r.delete("/api/gadget/:id", destroy)']) {
+    assert.ok(source.includes(route), route)
+  }
+  assert.match(source, /#\[model\(table = "gadget"\)\]/)
+  // Rows: optional unless declared required; booleans read through db_bool.
+  assert.match(source, /pub struct Gadget \{\n    pub id: i64,\n    pub title: Option<String>,/)
+  assert.match(source, /#\[serde\(default, deserialize_with = "db_bool"\)\]\n    pub active: Option<bool>,/)
+  assert.match(source, /#\[serde\(rename = "type"\)\]\n    pub type_: i64,/)
+  assert.match(source, /fn db_bool/)
+  // Input: required unless nullable; emails checked.
+  assert.match(source, /pub struct GadgetInput \{\n    pub title: String,\n    pub note: Option<String>,\n    pub active: bool,\n    #\[validate\(email\)\]\n    pub contact: String,/)
+  // index and show are public, the rest need a login.
+  assert.match(source, /async fn index\(ctx: Ctx, Query/)
+  assert.match(source, /async fn show\(ctx: Ctx, Path/)
+  assert.match(source, /async fn store\(ctx: Ctx, _user: AuthUser, Valid/)
+  assert.match(source, /async fn destroy\(ctx: Ctx, _user: AuthUser, Path/)
+})
+
+test('featureSource: no db_bool without booleans; unknown types fail', () => {
+  assert.doesNotMatch(featureSource(blueprint('Note', [{ name: 'body', type: 'text' }]), { migration: 'm' }), /db_bool/)
+  assert.throws(() => featureSource(blueprint('Bad', [{ name: 'x', type: 'blob' }]), { migration: 'm' }), /can't map to Rust/)
+})
+
+test('apiSource: method, path params, body and login', () => {
+  const post = apiSource({ name: 'contact', method: 'post', route: '/api/contact', isPublic: false, params: [] })
+  assert.match(post, /r\.post\("\/api\/contact", handle\)/)
+  assert.match(post, /async fn handle\(ctx: Ctx, user: AuthUser, body: Body<Value>\)/)
+  assert.match(post, /pub struct ContactResponse/)
+  const get = apiSource({ name: 'getThing', method: 'get', route: '/api/things/:id/parts/:part', isPublic: true, params: ['id', 'part'] })
+  assert.match(get, /async fn handle\(ctx: Ctx, Path\(\(id, part\)\): Path<\(String, String\)>\)/)
+  const bare = apiSource({ name: 'ping', method: 'get', route: '/api/ping', isPublic: true, params: [] })
+  assert.match(bare, /let _ = &ctx;/)
+})
+
+test('serviceSource: a PascalCase type', () => {
+  assert.match(serviceSource('billing'), /pub struct BillingService;/)
+  assert.match(serviceSource('billing'), /use crate::services::billing::BillingService;/)
+})
+
+async function app(files) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-make-rust-'))
+  for (const [file, content] of Object.entries(files)) {
+    await fs.mkdir(path.join(dir, path.dirname(file)), { recursive: true })
+    await fs.writeFile(path.join(dir, file), content)
+  }
+  return dir
+}
+
+test('rustCrate and refuseInRustApp: only for backend "rust" with a crate', async () => {
+  const rust = await app({ 'package.json': '{"type":"module"}', 'tylix.config.js': 'export default { backend: "rust" }\n', 'server/Cargo.toml': '[package]\nname = "a"\n' })
+  const legacy = await app({ 'package.json': '{"type":"module"}', 'tylix.config.js': 'export default { backend: "rust" }\n', 'backend/Cargo.toml': '[package]\nname = "a"\n' })
+  const node = await app({ 'package.json': '{"type":"module"}', 'tylix.config.js': 'export default {}\n', 'server/Cargo.toml': '[package]\nname = "a"\n' })
+  try {
+    assert.equal(await rustCrate(rust), path.join(rust, 'server'))
+    assert.equal(await rustCrate(legacy), path.join(legacy, 'backend'))
+    assert.equal(await rustCrate(node), null)
+    await assert.rejects(refuseInRustApp('make:controller', rust), /its API is Rust \(server\/\)\. Routes and their handlers are Rust/)
+    await refuseInRustApp('make:controller', node)
+    await refuseInRustApp('make:job', rust)
+  } finally {
+    for (const dir of [rust, legacy, node]) await fs.rm(dir, { recursive: true, force: true })
+  }
+})

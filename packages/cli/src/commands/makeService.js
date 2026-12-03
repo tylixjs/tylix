@@ -1,9 +1,13 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { detectLanguage } from '@tylix/shared'
+import { makeRustService, rustCrate } from './makeRust.js'
 
 export async function makeService(name) {
   const baseDir = process.cwd()
+  // backend: "rust": a Rust module in server/src/services/.
+  const crate = await rustCrate(baseDir)
+  if (crate) return makeRustService(name, { baseDir, crate })
   const servicesDir = path.join(baseDir, 'app', 'services')
   await fs.mkdir(servicesDir, { recursive: true })
 

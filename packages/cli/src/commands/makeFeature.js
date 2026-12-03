@@ -7,6 +7,7 @@ import {
   RouteGenerator,
 } from '@tylix/generator'
 import { detectLanguage, parseFieldArg } from '@tylix/shared'
+import { makeRustFeature, rustCrate } from './makeRust.js'
 
 // First line of every route file written by make:feature.
 const FEATURE_ROUTE_MARKER = '// @tylix-feature'
@@ -100,6 +101,11 @@ export async function makeFeature(
 
   const baseDir = process.cwd()
   await ensurePackageJson(baseDir)
+
+  // backend: "rust": the routes are Rust (server/src/routes/), with the
+  // migration and model as usual.
+  const crate = await rustCrate(baseDir)
+  if (crate) return makeRustFeature(blueprint, { baseDir, crate, dashboard })
 
   const generator = new FeatureGenerator()
   const results = await generator.generate(blueprint, baseDir)

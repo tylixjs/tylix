@@ -116,6 +116,13 @@ function positionalArgs(args, valueFlags) {
 }
 
 async function main() {
+  // Commands that only write Node API code stop in a Rust app, saying what
+  // to do instead.
+  if (['make:controller', 'make:validator', 'make:observer', 'field:add', 'field:remove', 'remove:feature'].includes(command)) {
+    const { refuseInRustApp } = await import('./commands/makeRust.js')
+    await refuseInRustApp(command)
+  }
+
   if (command === 'migrate') {
     await migrate()
     return
