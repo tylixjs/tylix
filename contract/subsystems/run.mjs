@@ -1,11 +1,12 @@
 // The subsystem conformance modules (rfcs/0001-rust-backend.md, step R5):
-// cache, queue, mail and channels, with a Node and a Rust server (and
-// their workers and channel servers) on one database and one store.
+// cache, queue, mail and channels, with a Node server and another
+// backend's (and their workers and channel servers) on one database and
+// one store.
 //
 //   cache.*     a value cached by either backend is read, counted,
 //               forgotten and cleared by the other; remember() computes once
 //   queue.*     jobs dispatched by either backend run on the worker that
-//               has them (Node and Rust workers share one queue); retries,
+//               has them (Node's and the other backend's workers share one queue); retries,
 //               permanent failures, jobs reclaimed from a stopped worker,
 //               pruning of finished jobs, and the rows they leave match
 //   mail.*      both send the same view through SMTP (a fake server here):
@@ -20,6 +21,10 @@
 //                                                     Postgres (TYLIX_TEST_MYSQL,
 //                                                     TYLIX_TEST_MARIADB,
 //                                                     TYLIX_TEST_POSTGRES)
+//   node contract/subsystems/run.mjs --only rust      Node plus the backends named
+//                                                     (default: every backend in
+//                                                     contract/lib/backends.mjs), one
+//                                                     fresh app per backend
 //   node contract/subsystems/run.mjs --keep           leave the work folder
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -30,6 +35,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { selectBackends } from '../lib/backends.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const fixture = path.join(root, 'contract', 'subsystems', 'fixture')
@@ -202,10 +208,6 @@ function run(cmd, cmdArgs, opts) {
   return result.stdout
 }
 
-function cargo() {
-  return spawnSync('cargo', ['--version']).status === 0 ? 'cargo' : path.join(os.homedir(), '.cargo', 'bin', 'cargo')
-}
-
 function start(label, cmd, cmdArgs, { cwd, env = {} }) {
   const child = spawn(cmd, cmdArgs, { cwd, env: { ...process.env, ...ENV, NODE_ENV: 'production', ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
   child.output = ''
@@ -255,7 +257,12 @@ function client(port, channel) {
 
 // ---- The modules ---------------------------------------------------------------
 
-async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store, seeds, seed }) {
+async function modules({ node, other, nodeChannels, otherChannels, smtp, db, store, seeds, seed }) {
+  // The other backend's jobs are <Label>Echo, <Label>Flaky, <Label>Fails
+  // (contract/describe/README.md); Node's are NodeEcho, ...
+  const P = other.jobPrefix
+  const workers = ['Node', P]
+  const byWorker = new RegExp(`^(Node|${P})`)
   let passed = 0
   let failed = 0
   async function step(id, fn) {
@@ -268,8 +275,8 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
     }
   }
   const sides = [
-    [node, rust],
-    [rust, node],
+    [node, other],
+    [other, node],
   ]
 
   // cache.*
@@ -304,7 +311,7 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
   await step('cache.counters-shared', async () => {
     const key = 'conformance:counter'
     const counts = []
-    for (const target of [node, rust, node, rust]) counts.push((await post(target.base, '/api/store/increment', { key, by: 2, ttlMs: 60000 })).json.value)
+    for (const target of [node, other, node, other]) counts.push((await post(target.base, '/api/store/increment', { key, by: 2, ttlMs: 60000 })).json.value)
     eq(counts, [2, 4, 6, 8], 'one counter')
   })
 
@@ -317,7 +324,7 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
   })
   const results = (job) => db.all('SELECT worker, job, payload, attempt FROM job_results WHERE job = ? ORDER BY id', [job])
   for (const [a] of sides) {
-    for (const worker of ['Node', 'Rust']) {
+    for (const worker of workers) {
       await step(`queue.echo-${worker.toLowerCase()}-dispatched-on-${a.label}`, async () => {
         const { id } = (await dispatch(a, `${worker}Echo`, { from: a.label, n: 1 })).json
         const row = await finished(id)
@@ -327,10 +334,10 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
   }
   await step('queue.ran-on-the-right-worker', async () => {
     eq((await results('NodeEcho')).map((r) => r.worker), ['node', 'node'], 'NodeEcho')
-    eq((await results('RustEcho')).map((r) => r.worker), ['rust', 'rust'], 'RustEcho')
+    eq((await results(`${P}Echo`)).map((r) => r.worker), [other.label, other.label], `${P}Echo`)
   })
   const outcomes = {}
-  for (const worker of ['Node', 'Rust']) {
+  for (const worker of workers) {
     await step(`queue.retry-${worker.toLowerCase()}`, async () => {
       const { id } = (await dispatch(node, `${worker}Flaky`, { k: 1 })).json
       const row = await finished(id)
@@ -339,25 +346,25 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
       eq((await results(`${worker}Flaky`)).filter((r) => JSON.parse(r.payload).k === 1).map((r) => r.attempt), [1, 2], 'attempts')
     })
     await step(`queue.permanent-failure-${worker.toLowerCase()}`, async () => {
-      const { id } = (await dispatch(rust, `${worker}Fails`, { k: 2 })).json
+      const { id } = (await dispatch(other, `${worker}Fails`, { k: 2 })).json
       const row = await finished(id)
       outcomes[`${worker}Fails`] = row
       eq([row.status, row.attempts, row.error], ['failed', 2, 'gave up'], 'failed for good on attempt 2 of 5')
     })
   }
   await step('queue.rows-match', async () => {
-    const strip = (row) => ({ ...row, job: row?.job?.replace(/^(Node|Rust)/, '*'), available_at: row?.available_at ? '<time>' : null })
-    eq(strip(outcomes.RustFlaky), strip(outcomes.NodeFlaky), 'retried job rows')
-    eq(strip(outcomes.RustFails), strip(outcomes.NodeFails), 'failed job rows')
+    const strip = (row) => ({ ...row, job: row?.job?.replace(byWorker, '*'), available_at: row?.available_at ? '<time>' : null })
+    eq(strip(outcomes[`${P}Flaky`]), strip(outcomes.NodeFlaky), 'retried job rows')
+    eq(strip(outcomes[`${P}Fails`]), strip(outcomes.NodeFails), 'failed job rows')
   })
   await step('queue.delayed', async () => {
-    const { id } = (await dispatch(rust, 'NodeEcho', { delayed: true }, 2)).json
+    const { id } = (await dispatch(other, 'NodeEcho', { delayed: true }, 2)).json
     const row = await jobRow(id)
     check(row.status === 'pending' && row.available_at, `a delayed job waits: ${JSON.stringify(row)}`)
     eq((await finished(id)).status, 'done', 'then runs')
   })
   const reclaimed = {}
-  for (const worker of ['Node', 'Rust']) {
+  for (const worker of workers) {
     const seed = seeds[worker]
     await step(`queue.reclaimed-no-tries-left-${worker.toLowerCase()}`, async () => {
       const row = await finished(seed.staleEcho)
@@ -381,14 +388,14 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
     })
   }
   await step('queue.reclaimed-rows-match', async () => {
-    const strip = (row) => ({ ...row, job: row?.job?.replace(/^(Node|Rust)/, '*'), available_at: row?.available_at ? '<time>' : null })
-    eq(strip(reclaimed.RustEcho), strip(reclaimed.NodeEcho), 'reclaimed with no tries left')
-    eq(strip(reclaimed.RustFlaky), strip(reclaimed.NodeFlaky), 'reclaimed and run again')
+    const strip = (row) => ({ ...row, job: row?.job?.replace(byWorker, '*'), available_at: row?.available_at ? '<time>' : null })
+    eq(strip(reclaimed[`${P}Echo`]), strip(reclaimed.NodeEcho), 'reclaimed with no tries left')
+    eq(strip(reclaimed[`${P}Flaky`]), strip(reclaimed.NodeFlaky), 'reclaimed and run again')
   })
 
   // mail.*
   const mailed = {}
-  for (const target of [node, rust]) {
+  for (const target of [node, other]) {
     await step(`mail.smtp-${target.label}`, async () => {
       const before = smtp.messages.length
       const r = await post(target.base, '/api/mail', {
@@ -404,7 +411,7 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
     })
   }
   await step('mail.messages-match', async () => {
-    const [n, r] = [parseMime(mailed.node.raw), parseMime(mailed.rust.raw)]
+    const [n, r] = [parseMime(mailed.node.raw), parseMime(mailed[other.label].raw)]
     eq(r.headers, n.headers, 'headers')
     eq(r.parts, n.parts, 'decoded parts')
     check(n.parts.some((p) => p.type === 'text/html' && p.text.includes('Ada &amp; &lt;Co&gt;') && p.text.includes('<em>bye</em>')), 'escaping in the view')
@@ -418,21 +425,21 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
   })
 
   // channels.*
-  const clients = [client(nodeChannels.port, 'chat'), client(rustChannels.port, 'chat')]
+  const clients = [client(nodeChannels.port, 'chat'), client(otherChannels.port, 'chat')]
   await Promise.all(clients.map((c) => c.open))
   await sleep(600) // both servers subscribed to the store
-  for (const target of [node, rust]) {
+  for (const target of [node, other]) {
     await step(`channels.broadcast-from-${target.label}`, async () => {
       const marks = clients.map((c) => c.received.length)
       await post(target.base, '/api/broadcast', { channel: 'chat', data: { from: target.label, text: 'hi' } })
       for (const [i, c] of clients.entries()) {
-        await waitFor(`the ${['node', 'rust'][i]} channel server's client`, () => c.received.length > marks[i], 5000)
+        await waitFor(`the ${['node', other.label][i]} channel server's client`, () => c.received.length > marks[i], 5000)
         eq(c.received.at(-1), { from: target.label, text: 'hi' }, 'message')
       }
     })
   }
   for (const [i, sender] of clients.entries()) {
-    const via = ['node', 'rust'][i]
+    const via = ['node', other.label][i]
     await step(`channels.relay-via-${via}`, async () => {
       const marks = clients.map((c) => c.received.length)
       sender.ws.send(JSON.stringify({ via, n: i }))
@@ -444,7 +451,7 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
       }
     })
   }
-  for (const [label, port] of [['node', nodeChannels.port], ['rust', rustChannels.port]]) {
+  for (const [label, port] of [['node', nodeChannels.port], [other.label, otherChannels.port]]) {
     await step(`channels.unknown-channel-${label}`, async () => {
       const c = client(port, 'nope')
       eq(await c.closed, { code: 1008, reason: 'Unknown channel "nope"' }, 'close')
@@ -453,7 +460,7 @@ async function modules({ node, rust, nodeChannels, rustChannels, smtp, db, store
   for (const c of clients) c.ws.close()
 
   // ---- Seeders: the binary's db:seed (tylix db:seed runs it) -------------
-  const seeded = async () => (await db.all("SELECT job FROM job_results WHERE worker = 'rust-seeder' ORDER BY id")).map((r) => r.job)
+  const seeded = async () => (await db.all('SELECT job FROM job_results WHERE worker = ? ORDER BY id', [`${other.label}-seeder`])).map((r) => r.job)
   await step('seeders.all-in-order', async () => {
     const out = seed([])
     check(out.includes('Seeding First...') && out.includes('✔ Database seeded'), `output: ${out}`)
@@ -536,7 +543,7 @@ async function openDb(dir) {
 // mid-run (no heartbeat for an hour), one still running, and finished
 // jobs old enough to prune. Both workers look on their first poll.
 const RECLAIMED_ERROR = 'The worker stopped while running this job (no heartbeat for 5 minutes).'
-async function seedQueue(db) {
+async function seedQueue(db, prefixes) {
   const ago = (ms) => new Date(Date.now() - ms).toISOString()
   const HOUR = 3_600_000
   const DAY = 24 * HOUR
@@ -550,7 +557,7 @@ async function seedQueue(db) {
     return Number(id)
   }
   const seeds = {}
-  for (const worker of ['Node', 'Rust']) {
+  for (const worker of prefixes) {
     seeds[worker] = {
       staleEcho: await insert(`${worker}Echo`, 'processing', ago(HOUR), { seed: 'stale' }),
       staleFlaky: await insert(`${worker}Flaky`, 'processing', ago(HOUR), { seed: 'stale' }),
@@ -565,16 +572,16 @@ async function seedQueue(db) {
 
 // ---- Main ------------------------------------------------------------------
 
-async function runWith(driver, store) {
+async function runWith(driver, store, backend) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-subsystems-'))
   const procs = []
   let ok = true
   let db = null
   let drop = async () => {}
   const smtp = smtpServer()
-  const label = `${driver} + ${store} store`
+  const label = `node + ${backend.name} on ${driver} + ${store} store`
   try {
-    console.log(`Subsystems conformance (contract/subsystems) on ${driver}, store ${store}, app in ${dir}`)
+    console.log(`Subsystems conformance (contract/subsystems): node + ${backend.name} on ${driver}, store ${store}, app in ${dir}`)
     drop = await freshDatabase(driver)
     if (store === 'redis') {
       ENV.STORE_DRIVER = 'redis'
@@ -593,27 +600,27 @@ async function runWith(driver, store) {
     fs.mkdirSync(path.join(dir, 'storage'), { recursive: true })
     fs.writeFileSync(path.join(dir, '.env'), Object.entries(ENV).map(([k, v]) => `${k}=${v}`).join('\n') + '\n')
     run(process.execPath, [cli, 'migrate'], { cwd: dir, env: { ...process.env, ...ENV, NODE_ENV: 'development' } })
-    run(cargo(), ['build', '-q', '--manifest-path', path.join(root, 'crates', 'Cargo.toml'), '-p', 'tylix', '--example', 'subsystems_conformance'])
-    const bin = path.join(root, 'crates', 'target', 'debug', 'examples', 'subsystems_conformance')
+    const bin = backend.fixture('subsystems')
+    const name = backend.name
 
     db = await openDb(dir)
-    const seeds = await seedQueue(db)
+    const seeds = await seedQueue(db, ['Node', backend.label])
 
-    const [nodePort, rustPort, nodeChannelsPort, rustChannelsPort] = [await freePort(), await freePort(), await freePort(), await freePort()]
+    const [nodePort, otherPort, nodeChannelsPort, otherChannelsPort] = [await freePort(), await freePort(), await freePort(), await freePort()]
     const node = { ...start('node', process.execPath, [cli, 'start'], { cwd: dir, env: { PORT: String(nodePort) } }), base: `http://127.0.0.1:${nodePort}` }
-    const rust = { ...start('rust', bin, ['--app', dir], { cwd: dir, env: { PORT: String(rustPort) } }), base: `http://127.0.0.1:${rustPort}` }
+    const other = { ...start(name, bin, ['--app', dir], { cwd: dir, env: { PORT: String(otherPort) } }), base: `http://127.0.0.1:${otherPort}`, jobPrefix: backend.label }
     const nodeWorker = start('node-worker', process.execPath, [cli, 'queue:work', '--only', 'NodeEcho,NodeFlaky,NodeFails', '--poll', '200'], { cwd: dir })
-    const rustWorker = start('rust-worker', bin, ['queue:work', '--app', dir, '--poll', '200'], { cwd: dir })
+    const otherWorker = start(`${name}-worker`, bin, ['queue:work', '--app', dir, '--poll', '200'], { cwd: dir })
     const nodeChannels = { ...start('node-channels', process.execPath, [cli, 'channels:work'], { cwd: dir, env: { CHANNELS_PORT: String(nodeChannelsPort) } }), port: nodeChannelsPort }
-    const rustChannels = { ...start('rust-channels', bin, ['channels:work', '--app', dir], { cwd: dir, env: { CHANNELS_PORT: String(rustChannelsPort) } }), port: rustChannelsPort }
-    procs.push(node, rust, nodeWorker, rustWorker, nodeChannels, rustChannels)
+    const otherChannels = { ...start(`${name}-channels`, bin, ['channels:work', '--app', dir], { cwd: dir, env: { CHANNELS_PORT: String(otherChannelsPort) } }), port: otherChannelsPort }
+    procs.push(node, other, nodeWorker, otherWorker, nodeChannels, otherChannels)
     await waitUntilUp(node)
-    await waitUntilUp(rust)
+    await waitUntilUp(other)
     await waitForPort(nodeChannels, nodeChannelsPort)
-    await waitForPort(rustChannels, rustChannelsPort)
+    await waitForPort(otherChannels, otherChannelsPort)
 
     const seed = (args) => run(bin, ['db:seed', '--app', dir, ...args], { cwd: dir, env: { ...process.env, ...ENV, NODE_ENV: 'production' } })
-    const result = await modules({ node, rust, nodeChannels, rustChannels, smtp, db, store, seeds, seed })
+    const result = await modules({ node, other, nodeChannels, otherChannels, smtp, db, store, seeds, seed })
     console.log(`${result.failed === 0 ? '✔' : '✘'} ${label}: ${result.passed}/${result.passed + result.failed} cache + queue + mail + channels + seeders steps`)
     if (result.failed > 0) ok = false
   } catch (err) {
@@ -652,10 +659,13 @@ for (const driver of drivers) {
     process.exit(2)
   }
 }
+const backends = selectBackends(option('--only'))
 let exitCode = 0
-for (const driver of drivers) {
-  for (const store of stores) {
-    if (!(await runWith(driver, store))) exitCode = 1
+for (const backend of backends) {
+  for (const driver of drivers) {
+    for (const store of stores) {
+      if (!(await runWith(driver, store, backend))) exitCode = 1
+    }
   }
 }
 process.exit(exitCode)

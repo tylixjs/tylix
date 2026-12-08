@@ -4,10 +4,11 @@ import { pathToFileURL } from 'node:url'
 import { detectLanguage } from '@tylix/shared'
 import { bootstrapDatabase, closeDatabase } from '../bootstrap.js'
 
-// Runs the app's seeders. In an app with backend: 'rust', the ones its
-// binary registers with App::seeders() run first (`--class Name` runs just
-// that one), then app/seeders/DatabaseSeeder.{ts,js} if the app still has
-// it (apps made before 2.4, make:permissions' PermissionSeeder).
+// Runs the app's seeders. In an app with a compiled backend (Rust, Go,
+// Java), the ones its binary registers (Rust: App::seeders()) run first
+// (`--class Name` runs just that one), then app/seeders/DatabaseSeeder.
+// {ts,js} if the app still has it (apps made before 2.4, make:permissions'
+// PermissionSeeder).
 export async function dbSeed({ only = null } = {}) {
   const baseDir = process.cwd()
   const language = await detectLanguage(baseDir)
@@ -18,17 +19,16 @@ export async function dbSeed({ only = null } = {}) {
     .then(() => true)
     .catch(() => false)
 
-  const { hasRustBackend } = await import('../server/rustBackend.js')
-  if (hasRustBackend(baseDir)) {
-    const { rustBackendApp, runRustCommand } = await import('../server/rustBackend.js')
-    const rust = await rustBackendApp(baseDir)
-    const names = rust?.description.seeders ?? []
+  const { backendApp, runBinary } = await import('../server/backends/compiled.js')
+  const backend = await backendApp(baseDir)
+  if (backend) {
+    const names = backend.description.seeders ?? []
     if (names.length) {
-      const code = await runRustCommand(baseDir, rust.bin, ['db:seed', ...(only ? ['--class', only] : [])])
+      const code = await runBinary(baseDir, backend.bin, ['db:seed', ...(only ? ['--class', only] : [])])
       if (code !== 0) process.exit(code)
       if (only || !exists) return
-    } else if (rust && !exists) {
-      console.error('No seeders: register them with App::seeders() in server/src/main.rs (see server/src/seeders/mod.rs).')
+    } else if (!exists) {
+      console.error(`No seeders: ${backend.driver.hints.seeders}.`)
       process.exit(1)
     }
   }
@@ -38,7 +38,7 @@ export async function dbSeed({ only = null } = {}) {
     process.exit(1)
   }
   if (only) {
-    console.error(`--class picks one of the seeders a Rust backend registers; app/seeders/DatabaseSeeder.${ext} runs as a whole.`)
+    console.error(`--class picks one of the seeders a compiled backend (Rust, Go, Java) registers; app/seeders/DatabaseSeeder.${ext} runs as a whole.`)
     process.exit(1)
   }
 

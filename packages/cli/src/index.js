@@ -38,6 +38,7 @@ const fieldAdd = lazy('./commands/fieldAdd.js', 'fieldAdd')
 const fieldRemove = lazy('./commands/fieldRemove.js', 'fieldRemove')
 const tinker = lazy('./commands/tinker.js', 'tinker')
 const doctor = lazy('./commands/doctor.js', 'doctor')
+const runTests = lazy('./commands/test.js', 'test')
 const dbSeed = lazy('./commands/dbSeed.js', 'dbSeed')
 const migrate = lazy('./commands/migrate.js', 'migrate')
 const migrateFresh = lazy('./commands/migrate.js', 'migrateFresh')
@@ -286,6 +287,11 @@ async function main() {
 
   if (command === 'doctor') {
     await doctor()
+    return
+  }
+
+  if (command === 'test') {
+    await runTests(rest)
     return
   }
 
@@ -545,7 +551,7 @@ async function main() {
     console.error(`Unknown command: ${command}`)
     if (pluginCommands.length) console.error(`Plugin commands: ${pluginCommands.join(', ')}`)
     console.error(
-      `Available commands: dev, build, start, check, off, on, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, make:icon, make:error-page, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, queue:prune, make:queue-retries, make:queue-index, channels:work, log:tail, log:clear, routes:types, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, ${Object.keys(COMMANDS).join(', ')}`,
+      `Available commands: dev, build, start, check, off, on, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, make:icon, make:error-page, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, queue:prune, make:queue-retries, make:queue-index, channels:work, log:tail, log:clear, routes:types, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, test, ${Object.keys(COMMANDS).join(', ')}`,
     )
     process.exit(1)
   }

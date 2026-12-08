@@ -1,7 +1,9 @@
 # RFC 0001: The Rust backend (`tylix-rs`)
 
 - Status: accepted (owner decision, 2026-12-02). R0 to R5 done (R0-R4
-  2026-12-02, R5 and the R3/R4 gaps 2026-12-03). R6 next.
+  2026-12-02, R5 and the R3/R4 gaps 2026-12-03). R6 done in the deployer
+  2026-12-03 (site type `tylix-rust`); prebuilt signed binaries and
+  crates.io publishing moved to ROADMAP Phase 7.
 - Supersedes: decision gate G2 in `docs/ROADMAP.md` ("proceed with Rust?").
 - Contract so far: `contract/auth/vectors.json`, `contract/pages/README.md`
   and `contract/pages/props.json` (`npm run test:contract`), and the
@@ -248,7 +250,7 @@ code existing.
 | R3 | `tylix-db` + auth endpoints (register, login, refresh, logout, me, sessions) on the shared tables | `auth.core`, `auth.sessions` modules; log in on Node, refresh on Rust (done 2026-12-02: 56 steps equal after normalizing, 26 `auth.mixed` steps) |
 | R4 | `tylix dev` / `create-tylix --backend rust`, typed client from Rust | scaffold-and-run test (done 2026-12-02: `e2e/rust-backend.mjs`) |
 | R5 | Mail, queue, cache, channels | their conformance modules (done 2026-12-03: `contract/subsystems`, 32 steps on SQLite, MySQL, MariaDB and Postgres, with the database and the Redis store) |
-| R6 | Deployer site type, release binaries | deploy + rollback a Rust app from the deployer |
+| R6 | Deployer site type, release binaries | deploy + rollback a Rust app from the deployer (done 2026-12-03: `tylix-rust` site type, release builds in a cargo cache shared by releases, one binary per release so rollback runs the previous one, queue worker on the release binary; run locally, a real-server run is still owed) |
 
 ## Status notes (R2-R5, 2026-12-03)
 
@@ -302,7 +304,9 @@ What exists, and where it still falls short of the design above:
   redirects run in Node. Resource rules written in JavaScript
   (`app/permissions`) don't run in Rust (register Rust ones with
   `Permissions::rule`). The crates are not on crates.io: the scaffold
-  depends on them by git. Deploying (R6) is next.
+  depends on them by git. The deployer ships Rust apps (R6, site type
+  `tylix-rust`); its default deploy script doesn't run `tylix migrate`
+  yet, for Node or Rust Tylix sites.
 
 ## Risks
 

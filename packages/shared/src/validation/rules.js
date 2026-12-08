@@ -79,10 +79,19 @@ export const isUrl = named('isUrl', (value) => {
 // A date or date-time string (2026-11-13, 2026-11-13T09:30:00Z) or a Date.
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/
 
+// Date.parse rolls a day past the month's end over (2026-02-30 is March 2),
+// so the day is checked against the calendar too.
+function realDay(text) {
+  const [year, month, day] = [Number(text.slice(0, 4)), Number(text.slice(5, 7)), Number(text.slice(8, 10))]
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+  return day >= 1 && day <= days
+}
+
 export const isDate = named('isDate', (value) => {
   if (missing(value)) return null
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'This field must be a valid date.' : null
-  if (typeof value === 'string' && ISO_DATE.test(value) && !Number.isNaN(Date.parse(value))) return null
+  if (typeof value === 'string' && ISO_DATE.test(value) && !Number.isNaN(Date.parse(value)) && realDay(value)) return null
   return 'This field must be a valid date (YYYY-MM-DD).'
 })
 

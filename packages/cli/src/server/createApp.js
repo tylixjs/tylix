@@ -24,7 +24,8 @@ import { HMR_CLIENT_SCRIPT } from '../hotReload.js'
 import { renderErrorPage } from '../utils/error-page.js'
 import { locateCompileError } from './locateError.js'
 import { renderStatusPage, wantsHtml } from '../utils/status-page.js'
-import { createRustSupervisor } from './rustBackend.js'
+import { backendDriver } from './backends/index.js'
+import { createBackendSupervisor } from './backends/compiled.js'
 import { createRouteRecorder } from './routeRecorder.js'
 import { MIME_TYPES } from '../utils/mime.js'
 import {
@@ -258,9 +259,10 @@ async function registerAuthRoutes(router, baseDir, authConfig, mailConfig, appUr
   return true
 }
 
-// The dev error page for a Rust backend that doesn't compile: the first
-// error with its code frame, the others listed, cargo's full output below.
-function renderRustCompileError(state) {
+// The dev error page for a compiled backend that doesn't compile: the
+// first error with its code frame, the others listed, the compiler's full
+// output below.
+function renderBackendCompileError(state) {
   const [first] = state.diagnostics
   const err = new Error(first.message)
   err.stack = state.error
@@ -364,7 +366,7 @@ export function registerBundleRoutes(router, bundle) {
 export async function registerPageRoutes(
   router,
   baseDir,
-  { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, events, rust = null },
+  { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, events, backend = null },
 ) {
   const pagesDir = path.join(baseDir, 'app', 'pages')
   if (!(await pathExists(pagesDir))) {
@@ -532,10 +534,10 @@ export async function registerPageRoutes(
   }
 
   async function renderFileSafely(filePath, params = {}, { requestId, path: urlPath = '/', errorPage = false } = {}) {
-    // backend: 'rust' that doesn't compile: every page shows the error
-    // (file, line and code), and reloads once a saved .rs file fixes it.
-    if (!production && rust?.state.status === 'failed' && rust.state.diagnostics?.length) {
-      return { html: injectHmrScript(renderRustCompileError(rust.state)), ok: false }
+    // A compiled backend that doesn't compile: every page shows the error
+    // (file, line and code), and reloads once a saved source file fixes it.
+    if (!production && backend?.state.status === 'failed' && backend.state.diagnostics?.length) {
+      return { html: injectHmrScript(renderBackendCompileError(backend.state)), ok: false }
     }
     const ctx = { source: null }
     let cacheKey = null
@@ -762,13 +764,15 @@ export async function createApp(
   const features = await discoverFeatures(baseDir)
   const router = new Router()
 
-  // backend: 'rust' in development: the API is the app's server/ crate,
-  // built and run by cargo; Node keeps the pages and the dev tools.
-  // (Production runs the Rust binary alone: see `tylix start`.)
-  const rust = config.backend === 'rust' && !production && frontend && !staticExport ? createRustSupervisor(baseDir) : null
-  if (rust) {
-    console.log('  Building the Rust backend (cargo build; the first build takes a while)...')
-    await rust.start()
+  // A compiled backend (Rust, Go, Java) in development: the API is the
+  // app's server/ folder, built and run by its toolchain; Node keeps the
+  // pages and the dev tools. (Production runs the binary alone: see
+  // `tylix start`.)
+  const apiDriver = backendDriver(config.backend)
+  const backend = apiDriver && !production && frontend && !staticExport ? createBackendSupervisor(apiDriver, baseDir) : null
+  if (backend) {
+    console.log(`  Building the ${apiDriver.label} backend (${apiDriver.firstBuildNote})...`)
+    await backend.start()
   }
 
   // Routes registered through `recorded` are logged for the dev banner.
@@ -791,12 +795,12 @@ export async function createApp(
   recorder.setSource('plugin')
   await plugins.runWith('register', (plugin) => [pluginContext(plugin)])
 
-  if (rust) {
-    // The Rust routes take priority over pages, as in the Rust server.
+  if (backend) {
+    // The backend's routes take priority over pages, as in its own server.
     // Other /api/ requests reach the binary through notFoundHandler.
-    recorder.setSource('rust')
-    for (const route of rust.routes) {
-      recorded[route.method.toLowerCase()]?.(route.pattern, (req, res) => rust.forward(req, res, { body: req.rawBody, renderStatusPage }))
+    recorder.setSource(apiDriver.name)
+    for (const route of backend.routes) {
+      recorded[route.method.toLowerCase()]?.(route.pattern, (req, res) => backend.forward(req, res, { body: req.rawBody, renderStatusPage }))
     }
   } else {
     recorder.setSource('routes')
@@ -858,8 +862,8 @@ export async function createApp(
   }
 
   recorder.setSource('auth')
-  const authEnabled = rust
-    ? rust.routes.some((r) => r.method === 'GET' && r.pattern === '/api/me')
+  const authEnabled = backend
+    ? backend.routes.some((r) => r.method === 'GET' && r.pattern === '/api/me')
     : await registerAuthRoutes(recorded, baseDir, config.auth, config.mail, config.app?.url)
 
   // Plugin routes come after the app's own API routes (the first match
@@ -917,7 +921,7 @@ export async function createApp(
           extraHead: settings.extraHead,
           loadingScreen: settings.loadingScreen,
           events,
-          rust,
+          backend,
         })
     pageRoutes = pages.routes
     renderNotFound = pages.renderNotFound
@@ -991,16 +995,17 @@ export async function createApp(
     pageRoutes,
     // true when `tylix start` serves the precompiled .tylix/pages bundle.
     pagesFromBundle: Boolean(pages?.fromBundle),
-    // With the Rust backend, its routes (with their types) as the binary
+    // With a compiled backend, its routes (with their types) as the binary
     // describes them now: they change when it is rebuilt.
     get routes() {
-      return rust ? [...recorder.routes.filter((r) => r.source !== 'rust'), ...rust.routes] : recorder.routes
+      return backend ? [...recorder.routes.filter((r) => r.source !== apiDriver.name), ...backend.routes] : recorder.routes
     },
-    // TypeScript declarations the routes' types refer to (Rust backend).
+    // TypeScript declarations the routes' types refer to (compiled backend).
     get apiDefinitions() {
-      return rust?.description.definitions ?? []
+      return backend?.description.definitions ?? []
     },
-    rust,
+    // The compiled backend's supervisor in development (null for Node).
+    backend,
     authEnabled,
     frontend: {
       driver: frontendDriver,
@@ -1018,17 +1023,17 @@ export async function createApp(
       return pages?.prewarm?.()
     },
     async close() {
-      await rust?.close()
+      await backend?.close()
       await pages?.close?.()
       await plugins.close()
       await frontendHost?.close()
       await store.close()
     },
     notFoundHandler: async (req, res) => {
-      // Every API route the Rust binary has, including ones added since
-      // this process started.
-      if (rust && String(req.url).startsWith('/api/') && !String(req.url).startsWith('/api/_tylix/')) {
-        await rust.forward(req, res, { renderStatusPage })
+      // Every API route the backend's binary has, including ones added
+      // since this process started.
+      if (backend && String(req.url).startsWith('/api/') && !String(req.url).startsWith('/api/_tylix/')) {
+        await backend.forward(req, res, { renderStatusPage })
         return true
       }
       if (await serveStaticAsset(req, res, baseDir, { production })) return true
@@ -1067,10 +1072,10 @@ export async function createApp(
             return true
           }
 
-          if (!production && rust?.state.status === 'failed' && rust.state.diagnostics?.length) {
+          if (!production && backend?.state.status === 'failed' && backend.state.diagnostics?.length) {
             res.statusCode = 500
             res.setHeader('Content-Type', 'text/html; charset=utf-8')
-            res.end(injectHmrScript(renderRustCompileError(rust.state)))
+            res.end(injectHmrScript(renderBackendCompileError(backend.state)))
             return true
           }
 

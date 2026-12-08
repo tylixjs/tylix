@@ -2,6 +2,27 @@
 
 All Tylix packages share one version number and are released together.
 
+## Unreleased
+
+### Fix: `isDate` accepted days that don't exist
+- `isDate` (`@tylix/shared/validation`) passed `2026-02-30` and
+  `2026-02-29`, because `Date.parse` rolls a day past the month's end into
+  the next month. It now checks the day against the calendar, so those get
+  "This field must be a valid date (YYYY-MM-DD)." The Rust backend already
+  rejected them, but accepted impossible times (`T25:00`, `T09:60`); it
+  now rejects those as Node does. Both are checked against the new
+  `contract/validation/vectors.json` (2 998 cases).
+
+### More backends: shared groundwork (RFC 0002, step B0)
+- `tylix test` runs the app's tests with its backend's runner (Rust:
+  `cargo test` on `server/`), then the Node tests in `tests/` if any.
+- `tylix list:features` on a Rust app lists the binary's routes, grouped
+  by resource, instead of an empty `app/Features`.
+- Internals: the CLI reaches the Rust backend through a driver
+  (`packages/cli/src/server/backends/`), so Go and Java plug in the same
+  way; contract runners take `--only node,rust,...`; `contract/describe`
+  pins what `TYLIX_DESCRIBE=1` prints and the binary's command line.
+
 ## 2.4.3
 
 ### Fix: pages served through the service worker got JSON

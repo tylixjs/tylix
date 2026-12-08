@@ -91,38 +91,37 @@ async function localJobNames(baseDir) {
   return files.filter((f) => f.endsWith(`.${ext}`) && !f.startsWith('_') && !f.includes('.test.')).map((f) => f.slice(0, -ext.length - 1))
 }
 
-// backend: 'rust': the binary's worker runs the jobs written in Rust, and
-// this process the ones in app/jobs (make:auth's SendWelcomeEmail, older
-// jobs). Each only claims its own, so they share one queue.
-async function queueWorkRust(baseDir, options) {
-  const { describeRust, rustWorkerBinary, runRustCommand } = await import('../server/rustBackend.js')
-  const { bin, release } = await rustWorkerBinary(baseDir)
-  const rustJobs = (await describeRust(baseDir, { release })).jobs ?? []
-  const jsJobs = (await localJobNames(baseDir)).filter((name) => !rustJobs.includes(name))
-  if (rustJobs.length === 0 && jsJobs.length === 0) {
-    console.log('No jobs: register them with App::jobs() in server/src/main.rs (or add app/jobs).')
+// A compiled backend (Rust, Go, Java): the binary's worker runs the jobs
+// written in its language, and this process the ones in app/jobs
+// (make:auth's SendWelcomeEmail, older jobs). Each only claims its own, so
+// they share one queue.
+async function queueWorkCompiled(baseDir, backend, options) {
+  const { runBinary } = await import('../server/backends/compiled.js')
+  const { driver, bin, description } = backend
+  const binaryJobs = description.jobs ?? []
+  const jsJobs = (await localJobNames(baseDir)).filter((name) => !binaryJobs.includes(name))
+  if (binaryJobs.length === 0 && jsJobs.length === 0) {
+    console.log(`No jobs: ${driver.hints.jobs}.`)
     return
   }
   const runs = []
-  if (rustJobs.length) {
+  if (binaryJobs.length) {
     const poll = String(options.pollMs ?? 2000)
-    runs.push(runRustCommand(baseDir, bin, ['queue:work', '--poll', poll]).then((code) => process.exit(code)))
+    runs.push(runBinary(baseDir, bin, ['queue:work', '--poll', poll]).then((code) => process.exit(code)))
   }
   if (jsJobs.length) {
     console.log(`Node worker for app/jobs: ${jsJobs.join(', ')}`)
-    runs.push(queueWork({ ...options, only: jsJobs, rust: false }))
+    runs.push(queueWork({ ...options, only: jsJobs, compiled: false }))
   }
   await Promise.all(runs)
 }
 
-export async function queueWork({ pollMs = 2000, batch = 5, only = null, rust = true } = {}) {
+export async function queueWork({ pollMs = 2000, batch = 5, only = null, compiled = true } = {}) {
   const baseDir = process.cwd()
-  if (rust && !only) {
-    const { hasRustBackend } = await import('../server/rustBackend.js')
-    if (hasRustBackend(baseDir)) {
-      const config = await loadConfig(baseDir, await detectLanguage(baseDir))
-      if (config.backend === 'rust') return queueWorkRust(baseDir, { pollMs, batch })
-    }
+  if (compiled && !only) {
+    const { backendApp } = await import('../server/backends/compiled.js')
+    const backend = await backendApp(baseDir)
+    if (backend) return queueWorkCompiled(baseDir, backend, { pollMs, batch })
   }
   console.log('Queue worker starting...')
 

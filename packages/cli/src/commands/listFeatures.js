@@ -1,8 +1,48 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+// A compiled backend (Rust, Go, Java) has no app/Features: its features are
+// the routes its binary registers (make:feature writes one route file per
+// resource), grouped by the first segment after /api.
+export function groupRoutes(routes) {
+  const groups = new Map()
+  for (const route of routes) {
+    const [, first = '', second = ''] = route.pattern.split('/')
+    const name = first === 'api' ? second.replace(/^:.*/, '') || '/' : `/${first}`
+    if (!groups.has(name)) groups.set(name, [])
+    groups.get(name).push(route)
+  }
+  return groups
+}
+
+async function listBackendFeatures(backend) {
+  const groups = groupRoutes(backend.description.routes)
+  const { label } = backend.driver
+  if (groups.size === 0) {
+    console.log(`\nNo routes: the ${label} backend registers none yet.\n`)
+    return
+  }
+  console.log(`\nFeatures (${groups.size}, from the ${label} backend's routes):\n`)
+  for (const [name, routes] of groups) {
+    console.log(`  ${name}`)
+    const width = Math.max(...routes.map((r) => r.pattern.length))
+    for (const r of routes) {
+      const notes = [r.permission ? `🔑 ${r.permission}` : r.auth ? '🔒 auth' : '', r.body ? `body: ${r.body}` : '', r.response && r.response !== 'unknown' ? `-> ${r.response}` : '']
+      console.log(`    ${r.method.padEnd(6)} ${r.pattern.padEnd(width)}  ${notes.filter(Boolean).join('  ')}`.trimEnd())
+    }
+    console.log()
+  }
+}
+
 export async function listFeatures() {
   const baseDir = process.cwd()
+  const { compiledDrivers } = await import('../server/backends/index.js')
+  if (compiledDrivers().some((d) => d.present(baseDir))) {
+    const { backendApp } = await import('../server/backends/compiled.js')
+    const backend = await backendApp(baseDir)
+    if (backend) return listBackendFeatures(backend)
+  }
+
   const featuresDir = path.join(baseDir, 'app', 'Features')
 
   let entries

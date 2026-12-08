@@ -2,16 +2,17 @@
 // rfcs/0001-rust-backend.md step R3).
 //
 // One app (contract/auth/fixture + `tylix make:auth` + `tylix migrate`) on
-// one SQLite database, served by Node (`tylix start`) and by Rust
-// (crates/tylix/examples/auth_conformance.rs) at the same time:
+// one SQLite database, served by Node (`tylix start`) and by every other
+// backend's fixture (Rust: crates/tylix/examples/auth_conformance.rs) at
+// the same time:
 //
 //   auth.core      sign-up, email verification, login, /api/me, refresh
 //                  (rotation, the grace for parallel tabs, reuse
 //                  detection), logout, the login throttle
 //   auth.sessions  the device list, revoking one, change-password,
 //                  logout-all
-//   auth.mixed     both servers on the same people: sign up on one and
-//                  log in on the other, refresh a Node session on Rust and
+//   auth.mixed     Node and each other backend on the same people: sign up
+//                  on one and log in on the other, refresh a Node session there and
 //                  back, log out on one and be signed out on both, one
 //                  login throttle, a reset link mailed by one and used on
 //                  the other
@@ -31,6 +32,8 @@
 //   node contract/auth/run.mjs --db postgres   on PostgreSQL (TYLIX_TEST_POSTGRES=postgres://...)
 //   node contract/auth/run.mjs --db all        SQLite, then every database with a URL set
 //                                              (TYLIX_TEST_MYSQL, TYLIX_TEST_MARIADB, TYLIX_TEST_POSTGRES)
+//   node contract/auth/run.mjs --only rust     Node plus the backends named (default: every
+//                                              backend in contract/lib/backends.mjs)
 //   node contract/auth/run.mjs --keep          leave the work folder (path printed)
 //
 // Each run on a server database uses a fresh database (dropped after).
@@ -42,6 +45,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { selectBackends } from '../lib/backends.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const fixture = path.join(root, 'contract', 'auth', 'fixture')
@@ -80,7 +84,7 @@ const ENV = {
 
 const { createTokenSigner, sha256Hex, signToken } = await import(pathToFileURL(path.join(root, 'packages', 'auth', 'src', 'index.js')).href)
 const { createAdapter } = await import(pathToFileURL(path.join(root, 'packages', 'orm', 'src', 'index.js')).href)
-const { prepareRustConfig } = await import(pathToFileURL(path.join(root, 'packages', 'cli', 'src', 'server', 'rustBackend.js')).href)
+const { prepareBackendConfig } = await import(pathToFileURL(path.join(root, 'packages', 'cli', 'src', 'server', 'backends', 'compiled.js')).href)
 const signer = createTokenSigner({ secret: ENV.AUTH_SECRET })
 
 // ---- HTTP ------------------------------------------------------------------
@@ -555,8 +559,11 @@ async function waitForMail(db, to, subject, before) {
   return ''
 }
 
-// auth.mixed: both servers on the same people.
-async function mixed(node, rust, db) {
+// auth.mixed: Node and one other backend on the same people. Every address
+// carries the backend's name, so several backends share one database.
+async function mixed(node, other, db) {
+  const o = other.label
+  const addr = (who) => `mixed.${who}.${o}@example.com`
   let failed = 0
   let passed = 0
   async function step(id, target, req, expect) {
@@ -573,65 +580,65 @@ async function mixed(node, rust, db) {
   }
   const password = 'correct horse battery'
 
-  // Signed up on Rust, verified and logged in on Node, and back.
-  const bob = (await step('auth.mixed.register-on-rust', rust, { method: 'POST', path: '/api/register', body: { name: 'Bob', email: 'mixed.bob@example.com', password } }, (r) => json(r, 201)))?.json?.user
+  // Signed up on the other backend, verified and logged in on Node, and back.
+  const bob = (await step(`auth.mixed.register-on-${o}`, other, { method: 'POST', path: '/api/register', body: { name: 'Bob', email: addr('bob'), password } }, (r) => json(r, 201)))?.json?.user
   if (bob) {
     const job = await db.get('SELECT job, status, attempts FROM jobs WHERE payload = ?', [JSON.stringify({ userId: bob.id })])
     if (job?.job === 'SendWelcomeEmail') passed++
     else {
       failed++
-      console.log('  ✘ auth.mixed.rust-queues-welcome: no SendWelcomeEmail job for the Rust sign-up')
+      console.log(`  ✘ auth.mixed.${o}-queues-welcome: no SendWelcomeEmail job for the ${o} sign-up`)
     }
   }
   const bobToken = bob ? await verifyToken(bob) : 'x'
   await step('auth.mixed.verify-on-node', node, { path: `/api/auth/verify-email?token=${bobToken}` }, (r) => json(r, 200))
   const jar = {}
-  const nodeLogin = await step('auth.mixed.rust-hash-on-node', node, { method: 'POST', path: '/api/login', body: { email: 'mixed.bob@example.com', password } }, (r) => json(r, 200))
+  const nodeLogin = await step(`auth.mixed.${o}-hash-on-node`, node, { method: 'POST', path: '/api/login', body: { email: addr('bob'), password } }, (r) => json(r, 200))
   if (nodeLogin) keep(jar, nodeLogin)
   const meNode = await step('auth.mixed.me-on-node', node, { path: '/api/me', headers: cookieHeader(jar) }, (r) => json(r, 200))
-  await step('auth.mixed.node-token-on-rust', rust, { path: '/api/me', headers: cookieHeader(jar) }, (r) => json(r, 200, meNode?.json))
-  const r1 = await step('auth.mixed.refresh-node-session-on-rust', rust, { method: 'POST', path: '/api/auth/refresh', headers: cookieHeader(jar) }, (r) => {
+  await step(`auth.mixed.node-token-on-${o}`, other, { path: '/api/me', headers: cookieHeader(jar) }, (r) => json(r, 200, meNode?.json))
+  const r1 = await step(`auth.mixed.refresh-node-session-on-${o}`, other, { method: 'POST', path: '/api/auth/refresh', headers: cookieHeader(jar) }, (r) => {
     json(r, 200, { ok: true })
     sessionCookies(r)
   })
   if (r1) keep(jar, r1)
-  await step('auth.mixed.rust-token-on-node', node, { path: '/api/me', headers: cookieHeader(jar) }, (r) => json(r, 200, meNode?.json))
-  const r2 = await step('auth.mixed.refresh-rust-rotation-on-node', node, { method: 'POST', path: '/api/auth/refresh', headers: cookieHeader(jar) }, (r) => json(r, 200, { ok: true }))
+  await step(`auth.mixed.${o}-token-on-node`, node, { path: '/api/me', headers: cookieHeader(jar) }, (r) => json(r, 200, meNode?.json))
+  const r2 = await step(`auth.mixed.refresh-${o}-rotation-on-node`, node, { method: 'POST', path: '/api/auth/refresh', headers: cookieHeader(jar) }, (r) => json(r, 200, { ok: true }))
   if (r2) keep(jar, r2)
-  await step('auth.mixed.sessions-on-rust', rust, { path: '/api/auth/sessions', headers: cookieHeader(jar) }, (r) => {
+  await step(`auth.mixed.sessions-on-${o}`, other, { path: '/api/auth/sessions', headers: cookieHeader(jar) }, (r) => {
     json(r, 200)
     eq(r.json.sessions.map((s) => s.current), [true], 'one session, this one')
   })
-  await step('auth.mixed.logout-on-rust', rust, { method: 'POST', path: '/api/auth/logout', headers: cookieHeader(jar) }, (r) => noContent(r))
+  await step(`auth.mixed.logout-on-${o}`, other, { method: 'POST', path: '/api/auth/logout', headers: cookieHeader(jar) }, (r) => noContent(r))
   await step('auth.mixed.signed-out-on-node', node, { path: '/api/me', headers: cookieHeader(jar) }, (r) => json(r, 401, { error: 'Session ended' }))
-  await step('auth.mixed.refresh-on-node-after-rust-logout', node, { method: 'POST', path: '/api/auth/refresh', headers: cookieHeader(jar) }, (r) => json(r, 401))
+  await step(`auth.mixed.refresh-on-node-after-${o}-logout`, node, { method: 'POST', path: '/api/auth/refresh', headers: cookieHeader(jar) }, (r) => json(r, 401))
 
-  // Signed up on Node, logged in on Rust.
-  const cy = (await step('auth.mixed.register-on-node', node, { method: 'POST', path: '/api/register', body: { name: 'Cy', email: 'mixed.cy@example.com', password } }, (r) => json(r, 201)))?.json?.user
+  // Signed up on Node, logged in on the other backend.
+  const cy = (await step('auth.mixed.register-on-node', node, { method: 'POST', path: '/api/register', body: { name: 'Cy', email: addr('cy'), password } }, (r) => json(r, 201)))?.json?.user
   const cyToken = cy ? await verifyToken(cy) : 'x'
-  await step('auth.mixed.verify-on-rust', rust, { path: `/api/auth/verify-email?token=${cyToken}` }, (r) => json(r, 200))
+  await step(`auth.mixed.verify-on-${o}`, other, { path: `/api/auth/verify-email?token=${cyToken}` }, (r) => json(r, 200))
   const cyJar = {}
-  const rustLogin = await step('auth.mixed.node-hash-on-rust', rust, { method: 'POST', path: '/api/login', body: { email: 'mixed.cy@example.com', password } }, (r) => json(r, 200))
-  if (rustLogin) keep(cyJar, rustLogin)
-  await step('auth.mixed.rust-session-on-node', node, { path: '/api/me', headers: cookieHeader(cyJar) }, (r) => {
+  const otherLogin = await step(`auth.mixed.node-hash-on-${o}`, other, { method: 'POST', path: '/api/login', body: { email: addr('cy'), password } }, (r) => json(r, 200))
+  if (otherLogin) keep(cyJar, otherLogin)
+  await step(`auth.mixed.${o}-session-on-node`, node, { path: '/api/me', headers: cookieHeader(cyJar) }, (r) => {
     json(r, 200)
-    eq(r.json.email, 'mixed.cy@example.com', 'email')
+    eq(r.json.email, addr('cy'), 'email')
   })
   await step('auth.mixed.change-password-on-node', node, { method: 'POST', path: '/api/auth/change-password', headers: cookieHeader(cyJar), body: { currentPassword: password, password: 'brand new passphrase' } }, (r) => json(r, 200))
-  await step('auth.mixed.new-password-on-rust', rust, { method: 'POST', path: '/api/login', body: { email: 'mixed.cy@example.com', password: 'brand new passphrase' } }, (r) => json(r, 200))
+  await step(`auth.mixed.new-password-on-${o}`, other, { method: 'POST', path: '/api/login', body: { email: addr('cy'), password: 'brand new passphrase' } }, (r) => json(r, 200))
 
-  // A reset link mailed by Node, used on Rust.
-  const cyBefore = await mailCount(db, 'mixed.cy@example.com', 'Reset your password')
-  await step('auth.mixed.forgot-on-node', node, { method: 'POST', path: '/api/auth/forgot-password', body: { email: 'mixed.cy@example.com' } }, (r) => json(r, 200))
-  const cyMail = await waitForMail(db, 'mixed.cy@example.com', 'Reset your password', cyBefore)
+  // A reset link mailed by Node, used on the other backend.
+  const cyBefore = await mailCount(db, addr('cy'), 'Reset your password')
+  await step('auth.mixed.forgot-on-node', node, { method: 'POST', path: '/api/auth/forgot-password', body: { email: addr('cy') } }, (r) => json(r, 200))
+  const cyMail = await waitForMail(db, addr('cy'), 'Reset your password', cyBefore)
   const cyReset = /token=([0-9a-f]{64})/.exec(cyMail)?.[1] ?? ''
-  await step('auth.mixed.reset-on-rust', rust, { method: 'POST', path: '/api/auth/reset-password', body: { email: 'mixed.cy@example.com', token: cyReset, password: 'reset on the other side' } }, (r) => json(r, 200))
-  await step('auth.mixed.reset-password-on-node', node, { method: 'POST', path: '/api/login', body: { email: 'mixed.cy@example.com', password: 'reset on the other side' } }, (r) => json(r, 200))
+  await step(`auth.mixed.reset-on-${o}`, other, { method: 'POST', path: '/api/auth/reset-password', body: { email: addr('cy'), token: cyReset, password: 'reset on the other side' } }, (r) => json(r, 200))
+  await step('auth.mixed.reset-password-on-node', node, { method: 'POST', path: '/api/login', body: { email: addr('cy'), password: 'reset on the other side' } }, (r) => json(r, 200))
 
   // A sign-in started on one server finishes on the other: its sealed
   // state cookie opens there (the callback gets as far as the token
   // exchange with GitHub, which fails for this made-up code).
-  for (const [first, second] of [[node, rust], [rust, node]]) {
+  for (const [first, second] of [[node, other], [other, node]]) {
     const started = await step(`auth.mixed.oauth-start-on-${first.label}`, first, { path: '/api/auth/oauth/github' }, (r) => eq(r.status, 302, 'status'))
     const state = started ? new URL(started.headers.location).searchParams.get('state') : ''
     const cookie = started?.cookies?.[0]?.split(';')[0] ?? ''
@@ -645,12 +652,12 @@ async function mixed(node, rust, db) {
   }
 
   // One throttle: failures on either server count together.
-  const dee = { email: 'mixed.dee@example.com', password: 'wrong password' }
-  for (const [i, target] of [node, node, node, rust, rust].entries()) {
+  const dee = { email: addr('dee'), password: 'wrong password' }
+  for (const [i, target] of [node, node, node, other, other].entries()) {
     await step(`auth.mixed.throttle-failure-${i + 1}`, target, { method: 'POST', path: '/api/login', body: dee }, (r) => json(r, 401))
   }
   await step('auth.mixed.throttle-blocked-on-node', node, { method: 'POST', path: '/api/login', body: dee }, (r) => json(r, 429))
-  await step('auth.mixed.throttle-blocked-on-rust', rust, { method: 'POST', path: '/api/login', body: dee }, (r) => json(r, 429))
+  await step(`auth.mixed.throttle-blocked-on-${o}`, other, { method: 'POST', path: '/api/login', body: dee }, (r) => json(r, 429))
 
   return { failed, passed }
 }
@@ -686,7 +693,7 @@ async function prepare(dir) {
   run(process.execPath, [cli, 'migrate'], { cwd: dir, env })
   run(process.execPath, [cli, 'permission:sync'], { cwd: dir, env })
   // tylix.config and app/permissions for the binary, as `tylix dev` writes them.
-  await prepareRustConfig(dir)
+  await prepareBackendConfig(dir)
 }
 
 // ---- Databases -------------------------------------------------------------
@@ -742,10 +749,6 @@ async function openDb(dir) {
   }
 }
 
-function cargo() {
-  return spawnSync('cargo', ['--version']).status === 0 ? 'cargo' : path.join(os.homedir(), '.cargo', 'bin', 'cargo')
-}
-
 function startServer(label, cmd, cmdArgs, { cwd, port }) {
   const child = spawn(cmd, cmdArgs, { cwd, env: { ...process.env, ...ENV, NODE_ENV: 'production', PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] })
   child.output = ''
@@ -778,10 +781,11 @@ async function runOn(driver) {
     console.log(`Auth conformance (contract/auth) on ${driver}, app in ${dir}`)
     drop = await freshDatabase(driver)
     await prepare(dir)
-    run(cargo(), ['build', '-q', '--manifest-path', path.join(root, 'crates', 'Cargo.toml'), '-p', 'tylix', '--example', 'auth_conformance'])
     const node = startServer('node', process.execPath, [cli, 'start'], { cwd: dir, port: await freePort() })
-    const rust = startServer('rust', path.join(root, 'crates', 'target', 'debug', 'examples', 'auth_conformance'), ['--app', dir], { cwd: dir, port: await freePort() })
-    targets.push(node, rust)
+    targets.push(node)
+    for (const backend of backends) {
+      targets.push(startServer(backend.name, backend.fixture('auth'), ['--app', dir], { cwd: dir, port: await freePort() }))
+    }
     for (const t of targets) await waitUntilUp(t)
     db = await openDb(dir)
 
@@ -807,9 +811,11 @@ async function runOn(driver) {
       if (differ > 0) ok = false
     }
 
-    const m = await mixed(node, rust, db)
-    console.log(`${m.failed === 0 ? '✔' : '✘'} auth.mixed: ${m.passed}/${m.passed + m.failed} steps`)
-    if (m.failed > 0) ok = false
+    for (const other of targets.slice(1)) {
+      const m = await mixed(node, other, db)
+      console.log(`${m.failed === 0 ? '✔' : '✘'} auth.mixed (node + ${other.label}): ${m.passed}/${m.passed + m.failed} steps`)
+      if (m.failed > 0) ok = false
+    }
   } catch (err) {
     console.error(err)
     ok = false
@@ -825,6 +831,7 @@ async function runOn(driver) {
   return ok
 }
 
+const backends = selectBackends(option('--only'))
 const wanted = option('--db') ?? 'sqlite'
 const drivers = wanted === 'all' ? Object.keys(DATABASES).filter((d) => !DATABASES[d] || process.env[DATABASES[d]]) : wanted.split(',')
 let exitCode = 0

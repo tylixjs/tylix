@@ -13,7 +13,8 @@ import { runCheck } from './check.js'
 import { BUNDLE_DIR, PageBundleError, buildPageBundle, pageRenderSettings } from '../server/pageBundle.js'
 import { createPwa } from '../server/pwa.js'
 import { preparePlugins } from '../server/plugins.js'
-import { binaryPath, cargoBuild, compileErrors, describeRust, rustRoutes } from '../server/rustBackend.js'
+import { backendDriver } from '../server/backends/index.js'
+import { buildBackend, describeBackend, describedRoutes } from '../server/backends/compiled.js'
 import { writeRouteClient } from './routesTypes.js'
 
 const execFileAsync = promisify(execFile)
@@ -135,26 +136,26 @@ async function bundlePages(baseDir, config) {
   }
 }
 
-// backend: 'rust': `cargo build --release` of server/, whose build.rs
+// A compiled backend (Rust, Go, Java): the release build of server/, which
 // embeds .tylix/pages and public/ in the binary (so it runs after
 // bundlePages). Also refreshes the typed client from the binary's routes.
-async function buildRust(baseDir, config) {
-  console.log('\nBuilding the Rust backend (cargo build --release)...')
+async function buildCompiledBackend(baseDir, config, driver) {
+  console.log(`\nBuilding the ${driver.label} backend (${driver.buildCommand} --release)...`)
   try {
-    const result = await cargoBuild(baseDir, { release: true })
+    const result = await buildBackend(driver, baseDir, { release: true })
     if (!result.ok) {
-      console.log(`✘ The Rust backend failed to compile:\n\n${compileErrors(result.output)}`)
+      console.log(`✘ The ${driver.label} backend failed to compile:\n\n${driver.compileErrors(result.output)}`)
       return false
     }
     for (const line of result.output.split('\n')) {
       const embedded = /warning: .*?(Embedded .*)$/.exec(line)?.[1]
       if (embedded) console.log(`  ${embedded}`)
     }
-    const bin = await binaryPath(baseDir, { release: true })
+    const bin = await driver.binary(baseDir, { release: true })
     console.log(`✔ ${path.relative(baseDir, bin)} built (pages and public/ inside).`)
     if (config.typedRoutes !== false) {
-      const description = await describeRust(baseDir, { release: true })
-      const app = { routes: rustRoutes(description), apiDefinitions: description.definitions, features: [], frontend: {} }
+      const description = await describeBackend(driver, baseDir, { release: true })
+      const app = { routes: describedRoutes(driver, description), apiDefinitions: description.definitions, features: [], frontend: {} }
       const { changed } = await writeRouteClient(baseDir, app)
       if (changed.length) console.log(`✔ Typed API client updated: ${changed.join(', ')}`)
     }
@@ -244,12 +245,13 @@ export async function build() {
     if (!results.includes(false) && config) {
       results.push(await bundlePages(baseDir, config))
     }
-    if (!results.includes(false) && config?.backend === 'rust') {
-      results.push(await buildRust(baseDir, config))
+    const backend = backendDriver(config?.backend)
+    if (!results.includes(false) && backend) {
+      results.push(await buildCompiledBackend(baseDir, config, backend))
     }
   } else {
-    if (config?.backend === 'rust') {
-      console.log('✘ backend: "rust" serves native .tyx pages; a hosted frontend (React, Vue, ...) needs the Node backend for now.')
+    if (backendDriver(config?.backend)) {
+      console.log(`✘ backend: "${config.backend}" serves native .tyx pages; a hosted frontend (React, Vue, ...) needs the Node backend for now (rfcs/0003).`)
       results.push(false)
     }
     if (language === 'typescript') {

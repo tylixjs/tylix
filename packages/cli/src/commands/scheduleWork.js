@@ -8,8 +8,9 @@ import { configureObservability } from '../server/observability.js'
 import { openStore } from '../server/store.js'
 import { preparePlugins } from '../server/plugins.js'
 
-// Runs the app's scheduled tasks: in an app with backend: 'rust', the ones
-// its binary registers with App::schedule(), else app/schedule.{ts,js}.
+// Runs the app's scheduled tasks: in an app with a compiled backend (Rust,
+// Go, Java), the ones its binary registers (Rust: App::schedule()), else
+// app/schedule.{ts,js}.
 export async function scheduleWork() {
   const baseDir = process.cwd()
 
@@ -22,16 +23,15 @@ export async function scheduleWork() {
     .then(() => true)
     .catch(() => false)
 
-  const { hasRustBackend } = await import('../server/rustBackend.js')
-  if (hasRustBackend(baseDir)) {
-    const { rustBackendApp, runRustCommand } = await import('../server/rustBackend.js')
-    const rust = await rustBackendApp(baseDir)
-    if (rust?.description.schedule?.length) {
-      if (exists) console.log(`Scheduled tasks come from the Rust backend; app/schedule.${ext} is not run.`)
-      process.exit(await runRustCommand(baseDir, rust.bin, ['schedule:work']))
+  const { backendApp, runBinary } = await import('../server/backends/compiled.js')
+  const backend = await backendApp(baseDir)
+  if (backend) {
+    if (backend.description.schedule?.length) {
+      if (exists) console.log(`Scheduled tasks come from the ${backend.driver.label} backend; app/schedule.${ext} is not run.`)
+      process.exit(await runBinary(baseDir, backend.bin, ['schedule:work']))
     }
-    if (rust && !exists) {
-      console.error('Nothing is scheduled: register tasks with App::schedule() in server/src/main.rs (see server/src/schedule.rs).')
+    if (!exists) {
+      console.error(`Nothing is scheduled: ${backend.driver.hints.schedule}.`)
       process.exit(1)
     }
   }

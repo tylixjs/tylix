@@ -54,7 +54,7 @@
     "access": "public"
   },
   "scripts": {
-    "test": "node --test src/**/*.test.js"
+    "test": "node --test \"src/**/*.test.js\""
   },
   "dependencies": {
     "@tylix/auth": "^2.4.3",

@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { rustConfig, writeRustConfig } from './rustConfig.js'
+import { backendConfig, writeBackendConfig } from './backendConfig.js'
 
 test('the config file reaches the binary by variable name, secrets never', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-rust-config-'))
-  const out = await rustConfig(dir, {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-backend-config-'))
+  const out = await backendConfig(dir, {
     app: { name: 'Shop', debug: true },
     server: { port: 8080, trustedOrigins: ['https://a.example', 'https://b.example'], csp: { mode: 'enforce' } },
     database: { driver: 'postgres', host: 'db', password: 'hunter2', connectionString: 'postgres://u:p@h/d' },
@@ -34,26 +34,26 @@ test('the config file reaches the binary by variable name, secrets never', async
   const text = JSON.stringify(out)
   for (const secret of ['hunter2', 'never-in-a-build', 'key', ':pw@', 'u:p@h']) assert.ok(!text.includes(secret), secret)
 
-  const plainRedis = await rustConfig(dir, { store: { redisUrl: 'redis://cache:6379' } })
+  const plainRedis = await backendConfig(dir, { store: { redisUrl: 'redis://cache:6379' } })
   assert.equal(plainRedis.env.REDIS_URL, 'redis://cache:6379')
 
   // Written once; an unchanged config leaves the file (and cargo) alone.
-  const file = await writeRustConfig(dir, { app: { name: 'Shop' } })
+  const file = await writeBackendConfig(dir, { app: { name: 'Shop' } })
   const before = (await fs.stat(file)).mtimeMs
   await new Promise((r) => setTimeout(r, 20))
-  await writeRustConfig(dir, { app: { name: 'Shop' } })
+  await writeBackendConfig(dir, { app: { name: 'Shop' } })
   assert.equal((await fs.stat(file)).mtimeMs, before)
   await fs.rm(dir, { recursive: true, force: true })
 })
 
 test('roles setup from app/permissions', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-rust-config-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-backend-config-'))
   await fs.mkdir(path.join(dir, 'app'))
   await fs.writeFile(
     path.join(dir, 'app', 'permissions.js'),
     "export const permissions = { access() {}, options: { superAdmin: 'super-admin', defaultRoles: ['member'], ttl: 30 } }\n",
   )
-  const out = await rustConfig(dir, {})
+  const out = await backendConfig(dir, {})
   assert.deepEqual(out.config.permissions, { superAdmin: 'super-admin', defaultRoles: ['member'] })
   await fs.rm(dir, { recursive: true, force: true })
 })

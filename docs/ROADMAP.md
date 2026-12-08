@@ -154,7 +154,7 @@ each step is done when its contract module passes.
 - [x] **R3** `tylix-db` (SQLite first) and the auth endpoints on the shared tables: register, verify-email, login (shared throttle), refresh (rotation, grace, reuse detection), logout, logout-all, me, sessions, change-password. `contract/auth/run.mjs`: 56 steps match Node after normalizing tokens/ids/times, plus 26 cross-backend steps (log in on Node, refresh on Rust, and back). Done 2026-12-02
 - [x] **R4** `tylix dev` with `backend: 'rust'` (proxy + cargo rebuild), `create-tylix --backend rust`, typed client from `#[derive(Api)]`. `e2e/rust-backend.mjs` scaffolds the starter on Rust and runs it in dev and production. Done 2026-12-02
 - [x] **R5** Mail, queue, cache, channels on the shared tables. `contract/subsystems/run.mjs`: 32 steps (a value cached, a job dispatched, a mail sent or a message broadcast by either backend is seen by the other; Node and Rust workers share one queue), on SQLite, MySQL, MariaDB and Postgres with the database and the Redis store. Also the R3/R4 gaps: forgot/reset password, resend verification, social sign-in, roles and permissions, breached passwords, legacy tokens, `#[derive(Model)]`, `#[derive(Validate)]` + `Valid<T>`, `.auth()`/`.permission()` routes, MySQL/MariaDB/Postgres, `tylix.config` in the binary, Rust compile errors in the page overlay (`contract/auth/run.mjs`: 82 steps + 33 mixed, on every database). Done 2026-12-03
-- [ ] **R6** Deployer site type "Tylix (Rust)", signed release binaries
+- [x] **R6** Deployer site type "Tylix (Rust)" (`tylix-rust`): `tylix build` on the server, cargo output cached across releases, one binary per release, rollback to the previous binary, queue worker on the release binary. Done 2026-12-03 (deployer 319688d), run locally; a deploy + rollback on a real server is still owed. Prebuilt signed binaries and crates.io stay in Phase 7
 
 Crates (Cargo workspace in `crates/`):
 
@@ -170,6 +170,27 @@ Crates (Cargo workspace in `crates/`):
 - [ ] Supported targets: Linux x86_64 and aarch64 first
 
 **Exit:** passes the Phase 3 suite on MySQL, Postgres and SQLite.
+
+---
+
+## Proposed: more backends, every frontend on every backend
+
+RFC 0002 accepted 2026-12-08 (gate G5); RFC 0003 still a draft:
+
+- `rfcs/0002-go-and-java-backends.md`: `backend: 'go' | 'java'`. A shared
+  step B0 first (backend drivers in the CLI, contract runners that take a
+  target list, `TYLIX_DESCRIBE` pinned as a contract), then tracks G0-G6
+  and J0-J7 mirroring R0-R6, each step gated by the same contract modules.
+- `rfcs/0003-hosted-frontends-on-every-backend.md`: React, Vue, Svelte and
+  Angular on Rust, Go and Java. A document contract (F0), a build manifest
+  (F1), client-rendered documents served natively by each backend (F2),
+  SSR through a Node render worker the backend calls (F3), then dev,
+  scaffolding and deployer support (F4-F6). Rust first.
+- `docs/roadmap/BACKENDS.md`: the checklist for all of it. Every feature
+  of every package on Node, Rust, Go and Java with the step that delivers
+  it, Rust's own gaps (B1), backend branding in scaffolds, auth, PDF and
+  Excel (D0-D5), the reference app, workspaces, and what was taken from
+  the external polyglot proposal.
 
 ---
 
@@ -348,6 +369,7 @@ Revisit this list at each phase gate.
 | G2 | ~~End of Phase 3~~ | ~~Do we proceed with Rust?~~ Decided 2026-12-02: yes (RFC 0001) |
 | G3 | End of Phase 5 | Which subsystems stay JS-only? |
 | G4 | Before 1.0 | Do the 1.0 criteria hold? |
+| G5 | ~~Now (R6 is done)~~ | ~~Go and Java backends (RFC 0002)?~~ Decided 2026-12-08: yes, Go first, Java when Go reaches G3. Hosted frontends on Rust (RFC 0003, F0-F4) do not wait for Go |
 
 ---
 

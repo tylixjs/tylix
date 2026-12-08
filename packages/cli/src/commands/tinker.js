@@ -194,28 +194,29 @@ export async function tinker({ evalCode = null } = {}) {
   const config = app?.config ?? (await loadConfig(baseDir, language))
   const requestAs = app ? createRequester(app) : null
 
-  // backend: 'rust': the API is the server/ crate, so routes() and
+  // A compiled backend (Rust, Go, Java): the API is server/, so routes() and
   // request() go to its binary, built and started on first use (cargo
   // takes a while; tinker itself opens at once). It is rebuilt when a .rs
   // file changes, as in "tylix dev".
-  const rustBackend = config.backend === 'rust'
-  let rustServer = null
-  const rust = async () => {
-    if (!rustServer) {
-      const { createRustSupervisor, hasRustBackend } = await import('../server/rustBackend.js')
-      if (!hasRustBackend(baseDir)) throw new Error('backend is "rust" but server/Cargo.toml is missing.')
-      console.log('Building and starting the Rust backend (cargo build; the first build takes a while)...')
-      rustServer = createRustSupervisor(baseDir)
-      await rustServer.start()
+  const { backendDriver } = await import('../server/backends/index.js')
+  const compiled = backendDriver(config.backend)
+  let backendServer = null
+  const startBackend = async () => {
+    if (!backendServer) {
+      const { createBackendSupervisor } = await import('../server/backends/compiled.js')
+      if (!compiled.present(baseDir)) throw new Error(`backend is "${compiled.name}" but ${path.relative(baseDir, compiled.manifest(baseDir))} is missing.`)
+      console.log(`Building and starting the ${compiled.label} backend (${compiled.firstBuildNote})...`)
+      backendServer = createBackendSupervisor(compiled, baseDir)
+      await backendServer.start()
     }
-    if (rustServer.state.status !== 'ready') throw new Error(rustServer.state.error ?? 'The Rust backend is not running.')
-    return rustServer
+    if (backendServer.state.status !== 'ready') throw new Error(backendServer.state.error ?? `The ${compiled.label} backend is not running.`)
+    return backendServer
   }
-  const requestRust = async (method, url, { body = null, as = null, headers = {} } = {}) => {
+  const requestBackend = async (method, url, { body = null, as = null, headers = {} } = {}) => {
     if (typeof url !== 'string' || !url.startsWith('/')) {
       throw new Error(`Pass a path such as "/api/posts", not ${JSON.stringify(url)}.`)
     }
-    const server = await rust()
+    const server = await startBackend()
     const finalHeaders = { accept: 'application/json', ...headers }
     if (body != null) finalHeaders['content-type'] ??= 'application/json'
     if (as != null) {
@@ -272,7 +273,7 @@ export async function tinker({ evalCode = null } = {}) {
   //   request('POST', '/api/posts', { as: user, body: { title: 'Hi', body: '...' } })
   //   request('GET', '/api/public/posts')                    as a guest
   context.request = async (method, url, options) => {
-    if (rustBackend) return requestRust(method, url, options)
+    if (compiled) return requestBackend(method, url, options)
     if (!requestAs) throw new Error('The app could not be built; see the warning above.')
     return requestAs(method, url, options)
   }
@@ -297,8 +298,8 @@ export async function tinker({ evalCode = null } = {}) {
   }
 
   context.seed = async () => {
-    // A Rust app's seeders are in server/src/seeders: "tylix db:seed" runs them.
-    if (rustBackend) {
+    // A compiled backend's seeders are in server/: "tylix db:seed" runs them.
+    if (compiled) {
       const { dbSeed } = await import('./dbSeed.js')
       return dbSeed()
     }
@@ -377,7 +378,7 @@ export async function tinker({ evalCode = null } = {}) {
   }
 
   context.exit = async () => {
-    await rustServer?.close()
+    await backendServer?.close()
     await ConnectionManager.getAdapter()?.close?.()
     process.exit(0)
   }
@@ -385,15 +386,16 @@ export async function tinker({ evalCode = null } = {}) {
   // Every API route the server registers (feature CRUD, app/routes files,
   // auth), as recorded while building the app, plus where pages come from.
   context.routes = async () => {
-    // A Rust app's API is the binary's routes, plus any a Node feature adds.
+    // A compiled backend's API is the binary's routes, plus any a Node
+    // feature adds.
     let apiRoutes = app?.routes ?? null
-    if (rustBackend) apiRoutes = [...(apiRoutes ?? []), ...(await rust()).routes]
+    if (compiled) apiRoutes = [...(apiRoutes ?? []), ...(await startBackend()).routes]
     if (apiRoutes) {
       const width = Math.max(...apiRoutes.map((r) => r.pattern.length), 10)
       console.log('API routes:')
       for (const route of apiRoutes) {
         const method = route.method.padEnd(7)
-        const from = { routes: 'app/routes', feature: 'feature', auth: 'built-in auth', rust: 'server/' }[route.source] ?? route.source
+        const from = { routes: 'app/routes', feature: 'feature', auth: 'built-in auth', ...(compiled ? { [compiled.name]: 'server/' } : {}) }[route.source] ?? route.source
         const note = [route.auth ? '🔒 login required' : '', `(${from})`].filter(Boolean).join('  ')
         console.log(`  ${method} ${route.pattern.padEnd(width)}  ${note}`)
       }
@@ -490,7 +492,7 @@ Relations
   Post.belongsTo(post, "customer_id", Customer)
   Customer.hasMany(customer, Post, "customer_id")
 
-Your API (same middleware and auth as a real request${rustBackend ? '; a Rust app\'s binary is built and started on first use' : ''})
+Your API (same middleware and auth as a real request${compiled ? `; the ${compiled.label} binary is built and started on first use` : ''})
   request("GET", "/api/posts", { as: 1 })               as user 1
   request("POST", "/api/posts", { as: 1, body: { title: "Hi", body: "…" } })
   request("GET", "/api/public/posts")                   as a guest
@@ -513,7 +515,7 @@ Database
   db.run(sql, params)   raw INSERT/UPDATE/DELETE
   tables()              list tables/collections in the connected database
   migrate()             run pending migrations
-  seed()                ${rustBackend ? 'run the seeders in server/src/seeders (tylix db:seed)' : `run app/seeders/DatabaseSeeder.${ext}`}
+  seed()                ${compiled ? `run the seeders the ${compiled.label} backend registers (tylix db:seed)` : `run app/seeders/DatabaseSeeder.${ext}`}
 
 Project
   features()            print each feature's feature.json
@@ -539,14 +541,15 @@ REPL
 
   if (evalCode !== null) {
     await runEval(evalCode, context)
-    await rustServer?.close()
+    await backendServer?.close()
     await ConnectionManager.getAdapter()?.close?.()
     return
   }
 
-  // A Rust app's models are Rust; its data is reachable through db and request().
-  const modelsLine = rustBackend && loadedNames.length === 0
-    ? 'API: Rust (server/). routes() and request() use it; db.all(sql) reads the tables directly.'
+  // A compiled backend's models are in its language; its data is reachable
+  // through db and request().
+  const modelsLine = compiled && loadedNames.length === 0
+    ? `API: ${compiled.label} (${compiled.dir(baseDir)}/). routes() and request() use it; db.all(sql) reads the tables directly.`
     : `Models loaded: ${loadedNames.join(', ') || '(none found in app/models)'}`
   console.log(
     `Tylix Tinker — type help() for commands.\n${modelsLine}${
@@ -587,7 +590,7 @@ REPL
 
   Object.assign(replServer.context, context)
   replServer.on('exit', async () => {
-    await rustServer?.close()
+    await backendServer?.close()
     process.exit(0)
   })
 }

@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { isProductionWorker, readCargoMessages, rustDir, rustManifest, rustWorkerBinary } from './rustBackend.js'
-import { renderErrorPage } from '../utils/error-page.js'
+import rust, { readCargoMessages, rustDir, rustManifest } from './rust.js'
+import { isProductionWorker, workerBinary } from './compiled.js'
+import { renderErrorPage } from '../../utils/error-page.js'
 
 // What `cargo build --message-format=json` prints for a type error.
 const message = {
@@ -70,7 +71,7 @@ test('a worker reads APP_ENV=production from .env and runs the release binary, w
     await fs.writeFile(path.join(dir, '.env'), 'APP_ENV=production\n')
     const exe = process.platform === 'win32' ? '.exe' : ''
     await fs.writeFile(path.join(dir, 'server', 'target', 'release', `shop${exe}`), '')
-    const { bin, release } = await rustWorkerBinary(dir)
+    const { bin, release } = await workerBinary(rust, dir)
     assert.equal(release, true)
     assert.equal(bin, path.join(dir, 'server', 'target', 'release', `shop${exe}`))
   }))
@@ -93,4 +94,16 @@ test('the crate is in server/; an app from create-tylix 2.2.0 with backend/ stil
   await fs.writeFile(path.join(dir, 'server', 'Cargo.toml'), '[package]\nname = "new"\n')
   assert.equal(rustDir(dir), 'server')
   await fs.rm(dir, { recursive: true, force: true })
+})
+
+test('the driver rebuilds on .rs and .toml changes, never on target/', () => {
+  assert.equal(rust.watches('src/main.rs'), true)
+  assert.equal(rust.watches('Cargo.toml'), true)
+  assert.equal(rust.watches('target/debug/build/x.rs'), false)
+  assert.equal(rust.watches('README.md'), false)
+})
+
+test('compile errors start at the first error line', () => {
+  const output = '   Compiling shop v0.1.0\nerror[E0308]: mismatched types\n --> src/main.rs:1:1\n'
+  assert.equal(rust.compileErrors(output), 'error[E0308]: mismatched types\n --> src/main.rs:1:1')
 })

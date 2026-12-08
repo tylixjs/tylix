@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tylix.dev/contract/describe/v1.json",
+  "title": "What a Tylix backend binary prints with TYLIX_DESCRIBE=1",
+  "description": "One line of JSON on stdout, exit 0. The CLI writes app/types/api.d.ts from routes and definitions, and runs the delegated commands (queue:work, db:seed, schedule:work, channels:work) only when the matching list is non-empty. See contract/describe/README.md.",
+  "type": "object",
+  "required": ["version", "backend", "routes", "definitions", "jobs", "channels", "seeders", "schedule"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "backend": { "type": "string", "enum": ["rust", "go", "java"] },
+    "routes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["method", "pattern", "auth", "permission", "body", "response"],
+        "additionalProperties": false,
+        "properties": {
+          "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"] },
+          "pattern": { "type": "string", "pattern": "^/" },
+          "auth": { "type": "boolean" },
+          "permission": { "type": ["string", "null"] },
+          "body": { "type": ["string", "null"], "description": "TypeScript type of the request body, or null when the route reads none" },
+          "response": { "type": ["string", "null"], "description": "TypeScript type of the response body ('unknown' when not declared)" }
+        }
+      }
+    },
+    "definitions": {
+      "type": "array",
+      "description": "TypeScript declarations (export interface / export type) the route types refer to, each one complete",
+      "items": { "type": "string" }
+    },
+    "jobs": { "type": "array", "items": { "type": "string" }, "description": "Job names this binary's queue:work runs" },
+    "channels": { "type": "array", "items": { "type": "string" }, "description": "Channel names this binary's channels:work serves" },
+    "seeders": { "type": "array", "items": { "type": "string" }, "description": "Seeder names, in the order db:seed runs them" },
+    "schedule": { "type": "array", "items": { "type": "string" }, "description": "One line per task: '<name> (every 5m)' or '<name> (daily 03:00)'" }
+  }
+}

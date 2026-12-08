@@ -29,6 +29,9 @@ jobs:
       # The JS auth code must still produce the committed vectors; the Rust
       # crates are then tested against the same file.
       - run: node scripts/auth-vectors.mjs --check
+      # Same for validation: contract/validation/vectors.json is what
+      # @tylix/shared/validation answers (cargo test checks Rust against it).
+      - run: node scripts/validation-vectors.mjs --check
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -51,6 +54,9 @@ jobs:
       - run: node contract/auth/run.mjs
       # contract/subsystems: cache, queue, mail and channels shared by both.
       - run: node contract/subsystems/run.mjs
+      # contract/describe: what TYLIX_DESCRIBE=1 prints and the binary's
+      # command line, the same for every backend.
+      - run: node contract/describe/run.mjs
 
   rust-databases:
     name: Rust backend on MySQL, MariaDB, Postgres and Redis
@@ -122,7 +128,7 @@ jobs:
       - run: npm ci
       # create-tylix --backend rust, then the starter in tylix dev and
       # tylix build + tylix start.
-      - run: node e2e/rust-backend.mjs
+      - run: node e2e/backend.mjs --backend rust
         env:
           TYLIX_E2E_DIR: ${{ runner.temp }}/tylix-e2e
       - if: failure()

@@ -56,7 +56,10 @@ test('strings and lists', () => {
   assert.equal(validate({ url: 'https://tylix.dev/x' }, { url: [isUrl] }).valid, true)
   assert.equal(validate({ url: 'javascript:alert(1)' }, { url: [isUrl] }).valid, false)
   assert.equal(validate({ day: '2026-11-13' }, { day: [isDate] }).valid, true)
-  assert.equal(validate({ day: '2026-02-30T10:00:00Z' }, { day: [isDate] }).valid, true, 'Date.parse rolls over; accepted')
+  // Date.parse rolls 2026-02-30 over to March 2; the calendar check doesn't.
+  assert.equal(validate({ day: '2026-02-30T10:00:00Z' }, { day: [isDate] }).valid, false, 'no February 30th')
+  assert.equal(validate({ day: '2026-02-29' }, { day: [isDate] }).valid, false, '2026 is not a leap year')
+  assert.equal(validate({ day: '2028-02-29' }, { day: [isDate] }).valid, true, '2028 is')
   assert.equal(validate({ day: 'tomorrow' }, { day: [isDate] }).valid, false)
   assert.equal(validate({ tags: ['a'] }, { tags: [isArray, maxLength(1)] }).valid, true)
   assert.deepEqual(validate({ tags: ['a', 'b'] }, { tags: [maxLength(1)] }).errors, { tags: ['Choose at most 1.'] })

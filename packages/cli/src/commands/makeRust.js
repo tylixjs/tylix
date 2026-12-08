@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { detectLanguage, exists, loadConfig } from '@tylix/shared'
-import { hasRustBackend, rustDir } from '../server/rustBackend.js'
+import rust, { rustDir } from '../server/backends/rust.js'
 
 // The make:* commands for an app with backend: "rust" in tylix.config.
 // Its server code is the Cargo crate in server/ (backend/ in apps from
@@ -11,7 +11,7 @@ import { hasRustBackend, rustDir } from '../server/rustBackend.js'
 
 // The crate's folder when this is a Rust app, else null.
 export async function rustCrate(baseDir) {
-  if (!hasRustBackend(baseDir)) return null
+  if (!rust.present(baseDir)) return null
   const config = await loadConfig(baseDir, await detectLanguage(baseDir))
   if (config.backend !== 'rust') return null
   return path.join(baseDir, rustDir(baseDir))

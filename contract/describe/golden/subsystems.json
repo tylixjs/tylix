@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "routes": [
+    {
+      "method": "POST",
+      "pattern": "/api/cache/set",
+      "auth": false,
+      "permission": null,
+      "body": "Named",
+      "response": "unknown"
+    },
+    {
+      "method": "POST",
+      "pattern": "/api/cache/get",
+      "auth": false,
+      "permission": null,
+      "body": "Named",
+      "response": "unknown"
+    },
+    {
+      "method": "POST",
+      "pattern": "/api/cache/forget",
+      "auth": false,
+      "permission": null,
+      "body": "Named",
+      "response": "unknown"
+    },
+    {
+      "method": "POST",
+      "pattern": "/api/cache/clear",
+      "auth": false,
+      "permission": null,
+      "body": "Record<string, unknown>",
+      "response": "unknown"
+    },
+    {
+      "method": "POST",
+      "pattern": "/api/cache/remember",
+      "auth": false,
+      "permission": null,
+      "body": "Named",
+      "response": "unknown"
+    },
+    {
+      "method": "POST",
+      "pattern": "/api/store/increment",
+      "auth": false,
+      "permission": null,
+      "body": "Record<string, unknown>",
+      "response": "unknown"
+    },
+    {
+      "method": "POST",
+      "pattern": "/api/dispatch",
+      "auth": false,
+      "permission": null,
+      "body": "Record<string, unknown>",
+      "response": "unknown"
+    },
+    {
+      "method": "POST",
+      "pattern": "/api/mail",
+      "auth": false,
+      "permission": null,
+      "body": "Record<string, unknown>",
+      "response": "unknown"
+    },
+    {
+      "method": "POST",
+      "pattern": "/api/broadcast",
+      "auth": false,
+      "permission": null,
+      "body": "Record<string, unknown>",
+      "response": "unknown"
+    }
+  ],
+  "definitions": [
+    "export interface Named {\n  name: string\n  value: unknown | null\n  ttl: number | null\n  at: unknown | null\n}"
+  ],
+  "jobs": [
+    "<Label>Echo",
+    "<Label>Fails",
+    "<Label>Flaky"
+  ],
+  "channels": [
+    "chat"
+  ],
+  "seeders": [
+    "First",
+    "Second"
+  ],
+  "schedule": []
+}

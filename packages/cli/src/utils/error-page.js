@@ -103,6 +103,9 @@ function editorLink(file, line, column) {
 // opts.diagnostics (from locateCompileError) gives exact positions:
 //   [{ file, source, line, column, endLine, endColumn, message, origin }]
 // Without it the page falls back to the "at line N" in the message.
+// Diagnostics from a compiled backend carry its name as their origin.
+const BACKEND_COMPILERS = { rust: 'Rust', go: 'Go', java: 'Java' }
+
 export function renderErrorPage(error, opts = {}) {
   const diagnostics =
     Array.isArray(opts.diagnostics) && opts.diagnostics.length > 0
@@ -126,8 +129,8 @@ export function renderErrorPage(error, opts = {}) {
     ? 'Template Compile Error'
     : primary.origin === 'typecheck'
       ? 'Type Error'
-      : primary.origin === 'rust'
-        ? 'Rust Compile Error'
+      : BACKEND_COMPILERS[primary.origin]
+        ? `${BACKEND_COMPILERS[primary.origin]} Compile Error`
         : 'Compile Error'
   const openLink = primary ? editorLink(file, line, column) : null
   const others = diagnostics ? diagnostics.slice(1) : []

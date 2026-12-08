@@ -126,21 +126,36 @@ fn length_of(v: Option<&Value>) -> Option<usize> {
 
 static EMAIL: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"^[^\s@]+@[^\s@]+\.[^\s@]+$").expect("email"));
+// The shared rule's pattern, with each part captured: hour, minute,
+// second, fraction, offset hour and minute.
 static ISO_DATE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$").expect("date")
+    regex::Regex::new(r"^\d{4}-\d{2}-\d{2}(?:[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(?:Z|[+-](\d{2}):?(\d{2}))?)?$")
+        .expect("date")
 });
 
+// What the shared rule accepts: its pattern, a day that exists in the
+// calendar, and a time and offset Date.parse takes (hours 0-23 or exactly
+// 24:00, minutes and seconds 0-59, offsets up to 23:59).
 fn valid_date(s: &str) -> bool {
-    if !ISO_DATE.is_match(s) {
+    let Some(parts) = ISO_DATE.captures(s) else {
         return false;
-    }
+    };
     let (y, m, d) = (&s[0..4], &s[5..7], &s[8..10]);
     let (Ok(y), Ok(m), Ok(d)) = (y.parse::<u32>(), m.parse::<u32>(), d.parse::<u32>()) else {
         return false;
     };
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
     let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    (1..=12).contains(&m) && d >= 1 && d <= days[m as usize - 1]
+    if !((1..=12).contains(&m) && d >= 1 && d <= days[m as usize - 1]) {
+        return false;
+    }
+    let part = |i: usize| parts.get(i).map(|p| p.as_str().parse::<u32>().unwrap_or(u32::MAX));
+    let (hour, minute, second) = (part(1).unwrap_or(0), part(2).unwrap_or(0), part(3).unwrap_or(0));
+    let fraction_is_zero = parts.get(4).is_none_or(|f| f.as_str()[1..].bytes().all(|b| b == b'0'));
+    let end_of_day = hour == 24 && minute == 0 && second == 0 && fraction_is_zero;
+    let time_ok = (hour < 24 || end_of_day) && minute < 60 && second < 60;
+    let offset_ok = part(5).is_none_or(|h| h < 24) && part(6).is_none_or(|m| m < 60);
+    time_ok && offset_ok
 }
 
 impl Check {

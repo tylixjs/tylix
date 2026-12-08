@@ -39,13 +39,13 @@ export async function writeRouteClient(baseDir, app, { check = false } = {}) {
   return { changed, routes: generated.routes }
 }
 
-// The Rust backend's routes, from a fresh `cargo build` of server/.
-async function rustApp(baseDir) {
-  const { cargoBuild, compileErrors, describeRust, rustRoutes } = await import('../server/rustBackend.js')
-  const built = await cargoBuild(baseDir)
-  if (!built.ok) throw new Error(`The Rust backend failed to compile:\n${compileErrors(built.output)}`)
-  const description = await describeRust(baseDir)
-  return { routes: rustRoutes(description), apiDefinitions: description.definitions, features: [], frontend: {}, close: async () => {} }
+// A compiled backend's routes, from a fresh build of server/.
+async function compiledApp(baseDir, driver) {
+  const { buildBackend, describeBackend, describedRoutes } = await import('../server/backends/compiled.js')
+  const built = await buildBackend(driver, baseDir)
+  if (!built.ok) throw new Error(`The ${driver.label} backend failed to compile:\n${driver.compileErrors(built.output)}`)
+  const description = await describeBackend(driver, baseDir)
+  return { routes: describedRoutes(driver, description), apiDefinitions: description.definitions, features: [], frontend: {}, close: async () => {} }
 }
 
 // tylix routes:types [--check]
@@ -56,7 +56,9 @@ export async function routesTypes({ check = false } = {}) {
   const config = await loadConfig(baseDir, await detectLanguage(baseDir))
   const { createApp } = await import('../server/createApp.js')
   // The real app, without its frontend: every API route, as registered.
-  const app = config.backend === 'rust' ? await rustApp(baseDir) : await createApp(baseDir, { frontend: false })
+  const { backendDriver } = await import('../server/backends/index.js')
+  const driver = backendDriver(config.backend)
+  const app = driver ? await compiledApp(baseDir, driver) : await createApp(baseDir, { frontend: false })
   try {
     const { changed, routes } = await writeRouteClient(baseDir, app, { check })
     if (check) {

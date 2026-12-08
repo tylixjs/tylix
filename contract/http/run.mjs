@@ -10,7 +10,8 @@
 //   node contract/http/run.mjs                    build the fixture, serve it with Node
 //                                                 and Rust (from disk and from a pack),
 //                                                 run every case on each
-//   node contract/http/run.mjs --only node        one backend (node | rust | rust-pack)
+//   node contract/http/run.mjs --only rust        Node plus the backends named (rust,
+//                                                 rust-pack, go, ...: contract/lib/backends.mjs)
 //   node contract/http/run.mjs --base <url>       only the cases' own checks, against a
 //                                                 server already serving the fixture
 //   --keep                                        leave the work folder (path printed)
@@ -27,6 +28,7 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { BACKENDS, selectBackends, wanted } from '../lib/backends.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const fixture = path.join(root, 'contract', 'http', 'fixture')
@@ -691,19 +693,6 @@ function prepare(dir) {
   })
 }
 
-function cargo() {
-  const home = path.join(os.homedir(), '.cargo', 'bin', 'cargo')
-  return spawnSync('cargo', ['--version']).status === 0 ? 'cargo' : home
-}
-
-function buildRust(dir) {
-  const manifest = path.join(root, 'crates', 'Cargo.toml')
-  run(cargo(), ['build', '-q', '--manifest-path', manifest, '-p', 'tylix-http', '--example', 'conformance', '-p', 'tylix-pages', '--example', 'pack'])
-  const bin = (name) => path.join(root, 'crates', 'target', 'debug', 'examples', name)
-  run(bin('pack'), [dir, path.join(dir, 'conformance.pack'), '3'])
-  return bin('conformance')
-}
-
 async function waitUntilUp(base, child, label) {
   const started = Date.now()
   while (Date.now() - started < 60000) {
@@ -759,19 +748,26 @@ if (base) {
 }
 
 const only = option('--only')
+const backends = selectBackends(only, { variants: Object.keys(BACKENDS).map((name) => `${name}-pack`) })
 const dir = process.env.TYLIX_HTTP_DIR ?? fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-http-'))
 const targets = []
 let exitCode = 0
 try {
   console.log(`HTTP conformance (contract/http), fixture built in ${dir}`)
   prepare(dir)
-  const wanted = (name) => !only || only === name || name === 'node'
   targets.push(startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: dir, port: await freePort() }))
-  if (wanted('rust') || wanted('rust-pack')) {
-    const bin = buildRust(dir)
-    if (wanted('rust')) targets.push(startServer('rust', bin, ['--app', dir], { cwd: dir, port: await freePort() }))
-    if (wanted('rust-pack')) {
-      targets.push(startServer('rust-pack', bin, ['--app', dir, '--pack', path.join(dir, 'conformance.pack')], { cwd: dir, port: await freePort() }))
+  // Every other backend twice: serving the built app from disk, and from
+  // the pack a release build embeds (<name>-pack).
+  for (const backend of backends) {
+    const fromDisk = wanted(only, backend.name)
+    const fromPack = wanted(only, `${backend.name}-pack`)
+    if (!fromDisk && !fromPack) continue
+    const bin = backend.fixture('http')
+    if (fromDisk) targets.push(startServer(backend.name, bin, ['--app', dir], { cwd: dir, port: await freePort() }))
+    if (fromPack) {
+      const pack = path.join(dir, `${backend.name}.pack`)
+      backend.pack(dir, pack)
+      targets.push(startServer(`${backend.name}-pack`, bin, ['--app', dir, '--pack', pack], { cwd: dir, port: await freePort() }))
     }
   }
   for (const t of targets) await waitUntilUp(t.base, t.child, t.label)

@@ -58,7 +58,7 @@ cd ..
 node contract/http/run.mjs                  # HTTP: Node vs Rust, byte for byte
 node contract/auth/run.mjs                  # auth: both servers on one database
 node contract/subsystems/run.mjs            # cache, queue, mail, channels, seeders
-node e2e/rust-backend.mjs                   # scaffold, dev, build, start
+node e2e/backend.mjs --backend rust        # scaffold, dev, build, start
 ```
 
 With MySQL, MariaDB, Postgres and Redis running (URLs as in

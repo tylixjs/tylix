@@ -13,7 +13,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { Server } from '@tylix/core'
 import { createApp } from '../server/createApp.js'
-import { binaryPath } from '../server/rustBackend.js'
+import { backendDriver } from '../server/backends/index.js'
 
 const DRIVER_LABELS = {
   sqlite: 'SQLite',
@@ -81,11 +81,11 @@ function runPrimary(count, config) {
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => shutdown(signal))
 }
 
-// backend: 'rust': the release binary `tylix build` made, with the pages
-// and public/ inside it. One process (it is multi-threaded); signals are
-// passed on, and its exit code is ours.
-async function runRust(baseDir, { port }) {
-  const bin = await binaryPath(baseDir, { release: true })
+// A compiled backend (Rust, Go, Java): the release binary `tylix build`
+// made, with the pages and public/ inside it. One process (it is
+// multi-threaded); signals are passed on, and its exit code is ours.
+async function runCompiledBackend(baseDir, driver, { port }) {
+  const bin = await driver.binary(baseDir, { release: true })
   if (!existsSync(bin)) {
     throw new Error(`${path.relative(baseDir, bin)} doesn't exist yet. Run "tylix build" first.`)
   }
@@ -111,7 +111,8 @@ export async function start({ port, workers } = {}) {
     let count
     try {
       const config = await loadConfig(baseDir, await detectLanguage(baseDir))
-      if (config.backend === 'rust') return runRust(baseDir, { port })
+      const backend = backendDriver(config.backend)
+      if (backend) return runCompiledBackend(baseDir, backend, { port })
       count = workerCount(workers, config.server.workers)
       if (count > 1) {
         if (port) config.server.port = port

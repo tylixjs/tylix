@@ -114,15 +114,12 @@ export async function doctor() {
     const pkg = JSON.parse(await fs.readFile(path.resolve(__dirname, '..', '..', 'package.json'), 'utf-8'))
     return pkg.version
   })
-  // backend: 'rust' (read from the config file below; its folder is enough
-  // to know cargo is needed).
-  const rust = await import('../server/rustBackend.js')
-  const rustApp = rust.hasRustBackend(baseDir)
-  if (rustApp) {
-    await check('cargo', async () => {
-      const { stdout } = await execFileAsync(rust.cargoCommand(), ['--version'])
-      return stdout.trim().replace(/^cargo /, '')
-    })
+  // A compiled backend (backend in the config file below; its folder is
+  // enough to know its toolchain is needed).
+  const { backendDriver, compiledDrivers } = await import('../server/backends/index.js')
+  const { describeBackend } = await import('../server/backends/compiled.js')
+  for (const driver of compiledDrivers()) {
+    if (driver.present(baseDir)) await check(driver.toolchainName, () => driver.toolchainVersion())
   }
   console.log()
 
@@ -172,26 +169,29 @@ export async function doctor() {
     })
   }
 
-  // backend: 'rust': routes, jobs, seeders and the schedule are in server/.
-  const rustBackend = config?.backend === 'rust'
-  if (rustBackend) {
-    await check('server/', async () => {
-      if (!rustApp) throw new Error('backend is "rust" but server/Cargo.toml is missing')
-      return `${rust.rustDir(baseDir)}/Cargo.toml (Rust backend)`
+  // A compiled backend: routes, jobs, seeders and the schedule are in
+  // server/.
+  const compiled = backendDriver(config?.backend)
+  if (compiled) {
+    const present = compiled.present(baseDir)
+    const manifest = path.relative(baseDir, compiled.manifest(baseDir))
+    await check(`${compiled.dir(baseDir)}/`, async () => {
+      if (!present) throw new Error(`backend is "${compiled.name}" but ${manifest} is missing`)
+      return `${manifest} (${compiled.label} backend)`
     })
-    // Doctor doesn't compile: it asks the binary cargo last built, which
+    // Doctor doesn't compile: it asks the binary last built, which
     // "tylix dev" (debug) or "tylix build" (release) made.
-    if (rustApp) {
-      await check('Rust build', async () => {
-        const release = await rust.binaryPath(baseDir, { release: true })
-        const debug = await rust.binaryPath(baseDir)
+    if (present) {
+      await check(`${compiled.label} build`, async () => {
+        const release = await compiled.binary(baseDir, { release: true })
+        const debug = await compiled.binary(baseDir)
         const bin = (await pathExists(release)) && (production || !(await pathExists(debug))) ? release : debug
         if (!(await pathExists(bin))) {
           const message = production ? 'no release binary: run "tylix build" before "tylix start"' : 'not built yet: "tylix dev" builds it'
           if (production) throw new Error(message)
           return warn(message)
         }
-        const description = await rust.describeRust(baseDir, { release: bin === release })
+        const description = await describeBackend(compiled, baseDir, { release: bin === release })
         const routes = description.routes.length
         const parts = [`${routes} route${routes === 1 ? '' : 's'}`]
         for (const [key, one] of [['jobs', 'job'], ['seeders', 'seeder'], ['channels', 'channel']]) {
@@ -277,8 +277,8 @@ export async function doctor() {
     })
   }
 
-  // A Rust app's models are Rust (server/src); app/models is Node's.
-  if (!rustBackend) await check('models', async () => {
+  // A compiled backend's models are in its own language (server/); app/models is Node's.
+  if (!compiled) await check('models', async () => {
     const files = await walk(path.join(baseDir, 'app', 'models'), (name) => name.endsWith(`.${ext}`))
     const broken = []
     for (const file of files) {
