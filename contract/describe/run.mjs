@@ -98,7 +98,7 @@ if (args.includes('--update')) {
 }
 
 const golden = JSON.parse(fs.readFileSync(goldenFile, 'utf8'))
-for (const backend of selectBackends(option('--only'))) {
+for (const backend of selectBackends(option('--only'), { module: 'describe' })) {
   console.log(`Describe contract (contract/describe) on ${backend.name}`)
   const before = { passed, failed }
   for (const module of ['subsystems', 'auth']) {

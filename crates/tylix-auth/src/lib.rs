@@ -15,12 +15,14 @@
 //! - [`Sealer`]: AES-256-GCM sealed values (the OAuth state cookie)
 //! - [`legacy`]: two-part tokens of controllers made before 1.5
 //! - [`breach`]: the Have I Been Pwned range check's hash split
+//! - [`mfa`]: TOTP codes for authenticator apps, and one-time recovery codes
 
 pub mod breach;
 pub mod cookies;
 mod encoding;
 mod keyring;
 pub mod legacy;
+pub mod mfa;
 pub mod password;
 pub mod refresh;
 mod seal;

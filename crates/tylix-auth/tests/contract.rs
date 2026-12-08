@@ -4,9 +4,14 @@
 
 use serde_json::Value;
 use tylix_auth::cookies::{ACCESS_TOKEN_COOKIE, ACCESS_TOKEN_PATH, REFRESH_TOKEN_COOKIE, REFRESH_TOKEN_PATH};
+use tylix_auth::legacy::verify_legacy_access_token;
+use tylix_auth::mfa::{
+    TotpAlgorithm, TotpOptions, TotpUri, VerifyTotpOptions, base32_decode, base32_encode, generate_totp, totp_uri,
+    verify_recovery_code, verify_totp,
+};
 use tylix_auth::password::verify_password;
 use tylix_auth::refresh::{RefreshMatch, hash_refresh_token, match_refresh_token};
-use tylix_auth::{Keyring, TokenSigner, VerifyOptions, base64url_encode};
+use tylix_auth::{Keyring, Sealer, TokenSigner, VerifyOptions, base64url_encode};
 
 fn vectors() -> Value {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contract/auth/vectors.json");
@@ -143,4 +148,130 @@ fn cookies() {
     assert_eq!(v["cookies"]["access"]["path"], ACCESS_TOKEN_PATH);
     assert_eq!(v["cookies"]["refresh"]["name"], REFRESH_TOKEN_COOKIE);
     assert_eq!(v["cookies"]["refresh"]["path"], REFRESH_TOKEN_PATH);
+}
+
+#[test]
+fn sealed_values() {
+    let v = vectors();
+    let cases = v["seals"].as_array().expect("seal vectors");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let sealer = Sealer::new(Keyring::new(str_list(&case["secrets"])).unwrap());
+        let label = case["note"].as_str().or(case["purpose"].as_str()).unwrap();
+        let got = sealer.unseal(case["sealed"].as_str().unwrap(), case["purpose"].as_str().unwrap());
+        match &case["value"] {
+            Value::Null => assert_eq!(got, None, "{label}: opened a value Node refuses"),
+            want => assert_eq!(got.as_ref(), Some(want), "{label}"),
+        }
+    }
+}
+
+#[test]
+fn legacy_tokens() {
+    let v = vectors();
+    let cases = v["legacyTokens"].as_array().expect("legacy token vectors");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let label = case["note"].as_str().or(case["error"].as_str()).unwrap_or("valid");
+        let got = verify_legacy_access_token(case["token"].as_str().unwrap(), case["secret"].as_str().unwrap());
+        if case["valid"].as_bool().unwrap() {
+            assert_eq!(got.map(Value::Object).as_ref(), Ok(&case["payload"]), "{label}");
+        } else {
+            assert_eq!(got.err(), case["error"].as_str(), "{label}");
+        }
+    }
+}
+
+#[test]
+fn totp_codes() {
+    let v = vectors();
+    let cases = v["totp"].as_array().expect("TOTP vectors");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let options = TotpOptions {
+            time_ms: case["time"].as_i64(),
+            digits: case["digits"].as_u64().unwrap() as u32,
+            period: case["period"].as_u64().unwrap() as u32,
+            algorithm: TotpAlgorithm::parse(case["algorithm"].as_str().unwrap()),
+        };
+        let got = generate_totp(case["secret"].as_str().unwrap(), &options);
+        assert_eq!(
+            got.as_deref(),
+            case["code"].as_str(),
+            "{} at {}",
+            case["algorithm"],
+            case["time"]
+        );
+    }
+}
+
+#[test]
+fn totp_verification() {
+    for case in vectors()["totpVerify"].as_array().expect("TOTP verify vectors") {
+        let label = case["note"].as_str().or(case["code"].as_str()).unwrap();
+        let options = VerifyTotpOptions {
+            totp: TotpOptions::at(case["time"].as_i64().unwrap()),
+            window: case["window"].as_u64().unwrap() as u32,
+            last_used_step: case["lastUsedStep"].as_i64(),
+        };
+        let got = verify_totp(
+            case["code"].as_str().unwrap(),
+            case["secret"].as_str().unwrap(),
+            &options,
+        );
+        let want = &case["result"];
+        assert_eq!(got.valid, want["valid"].as_bool().unwrap(), "{label}: valid");
+        assert_eq!(got.replay, want["replay"].as_bool().unwrap_or(false), "{label}: replay");
+        assert_eq!(got.step, want["step"].as_i64(), "{label}: step");
+    }
+}
+
+#[test]
+fn base32() {
+    let v = vectors();
+    for case in v["base32"].as_array().expect("base32 vectors") {
+        let raw = hex::decode(case["hex"].as_str().unwrap()).unwrap();
+        assert_eq!(base32_encode(&raw), case["base32"].as_str().unwrap());
+    }
+    for case in v["base32Decoding"].as_array().expect("base32 decoding vectors") {
+        let text = case["text"].as_str().unwrap();
+        assert_eq!(
+            base32_decode(text).map(hex::encode).as_deref(),
+            case["hex"].as_str(),
+            "decode {text:?}"
+        );
+    }
+}
+
+#[test]
+fn totp_uris() {
+    for case in vectors()["totpUris"].as_array().expect("otpauth URI vectors") {
+        let mut uri = TotpUri::new(
+            case["secret"].as_str().unwrap(),
+            case["issuer"].as_str().unwrap(),
+            case["account"].as_str().unwrap(),
+        );
+        if let Some(digits) = case["digits"].as_u64() {
+            uri.digits = digits as u32;
+        }
+        if let Some(period) = case["period"].as_u64() {
+            uri.period = period as u32;
+        }
+        if let Some(algorithm) = case["algorithm"].as_str() {
+            uri.algorithm = TotpAlgorithm::parse(algorithm);
+        }
+        assert_eq!(totp_uri(&uri).as_deref(), case["uri"].as_str());
+    }
+}
+
+#[test]
+fn recovery_codes() {
+    let v = vectors();
+    let cases = v["recovery"].as_array().expect("recovery code vectors");
+    assert!(!cases.is_empty());
+    for case in cases {
+        let code = case["code"].as_str().unwrap();
+        let want = usize::try_from(case["index"].as_i64().unwrap()).ok();
+        assert_eq!(verify_recovery_code(code, &str_list(&case["hashes"])), want, "{code:?}");
+    }
 }

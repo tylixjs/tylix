@@ -23,6 +23,45 @@ All Tylix packages share one version number and are released together.
   way; contract runners take `--only node,rust,...`; `contract/describe`
   pins what `TYLIX_DESCRIBE=1` prints and the binary's command line.
 
+### Go backend: step G0 (RFC 0002)
+- `go/`, the Go module `github.com/tylixjs/tylix/go`. Its `auth` package
+  is Tylix auth for any Go program: scrypt password hashes, the
+  `AUTH_SECRET` keyring, typed HS256 tokens, refresh hashes, sealed
+  values, legacy tokens, TOTP and recovery codes, all byte-compatible with
+  `@tylix/auth` and the Rust crate. `ordered` reads and writes JSON the way
+  JavaScript does (key order, `JSON.stringify` bytes). `backend: 'go'`
+  itself comes in later steps.
+- `contract/auth/vectors.json` grew from 19 to 109 cases: sealed values,
+  legacy tokens, TOTP (with the RFC 6238 test vectors), base32,
+  `otpauth://` URIs and recovery codes. Go and Rust pass all of them.
+- CI job "Go backend": gofmt, `go vet`, staticcheck, govulncheck,
+  `go test -race`, and `--verify-go` (what Go makes, the JS code accepts).
+
+### Rust backend: TOTP and recovery codes (RFC 0002, step B1)
+- `tylix_auth::mfa`: `generate_totp_secret`, `generate_totp`,
+  `verify_totp` (with the last-used-step replay check), `totp_uri`,
+  base32, `generate_recovery_codes` and `verify_recovery_code`, the same
+  codes, URIs and hashes as `@tylix/auth`. Checked both ways against
+  `contract/auth/vectors.json`.
+
+### Go backend: step G1, the HTTP server and pages (RFC 0002)
+- Package `tylix`: `tylix.New().Routes(...).Run()`, handlers as
+  `func(c *tylix.Ctx) (T, error)` (`tylix.Get`, `Post`, `Put`, `Patch`,
+  `Delete`), `tylix.Abort(403, "...")`, middleware (`Router.Use`,
+  `Route.Use`), params, query and cookies as Node reads them, body limits,
+  security headers and CSP, the same-site write check, JSON compression,
+  error pages, `/health`, `/ready`, maintenance mode (`tylix off`) and
+  graceful shutdown.
+- Package `pages`: the page bundle, `public/`, the PWA files, and packs to
+  embed in the binary (`go run github.com/tylixjs/tylix/go/cmd/tylix-pack`).
+  Go and Rust read each other's packs.
+- Package `env`: `.env` files and `.tylix/config.json`, read as Node reads
+  them.
+- `contract/http` passes on Go from disk and from a pack: 88 of 88 cases,
+  byte for byte the same as Node. CI runs it in the "Go backend" job.
+- Internals: contract backends list the modules they have fixtures for, so
+  `node contract/auth/run.mjs` without `--only` skips Go until G2.
+
 ## 2.4.3
 
 ### Fix: pages served through the service worker got JSON

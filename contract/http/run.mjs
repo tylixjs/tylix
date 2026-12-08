@@ -7,9 +7,9 @@
 // response must be; on top of that, every backend's response must match
 // the Node backend's (status, headers, body) byte for byte.
 //
-//   node contract/http/run.mjs                    build the fixture, serve it with Node
-//                                                 and Rust (from disk and from a pack),
-//                                                 run every case on each
+//   node contract/http/run.mjs                    build the fixture, serve it with Node,
+//                                                 Rust and Go (each from disk and from a
+//                                                 pack), run every case on each
 //   node contract/http/run.mjs --only rust        Node plus the backends named (rust,
 //                                                 rust-pack, go, ...: contract/lib/backends.mjs)
 //   node contract/http/run.mjs --base <url>       only the cases' own checks, against a
@@ -17,8 +17,8 @@
 //   --keep                                        leave the work folder (path printed)
 //
 // The fixture is contract/http/fixture; its routes are app/routes/
-// conformance.js for Node and crates/tylix-http/examples/conformance.rs
-// for Rust.
+// conformance.js for Node, crates/tylix-http/examples/conformance.rs for
+// Rust and go/internal/cmd/http-conformance for Go.
 
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -748,7 +748,7 @@ if (base) {
 }
 
 const only = option('--only')
-const backends = selectBackends(only, { variants: Object.keys(BACKENDS).map((name) => `${name}-pack`) })
+const backends = selectBackends(only, { module: 'http', variants: Object.keys(BACKENDS).map((name) => `${name}-pack`) })
 const dir = process.env.TYLIX_HTTP_DIR ?? fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-http-'))
 const targets = []
 let exitCode = 0

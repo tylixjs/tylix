@@ -132,6 +132,12 @@ func create(c *tylix.Ctx, in models.NewPost) (*models.Post, error) {
 }
 ```
 
+As built in G1 (2026-12-08), a handler is `func(c *tylix.Ctx) (T, error)`
+and `tylix.Post` returns a `*tylix.Route` (`.Use(middleware)` today,
+`.Permission(...)` with G4). The typed input (`in models.NewPost`) comes
+with validation in G4; until then a handler reads `c.Body()`, the JSON
+exactly as Node's `req.body` holds it.
+
 Models and validation are struct tags. JSON names are the column names.
 
 ```go
@@ -178,7 +184,8 @@ func main() {
 | Package | Does | Built on |
 |---|---|---|
 | `tylix` | `App`, `Router`, `Ctx`, `Abort`, generic `Get/Post/...`, models, jobs, schedule | the packages below |
-| `tylix/http` | Server, router (`/posts/:id`), security headers, CSP, same-origin write check, body limits, compression, error pages, `/health`, `/ready` | `net/http` |
+| `tylix/http` | Server, router (`/posts/:id`), security headers, CSP, same-origin write check, body limits, compression, error pages, `/health`, `/ready`. Built in G1 as part of package `tylix` itself: a package named `http` would shadow `net/http` in every file that uses both | `net/http` |
+| `tylix/env` | `.env` files and `.tylix/config.json`, layered as Node's `loadConfig` does (G1) | standard library |
 | `tylix/pages` | Page bundle, `public/`, PWA files, the embedded pack | `embed`, `klauspost/compress/zstd` |
 | `tylix/auth` | scrypt hashes, HKDF keyring, HS256 tokens, refresh rotation, cookies, TOTP | `golang.org/x/crypto` (scrypt, hkdf), `crypto/hmac` |
 | `tylix/db` | Pool, query builder mirroring the ORM, ordered rows | `database/sql`, `pgx`, `go-sql-driver/mysql`, `modernc.org/sqlite` |
@@ -443,9 +450,11 @@ backend.
 | Plugins | Node | none | out of scope for v1 (CLI-side plugins still work) |
 | OpenTelemetry / request ids | request ids | request ids | request ids now; tracing with each language's OTel SDK later |
 
-**B1 (Rust catch-up)** runs right after B0 and before G1: logs, debug
-payload, metrics, `make:channel`, deploy templates. That way Go and Java
-copy a complete Rust, not a partial one.
+**B1 (Rust catch-up)** runs right after B0, beside the Go steps: logs,
+debug payload, metrics, `make:channel`, deploy templates. Rust's TOTP and
+recovery codes landed first (2026-12-08); the owner then started G1. Go
+and Java copy Node's bytes (the contract), so a Rust gap doesn't block
+the Go step that closes the same gap.
 
 ## Plan
 
@@ -458,8 +467,8 @@ before a third depends on them.
 |---|---|---|---|
 | B0 | (shared) | (shared) | Rust suites green through the driver interface; `contract/describe` pinned (descriptions + binary command line). Done 2026-12-08: `packages/cli/src/server/backends/`, `contract/lib/backends.mjs` (`--only`), `contract/describe`, `contract/validation/vectors.json`, `tylix test`, `e2e/backend.mjs` |
 | B1 | (Rust catch-up) | (Rust catch-up) | log files, debug payload, `/metrics`, `make:channel` and deploy templates on Rust, each with a contract case |
-| 0 | **G0** module in `go/`, CI (`go vet`, `staticcheck`, `go test -race`), `tylix/auth` | **J0** Gradle build in `jvm/`, CI (`gradle check`, Error Prone), `tylix-auth` | `contract/auth/vectors.json` both ways |
-| 1 | **G1** `tylix/http` + `tylix/pages`: pages, error pages, `public/`, headers | **J1** same on Jetty | `contract/http`: every case passes and equals Node byte for byte, from disk and from the embedded pack |
+| 0 | **G0** module in `go/`, CI (`go vet`, `staticcheck`, `go test -race`), `tylix/auth`. Done 2026-12-08: `go/auth`, `go/ordered` (JSON in key order, `JSON.stringify` bytes), vectors both ways | **J0** Gradle build in `jvm/`, CI (`gradle check`, Error Prone), `tylix-auth` | `contract/auth/vectors.json` both ways |
+| 1 | **G1** `tylix/http` + `tylix/pages`: pages, error pages, `public/`, headers. Done 2026-12-08: packages `tylix`, `pages`, `env`, `cmd/tylix-pack`; 88/88 from disk and from a pack | **J1** same on Jetty | `contract/http`: every case passes and equals Node byte for byte, from disk and from the embedded pack |
 | 2 | **G2** `tylix/db` (SQLite first) + auth endpoints on the shared tables | **J2** same on JDBC | `contract/auth` on one database with Node: same steps, plus the `auth.mixed` steps (log in on Node, refresh on Go/Java, and back) |
 | 3 | **G3** `tylix dev` (go build + restart), `create-tylix --backend go`, typed client from `describe` | **J3** same with Gradle continuous build | `e2e/backend.mjs --backend go\|java`: scaffold, dev, build, start |
 | 4 | **G4** models, validation, permissions, all four databases, OAuth, resets | **J4** same | `contract/auth --db all`; validation cases in `contract/http` |

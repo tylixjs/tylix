@@ -659,7 +659,7 @@ for (const driver of drivers) {
     process.exit(2)
   }
 }
-const backends = selectBackends(option('--only'))
+const backends = selectBackends(option('--only'), { module: 'subsystems' })
 let exitCode = 0
 for (const backend of backends) {
   for (const driver of drivers) {

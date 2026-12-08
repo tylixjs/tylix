@@ -11,7 +11,7 @@ after R5). Rust column re-checked against the code on 2026-12-08; the
 gaps that check found are marked "(found 2026-12-08)".
 
 **Gate G5 decided 2026-12-08: yes.** Go first, Java when Go reaches G3
-(RFC 0002 is accepted). B0 starts now; see §9 for the order.
+(RFC 0002 is accepted). B0 and G0 are done (2026-12-08); see §9 for the order.
 
 **Legend**
 
@@ -122,21 +122,32 @@ and responses. The JS framework integrations stay JavaScript.
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| scrypt `scrypt$N$r$p$salt$key`, hex-text salt, NFC with raw fallback | ✓ | ✓ | G0 | J0 |
-| Legacy `salt:key` hashes verify | ✓ | ✓ | G0 | J0 |
-| HKDF keyring from `AUTH_SECRET` (list during rotation), key ids | ✓ | ✓ | G0 | J0 |
-| HS256 JWT, `typ`/`kid`, key per purpose, 5 s leeway, 8 KiB cap | ✓ | ✓ | G0 | J0 |
-| Legacy two-part tokens | ✓ | ✓ | G0 | J0 |
-| Refresh hash (HMAC of the cookie value) | ✓ | ✓ | G0 | J0 |
-| Sealed values (`createSealer`) | ✓ | ✓ | G0 | J0 |
-| `randomToken`, `timingSafeEqual`, `sha256Hex`, base64url | ✓ | ✓ | G0 | J0 |
-| TOTP (`generateTotpSecret`, `generateTotp`, `verifyTotp`, `totpUri`, base32) | ✓ | ✗ B1 | G0 | J0 |
-| Recovery codes (`generateRecoveryCodes`, `verifyRecoveryCode`) | ✓ | ✗ B1 | G0 | J0 |
+| scrypt `scrypt$N$r$p$salt$key`, hex-text salt, NFC with raw fallback | ✓ | ✓ | ✓ G0 | J0 |
+| Legacy `salt:key` hashes verify | ✓ | ✓ | ✓ G0 | J0 |
+| HKDF keyring from `AUTH_SECRET` (list during rotation), key ids | ✓ | ✓ | ✓ G0 | J0 |
+| HS256 JWT, `typ`/`kid`, key per purpose, 5 s leeway, 8 KiB cap | ✓ | ✓ | ✓ G0 | J0 |
+| Legacy two-part tokens | ✓ | ✓ | ✓ G0 | J0 |
+| Refresh hash (HMAC of the cookie value) | ✓ | ✓ | ✓ G0 | J0 |
+| Sealed values (`createSealer`) | ✓ | ✓ | ✓ G0 | J0 |
+| `randomToken`, `timingSafeEqual`, `sha256Hex`, base64url | ✓ | ✓ | ✓ G0 | J0 |
+| TOTP (`generateTotpSecret`, `generateTotp`, `verifyTotp`, `totpUri`, base32) | ✓ | ✓ B1 | ✓ G0 | J0 |
+| Recovery codes (`generateRecoveryCodes`, `verifyRecoveryCode`) | ✓ | ✓ B1 | ✓ G0 | J0 |
 | Password strength (`checkPasswordStrength`) | ✓ | ✓ | G4 | J4 |
 | Breached-password check (`breachCount`, k-anonymity) | ✓ | ✓ | G4 | J4 |
 
-B1 adds TOTP and recovery codes to `vectors.json`, so all four
-implementations share one set of test vectors.
+Since G0 (2026-12-08) `vectors.json` also covers sealed values, legacy
+tokens, TOTP (with the RFC 6238 test vectors), base32, `otpauth://` URIs
+and recovery codes: 109 cases, one set for all four implementations. Go
+passes all of them (`go/auth/contract_test.go`) and the other direction
+(`go run ./internal/cmd/auth-vectors | node scripts/auth-vectors.mjs
+--verify-go`). Rust passes all of them too (`tylix_auth::mfa` since
+2026-12-08), and `emit_vectors` sends its TOTP codes, URIs and recovery
+codes back through `--verify-rust`.
+
+The Go package is `github.com/tylixjs/tylix/go/auth`, usable on its own
+in any Go program (as `@tylix/auth` is in any JS framework). The owner
+requires auth, PDF and Excel on Go and Java (2026-12-08); PDF and Excel
+are §3.
 
 ### 2.2 HTTP flows (pinned by `contract/auth/run.mjs`, plus `auth.mixed` across backends)
 
@@ -154,7 +165,7 @@ implementations share one set of test vectors.
 | OAuth Google, GitHub (PKCE, state; a flow started on one backend finishes on another) | ✓ | ✓ | G4 | J4 |
 | OAuth Discord, GitLab, Microsoft, custom `oauthProvider` | ✓ (library) | ✗ B1 | G4 | J4 |
 | 2FA endpoints (enable, confirm, challenge, disable, recovery) | ✗ (primitives only) | ✗ | ✗ | ✗ |
-| Same-origin write check, `safeRedirectPath` for `?next=` | ✓ | ✓ | G1 | J1 |
+| Same-origin write check, `safeRedirectPath` for `?next=` | ✓ | ✓ | ✓ G1 (write check); `safeRedirectPath` with the auth endpoints, G2 | J1 |
 | Cookies: names, paths, HttpOnly, SameSite=Lax, Secure in production | ✓ | ✓ | G2 | J2 |
 | Auth mail views (`resources/mail` verify, reset) | ✓ | ✓ | G5 | J5 |
 | Welcome job after register | ✓ | ✓ | G5 | J5 |
@@ -277,7 +288,7 @@ backend) is in RFC 0002, "Commands". In short:
 | Generators | `make:feature`, `make:api`, `make:service`, `make:job`, `make:mail`, `make:auth`, `make:permissions` | ✓ | G6 | J6 |
 | Generators missing on Rust | `make:channel`, `make:pdf`, `make:export` | ✗ B1, D2 | G6, D2 | J6, D2 |
 | Lifecycle | `dev`, `build`, `start`, `doctor`, `deploy:init` | ✓ (`deploy:init` ✗ B1) | G3, G6 | J3, J6 |
-| Neutral but Rust-blind | `log:tail`, `log:clear` (read `storage/logs`) | ✗ B1 | G1 | J1 |
+| Neutral but Rust-blind | `log:tail`, `log:clear` (read `storage/logs`) | ✗ B1 | ✗ G1: stdout only, Node's files with B1 | J1 |
 | `check` reports backend compile errors | `.tyx` only today; `cargo check` errors in the same report ✗ B1 (found 2026-12-08) | `go vet` (G3) | `javac` (J3) |
 | `list:features` | ✓ routes from `describe`, grouped by resource (B0, 2026-12-08) | B0 | B0 |
 | Refused with a hint | `make:controller/validator/model/observer/trait`, `field:add/remove`, `remove:feature` | ✓ refused | refused | refused |
@@ -291,24 +302,24 @@ backend) is in RFC 0002, "Commands". In short:
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Routes `GET/POST/PUT/PATCH/DELETE`, `:params`, priority (fewest params first) | ✓ | ✓ | G1 | J1 |
-| Per-route handler chain, global middleware (`router.use`) | ✓ | ✓ (tower layers) | G1 | J1 |
+| Routes `GET/POST/PUT/PATCH/DELETE`, `:params`; when several match, the first registered wins; HEAD falls back to GET | ✓ | differs: a static segment beats a param (matchit) ✗ B1 (found 2026-12-08) | ✓ G1 | J1 |
+| Per-route handler chain, global middleware (`router.use`) | ✓ | ✓ (tower layers) | ✓ G1 (`Router.Use`, `Route.Use`) | J1 |
 | Route groups with a prefix and shared middleware | ✗ | ✗ | ✗ | ✗ |
 | `.auth()`, `.permission()` | ✓ | ✓ | G2 | J2 |
-| Body parsing (JSON, form, size limits) | ✓ | ✓ | G1 | J1 |
-| Query parsing (`parseQuery` rules for arrays and nesting) | ✓ | ✓ | G1 | J1 |
-| Cookies (`parseCookies`) | ✓ | ✓ | G1 | J1 |
-| Response helpers (`res.json`, status, `res.download`) | ✓ | ✓ (`download` with D2) | G1 | J1 |
-| `HttpError` / `abort(status, message)` and the error body | ✓ | ✓ | G1 | J1 |
-| Security headers, CSP (report / enforce), HSTS behind a trusted proxy | ✓ | ✓ | G1 | J1 |
-| Trust proxy, client IP | ✓ | ✓ | G1 | J1 |
-| JSON compression | ✓ | ✓ | G1 | J1 |
-| Error pages (`errors/<status>`, `4xx`, `5xx`, built-in) | ✓ | ✓ | G1 | J1 |
-| Status page, maintenance mode (file, allow list, bypass, open tabs follow) | ✓ | ✓ | G1 | J1 |
-| `/health`, `/ready` | ✓ | ✓ | G1 | J1 |
-| Graceful shutdown (finish open requests) | ✓ | ✓ | G1 | J1 |
+| Body parsing (JSON, form, size limits) | ✓ | ✓ | ✓ G1 | J1 |
+| Query parsing (`parseQuery`: `URLSearchParams`, the last of repeated names wins) | ✓ | ✓ | ✓ G1 | J1 |
+| Cookies (`parseCookies`; a bad `%` escape in a value answers 400 on matched routes) | ✓ | no 400 for a bad cookie ✗ B1 (found 2026-12-08) | ✓ G1 | J1 |
+| Response helpers (`res.json`, status, `res.download`) | ✓ | ✓ (`download` with D2) | ✓ G1 (`download` with D2) | J1 |
+| `HttpError` / `abort(status, message)` and the error body | ✓ | ✓ | ✓ G1 | J1 |
+| Security headers, CSP (report / enforce), HSTS behind a trusted proxy | ✓ | ✓ | ✓ G1 | J1 |
+| Trust proxy, client IP | ✓ | ✓ | ✓ G1 | J1 |
+| JSON compression | ✓ | ✓ | ✓ G1 | J1 |
+| Error pages (`errors/<status>`, `4xx`, `5xx`, built-in) | ✓ | ✓ | ✓ G1 | J1 |
+| Status page, maintenance mode (file, allow list, bypass, open tabs follow) | ✓ | ✓ | ✓ G1 | J1 |
+| `/health`, `/ready` | ✓ | ✓ | ✓ G1 | J1 |
+| Graceful shutdown (finish open requests) | ✓ | ✓ | ✓ G1 | J1 |
 | `--workers` (cluster) | ✓ | n/a (multi-threaded) | n/a | n/a |
-| Keep-alive outlasting the load balancer | ✓ | ✓ | G1 | J1 |
+| Keep-alive outlasting the load balancer | ✓ | ✓ | ✓ G1 | J1 |
 | Uploads (multipart) | ✗ | ✗ | ✗ | ✗ |
 | Feature discovery (`app/Features`, route files) | ✓ | n/a (routes are code) | n/a | n/a (annotation processor) |
 
@@ -427,11 +438,11 @@ didn't.
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Request ids | ✓ | ✓ | G1 | J1 |
-| Log channels, levels, `storage/logs` files and line format | ✓ | stdout only ✗ B1 | G1 | J1 |
-| Access log | ✓ | ✓ | G1 | J1 |
-| `/metrics` (Prometheus text, `METRICS=true`) and custom metrics API | ✓ | ✗ B1 | G1 | J1 |
-| Debug page and payload (`APP_DEBUG`) | ✓ | message only ✗ B1 | G1 | J1 |
+| Request ids | ✓ | ✓ | ✓ G1 | J1 |
+| Log channels, levels, `storage/logs` files and line format | ✓ | stdout only ✗ B1 | levels, stdout only ✗ G1 (with B1) | J1 |
+| Access log | ✓ | ✓ | ✓ G1 | J1 |
+| `/metrics` (Prometheus text, `METRICS=true`) and custom metrics API | ✓ | ✗ B1 | ✗ G1 (with B1) | J1 |
+| Debug page and payload (`APP_DEBUG`) | ✓ | message only ✗ B1 | message only ✗ G1 (with B1) | J1 |
 | Compile errors in the dev overlay | n/a | ✓ | G3 (`go build` output) | J3 (`javac` output) |
 | OpenTelemetry tracing | ✗ ROADMAP | ✗ | ✗ | ✗ |
 
@@ -439,10 +450,10 @@ didn't.
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Page bundle v1 (`.tylix/pages`, props slot by offset) | ✓ | ✓ | G1 | J1 |
-| Bundle embedded in the binary / jar | n/a | ✓ | G1 | J1 |
-| `public/` with `?v=` hashes | ✓ | ✓ | G1 | J1 |
-| PWA files (`Service-Worker-Allowed`, no-cache) | ✓ | ✓ | G1 | J1 |
+| Page bundle v1 (`.tylix/pages`, props slot by offset) | ✓ | ✓ | ✓ G1 | J1 |
+| Bundle embedded in the binary / jar | n/a | ✓ | ✓ G1 (`go/cmd/tylix-pack`, `//go:embed`; the build wires it in G3) | J1 |
+| `public/` with `?v=` hashes | ✓ | ✓ | ✓ G1 | J1 |
+| PWA files (`Service-Worker-Allowed`, no-cache) | ✓ | ✓ | ✓ G1 | J1 |
 | Hosted frontends, client-rendered | ✓ | F2 | F2 (G3) | F2 (J3) |
 | Hosted frontends, SSR | ✓ | F3 | F3 (G6) | F3 (J6) |
 | `tylix export` (static) | ✓ | ✓ | ✓ | ✓ |
@@ -499,13 +510,13 @@ script; switching them to `tylix test` comes with G3.
 | Audit in CI | `npm audit` | `cargo audit`, `cargo deny`: not in CI yet ✗ B1 (found 2026-12-08) | `govulncheck` | OWASP dependency-check |
 | Lint / format | eslint, prettier | clippy, rustfmt | `go vet`, staticcheck, gofmt | Error Prone, google-java-format |
 | SBOM, signed artifacts | ROADMAP Phase 7 | same | same | same |
-| CI matrix | ✓ | ✓ | G0 | J0 |
+| CI matrix | ✓ | ✓ | ✓ G0 (vet, staticcheck, govulncheck, gofmt, `test -race`) | J0 |
 
 ### 5.14 Docs
 
 | Item | Rust | Go | Java |
 |---|---|---|---|
-| README in the runtime folder | ✓ `crates/README.md` | G0 `go/README.md` | J0 `jvm/README.md` |
+| README in the runtime folder | ✓ `crates/README.md` | ✓ `go/README.md` (G0) | J0 `jvm/README.md` |
 | Docs site section "Tylix Rust / Go / Java" (tylix-docs) | ✗ B1 | G6 | J6 |
 | "Coming from Gin/Echo/Fiber" guide | n/a | G6 | n/a |
 | "Coming from Spring Boot" guide | n/a | n/a | J6 |
@@ -600,9 +611,12 @@ of its choices are already decided differently.
 4. **Node-first features** found by this inventory: 2FA routes (`auth.mfa`), route groups, then uploads.
 5. **F0 → F1 → F2 (Rust) → F3 + D1 → F4 → F5**: hosted frontends and the sidecar on Rust; **D0, D2, D3, D4** documents on Rust.
 6. **Gate G5**: decided 2026-12-08, yes (Go first). Go starts after B0;
-   B1 runs beside G0 (Go's auth primitives need nothing from B1) and must
-   be done before G1, so Go copies a complete Rust.
-7. **G0 → G6** (with F2/F3, D2-D4, BR for Go); **REF** on Go.
+   B1 runs beside G0 (Go's auth primitives need nothing from B1). On
+   2026-12-08 the owner started G1 after Rust's TOTP and recovery codes;
+   the rest of B1 runs beside the Go steps. Go copies Node's bytes (the
+   contract), so a missing Rust feature doesn't block the Go step that
+   adds it.
+7. **G0 → G6** (with F2/F3, D2-D4, BR for Go); **REF** on Go. G0 done 2026-12-08: `go/` module, `auth` and `ordered` packages, CI job "Go backend". G1 done 2026-12-08 (contract/http 88/88 from disk and from a pack): `env`, `pages`, `tylix` packages, `cmd/tylix-pack`; open in G1: log files, `/metrics` and the debug payload, which follow Node's format together with Rust's (B1).
 8. **J0 → J6** starting when Go reaches G3 (with F2/F3, D2-D4, BR for Java); **REF** on Java; **J7** native image.
 9. **S1/S2** as soon as ROADMAP Phase 1-2 produce the IR.
 10. **D5** embedded document rendering, per backend, if the vectors pass.

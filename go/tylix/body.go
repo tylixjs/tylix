@@ -1,0 +1,69 @@
+package tylix
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/tylixjs/tylix/go/ordered"
+)
+
+func isJSONType(contentType string) bool {
+	t, _, _ := strings.Cut(contentType, ";")
+	t = strings.ToLower(strings.TrimSpace(t))
+	return t == "application/json" || strings.HasSuffix(t, "+json")
+}
+
+var errTooLarge = errors.New("request body too large")
+
+// toWellFormed decodes bytes as UTF-8 the way Node does before parsing:
+// what isn't UTF-8 becomes U+FFFD.
+func toWellFormed(b []byte) []byte {
+	if utf8.Valid(b) {
+		return b
+	}
+	return []byte(strings.ToValidUTF8(string(b), string(utf8.RuneError)))
+}
+
+// readBody reads the body of a request a route matched, once, as readBody
+// in @tylix/core does: 413 over MAX_BODY_BYTES, 400 for invalid JSON. The
+// response is nil when the body was read.
+func (s *server) readBody(r *http.Request) (raw []byte, body any, res *response) {
+	empty := &ordered.Object{}
+	// HTTP/1.1: a request has a body only when it says so.
+	if r.ContentLength == 0 {
+		return nil, empty, nil
+	}
+	max := s.config.MaxBodyBytes
+	if r.ContentLength > max {
+		return nil, nil, tooLarge()
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, max+1))
+	if err == nil && int64(len(raw)) > max {
+		err = errTooLarge
+	}
+	if errors.Is(err, errTooLarge) {
+		return nil, nil, tooLarge()
+	}
+	if err != nil {
+		return nil, nil, jsonResponse(400, ordered.New("error", err.Error()))
+	}
+	if len(raw) == 0 || !isJSONType(r.Header.Get("Content-Type")) {
+		return raw, empty, nil
+	}
+	parsed, err := ordered.Decode(toWellFormed(raw))
+	if err != nil {
+		return nil, nil, jsonResponse(400, ordered.New("error", "Invalid JSON body"))
+	}
+	return raw, parsed, nil
+}
+
+func tooLarge() *response {
+	res := jsonResponse(413, ordered.New("error", "Request body too large"))
+	// The rest of the body may still be on the wire: don't reuse the
+	// connection.
+	res.header.Set("Connection", "close")
+	return res
+}

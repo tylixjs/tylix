@@ -1,0 +1,132 @@
+package tylix
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/tylixjs/tylix/go/ordered"
+	"github.com/tylixjs/tylix/go/pages"
+)
+
+// Ctx is one request, as a handler sees it.
+type Ctx struct {
+	// Request is the request. Its body has been read already: use Body
+	// and RawBody.
+	Request *http.Request
+	// Info is what the server worked out about the request.
+	Info    RequestInfo
+	params  [][2]string
+	query   *ordered.Object
+	cookies *ordered.Object
+	raw     []byte
+	body    any
+	status  int
+	header  http.Header
+}
+
+// Context is the request's context, cancelled when the client goes away.
+func (c *Ctx) Context() context.Context { return c.Request.Context() }
+
+// Param is a route param, percent-decoded ("" when the route has none of
+// that name).
+func (c *Ctx) Param(name string) string {
+	for _, p := range c.params {
+		if p[0] == name {
+			return p[1]
+		}
+	}
+	return ""
+}
+
+// ParamInt64 is a route param as an integer, or a 404 error when it isn't
+// one (a malformed id is a page that doesn't exist).
+func (c *Ctx) ParamInt64(name string) (int64, error) {
+	n, err := strconv.ParseInt(c.Param(name), 10, 64)
+	if err != nil {
+		return 0, Abort(404)
+	}
+	return n, nil
+}
+
+// Params are the route params in route order.
+func (c *Ctx) Params() [][2]string { return c.params }
+
+// Query is a query string value ("" when missing): req.query[name] in
+// Node, so the last of repeated names wins.
+func (c *Ctx) Query(name string) string {
+	v, _ := c.query.String(name)
+	return v
+}
+
+// QueryValues is the whole query string as Node's req.query: names in the
+// order they first appear, each with its last value, decoded as
+// URLSearchParams decodes them.
+func (c *Ctx) QueryValues() *ordered.Object { return c.query }
+
+// Cookie is a cookie's value, percent-decoded, and whether the request has
+// it: req.cookies[name] in Node.
+func (c *Ctx) Cookie(name string) (string, bool) {
+	return c.cookies.String(name)
+}
+
+// Cookies is every cookie as Node's req.cookies.
+func (c *Ctx) Cookies() *ordered.Object { return c.cookies }
+
+// Body is the request body as JSON, like req.body in Node: the parsed
+// value (*ordered.Object, []any, string, json.Number, bool or nil) for a
+// JSON request, an empty *ordered.Object for an empty or non-JSON one.
+// Invalid JSON never reaches a handler (the server answers 400).
+func (c *Ctx) Body() any { return c.body }
+
+// RawBody is the exact bytes the client sent (webhook signatures are
+// computed over these). Empty without a body.
+func (c *Ctx) RawBody() []byte { return c.raw }
+
+// Status sets the response status (default 200).
+func (c *Ctx) Status(status int) { c.status = status }
+
+// Header is the response headers to send with the handler's value.
+func (c *Ctx) Header() http.Header { return c.header }
+
+// parseQuery is parseQuery in @tylix/core: URLSearchParams, then
+// Object.fromEntries (the last value of a repeated name wins).
+func parseQuery(target string) *ordered.Object {
+	out := &ordered.Object{}
+	_, query, ok := strings.Cut(target, "?")
+	if !ok {
+		return out
+	}
+	for _, pair := range strings.Split(query, "&") {
+		if pair == "" {
+			continue
+		}
+		name, value, _ := strings.Cut(pair, "=")
+		out.Set(formDecode(name), formDecode(value))
+	}
+	return out
+}
+
+// parseCookies is parseCookies in @tylix/core. A value with a bad %
+// escape is an error, which Node answers with 400.
+func parseCookies(r *http.Request) (*ordered.Object, error) {
+	out := &ordered.Object{}
+	header := strings.Join(r.Header.Values("Cookie"), "; ")
+	if header == "" {
+		return out, nil
+	}
+	for _, pair := range strings.Split(header, ";") {
+		key, value, ok := strings.Cut(pair, "=")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" {
+			continue
+		}
+		decoded, err := pages.DecodeURIComponent(strings.TrimSpace(value))
+		if err != nil {
+			return nil, err
+		}
+		out.Set(key, decoded)
+	}
+	return out, nil
+}

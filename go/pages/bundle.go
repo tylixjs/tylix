@@ -1,0 +1,252 @@
+package pages
+
+import (
+	"container/list"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/tylixjs/tylix/go/ordered"
+)
+
+// cacheBytes is how much page HTML a bundle keeps in memory (as `tylix
+// start` does).
+const cacheBytes = 64 << 20
+
+// BundleErrorKind says what is wrong with a bundle.
+type BundleErrorKind int
+
+const (
+	// ManifestError: the manifest isn't valid JSON or isn't a manifest.
+	ManifestError BundleErrorKind = iota
+	// VersionError: a format version this package doesn't read.
+	VersionError
+	// SlotError: a file has no props slot where the manifest says.
+	SlotError
+	// MissingError: a file the manifest names isn't in the bundle.
+	MissingError
+)
+
+// BundleError is why a bundle can't be used. Its text tells the developer
+// what to do, as the other backends' does.
+type BundleError struct {
+	Kind    BundleErrorKind
+	Detail  string
+	Version int
+	File    string
+	Offset  int
+}
+
+func (e *BundleError) Error() string {
+	switch e.Kind {
+	case VersionError:
+		return fmt.Sprintf("the page bundle is format version %d, this server reads %d", e.Version, BundleVersion)
+	case SlotError:
+		return fmt.Sprintf(".tylix/pages/%s has no props slot at byte %d. Run `tylix build` again.", e.File, e.Offset)
+	case MissingError:
+		return fmt.Sprintf(".tylix/pages/%s is missing. Run `tylix build` again.", e.File)
+	default:
+		return fmt.Sprintf(".tylix/pages/manifest.json: %s. Run `tylix build` again.", e.Detail)
+	}
+}
+
+type cached struct {
+	name string
+	html []byte
+}
+
+// Bundle is a page bundle, ready to serve. It is safe for concurrent use.
+type Bundle struct {
+	manifest *Manifest
+	routes   []compiledRoute
+	notFound []compiledNotFound
+	dir      string
+	pack     *Pack
+
+	mu    sync.Mutex
+	pages map[string]*list.Element
+	order *list.List // least recently used first
+	bytes int
+}
+
+// safeName is a bundle file name from the manifest as a path inside the
+// bundle; names that would leave it are refused.
+func safeName(name string) (string, bool) {
+	if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "\x00") {
+		return "", false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || part == "." || part == ".." {
+			return "", false
+		}
+	}
+	return filepath.FromSlash(path.Clean(name)), true
+}
+
+// FromDir reads .tylix/pages from disk. Every file's slot is checked now,
+// so a broken bundle fails at startup, not on some later request.
+func FromDir(dir string) (*Bundle, error) {
+	text, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return nil, err
+	}
+	m, err := parseManifest(text)
+	if err != nil {
+		return nil, err
+	}
+	for name, fe := range m.Files {
+		rel, ok := safeName(name)
+		if !ok {
+			return nil, &BundleError{Kind: ManifestError, Detail: "bad file name " + strconv.Quote(name)}
+		}
+		f, err := os.Open(filepath.Join(dir, rel))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, &BundleError{Kind: MissingError, File: name}
+		}
+		if err != nil {
+			return nil, err
+		}
+		found := make([]byte, len(m.Slot))
+		_, readErr := f.ReadAt(found, int64(fe.Slot))
+		f.Close()
+		if fe.Slot < 0 || readErr != nil || string(found) != m.Slot {
+			return nil, &BundleError{Kind: SlotError, File: name, Offset: fe.Slot}
+		}
+	}
+	return newBundle(m, dir, nil), nil
+}
+
+// FromPack reads the bundle in a pack: nil, nil when the pack has no pages.
+func FromPack(p *Pack) (*Bundle, error) {
+	text, err := p.Read("pages/manifest.json")
+	if err != nil || text == nil {
+		return nil, err
+	}
+	m, err := parseManifest(text)
+	if err != nil {
+		return nil, err
+	}
+	for name := range m.Files {
+		if !p.Contains("pages/" + name) {
+			return nil, &BundleError{Kind: MissingError, File: name}
+		}
+	}
+	return newBundle(m, "", p), nil
+}
+
+func newBundle(m *Manifest, dir string, p *Pack) *Bundle {
+	return &Bundle{
+		manifest: m,
+		routes:   compileRoutes(m.Pages),
+		notFound: compileNotFound(m.NotFound),
+		dir:      dir,
+		pack:     p,
+		pages:    map[string]*list.Element{},
+		order:    list.New(),
+	}
+}
+
+// Manifest is the bundle's manifest. Don't change it.
+func (b *Bundle) Manifest() *Manifest {
+	return b.manifest
+}
+
+// MatchPage is the page for a request path (no query string): the first
+// route that matches, with its params; nil when none does. ErrBadParam
+// when a param has a bad % escape.
+func (b *Bundle) MatchPage(path string) (*Match, error) {
+	return matchPage(b.routes, path)
+}
+
+// NotFoundFor is the closest _not-found page for a path, if any.
+func (b *Bundle) NotFoundFor(path string) (string, bool) {
+	return pickNotFound(b.notFound, path)
+}
+
+// ErrorPageFor is the error page for a status: errors/<status>, then
+// errors/<N>xx.
+func (b *Bundle) ErrorPageFor(status int) (string, bool) {
+	s := strconv.Itoa(status)
+	if file, ok := b.manifest.Errors[s]; ok {
+		return file, true
+	}
+	file, ok := b.manifest.Errors[s[:1]+"xx"]
+	return file, ok
+}
+
+// ReadFile is any file in the bundle as it is (the PWA files, say): nil,
+// nil when there is no such file.
+func (b *Bundle) ReadFile(name string) ([]byte, error) {
+	if b.pack != nil {
+		return b.pack.Read("pages/" + name)
+	}
+	rel, ok := safeName(name)
+	if !ok {
+		return nil, nil
+	}
+	data, err := os.ReadFile(filepath.Join(b.dir, rel))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return data, err
+}
+
+func (b *Bundle) pageHTML(name string) ([]byte, error) {
+	b.mu.Lock()
+	if el, ok := b.pages[name]; ok {
+		b.order.MoveToBack(el)
+		html := el.Value.(*cached).html
+		b.mu.Unlock()
+		return html, nil
+	}
+	b.mu.Unlock()
+	fe, ok := b.manifest.Files[name]
+	if !ok {
+		return nil, &BundleError{Kind: MissingError, File: name}
+	}
+	html, err := b.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	if html == nil {
+		return nil, &BundleError{Kind: MissingError, File: name}
+	}
+	if !hasSlot(html, fe.Slot, b.manifest.Slot) {
+		return nil, &BundleError{Kind: SlotError, File: name, Offset: fe.Slot}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if el, ok := b.pages[name]; ok { // read twice at once: keep one
+		return el.Value.(*cached).html, nil
+	}
+	b.pages[name] = b.order.PushBack(&cached{name, html})
+	b.bytes += len(html)
+	// The least recently used pages go first; the newest one stays.
+	for b.bytes > cacheBytes && b.order.Len() > 1 {
+		old := b.order.Remove(b.order.Front()).(*cached)
+		delete(b.pages, old.name)
+		b.bytes -= len(old.html)
+	}
+	return html, nil
+}
+
+// Render is the page file with props in its slot: byte for byte the page
+// the compiler makes for those props. nil props are {}.
+func (b *Bundle) Render(file string, props *ordered.Object) ([]byte, error) {
+	html, err := b.pageHTML(file)
+	if err != nil {
+		return nil, err
+	}
+	at := b.manifest.Files[file].Slot
+	serialized := SerializeProps(props)
+	out := make([]byte, 0, len(html)+len(serialized))
+	out = append(out, html[:at]...)
+	out = append(out, serialized...)
+	return append(out, html[at+len(b.manifest.Slot):]...), nil
+}

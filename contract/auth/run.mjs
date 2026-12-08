@@ -831,7 +831,7 @@ async function runOn(driver) {
   return ok
 }
 
-const backends = selectBackends(option('--only'))
+const backends = selectBackends(option('--only'), { module: 'auth' })
 const wanted = option('--db') ?? 'sqlite'
 const drivers = wanted === 'all' ? Object.keys(DATABASES).filter((d) => !DATABASES[d] || process.env[DATABASES[d]]) : wanted.split(',')
 let exitCode = 0

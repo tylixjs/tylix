@@ -41,10 +41,28 @@ const RUST_FIXTURES = {
 
 const rustExample = (name) => path.join(root, 'crates', 'target', 'debug', 'examples', name)
 
+function go() {
+  return spawnSync('go', ['version']).status === 0 ? 'go' : path.join(os.homedir(), 'go', 'bin', 'go')
+}
+
+// go/: one command per module, built into go/bin (ignored by git).
+const GO_FIXTURES = {
+  http: './internal/cmd/http-conformance',
+}
+
+function goBuild(pkg, name) {
+  const out = path.join(root, 'go', 'bin', name)
+  const result = spawnSync(go(), ['build', '-o', out, pkg], { cwd: path.join(root, 'go'), stdio: 'inherit' })
+  if (result.status !== 0) throw new Error(`go build ${pkg} failed (${result.status ?? result.signal})`)
+  return out
+}
+
 export const BACKENDS = {
   rust: {
     name: 'rust',
     label: 'Rust',
+    // The contract modules this backend has fixtures for.
+    modules: ['http', 'auth', 'subsystems', 'describe'],
     // Builds the module's fixture server and returns its path.
     fixture(module) {
       const spec = RUST_FIXTURES[module]
@@ -59,12 +77,28 @@ export const BACKENDS = {
       run(rustExample('pack'), [appDir, out, '3'])
     },
   },
+  go: {
+    name: 'go',
+    label: 'Go',
+    // G1 (2026-12-08): http. auth comes with G2, subsystems with G5,
+    // describe (TYLIX_DESCRIBE) with G3.
+    modules: ['http'],
+    fixture(module) {
+      const pkg = GO_FIXTURES[module]
+      if (!pkg) throw new Error(`The Go backend has no fixture for contract/${module} yet.`)
+      return goBuild(pkg, `${module}-conformance`)
+    },
+    pack(appDir, out) {
+      run(goBuild('./cmd/tylix-pack', 'tylix-pack'), [appDir, out])
+    },
+  },
 }
 
 // The backends named in `--only` (a comma list; "node" is implied and may be
-// given), or every backend when `only` is empty. `variants` are extra names
-// a module accepts for a backend, e.g. http's "rust-pack".
-export function selectBackends(only, { variants = [] } = {}) {
+// given), or every backend that has a fixture for `module` when `only` is
+// empty. Naming a backend without one is an error. `variants` are extra
+// names a module accepts for a backend, e.g. http's "rust-pack".
+export function selectBackends(only, { variants = [], module = null } = {}) {
   const names = only ? String(only).split(',').map((s) => s.trim()).filter(Boolean) : null
   const known = new Set(['node', ...Object.keys(BACKENDS), ...variants])
   for (const name of names ?? []) {
@@ -73,7 +107,15 @@ export function selectBackends(only, { variants = [] } = {}) {
       process.exit(2)
     }
   }
-  return Object.values(BACKENDS).filter((b) => !names || names.some((n) => n === b.name || n.startsWith(`${b.name}-`)))
+  const named = Object.values(BACKENDS).filter((b) => !names || names.some((n) => n === b.name || n.startsWith(`${b.name}-`)))
+  if (!module) return named
+  for (const b of named) {
+    if (names && !b.modules.includes(module)) {
+      console.error(`The ${b.label} backend has no fixture for contract/${module} yet (it has ${b.modules.join(', ')}).`)
+      process.exit(2)
+    }
+  }
+  return named.filter((b) => b.modules.includes(module))
 }
 
 // Whether `--only` asks for a name (always true without --only).

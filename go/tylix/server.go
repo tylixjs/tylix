@@ -1,0 +1,814 @@
+package tylix
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/tylixjs/tylix/go/env"
+	"github.com/tylixjs/tylix/go/ordered"
+	"github.com/tylixjs/tylix/go/pages"
+)
+
+// DefaultMode is the mode (NODE_ENV) when neither the shell nor .env sets
+// one. `tylix build` builds release binaries with
+// -ldflags "-X github.com/tylixjs/tylix/go/tylix.DefaultMode=production".
+var DefaultMode = "development"
+
+// response is a whole response, built before anything is written, so the
+// server can add its headers and compress it as Node does.
+type response struct {
+	status  int
+	header  http.Header
+	body    []byte
+	failure *failure
+}
+
+func jsonResponse(status int, body any) *response {
+	data, err := ordered.Marshal(body)
+	if err != nil {
+		return &response{status: 500, header: http.Header{}, failure: &failure{internal: "the response can't be written as JSON: " + err.Error()}}
+	}
+	res := &response{status: status, header: http.Header{}, body: data}
+	res.header.Set("Content-Type", "application/json")
+	return res
+}
+
+func htmlResponse(status int, contentType string, body []byte) *response {
+	res := &response{status: status, header: http.Header{}, body: body}
+	res.header.Set("Content-Type", contentType)
+	return res
+}
+
+func failureResponse(f *failure) *response {
+	return &response{status: f.status(), header: http.Header{}, failure: f}
+}
+
+func setIfAbsent(h http.Header, name, value string) {
+	if _, ok := h[http.CanonicalHeaderKey(name)]; !ok {
+		h.Set(name, value)
+	}
+}
+
+// ReadinessCheck is a check /ready runs: it passes by returning nil within
+// 2 s.
+type ReadinessCheck func(ctx context.Context) error
+
+type namedCheck struct {
+	name  string
+	check ReadinessCheck
+}
+
+// App is a Tylix app: its routes, pages and static files, served the way
+// the Node server serves them.
+type App struct {
+	env           *env.Env
+	config        ServerConfig
+	configurators []func(*ServerConfig)
+	router        Router
+	pack          *pages.Pack
+	pages         *pages.Bundle
+	assets        *pages.Assets
+	checks        []namedCheck
+	errs          []string
+	maintenance   string
+	logger        *slog.Logger
+}
+
+// New is an app configured from the environment and the .env files in the
+// current folder, and the tylix.config `tylix dev` / `tylix build`
+// resolved (.tylix/config.json; a pack's embedded copy replaces it).
+func New() *App {
+	e, err := env.Load(".", DefaultMode)
+	if err != nil {
+		a := WithEnv(env.FromMap(nil))
+		a.errs = append(a.errs, "Reading .env: "+err.Error())
+		return a
+	}
+	a := WithEnv(e)
+	if config, err := env.LoadConfig("."); err != nil {
+		a.errs = append(a.errs, err.Error())
+	} else if config != nil {
+		a.applyConfig(config)
+	}
+	return a
+}
+
+// WithEnv is an app configured from e.
+func WithEnv(e *env.Env) *App {
+	return &App{env: e, config: ConfigFromEnv(e), assets: &pages.Assets{}, maintenance: MaintenanceFile}
+}
+
+func (a *App) applyConfig(config *env.Config) {
+	a.env = a.env.WithConfig(config)
+	a.config = ConfigFromEnv(a.env)
+	for _, f := range a.configurators {
+		f(&a.config)
+	}
+}
+
+// Env is the app's settings.
+func (a *App) Env() *env.Env { return a.env }
+
+// Config is the server settings.
+func (a *App) Config() ServerConfig { return a.config }
+
+// Configure changes the server settings.
+func (a *App) Configure(f func(*ServerConfig)) *App {
+	f(&a.config)
+	a.configurators = append(a.configurators, f)
+	return a
+}
+
+// Pack serves the pages and files in a pack embedded in the binary
+// (//go:embed tylix.pack), then public/ on disk for files the app writes
+// at runtime.
+func (a *App) Pack(data []byte) *App {
+	p, err := pages.OpenPack(data)
+	return a.withPack(p, err, "public")
+}
+
+// PackFile is Pack for a pack read at runtime.
+func (a *App) PackFile(file, publicDir string) *App {
+	p, err := pages.ReadPackFile(file)
+	return a.withPack(p, err, publicDir)
+}
+
+func (a *App) withPack(p *pages.Pack, err error, publicDir string) *App {
+	if err != nil {
+		a.errs = append(a.errs, "The embedded pack can't be read: "+err.Error())
+		return a
+	}
+	if data, err := p.Read("config.json"); err != nil {
+		a.errs = append(a.errs, "The embedded config can't be read: "+err.Error())
+	} else if data != nil {
+		if config, err := env.ParseConfig(data); err != nil {
+			a.errs = append(a.errs, err.Error())
+		} else {
+			a.applyConfig(config)
+		}
+	}
+	a.pack = p
+	if bundle, err := pages.FromPack(p); err != nil {
+		a.errs = append(a.errs, err.Error())
+	} else {
+		a.pages = bundle
+	}
+	a.assets = pages.AssetsFromPack(p, publicDir)
+	return a
+}
+
+// PackHandle is the pack the app serves, or nil.
+func (a *App) PackHandle() *pages.Pack { return a.pack }
+
+// AppDir serves an app folder from disk: its .tylix/pages (when built) and
+// public/. The maintenance file is looked for there too.
+func (a *App) AppDir(dir string) *App {
+	a.maintenance = filepath.Join(dir, MaintenanceFile)
+	pagesDir := filepath.Join(dir, ".tylix", "pages")
+	if _, err := os.Stat(filepath.Join(pagesDir, "manifest.json")); err == nil {
+		if bundle, err := pages.FromDir(pagesDir); err != nil {
+			a.errs = append(a.errs, err.Error())
+		} else {
+			a.pages = bundle
+		}
+	}
+	a.assets = pages.AssetsFromDir(dir)
+	return a
+}
+
+// MaintenanceFile sets the file whose presence takes the site offline
+// ("tylix off"). The default is storage/framework/maintenance.json in the
+// current folder, or in the folder given to AppDir.
+func (a *App) MaintenanceFile(file string) *App {
+	a.maintenance = file
+	return a
+}
+
+// Routes adds routes. App routes are matched before pages and files.
+func (a *App) Routes(fns ...func(*Router)) *App {
+	for _, f := range fns {
+		f(&a.router)
+	}
+	return a
+}
+
+// ReadinessCheck adds a check /ready runs.
+func (a *App) ReadinessCheck(name string, check ReadinessCheck) *App {
+	a.checks = append(a.checks, namedCheck{name, check})
+	return a
+}
+
+// Logger sets where the server logs (default: Logging's choice from
+// LOG_LEVEL and LOG_FORMAT).
+func (a *App) Logger(l *slog.Logger) *App {
+	a.logger = l
+	return a
+}
+
+// Fail records a problem that stops the server from starting.
+func (a *App) Fail(message string) *App {
+	a.errs = append(a.errs, message)
+	return a
+}
+
+type server struct {
+	config       ServerConfig
+	router       *Router
+	pages        *pages.Bundle
+	assets       *pages.Assets
+	checks       []namedCheck
+	started      time.Time
+	maintenance  *maintenance
+	log          *slog.Logger
+	targetHeader string
+}
+
+// Handler is the finished server as an http.Handler. Serve it with a
+// listener from Listener, so request targets Go's parser refuses still
+// reach it; without that, those requests get Go's own 400.
+func (a *App) Handler() (http.Handler, error) {
+	if len(a.errs) > 0 {
+		return nil, errors.New(strings.Join(a.errs, "\n"))
+	}
+	logger := a.logger
+	if logger == nil {
+		logger = Logging(a.env, a.config.Production)
+	}
+	return &server{
+		config:      a.config,
+		router:      &a.router,
+		pages:       a.pages,
+		assets:      a.assets,
+		checks:      a.checks,
+		started:     time.Now(),
+		maintenance: newMaintenance(a.maintenance),
+		log:         logger,
+	}, nil
+}
+
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	info := requestInfo(r, s.rawTarget(r), s.config.TrustProxy)
+
+	var res *response
+	if s.crossSiteWrite(r) {
+		res = jsonResponse(403, ordered.New("error", "Cross-site request blocked."))
+	} else if down := s.maintenance.holds(&info, r); down != nil {
+		// "tylix off": the site is offline and this visitor isn't let
+		// through.
+		res = s.maintenance.respond(down, &info, r)
+	} else if route, params := s.router.match(r.Method, info.Path); route != nil {
+		if route.raw != nil {
+			s.serveRaw(w, r, &info, route, params, started)
+			return
+		}
+		res = s.runRoute(r, &info, route, params)
+	} else {
+		res = s.fallback(&info, r)
+	}
+	if res.failure != nil {
+		res = s.renderFailure(&info, res.failure)
+	}
+	s.applySecurityHeaders(&info, res.header)
+	compressJSON(res, r, s.config.CompressMinBytes)
+	s.logRequest(&info, res.status, time.Since(started))
+
+	h := w.Header()
+	for k, v := range res.header {
+		h[k] = v
+	}
+	if res.status != 204 && res.status != 304 && h.Get("Content-Length") == "" {
+		h.Set("Content-Length", strconv.Itoa(len(res.body)))
+	}
+	w.WriteHeader(res.status)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(res.body)
+	}
+}
+
+func (s *server) runRoute(r *http.Request, info *RequestInfo, route *Route, raw [][2]string) (res *response) {
+	// A bad % escape in a param or a cookie is the client's fault: 400, as
+	// Node's URIError.
+	params, err := decodeParams(raw)
+	if err != nil {
+		return failureResponse(&failure{badRequest: true})
+	}
+	cookies, err := parseCookies(r)
+	if err != nil {
+		return failureResponse(&failure{badRequest: true})
+	}
+	rawBody, body, early := s.readBody(r)
+	if early != nil {
+		return early
+	}
+	c := &Ctx{
+		Request: r, Info: *info, params: params, query: parseQuery(info.URL), cookies: cookies,
+		raw: rawBody, body: body, status: 200, header: http.Header{},
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			if err, ok := p.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+				panic(p)
+			}
+			s.log.Debug("panic", "stack", string(debug.Stack()))
+			res = failureResponse(&failure{internal: fmt.Sprint(p)})
+		}
+	}()
+	value, err := s.router.run(route, c)
+	if err != nil {
+		res = failureResponse(failureOf(err))
+	} else {
+		res = jsonResponse(c.status, value)
+	}
+	// Headers the handler set go on the response, whatever it is; the
+	// Content-Type of a JSON answer stays JSON.
+	for k, v := range c.header {
+		if _, set := res.header[k]; set && k == "Content-Type" {
+			continue
+		}
+		res.header[k] = v
+	}
+	return res
+}
+
+// serveRaw runs a plain net/http handler with the server's headers set
+// first.
+func (s *server) serveRaw(w http.ResponseWriter, r *http.Request, info *RequestInfo, route *Route, raw [][2]string, started time.Time) {
+	params, err := decodeParams(raw)
+	if err != nil {
+		res := s.renderFailure(info, &failure{badRequest: true})
+		s.applySecurityHeaders(info, res.header)
+		for k, v := range res.header {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(res.status)
+		_, _ = w.Write(res.body)
+		return
+	}
+	s.applySecurityHeaders(info, w.Header())
+	rec := &statusRecorder{ResponseWriter: w, status: 200}
+	route.raw.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), paramsKey{}, params)))
+	s.logRequest(info, rec.status, time.Since(started))
+}
+
+type paramsKey struct{}
+
+// Params are the route params of a request a plain handler (Router.Handle)
+// serves, percent-decoded, in route order.
+func Params(r *http.Request) [][2]string {
+	p, _ := r.Context().Value(paramsKey{}).([][2]string)
+	return p
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(status int) {
+	s.status = status
+	s.ResponseWriter.WriteHeader(status)
+}
+
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// crossSiteWrite: browsers label cross-origin requests (Sec-Fetch-Site /
+// Origin), so a browser write from another site is refused. Requests with
+// neither header (curl, webhooks) are not browser CSRF and pass.
+func (s *server) crossSiteWrite(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+	default:
+		return false
+	}
+	site, origin := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin")
+	if site == "" && origin == "" {
+		return false
+	}
+	if site == "same-origin" || site == "none" {
+		return false
+	}
+	if origin == "" {
+		return true
+	}
+	parsed, ok := originOf(origin)
+	if !ok {
+		return true
+	}
+	if s.config.TrustedOrigins[parsed] {
+		return false
+	}
+	_, host, _ := strings.Cut(parsed, "://")
+	return host != requestHost(r, s.config.TrustProxy)
+}
+
+func (s *server) applySecurityHeaders(info *RequestInfo, h http.Header) {
+	setIfAbsent(h, "X-Request-Id", info.ID)
+	setIfAbsent(h, "X-Content-Type-Options", "nosniff")
+	setIfAbsent(h, "Referrer-Policy", "strict-origin-when-cross-origin")
+	setIfAbsent(h, "X-Frame-Options", "DENY")
+	setIfAbsent(h, "Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	// allow-popups keeps OAuth and payment popups working.
+	setIfAbsent(h, "Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+	if info.Secure {
+		setIfAbsent(h, "Strict-Transport-Security", "max-age=31536000")
+	}
+	switch s.config.CSPMode {
+	case CSPEnforce:
+		setIfAbsent(h, "Content-Security-Policy", s.config.CSP)
+	case CSPReportOnly:
+		setIfAbsent(h, "Content-Security-Policy-Report-Only", s.config.CSP)
+	}
+	// API responses carry private data: never cached.
+	if strings.HasPrefix(info.URL, "/api/") {
+		setIfAbsent(h, "Cache-Control", "no-store")
+	}
+}
+
+// renderPage is a page from the bundle with props in its slot, or nil
+// (logged) when it can't be read.
+func (s *server) renderPage(file string, props *ordered.Object, info *RequestInfo) []byte {
+	if s.pages == nil {
+		return nil
+	}
+	html, err := s.pages.Render(file, props)
+	if err != nil {
+		s.log.Error("Page failed to render: "+err.Error(), "request_id", info.ID, "file", file)
+		return nil
+	}
+	return html
+}
+
+// appErrorPage is the app's errors/<status> page with the six error
+// props, or nil.
+func (s *server) appErrorPage(info *RequestInfo, status int, page *StatusPage) []byte {
+	if s.pages == nil {
+		return nil
+	}
+	file, ok := s.pages.ErrorPageFor(status)
+	if !ok {
+		return nil
+	}
+	code := page.Code
+	if code == "" {
+		code = itoa(status)
+	}
+	props := ordered.New("status", status, "code", code, "title", page.Title, "message", page.Message, "requestId", page.RequestID, "path", info.Path)
+	return s.renderPage(file, props, info)
+}
+
+// statusPage is sendStatusPage: the app's error page for the status, else
+// the built-in one. Never cached.
+func (s *server) statusPage(info *RequestInfo, status int, page *StatusPage) *response {
+	html := s.appErrorPage(info, status, page)
+	if html == nil {
+		html = []byte(page.Render())
+	}
+	res := htmlResponse(status, "text/html; charset=utf-8", html)
+	res.header.Set("Cache-Control", "no-store")
+	return res
+}
+
+func (s *server) logFailure(info *RequestInfo, message string) {
+	s.log.Error(info.Method+" "+info.Path+" failed: "+message, "request_id", info.ID, "method", info.Method, "path", info.Path)
+}
+
+func samePagePath(url string) string {
+	if strings.HasPrefix(url, "/") && !strings.HasPrefix(url, "//") && !strings.HasPrefix(url, `/\`) {
+		return url
+	}
+	return "/"
+}
+
+func (s *server) renderFailure(info *RequestInfo, f *failure) *response {
+	switch {
+	case f.http != nil:
+		e := f.http
+		status := e.status
+		if status >= 500 {
+			s.logFailure(info, e.Error())
+		}
+		shown, hasShown := e.ShownMessage()
+		var res *response
+		if info.WantsHTML {
+			title, message := DescribeStatus(status, shown, hasShown)
+			page := NewStatusPage(title, message)
+			page.Tone = ToneError
+			if status == 404 {
+				page.Tone = ToneNotFound
+			}
+			page.Code = itoa(status)
+			if status >= 500 {
+				page.RequestID = info.ID
+			}
+			res = s.statusPage(info, status, page)
+		} else {
+			title, _ := DescribeStatus(status, "", false)
+			if hasShown {
+				title = shown
+			}
+			res = jsonResponse(status, ordered.New("error", title))
+		}
+		// Set before the page in Node, so the page's own Content-Type and
+		// Cache-Control win.
+		for _, h := range e.headers {
+			setIfAbsent(res.header, h[0], h[1])
+		}
+		return res
+	case f.badRequest:
+		if info.WantsHTML {
+			page := NewStatusPage("Bad request", "The address of this page isn't valid. Check the link and try again.")
+			page.Code = "400"
+			return s.statusPage(info, 400, page)
+		}
+		return jsonResponse(400, ordered.New("error", "Bad request"))
+	case f.json != nil:
+		return jsonResponse(f.json.Status, f.json.Body)
+	}
+	s.logFailure(info, f.internal)
+	if info.WantsHTML {
+		message := "The server hit an unexpected error. Please try again in a moment."
+		if s.config.Debug {
+			message = f.internal
+		}
+		page := NewStatusPage("Something went wrong", message)
+		page.Code = "500"
+		page.RequestID = info.ID
+		page.Actions = [][2]string{{"Try again", samePagePath(info.URL)}, {"Go home", "/"}}
+		return s.statusPage(info, 500, page)
+	}
+	shown := f.internal
+	if s.config.Production && !s.config.Debug {
+		shown = "Internal server error"
+	}
+	return jsonResponse(500, ordered.New("error", shown))
+}
+
+func (s *server) pwaFile(path string) *response {
+	if s.pages == nil || s.pages.Manifest().PWA == nil {
+		return nil
+	}
+	pwa := s.pages.Manifest().PWA
+	var file, contentType, cache string
+	switch path {
+	case "/manifest.webmanifest":
+		file, contentType, cache = pwa.Manifest, "application/manifest+json; charset=utf-8", "no-cache"
+		if s.config.Production {
+			cache = "public, max-age=3600"
+		}
+	case pwa.WorkerURL:
+		file, contentType, cache = pwa.Worker, "text/javascript; charset=utf-8", "no-cache, no-store, must-revalidate"
+	case "/_tylix/offline":
+		if pwa.Offline == "" {
+			return nil
+		}
+		file, contentType = pwa.Offline, "text/html; charset=utf-8"
+	default:
+		return nil
+	}
+	data, err := s.pages.ReadFile(file)
+	if err != nil || data == nil {
+		return nil
+	}
+	res := htmlResponse(200, contentType, data)
+	if cache != "" {
+		res.header.Set("Cache-Control", cache)
+	}
+	if path == pwa.WorkerURL {
+		res.header.Set("Service-Worker-Allowed", pwa.Scope)
+	}
+	return res
+}
+
+func (s *server) ready(ctx context.Context) *response {
+	results := make([]*ordered.Object, len(s.checks))
+	var wg sync.WaitGroup
+	for i, c := range s.checks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			started := time.Now()
+			ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				defer func() {
+					if p := recover(); p != nil {
+						done <- fmt.Errorf("%v", p)
+					}
+				}()
+				done <- c.check(ctx)
+			}()
+			var err error
+			select {
+			case err = <-done:
+			case <-ctx.Done():
+				err = errors.New("timed out after 2000ms")
+			}
+			ms := time.Since(started).Milliseconds()
+			if err != nil {
+				results[i] = ordered.New("ok", false, "ms", ms, "error", err.Error())
+			} else {
+				results[i] = ordered.New("ok", true, "ms", ms)
+			}
+		}()
+	}
+	wg.Wait()
+	ok, checks := true, &ordered.Object{}
+	for i, c := range s.checks {
+		if v, _ := results[i].Get("ok"); v != true {
+			ok = false
+		}
+		checks.Set(c.name, results[i])
+	}
+	status, word := 200, "ready"
+	if !ok {
+		status, word = 503, "unavailable"
+	}
+	res := jsonResponse(status, ordered.New("status", word, "checks", checks))
+	res.header.Set("Cache-Control", "no-store")
+	return res
+}
+
+// fallback is everything no app route took: PWA files, pages, /health and
+// /ready, public/ files, then a 404 (the closest _not-found page, the
+// app's 404 page or the built-in one for browsers; JSON for the rest).
+func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if res := s.pwaFile(info.Path); res != nil {
+			return res
+		}
+		if s.pages != nil {
+			page, err := s.pages.MatchPage(info.Path)
+			if err != nil {
+				return failureResponse(&failure{badRequest: true})
+			}
+			if page != nil {
+				html := s.renderPage(page.File, page.Props, info)
+				if html == nil {
+					return failureResponse(&failure{internal: "page " + page.File + " failed to render"})
+				}
+				return htmlResponse(200, "text/html", html)
+			}
+		}
+		switch info.Path {
+		case "/health":
+			uptime := int64(math.Round(time.Since(s.started).Seconds()))
+			res := jsonResponse(200, ordered.New("status", "ok", "uptime", uptime))
+			res.header.Set("Cache-Control", "no-store")
+			return res
+		case "/ready":
+			return s.ready(r.Context())
+		}
+		if asset, ok := s.assets.Get(info.Path); ok {
+			res := htmlResponse(200, asset.ContentType, asset.Bytes)
+			// A hosted frontend's files: Vite fingerprints /assets/, so
+			// those are cached for good (as Node's frontend host does).
+			switch {
+			case asset.Immutable:
+				res.header.Set("Cache-Control", "public, max-age=31536000, immutable")
+			case s.config.Production || asset.Client:
+				res.header.Set("Cache-Control", "public, max-age=3600")
+			}
+			return res
+		}
+	}
+
+	notFound := func() *StatusPage {
+		page := NewStatusPage("Page not found", "The page you're looking for doesn't exist or has been moved.")
+		page.Tone, page.Code = ToneNotFound, "404"
+		return page
+	}
+	if info.WantsHTML && !strings.HasPrefix(info.Path, "/api/") {
+		if s.pages != nil {
+			if file, ok := s.pages.NotFoundFor(info.Path); ok {
+				html := s.renderPage(file, nil, info)
+				if html == nil {
+					return failureResponse(&failure{internal: "page " + file + " failed to render"})
+				}
+				return htmlResponse(404, "text/html", html)
+			}
+			title, message := DescribeStatus(404, "", false)
+			if html := s.appErrorPage(info, 404, NewStatusPage(title, message)); html != nil {
+				return htmlResponse(404, "text/html", html)
+			}
+		}
+		return htmlResponse(404, "text/html", []byte(notFound().Render()))
+	}
+	if info.WantsHTML {
+		return s.statusPage(info, 404, notFound())
+	}
+	return jsonResponse(404, ordered.New("error", "Not found"))
+}
+
+func (s *server) logRequest(info *RequestInfo, status int, elapsed time.Duration) {
+	ms := elapsed.Milliseconds()
+	if s.config.SlowRequestMS > 0 && ms > s.config.SlowRequestMS {
+		s.log.Warn("Slow request", "method", info.Method, "path", info.Path, "status", status, "ms", ms, "request_id", info.ID)
+		return
+	}
+	if maintenanceExempt[info.Path] {
+		return
+	}
+	if s.config.AccessLog == AccessLogAll || s.config.AccessLog == AccessLogAPI && strings.HasPrefix(info.Path, "/api/") {
+		s.log.Info(fmt.Sprintf("%s %s %d %dms", info.Method, info.Path, status, ms), "request_id", info.ID)
+	}
+}
+
+// Listener is a TCP listener for the app's server: it lets request targets
+// Go's parser refuses reach the handler (see Handler). h must be the
+// app's Handler.
+func Listener(ln net.Listener, h http.Handler) net.Listener {
+	s, ok := h.(*server)
+	if !ok {
+		return ln
+	}
+	if s.targetHeader == "" {
+		s.targetHeader = newTargetHeader()
+	}
+	return &rawTargetListener{Listener: ln, header: s.targetHeader}
+}
+
+// Serve listens on PORT (the next free one with AUTO_PORT) until ctx is
+// done, then finishes the open requests. onListen gets the port bound.
+func (a *App) Serve(ctx context.Context, onListen func(port int)) error {
+	h, err := a.Handler()
+	if err != nil {
+		return err
+	}
+	config := a.config
+	port, attempts := config.Port, 0
+	var ln net.Listener
+	for {
+		ln, err = net.Listen("tcp", net.JoinHostPort(config.Host, strconv.Itoa(port)))
+		if err == nil {
+			break
+		}
+		inUse := errors.Is(err, syscall.EADDRINUSE)
+		if inUse && config.AutoPort && port != 0 && attempts < config.PortAttempts {
+			h.(*server).log.Warn(fmt.Sprintf("Port %d is already in use, trying %d...", port, port+1))
+			attempts++
+			port++
+			continue
+		}
+		hint := ""
+		if inUse && !config.AutoPort {
+			hint = " Set AUTO_PORT=true to use the next free port, or change PORT."
+		}
+		return fmt.Errorf("port %d: %w.%s", port, err, hint)
+	}
+	srv := &http.Server{
+		Handler:                      h,
+		DisableGeneralOptionsHandler: true,
+		ReadHeaderTimeout:            60 * time.Second,
+		// Longer than a load balancer's keep-alive (60 s on most), so the
+		// balancer closes idle connections first, as Node's server does.
+		IdleTimeout: 65 * time.Second,
+		ErrorLog:    slog.NewLogLogger(h.(*server).log.Handler(), slog.LevelWarn),
+	}
+	if onListen != nil {
+		onListen(ln.Addr().(*net.TCPAddr).Port)
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(Listener(ln, h)) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdown)
+}
+
+// Run serves until SIGINT or SIGTERM, then finishes the open requests and
+// returns. It exits the process with status 1 if the server can't start.
+func (a *App) Run() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	mode := "development"
+	if a.config.Production {
+		mode = "production"
+	}
+	err := a.Serve(ctx, func(port int) {
+		fmt.Printf("Tylix (Go) %s server listening on http://localhost:%d\n", mode, port)
+	})
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintln(os.Stderr, "✘ Failed to start:", err)
+		os.Exit(1)
+	}
+}

@@ -13,3 +13,6 @@ editors/vscode/dist/
 editors/vscode/*.vsix
 devtools/extension/dist/
 devtools/extension/*.zip
+
+# Go contract fixtures (contract/lib/backends.mjs)
+go/bin/

@@ -50,13 +50,47 @@ jobs:
       # answer the same (contract/http: pages, errors, files, headers;
       # contract/auth: sign-up, sessions, and both servers on one database).
       - run: npm ci
-      - run: node contract/http/run.mjs
+      - run: node contract/http/run.mjs --only rust,rust-pack
       - run: node contract/auth/run.mjs
       # contract/subsystems: cache, queue, mail and channels shared by both.
       - run: node contract/subsystems/run.mjs
       # contract/describe: what TYLIX_DESCRIBE=1 prints and the binary's
       # command line, the same for every backend.
       - run: node contract/describe/run.mjs
+
+  go:
+    name: Go backend (go/)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The newest Go (go.mod says the oldest supported, 1.26), so
+      # govulncheck judges the standard library a deployment would use.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: go/go.sum
+      - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      # The race detector slows scrypt a lot; the suite still takes under a
+      # minute.
+      - run: go test -race ./...
+      # contract/auth/vectors.json is checked by go test (auth/contract_test.go);
+      # this is the other direction: what Go makes, the JS code accepts.
+      - run: go run ./internal/cmd/auth-vectors | node ../scripts/auth-vectors.mjs --verify-go
+      # contract/http: Node and Go serve the same fixture (from disk and from
+      # a pack) and must answer the same, byte for byte.
+      - run: npm ci
+        working-directory: .
+      - run: node contract/http/run.mjs --only go,go-pack
+        working-directory: .
 
   rust-databases:
     name: Rust backend on MySQL, MariaDB, Postgres and Redis
