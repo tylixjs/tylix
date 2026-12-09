@@ -180,6 +180,78 @@ All Tylix packages share one version number and are released together.
   `auth.permissions` steps (default and team roles, expired grants,
   denies) that Node, Rust and Go pass on every database.
 
+### Go backend: step G6, generators, tests, `tylix check`, deploy (RFC 0002)
+- `tylix make:feature`, `make:api`, `make:service`, `make:job`,
+  `make:channel`, `make:mail`, `make:pdf`, `make:export` and
+  `make:permissions` write Go in a Go app, and register what they write
+  (`routes.All`, `jobs.All`, `main.go`). A feature answers like the Node
+  feature controller (`{ data, meta }`, `{ data }`, 422, 404), with a
+  model and a validated input. What they write compiles, passes `go vet`
+  and is gofmt'd. `make:controller`, `make:model`, `make:validator` and the
+  other Node-only commands stop with what to do in Go.
+- `go/tylixtest`: API tests in-process (`c.Get`, `c.Post`, ...,
+  `tylixtest.As(userID)`), on the app's database in a transaction rolled
+  back after each test, with mail faked (`c.Mail()`), queued jobs readable
+  (`c.Dispatched(name)`) and a clock tests can stop
+  (`tylixtest.FreezeTime`). New Go starters build the app in `newApp()`
+  and have a `main_test.go`; `tylix test` runs it.
+- `go/clock`: the time used for timestamps, token and session expiry,
+  store TTLs, rate limits, due jobs and expiring permissions.
+  `db.Begin` starts a transaction outside a callback. `App.DB`,
+  `App.Mailer`, `App.Store` and `App.AccessToken` give the app's services
+  outside a request. `db.Bool` reads 0/1 and true/false booleans alike
+  (and is `boolean` in the typed client).
+- `tylix check` runs `go vet` on `server/` in a Go app (pretty, JSON and
+  GitHub annotations; `--no-backend` skips it).
+- `tylix deploy:init docker`, `fly`, `render`, `railway` and `pm2` know a
+  Go app: the Dockerfile adds Go to the build stage, and Render and
+  Railway build from it.
+- Docs: "Go backend" and "Coming from Gin, Echo or Fiber" pages.
+- The typed client writes a Go pointer to `any` (or `json.RawMessage`) as
+  `unknown | null`, as Rust writes `Option<Value>`. A body type that
+  decodes itself (`*ordered.Object`, any `json.Unmarshaler` struct) now
+  reaches the handler whole instead of with no fields.
+- Fix: `tylix tinker` in a Rust or Go app started the backend twice, and
+  failed, when two calls came in together (pasted or piped lines).
+
+### Go backend: step G5, jobs, mail, cache, channels, seeders, scheduler (RFC 0002)
+- Jobs: `app.Jobs(func(q *tylix.Jobs) { q.Job("SendInvoice", fn) })` and
+  `c.Dispatch(name, payload, delay)`. `tylix queue:work` runs the binary's
+  worker on Node's `jobs` table, next to Node and Rust workers (each
+  claims only jobs it has a handler for): retries with `Tries` and
+  backoff (`queue.Fixed`, `List`, `Exponential`), `Timeout`, `Failed`,
+  `queue.Permanent` errors, a heartbeat, stuck jobs taken back after five
+  minutes, done jobs pruned after `QUEUE_KEEP_DONE_DAYS`.
+- Mail: SMTP (STARTTLS or TLS, `AUTH PLAIN`/`LOGIN`), Resend, SendGrid,
+  Postmark, Mailgun and SES, with `@tylix/mail`'s settings; attachments
+  and inline images, extra headers, provider tags; messages built with
+  the same headers and parts as Node's; a text part from the HTML when
+  there is no `.txt` view; `mailer.Fake()` for tests. `Mailer.Send` now
+  returns the `*mail.Sent` result as well as the error.
+- The store: Redis next to memory and database, and messages between
+  processes (`Publish`/`Subscribe` on `tylix_events` or Redis pub/sub),
+  with Node's keys and prefix. `go/cache` (`c.Cache()`,
+  `cache.Remember`) on `cache:` keys.
+- Channels: `app.Channels(...)` with `OnConnect`, `OnMessage`,
+  `OnDisconnect` and `Relay`; `tylix channels:work` runs the binary's
+  channel server; `c.Broadcast` reaches clients whichever backend runs it.
+- Seeders (`app.Seeders`, `tylix db:seed [--class Name]`) and the
+  scheduler (`app.Schedule` with `Every("5m", ...)` and
+  `Daily("03:00", ...)`, `tylix schedule:work`).
+- PDF and Excel builders (step D2): `documents.NewPDF()`,
+  `documents.NewWorkbook()`, `Table`, `Columns`, `QR`, `Chart`, ... make
+  the descriptions Node writes, key for key (every vector of
+  `contract/documents` matches). `c.Download(doc, name)` answers like
+  Node's `res.download`; `c.Attachment(doc, name)` attaches one to mail.
+- `contract/subsystems` has a Go fixture and passes on SQLite, MySQL,
+  MariaDB and PostgreSQL, with the database and Redis stores, sharing the
+  queue and channels with Node. CI runs it.
+- `create-tylix --backend go` starters get `jobs/`, `seeders/` and
+  `schedule/`, and a welcome job like the Rust starter's.
+- Fix: the Go starter's posts form showed "This field is required."
+  instead of its own messages since G4; its fields now carry
+  `required_message`.
+
 ## 2.4.3
 
 ### Fix: pages served through the service worker got JSON

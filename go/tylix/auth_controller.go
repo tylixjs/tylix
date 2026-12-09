@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tylixjs/tylix/go/auth"
+	"github.com/tylixjs/tylix/go/clock"
 	"github.com/tylixjs/tylix/go/db"
 	"github.com/tylixjs/tylix/go/internal/jsstr"
 	"github.com/tylixjs/tylix/go/mail"
@@ -195,7 +196,7 @@ func issueReset(ctx context.Context, d *db.DB, email string) (string, error) {
 	}
 	raw := auth.RandomHex(32)
 	_, err := d.Table("password_resets").Create(ctx, ordered.New(
-		"email", email, "token_hash", sha256Hex(raw), "expires_at", db.ISOFromMs(time.Now().UnixMilli()+3_600_000), "used_at", nil))
+		"email", email, "token_hash", sha256Hex(raw), "expires_at", db.ISOFromMs(clock.Now().UnixMilli()+3_600_000), "used_at", nil))
 	return raw, err
 }
 
@@ -226,7 +227,7 @@ func findValidReset(ctx context.Context, d *db.DB, raw, email string) (db.Row, e
 	}
 	// new Date(expires_at) < now: an unreadable time counts as expired.
 	expires, ok := rowTime(record, "expires_at")
-	if !ok || expires < time.Now().UnixMilli() {
+	if !ok || expires < clock.Now().UnixMilli() {
 		return nil, nil
 	}
 	return record, nil
@@ -267,16 +268,18 @@ func (st *authState) sendVerification(ctx context.Context, user db.Row) error {
 	if err != nil {
 		return err
 	}
-	return st.mailer.Send(ctx, mail.Message{To: []string{email}, Subject: "Verify your email", View: "verify-email",
+	_, err = st.mailer.Send(ctx, mail.Message{To: []string{email}, Subject: "Verify your email", View: "verify-email",
 		Data: ordered.New("verifyUrl", st.appURL+"/api/auth/verify-email?token="+token)})
+	return err
 }
 
 // sendPasswordReset is sendPasswordResetEmail: ResetPasswordMail ("Reset
 // your password", view reset-password), with the address in the link.
 func (st *authState) sendPasswordReset(ctx context.Context, email, token string) error {
 	link := st.appURL + "/reset-password?token=" + token + "&email=" + jsstr.EncodeURIComponent(email)
-	return st.mailer.Send(ctx, mail.Message{To: []string{email}, Subject: "Reset your password", View: "reset-password",
+	_, err := st.mailer.Send(ctx, mail.Message{To: []string{email}, Subject: "Reset your password", View: "reset-password",
 		Data: ordered.New("resetUrl", link)})
+	return err
 }
 
 // later runs work after the response, as Node does for mail it doesn't

@@ -9,7 +9,10 @@ package main
 import (
 	_ "embed"
 
+	"__MODULE__/jobs"
 	"__MODULE__/routes"
+	"__MODULE__/schedule"
+	"__MODULE__/seeders"
 
 	"github.com/tylixjs/tylix/go/tylix"
 )
@@ -21,11 +24,22 @@ import (
 var pack []byte
 
 func main() {
-	tylix.New().
+	newApp().Run()
+}
+
+// newApp is the app: main runs it, and the tests in main_test.go build it
+// too (tylixtest).
+func newApp() *tylix.App {
+	return tylix.New().
 		Pack(pack).
 		// Sign-up, login, sessions: POST /api/register, /api/login,
 		// /api/auth/refresh, /api/auth/logout, GET /api/me, ...
 		Auth().
 		Routes(routes.All).
-		Run()
+		// tylix queue:work
+		Jobs(jobs.All).
+		// tylix db:seed
+		Seeders(seeders.All).
+		// tylix schedule:work
+		Schedule(schedule.All)
 }

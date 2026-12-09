@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/tylixjs/tylix/go/db"
 	"github.com/tylixjs/tylix/go/ordered"
@@ -40,10 +39,12 @@ type Post struct {
 	UpdatedAt  string  `json:"updated_at"`
 }
 
-// PostInput is what the post form sends to create or edit a post.
+// PostInput is what the post form sends to create or edit a post. The
+// tags are its rules, with the Node validator's messages: a request that
+// breaks them gets 422 before the handler runs.
 type PostInput struct {
-	Title      string  `json:"title"`
-	Body       string  `json:"body"`
+	Title      string  `json:"title" validate:"max_length=200,required_message='Give the post a title.'"`
+	Body       string  `json:"body" validate:"required_message='Write something in the post.'"`
 	CoverImage *string `json:"cover_image"`
 }
 
@@ -67,21 +68,8 @@ func userID(c *tylix.Ctx) int64 {
 // an arbitrary URL.
 var coverPath = regexp.MustCompile(`^/uploads/[0-9a-f]{32}\.(png|jpg|webp|gif)$`)
 
-// The rules the post form uses (the same messages as the Node validator).
+// The cover image, checked (PostInput's tags check the rest).
 func validatePost(in PostInput) (cover any, err error) {
-	invalid := &tylix.ValidationError{Errors: ordered.New()}
-	switch {
-	case in.Title == "":
-		invalid.Add("title", "Give the post a title.")
-	case len(utf16.Encode([]rune(in.Title))) > 200:
-		invalid.Add("title", "This field must be at most 200 characters.")
-	}
-	if in.Body == "" {
-		invalid.Add("body", "Write something in the post.")
-	}
-	if invalid.Errors.Len() > 0 {
-		return nil, invalid
-	}
 	if in.CoverImage == nil || *in.CoverImage == "" {
 		return nil, nil
 	}

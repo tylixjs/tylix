@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tylixjs/tylix/go/clock"
 	"github.com/tylixjs/tylix/go/db"
 	"github.com/tylixjs/tylix/go/ordered"
 )
@@ -282,7 +283,7 @@ func (p *Permissions) Access(ctx context.Context, subject any, team string) (Acc
 			parents[role] = append(parents[role], parent)
 		}
 	}
-	now := time.Now().UnixMilli()
+	now := clock.Now().UnixMilli()
 	stack := append([]string(nil), p.defaultRoles...)
 	for _, r := range assigned {
 		if role, ok := text(r, "role"); ok && active(r, team, now) {

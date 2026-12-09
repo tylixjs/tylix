@@ -46,7 +46,9 @@ func SchemaOf[T any]() Schema { return SchemaFor(reflect.TypeFor[T]()) }
 var schemas sync.Map // reflect.Type -> Schema
 
 // SchemaFor is SchemaOf for a reflect.Type. Anything but a struct (or a
-// pointer to one) has no fields to check: an empty schema.
+// pointer to one) has no fields to check: an empty schema. So has a struct
+// that decodes itself (json.Unmarshaler, such as *ordered.Object): its
+// fields aren't its JSON.
 func SchemaFor(t reflect.Type) Schema {
 	if s, ok := schemas.Load(t); ok {
 		return s.(Schema)
@@ -56,7 +58,7 @@ func SchemaFor(t reflect.Type) Schema {
 		base = base.Elem()
 	}
 	var s Schema
-	if base.Kind() == reflect.Struct {
+	if base.Kind() == reflect.Struct && !reflect.PointerTo(base).Implements(jsonType) {
 		s = Schema{}
 		fieldsOf(base, "", &s, map[reflect.Type]bool{})
 	}

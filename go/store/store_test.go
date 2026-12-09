@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -55,6 +57,69 @@ func exercise(t *testing.T, s *Store) {
 	if _, ok, _ := s.Get(ctx, "p_x"); !ok {
 		t.Errorf("%s: _ is not a wildcard", s.Driver())
 	}
+	// Messages: only the channel subscribed to, from any process.
+	sub, err := s.Subscribe(ctx, "chan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	other, _ := s.Subscribe(ctx, "other")
+	defer other.Close()
+	if err := s.Publish(ctx, "chan", ordered.New("hi", 1)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-sub.C:
+		if js(got) != `{"hi":1}` {
+			t.Errorf("%s: message %s", s.Driver(), js(got))
+		}
+	case <-time.After(3 * time.Second):
+		t.Errorf("%s: no message", s.Driver())
+	}
+	select {
+	case got := <-other.C:
+		t.Errorf("%s: another channel got %s", s.Driver(), js(got))
+	case <-time.After(400 * time.Millisecond):
+	}
+}
+
+func TestSharedDriversFromTheEnvironment(t *testing.T) {
+	for _, v := range []string{"TYLIX_TEST_MYSQL", "TYLIX_TEST_MARIADB", "TYLIX_TEST_POSTGRES"} {
+		if url := os.Getenv(v); url != "" {
+			d, err := db.OpenURL(url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prefix := fmt.Sprintf("t%d:", time.Now().UnixNano())
+			exercise(t, Database(d, prefix))
+			_, _ = Database(d, prefix).DeletePrefix(context.Background(), "")
+			d.Close()
+		}
+	}
+	if url := os.Getenv("TYLIX_TEST_REDIS"); url != "" {
+		s, err := Redis(url, fmt.Sprintf("t%d:", time.Now().UnixNano()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		exercise(t, s)
+		_, _ = s.DeletePrefix(context.Background(), "")
+	}
+}
+
+func TestSweep(t *testing.T) {
+	d, _ := db.OpenSQLite(filepath.Join(t.TempDir(), "s.sqlite"))
+	defer d.Close()
+	s := Database(d, "")
+	ctx := context.Background()
+	_ = s.Set(ctx, "gone", 1, time.Millisecond)
+	_ = s.Set(ctx, "kept", 1, 0)
+	time.Sleep(5 * time.Millisecond)
+	if n, err := s.Sweep(ctx); n != 1 || err != nil {
+		t.Errorf("swept %d %v", n, err)
+	}
+	if n, _ := Memory("").Sweep(ctx); n != 0 {
+		t.Error(n)
+	}
 }
 
 func TestDrivers(t *testing.T) {
@@ -86,7 +151,13 @@ func TestFromEnv(t *testing.T) {
 	if s.prefix != "" {
 		t.Error("an empty STORE_PREFIX is used as set")
 	}
-	for _, bad := range []map[string]string{{}, {"STORE_DRIVER": "redis"}, {"STORE_DRIVER": "nope"}} {
+	if s, err := FromEnv(env.FromMap(map[string]string{"STORE_DRIVER": "redis"}), nil); err != nil || s.Driver() != "redis" || !s.IsShared() {
+		t.Errorf("redis: %v", err)
+	}
+	if _, err := FromEnv(env.FromMap(map[string]string{"STORE_DRIVER": "redis", "REDIS_URL": "http://x"}), nil); err == nil {
+		t.Error("a bad REDIS_URL fails")
+	}
+	for _, bad := range []map[string]string{{}, {"STORE_DRIVER": "nope"}} {
 		if _, err := FromEnv(env.FromMap(bad), nil); err == nil {
 			t.Errorf("%v should fail", bad)
 		}

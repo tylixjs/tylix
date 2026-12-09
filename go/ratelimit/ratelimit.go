@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/tylixjs/tylix/go/clock"
 	"github.com/tylixjs/tylix/go/db"
 	"github.com/tylixjs/tylix/go/internal/jsstr"
 	"github.com/tylixjs/tylix/go/store"
@@ -50,7 +51,7 @@ type Limiter struct {
 // Hit counts a hit for key (an IP, an email) and says whether it is within
 // the limit.
 func (l Limiter) Hit(ctx context.Context, s *store.Store, key string) (Verdict, error) {
-	now := time.Now().UnixMilli()
+	now := clock.Now().UnixMilli()
 	window := l.Window.Milliseconds()
 	start := windowStart(now, window)
 	count, err := s.Increment(ctx, fmt.Sprintf("ratelimit:%s:%s:%d", l.Name, key, start), 1, l.Window)
@@ -72,7 +73,7 @@ type hashed struct {
 }
 
 func (h hashed) slot(identifier string) (string, int64) {
-	now := time.Now().UnixMilli()
+	now := clock.Now().UnixMilli()
 	start := windowStart(now, h.window)
 	sum := sha256.Sum256([]byte(jsstr.Lower(jsstr.Trim(identifier))))
 	return fmt.Sprintf("rl:%s:%s:%d", h.name, hex.EncodeToString(sum[:])[:32], start), retryAfter(start, h.window, now)

@@ -14,23 +14,15 @@ async function makeRustMail(name, baseDir) {
   console.log(`    ctx.mail()?.send(Message::new().to(email).subject("${name}").view("${viewName}", json!({ "message": "..." }))).await?;\n`)
 }
 
-// A Go app sends it with c.Mail().Send and needs only the view too.
-async function makeGoMail(name, baseDir) {
-  const viewName = name.charAt(0).toLowerCase() + name.slice(1)
-  const viewPath = path.join(baseDir, 'resources', 'mail', `${viewName}.html`)
-  if (await exists(viewPath)) throw new Error(`${path.relative(baseDir, viewPath)} already exists.`)
-  await fs.mkdir(path.dirname(viewPath), { recursive: true })
-  await fs.writeFile(viewPath, `<h1>${name}</h1>\n<p>{{ message }}</p>\n`)
-  console.log(`\n✔ Mail view created: ${path.relative(baseDir, viewPath)}`)
-  console.log(`  Send it from a route (Go):`)
-  console.log(`    err := c.Mail().Send(c.Context(), mail.Message{To: []string{email}, Subject: "${name}", View: "${viewName}", Data: map[string]any{"message": "..."}})\n`)
-}
-
 export async function makeMail(name) {
   const baseDir = process.cwd()
   const { rustCrate, goApp } = await import('./makeRust.js')
   if (await rustCrate(baseDir)) return makeRustMail(name, baseDir)
-  if (await goApp(baseDir)) return makeGoMail(name, baseDir)
+  const server = await goApp(baseDir)
+  if (server) {
+    const { makeGoMail } = await import('./makeGo.js')
+    return makeGoMail(name, { baseDir, server })
+  }
   const mailDir = path.join(baseDir, 'app', 'mail')
   const viewsDir = path.join(baseDir, 'resources', 'mail')
   await fs.mkdir(mailDir, { recursive: true })

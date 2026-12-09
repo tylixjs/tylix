@@ -12,13 +12,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/tylixjs/tylix/go/channels"
 	"github.com/tylixjs/tylix/go/documents"
 	"github.com/tylixjs/tylix/go/env"
 	"github.com/tylixjs/tylix/go/ordered"
@@ -93,6 +93,12 @@ type App struct {
 	services      *services
 	documents     *documents.Renderer
 	args          []string
+
+	jobs         *Jobs
+	channels     *channels.Channels
+	seeders      Seeders
+	schedule     Schedule
+	workerServer *server
 
 	permissionRules []namedRule
 	oauthProviders  []OAuthProvider
@@ -830,8 +836,7 @@ func (a *App) Documents() *documents.Renderer {
 	return a.documents
 }
 
-// The commands a Tylix binary takes (contract/describe). Go runs jobs,
-// the scheduler, channels and seeders from step G5.
+// The commands a Tylix binary takes (contract/describe).
 var binaryCommands = []string{"queue:work", "schedule:work", "channels:work", "db:seed"}
 
 // Args sets the command line Run reads (default: os.Args[1:]). Fixtures
@@ -861,12 +866,9 @@ func (a *App) Run() {
 		args = os.Args[1:]
 	}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		if slices.Contains(binaryCommands, args[0]) {
-			fmt.Fprintf(os.Stderr, "✘ %s: this app registers nothing for it (jobs, the scheduler, channels and seeders come to the Go backend with step G5).\n", args[0])
-			os.Exit(1)
-		}
-		fmt.Fprintf(os.Stderr, "✘ Unknown command %q. Commands: %s, or none to serve.\n", args[0], strings.Join(binaryCommands, ", "))
-		os.Exit(2)
+		code := a.runCommand(args[0], args[1:])
+		_ = a.Documents().Close()
+		os.Exit(code)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

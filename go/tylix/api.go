@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tylixjs/tylix/go/db"
 	"github.com/tylixjs/tylix/go/ordered"
 	"github.com/tylixjs/tylix/go/permissions"
 	"github.com/tylixjs/tylix/go/validate"
@@ -33,6 +34,7 @@ import (
 //	[]T, [N]T                                     T[]
 //	map[string]T                                  Record<string, T>
 //	*T                                            T | null (a handler's own *T: T)
+//	db.Bool                                       boolean
 //	any, json.RawMessage, other Marshalers        unknown
 //	*ordered.Object (db.Row)                      Record<string, unknown>
 //	a named struct                                export interface Name { ... }
@@ -312,15 +314,16 @@ func (a *App) Describe() *ordered.Object {
 			"permission", permissionOf(route), "body", body, "response", response,
 		))
 	}
+	jobs, chans, seeders, schedule := a.describeLists()
 	return ordered.New(
 		"version", DescribeVersion,
 		"backend", "go",
 		"routes", routes,
 		"definitions", defs.list(),
-		"jobs", []any{},
-		"channels", []any{},
-		"seeders", []any{},
-		"schedule", []any{},
+		"jobs", jobs,
+		"channels", chans,
+		"seeders", seeders,
+		"schedule", schedule,
 	)
 }
 
@@ -370,6 +373,7 @@ var (
 	rawMessageType   = reflect.TypeFor[json.RawMessage]()
 	numberType       = reflect.TypeFor[json.Number]()
 	marshalerType    = reflect.TypeFor[json.Marshaler]()
+	dbBoolType       = reflect.TypeFor[db.Bool]()
 	textMarshalerTyp = reflect.TypeFor[encoding.TextMarshaler]()
 )
 
@@ -385,8 +389,10 @@ func list(item string) string {
 	return item + "[]"
 }
 
+// nullable is ts | null, as Rust writes Option<T> (Option<Value> is
+// "unknown | null" too).
 func nullable(ts string) string {
-	if ts == "unknown" || ts == "null" || strings.HasSuffix(ts, " | null") {
+	if ts == "null" || strings.HasSuffix(ts, " | null") {
 		return ts
 	}
 	return ts + " | null"
@@ -402,6 +408,8 @@ func (d *tsDefs) ts(t reflect.Type) string {
 		return "unknown"
 	case t == numberType:
 		return "number"
+	case t == dbBoolType:
+		return "boolean"
 	}
 	switch t.Kind() {
 	case reflect.Pointer:

@@ -4,11 +4,11 @@
 // the mail_logs table that /dev/mail and `tylix tinker` read (see
 // Mailer.OnSend).
 //
-// Transports in the Go backend so far: log (the default: prints the
-// message) and memory (keeps it, for tests). SMTP and the provider APIs
-// (Resend, SendGrid, Postmark, Mailgun, SES) follow in step G5 of
-// rfcs/0002-go-and-java-backends.md; until then such a mailer fails on
-// send with a message saying so.
+// Transports: log (the default: prints the message), smtp, resend,
+// sendgrid, postmark, mailgun, ses (API v2, raw MIME, Signature V4) and
+// memory (keeps it), with the requests and MIME of @tylix/mail, so a
+// message sent by Node or Go is the same message. Mailer.Fake keeps
+// messages instead of sending them, for tests.
 package mail
 
 import (
@@ -22,8 +22,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-
-	"github.com/tylixjs/tylix/go/env"
 )
 
 // Message is one email. Set HTML, Text or View (+ Data).
@@ -35,25 +33,30 @@ type Message struct {
 	ReplyTo []string
 	Subject string
 	HTML    string
-	Text    string
+	// Text is the plain-text part; without it, one is made from the HTML.
+	Text string
 	// View is a template in resources/mail ("welcome" is welcome.html,
 	// with welcome.txt as the text part when it exists).
 	View string
 	Data any
+	// Headers are extra headers (names of letters, digits and "-").
+	Headers     []Header
+	Attachments []Attachment
+	// Tags go to the provider (Resend tags, SendGrid custom_args, Postmark
+	// Tag ("tag") and Metadata, Mailgun o:tag/v:, SES EmailTags).
+	Tags map[string]string
 }
+
+// Header is one extra header.
+type Header struct{ Name, Value string }
 
 // Address is one mail address.
 type Address struct {
 	Name, Address string
 }
 
-// String is formatAddress, for plain names (enough for logs).
-func (a Address) String() string {
-	if a.Name == "" {
-		return a.Address
-	}
-	return a.Name + " <" + a.Address + ">"
-}
+// String is formatAddress.
+func (a Address) String() string { return FormatAddress(a) }
 
 // Prepared is a message checked and with its view rendered: what a
 // transport sends.
@@ -61,6 +64,9 @@ type Prepared struct {
 	From                 Address
 	To, Cc, Bcc, ReplyTo []Address
 	Subject, HTML, Text  string
+	Headers              []Header
+	Attachments          []Attachment
+	Tags                 map[string]string
 	View                 string
 	Data                 any
 }
@@ -166,32 +172,45 @@ func FirstOf(sources ...Views) Views {
 // transport's name and the status ("captured", "sent") or the error.
 type SendHook func(ctx context.Context, msg *Prepared, transport, status string, err error)
 
+// Sent is the outcome of a send.
+type Sent struct {
+	// Status is "sent", or "captured" for the log, memory and fake
+	// transports.
+	Status string
+	// ID is the provider's message id ("" when it gives none).
+	ID string
+	// Transport is the transport's name ("smtp", "fake", ...).
+	Transport string
+	Message   *Prepared
+}
+
 // Mailer sends mail. Safe for concurrent use.
 type Mailer struct {
-	driver string
-	from   string
-	views  Views
-	onSend SendHook
-	mu     sync.Mutex
-	kept   []*Prepared
+	transport transport
+	from      string
+	views     Views
+	onSend    SendHook
+	mu        sync.Mutex
+	kept      []*Prepared
+	fake      []*Prepared
+	faking    bool
 }
 
-// FromEnv is the mailer .env describes: MAIL_DRIVER (default log) and
-// MAIL_FROM (default noreply@example.com).
-func FromEnv(e *env.Env) *Mailer {
-	driver := strings.TrimSpace(e.Get("MAIL_DRIVER"))
-	if driver == "" {
-		driver = "log"
-	}
-	from := strings.TrimSpace(e.Get("MAIL_FROM"))
-	if from == "" {
-		from = "noreply@example.com"
-	}
-	return &Mailer{driver: driver, from: from}
+// FromEnv is the mailer the settings describe (MAIL_DRIVER, ...). A
+// transport missing a setting fails on send, with a message naming it.
+func FromEnv(e Getter) *Mailer {
+	return FromConfig(ConfigFromEnv(e))
 }
 
-// New is a mailer over a transport ("log" or "memory").
-func New(driver, from string) *Mailer { return &Mailer{driver: driver, from: from} }
+// FromConfig is the mailer for c.
+func FromConfig(c Config) *Mailer {
+	return &Mailer{transport: transportFor(c), from: c.From}
+}
+
+// New is a mailer over a transport with no settings ("log" or "memory").
+func New(driver, from string) *Mailer {
+	return FromConfig(Config{Driver: driver, From: from, Port: 587})
+}
 
 // WithViews sets where views are read from.
 func (m *Mailer) WithViews(v Views) *Mailer {
@@ -206,7 +225,7 @@ func (m *Mailer) OnSend(h SendHook) *Mailer {
 }
 
 // Transport is the transport's name.
-func (m *Mailer) Transport() string { return m.driver }
+func (m *Mailer) Transport() string { return m.transport.name() }
 
 // Sent are the messages the memory transport kept.
 func (m *Mailer) Sent() []*Prepared {
@@ -215,54 +234,75 @@ func (m *Mailer) Sent() []*Prepared {
 	return append([]*Prepared(nil), m.kept...)
 }
 
-func (m *Mailer) render(view string, data any) (string, string, error) {
+// Fake is Mail.fake(): from now on messages are kept, not sent (nor
+// logged in mail_logs). Read them with Faked.
+func (m *Mailer) Fake() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.faking, m.fake = true, nil
+}
+
+// Faked are the messages kept since Fake.
+func (m *Mailer) Faked() []*Prepared {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]*Prepared(nil), m.fake...)
+}
+
+func (m *Mailer) render(view string, data any) (string, string, bool, error) {
 	if strings.HasPrefix(view, "..") || strings.Contains(view, "/..") || strings.Contains(view, `\..`) {
-		return "", "", &InvalidError{fmt.Sprintf("Invalid mail view %q", view)}
+		return "", "", false, &InvalidError{fmt.Sprintf("Invalid mail view %q", view)}
 	}
 	if m.views == nil {
-		return "", "", fmt.Errorf("message uses view %q but the mailer has no views", view)
+		return "", "", false, fmt.Errorf("message uses view %q but the mailer has no views", view)
 	}
 	htmlFile := view + ".html"
 	src, ok, err := m.views(htmlFile)
 	if err != nil {
-		return "", "", &TemplateError{htmlFile + ": " + err.Error()}
+		return "", "", false, &TemplateError{htmlFile + ": " + err.Error()}
 	}
 	if !ok {
-		return "", "", &TemplateError{"Mail view resources/mail/" + htmlFile + " doesn't exist."}
+		return "", "", false, &TemplateError{"Mail view resources/mail/" + htmlFile + " doesn't exist."}
 	}
 	html, err := Render(src, data, htmlFile)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	textFile := view + ".txt"
 	src, ok, err = m.views(textFile)
 	if err != nil || !ok {
-		return html, "", err
+		return html, "", false, err
 	}
 	text, err := Render(src, data, textFile)
-	return html, text, err
+	return html, text, true, err
 }
+
+var headerName = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 // Prepare checks a message and renders its view; nothing is sent.
 func (m *Mailer) Prepare(msg Message) (*Prepared, error) {
 	html, text := msg.HTML, msg.Text
+	hasText := text != ""
 	if msg.View != "" {
-		h, t, err := m.render(msg.View, msg.Data)
+		h, t, ok, err := m.render(msg.View, msg.Data)
 		if err != nil {
 			return nil, err
 		}
 		if html == "" {
 			html = h
 		}
-		if text == "" {
-			text = t
+		if !hasText && ok {
+			text, hasText = t, true
 		}
+	}
+	if !hasText && html != "" {
+		text = HTMLToText(html)
 	}
 	from := msg.From
 	if from == "" {
 		from = m.from
 	}
-	p := &Prepared{Subject: msg.Subject, HTML: html, Text: text, View: msg.View, Data: msg.Data}
+	p := &Prepared{Subject: msg.Subject, HTML: html, Text: text, View: msg.View, Data: msg.Data, Tags: msg.Tags}
 	var err error
 	if p.From, err = ParseAddress(from, "from address"); err != nil {
 		return nil, err
@@ -285,40 +325,54 @@ func (m *Mailer) Prepare(msg Message) (*Prepared, error) {
 	if err := noLineBreaks(p.Subject, "subject"); err != nil {
 		return nil, err
 	}
+	for _, h := range msg.Headers {
+		if !headerName.MatchString(h.Name) {
+			return nil, &InvalidError{fmt.Sprintf("Invalid header name %q", h.Name)}
+		}
+		if err := noLineBreaks(h.Value, "header "+h.Name); err != nil {
+			return nil, err
+		}
+		p.Headers = append(p.Headers, h)
+	}
+	for _, a := range msg.Attachments {
+		if a.ContentType == "" {
+			a.ContentType = ContentTypeFor(a.Filename)
+		}
+		p.Attachments = append(p.Attachments, a)
+	}
 	return p, nil
 }
 
-// Send sends a message.
-func (m *Mailer) Send(ctx context.Context, msg Message) error {
+// Preview is the complete .eml text of a message; nothing is sent.
+func (m *Mailer) Preview(msg Message) (string, error) {
 	p, err := m.Prepare(msg)
 	if err != nil {
-		return err
+		return "", err
 	}
-	status, err := m.transport(p)
-	if m.onSend != nil {
-		m.onSend(ctx, p, m.driver, status, err)
-	}
-	return err
+	return Build(p).Raw, nil
 }
 
-func (m *Mailer) transport(p *Prepared) (string, error) {
-	switch m.driver {
-	case "log":
-		to := make([]string, 0, 3)
-		for _, a := range p.Recipients() {
-			to = append(to, a.String())
-		}
-		body := p.HTML
-		if body == "" {
-			body = p.Text
-		}
-		fmt.Printf("\n📧 [mail:log] To: %s\n   Subject: %s\n%s\n\n", strings.Join(to, ", "), p.Subject, body)
-		return "captured", nil
-	case "memory":
-		m.mu.Lock()
-		m.kept = append(m.kept, p)
-		m.mu.Unlock()
-		return "captured", nil
+// Send sends a message.
+func (m *Mailer) Send(ctx context.Context, msg Message) (*Sent, error) {
+	p, err := m.Prepare(msg)
+	if err != nil {
+		return nil, err
 	}
-	return "", fmt.Errorf("MAIL_DRIVER=%s isn't supported by the Go backend yet (step G5 of rfcs/0002-go-and-java-backends.md); use log or memory", m.driver)
+	m.mu.Lock()
+	if m.faking {
+		m.fake = append(m.fake, p)
+		n := len(m.fake)
+		m.mu.Unlock()
+		return &Sent{Status: "captured", ID: fmt.Sprintf("fake-%d", n), Transport: "fake", Message: p}, nil
+	}
+	m.mu.Unlock()
+	name := m.transport.name()
+	status, id, err := m.transport.send(ctx, m, p)
+	if m.onSend != nil {
+		m.onSend(ctx, p, name, status, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &Sent{Status: status, ID: id, Transport: name, Message: p}, nil
 }

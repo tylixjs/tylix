@@ -1,9 +1,11 @@
-// tylix check [paths...] [--typecheck | --no-typecheck] [--format=pretty|json|github]
+// tylix check [paths...] [--typecheck | --no-typecheck] [--no-backend] [--format=pretty|json|github]
 //
 // Parses (and, in TypeScript projects, typechecks) every .tyx file
 // under app/ -- pages, components, layouts and capabilities -- and
-// reports each problem with its file, line and column. Exits 1 when
-// anything is wrong, so it can gate CI.
+// reports each problem with its file, line and column. With a compiled
+// backend that has a linter (Go: go vet), it runs that on server/ too,
+// unless paths or --no-backend are given. Exits 1 when anything is wrong,
+// so it can gate CI.
 //
 //   --format=github  prints GitHub Actions annotations, so errors show
 //                    up inline on the pull request.
@@ -94,6 +96,22 @@ export async function runCheck({
   return { files: results, errorCount, checked, typecheck: doTypecheck, settings }
 }
 
+// The compiled backend's linter (go vet for Go), or null when the app has
+// none. Resolves { label, command, ok, output, diagnostics }.
+export async function runBackendLint({ baseDir = process.cwd() } = {}) {
+  let config
+  try {
+    config = await loadConfig(baseDir, await detectLanguage(baseDir))
+  } catch {
+    return null
+  }
+  const { backendDriver } = await import('../server/backends/index.js')
+  const driver = backendDriver(config?.backend)
+  if (!driver?.lint || !driver.present(baseDir)) return null
+  const result = await driver.lint(baseDir)
+  return { label: driver.label, command: driver.lintCommand, dir: driver.dir(baseDir), ...result }
+}
+
 function escapeGithub(text) {
   return String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
 }
@@ -116,11 +134,18 @@ export async function check(args = []) {
   const { formatDiagnostic } = await import('@tylix/compiler')
   const result = await runCheck({ baseDir, paths, typecheck })
   const rel = (file) => path.relative(baseDir, file) || file
+  const lint = paths.length === 0 && !args.includes('--no-backend') ? await runBackendLint({ baseDir }) : null
+  // A failure with no file:line (a module that can't be fetched) still counts.
+  const lintProblems = lint ? (lint.diagnostics.length || (lint.ok ? 0 : 1)) : 0
 
   if (format === 'json') {
     const out = result.files.flatMap((f) =>
       f.diagnostics.map(({ offset, ...d }) => ({ file: rel(f.file), ...d, offset })),
     )
+    for (const { file, line, column, endLine, endColumn, message, origin } of lint?.diagnostics ?? []) {
+      out.push({ file: rel(file), line, column, endLine, endColumn, message, origin })
+    }
+    if (lint && !lint.ok && lint.diagnostics.length === 0) out.push({ file: null, message: lint.output.trim(), origin: lint.command })
     console.log(JSON.stringify(out, null, 2))
   } else if (format === 'github') {
     for (const f of result.files) {
@@ -130,6 +155,10 @@ export async function check(args = []) {
         )
       }
     }
+    for (const d of lint?.diagnostics ?? []) {
+      console.log(`::error file=${rel(d.file)},line=${d.line},col=${d.column},title=${lint.command}::${escapeGithub(d.message)}`)
+    }
+    if (lint && !lint.ok && lint.diagnostics.length === 0) console.log(`::error title=${lint.command}::${escapeGithub(lint.output.trim())}`)
   } else {
     if (result.settings.configError) {
       console.log(`⚠ Could not load the project config (${result.settings.configError.message}); checking with default compiler options.`)
@@ -155,7 +184,19 @@ export async function check(args = []) {
         `\n${result.errorCount} problem(s) in ${bad} of ${result.checked} .tyx file(s) (${what}).`,
       )
     }
+    if (lint) {
+      if (lint.ok) {
+        console.log(`✔ ${lint.label} backend: ${lint.command}, no problems.`)
+      } else {
+        console.log(`\n✘ ${lint.label} backend: ${lint.command}`)
+        const lines = lint.diagnostics.length
+          ? lint.diagnostics.map((d) => `${rel(d.file)}:${d.line}:${d.column}: ${d.message}`)
+          : lint.output.trim().split('\n')
+        for (const line of lines) console.log(`  ${line}`)
+        console.log(`\n${lintProblems} problem(s) in ${lint.dir}/ (${lint.command}).`)
+      }
+    }
   }
 
-  if (result.errorCount > 0) process.exitCode = 1
+  if (result.errorCount > 0 || lintProblems > 0) process.exitCode = 1
 }

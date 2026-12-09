@@ -56,7 +56,7 @@ func TestSend(t *testing.T) {
 		OnSend(func(_ context.Context, p *Prepared, transport, status string, err error) {
 			hooked = append(hooked, transport+" "+status+" "+p.To[0].Address)
 		})
-	if err := m.Send(context.Background(), Message{To: []string{"Ann <ann@example.com>"}, Subject: "Hi", View: "hi", Data: ordered.New("name", "Ann & co")}); err != nil {
+	if _, err := m.Send(context.Background(), Message{To: []string{"Ann <ann@example.com>"}, Subject: "Hi", View: "hi", Data: ordered.New("name", "Ann & co")}); err != nil {
 		t.Fatal(err)
 	}
 	sent := m.Sent()
@@ -66,17 +66,17 @@ func TestSend(t *testing.T) {
 	if strings.Join(hooked, ";") != "memory captured ann@example.com" {
 		t.Errorf("hook %v", hooked)
 	}
-	err := m.Send(context.Background(), Message{To: []string{"x@y.z"}, View: "verify-email", Data: ordered.New("verifyUrl", "http://a/b?c=1&d=2")})
+	_, err := m.Send(context.Background(), Message{To: []string{"x@y.z"}, View: "verify-email", Data: ordered.New("verifyUrl", "http://a/b?c=1&d=2")})
 	if err != nil || !strings.Contains(m.Sent()[1].HTML, `href="http://a/b?c=1&amp;d=2"`) {
 		t.Errorf("built-in view: %v", err)
 	}
 	for _, bad := range []Message{{}, {To: []string{"nope"}}, {To: []string{"a@b.c"}, Subject: "x\ny"}, {To: []string{"a@b.c"}, View: "../x"}, {To: []string{"a@b.c"}, View: "none"}} {
-		if err := m.Send(context.Background(), bad); err == nil {
+		if _, err := m.Send(context.Background(), bad); err == nil {
 			t.Errorf("%+v should fail", bad)
 		}
 	}
-	if err := New("smtp", "a@b.c").Send(context.Background(), Message{To: []string{"x@y.z"}}); err == nil {
-		t.Error("smtp isn't there yet")
+	if _, err := New("smtp", "a@b.c").Send(context.Background(), Message{To: []string{"x@y.z"}}); err == nil || err.Error() != "The smtp mail transport needs `host (MAIL_HOST)`" {
+		t.Errorf("smtp without a host: %v", err)
 	}
 }
 

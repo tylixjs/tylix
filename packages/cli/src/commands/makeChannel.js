@@ -14,6 +14,11 @@ export async function makeChannel(name) {
   const language = await detectLanguage(baseDir)
   const ext = language === 'typescript' ? 'ts' : 'js'
   const isTs = language === 'typescript'
+  const { goApp, makeGoChannel, validChannelName } = await import('./makeGo.js')
+  const server = await goApp(baseDir)
+  if (server && !validChannelName(channelName)) {
+    throw new Error(`"${name}" is not a valid channel name. Use letters, digits, "-", "_", "." and ":", e.g. chat.`)
+  }
 
   const templatePath = path.join(
     PACKAGE_ROOT,
@@ -47,6 +52,20 @@ export async function makeChannel(name) {
     demoPath = await writeHostedDemo(baseDir, frontend.driver, pageName, channelName, isTs)
   }
 
+  // The channel itself: Go in server/channels/ for a Go app, else
+  // app/channels.
+  if (server) await makeGoChannel(channelName, { baseDir, server })
+  else await writeNodeChannel(baseDir, channelName, ext, isTs)
+
+  console.log(
+    demoPath
+      ? `\nRun "tylix channels:work" and "tylix dev" in separate terminals, then visit ${demoPath} in two browser tabs.`
+      : `\nRun "tylix channels:work" next to "tylix dev"; useChannel("${channelName}") connects to it on CHANNELS_PORT (default 6001).`,
+  )
+}
+
+// app/channels.{ts,js} with the channel, or what to add to it.
+async function writeNodeChannel(baseDir, channelName, ext, isTs) {
   const anyType = isTs ? ': any' : ''
 
   const channelsPath = path.join(baseDir, 'app', `channels.${ext}`)
@@ -78,14 +97,7 @@ export async function makeChannel(name) {
       )
     }
   }
-
-  console.log(
-    demoPath
-      ? `\nRun "tylix channels:work" and "tylix dev" in separate terminals, then visit ${demoPath} in two browser tabs.`
-      : `\nRun "tylix channels:work" next to "tylix dev"; useChannel("${channelName}") connects to it on CHANNELS_PORT (default 6001).`,
-  )
 }
-
 
 // Writes the hosted frontend's demo page and registers its route. Returns
 // the page's path, or null when the route could not be added.

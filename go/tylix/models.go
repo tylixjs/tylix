@@ -124,7 +124,10 @@ func (c *Ctx) Transaction(fn func(c *Ctx) error) error {
 	}
 	return d.Transaction(c.Context(), func(ctx context.Context) error {
 		inner := *c
-		inner.Request = c.Request.WithContext(ctx)
+		inner.ctx = ctx
+		if c.Request != nil {
+			inner.Request = c.Request.WithContext(ctx)
+		}
 		err := fn(&inner)
 		c.status = inner.status // c.Status inside fn sets the response's
 		return err

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tylixjs/tylix/go/clock"
 )
 
 // Two-factor authentication with authenticator apps (TOTP, RFC 6238), as
@@ -94,7 +96,7 @@ type TOTPOptions struct {
 
 func (o TOTPOptions) withDefaults() TOTPOptions {
 	if o.Time.IsZero() {
-		o.Time = time.Now()
+		o.Time = clock.Now()
 	}
 	if o.Digits <= 0 {
 		o.Digits = 6

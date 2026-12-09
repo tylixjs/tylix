@@ -12,6 +12,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/tylixjs/tylix/go/auth"
+	"github.com/tylixjs/tylix/go/clock"
 	"github.com/tylixjs/tylix/go/db"
 	"github.com/tylixjs/tylix/go/ordered"
 	"github.com/tylixjs/tylix/go/pages"
@@ -123,7 +124,7 @@ func sessionFromRow(row db.Row) *session {
 	s.rotatedAt, s.hasRotated = rowTime(row, "rotated_at")
 	var has bool
 	if s.createdAt, has = rowTime(row, "created_at"); !has {
-		s.createdAt = time.Now().UnixMilli()
+		s.createdAt = clock.Now().UnixMilli()
 	}
 	s.lastUsedAt, _ = rowTime(row, "last_used_at")
 	s.expiresAt, _ = rowTime(row, "expires_at")
@@ -327,7 +328,7 @@ func (s *sessions) cookies(m requestMeta, sess *session, access, refresh string)
 	if refresh != "" {
 		refreshAge := int64(-1)
 		if sess.persistent {
-			refreshAge = max((sess.expiresAt-time.Now().UnixMilli())/1000, 0)
+			refreshAge = max((sess.expiresAt-clock.Now().UnixMilli())/1000, 0)
 		}
 		out = append(out, serializeCookie(auth.RefreshTokenCookie, refresh, auth.RefreshTokenPath, refreshAge, secure, true), expireLegacyRefresh(secure))
 	}
@@ -351,7 +352,7 @@ func (s *sessions) signIn(ctx context.Context, m requestMeta, userID any, persis
 			}
 		}
 	}
-	now := time.Now().UnixMilli()
+	now := clock.Now().UnixMilli()
 	id, value := auth.RandomToken(16), auth.RandomToken(32)
 	ttl := s.settings.shortSessionTTL
 	if persistent {
@@ -401,7 +402,7 @@ func (s *sessions) refresh(ctx context.Context, m requestMeta) (bool, []string, 
 		if sess == nil {
 			continue
 		}
-		now := time.Now().UnixMilli()
+		now := clock.Now().UnixMilli()
 		if sess.expired(now) {
 			if err := s.delete(ctx, sess.id); err != nil {
 				return false, nil, err
@@ -531,7 +532,7 @@ func (s *sessions) isActive(ctx context.Context, sid string, userID any) (bool, 
 	if err != nil || sess == nil {
 		return false, err
 	}
-	return !sess.expired(time.Now().UnixMilli()) && jsString(sess.userID) == jsString(userID), nil
+	return !sess.expired(clock.Now().UnixMilli()) && jsString(sess.userID) == jsString(userID), nil
 }
 
 // list is the user's live sessions, most recently used first.
@@ -540,7 +541,7 @@ func (s *sessions) list(ctx context.Context, userID any) ([]*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UnixMilli()
+	now := clock.Now().UnixMilli()
 	var out []*session
 	for _, r := range rows {
 		if sess := sessionFromRow(r); sess != nil && !sess.expired(now) {

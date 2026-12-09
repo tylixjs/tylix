@@ -9,8 +9,11 @@
 //
 // Keys (STORE_PREFIX, default the app name), values (JSON text) and
 // statements are Node's, so a Node and a Go server on one store count the
-// same login failures. Redis, messages (publish/subscribe) and the cache
-// follow in step G5 (rfcs/0002-go-and-java-backends.md).
+// same login failures, share one cache and see each other's messages
+// (Publish, Subscribe: channel broadcasts travel this way).
+//
+//	STORE_DRIVER=redis                Redis at REDIS_URL (default
+//	                                  redis://127.0.0.1:6379), Node's script and pub/sub
 package store
 
 import (
@@ -22,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tylixjs/tylix/go/clock"
 	"github.com/tylixjs/tylix/go/db"
 	"github.com/tylixjs/tylix/go/env"
 	"github.com/tylixjs/tylix/go/ordered"
@@ -39,6 +43,8 @@ type driver interface {
 	delete(ctx context.Context, key string) error
 	deletePrefix(ctx context.Context, prefix string) (int64, error)
 	increment(ctx context.Context, key string, by int64, ttl time.Duration) (int64, error)
+	publish(ctx context.Context, channel string, text []byte) error
+	subscribe(ctx context.Context, channel string) (*Subscription, error)
 	name() string
 }
 
@@ -80,7 +86,11 @@ func FromEnv(e *env.Env, d *db.DB) (*Store, error) {
 	case "memory":
 		return Memory(prefix), nil
 	case "redis":
-		return nil, errors.New("STORE_DRIVER=redis isn't supported by the Go backend yet (step G5 of rfcs/0002-go-and-java-backends.md); use database or memory")
+		url := strings.TrimSpace(e.Get("REDIS_URL"))
+		if url == "" {
+			url = "redis://127.0.0.1:6379"
+		}
+		return Redis(url, prefix)
 	default:
 		return nil, fmt.Errorf("unknown store driver %q: use memory, database or redis", driver)
 	}
@@ -88,19 +98,26 @@ func FromEnv(e *env.Env, d *db.DB) (*Store, error) {
 
 // Memory is a store in this process only.
 func Memory(prefix string) *Store {
-	return &Store{driver: &memoryStore{values: map[string]memoryValue{}}, prefix: prefix}
+	return &Store{driver: &memoryStore{values: map[string]memoryValue{}, hub: newHub()}, prefix: prefix}
 }
 
 // Database is a store in the app's database (tables created on first
 // use).
 func Database(d *db.DB, prefix string) *Store {
-	s := &databaseStore{db: d, sweepEvery: time.Minute}
+	s := &databaseStore{db: d, sweepEvery: time.Minute, hub: newHub()}
 	s.lastSweep.Store(time.Now().UnixMilli())
 	return &Store{driver: s, prefix: prefix}
 }
 
-// Driver is "database" or "memory".
+// Driver is "database", "redis" or "memory".
 func (s *Store) Driver() string { return s.driver.name() }
+
+// IsShared is whether other processes share the store (every driver but
+// memory).
+func (s *Store) IsShared() bool { return s.driver.name() != "memory" }
+
+// Prefix is STORE_PREFIX: what every key starts with.
+func (s *Store) Prefix() string { return s.prefix }
 
 // Get is a value (as ordered.Decode reads JSON) and whether it is set.
 func (s *Store) Get(ctx context.Context, key string) (any, bool, error) {
@@ -129,6 +146,37 @@ func (s *Store) Increment(ctx context.Context, key string, by int64, ttl time.Du
 	return s.driver.increment(ctx, s.prefix+key, by, max(ttl, 0))
 }
 
+// Publish sends message (any JSON value) to every subscriber of channel,
+// in every process sharing the store.
+func (s *Store) Publish(ctx context.Context, channel string, message any) error {
+	text, err := ordered.Marshal(message)
+	if err != nil {
+		return err
+	}
+	return s.driver.publish(ctx, s.prefix+channel, text)
+}
+
+// Subscribe returns the messages published on channel from now on (by
+// any process sharing the store).
+func (s *Store) Subscribe(ctx context.Context, channel string) (*Subscription, error) {
+	return s.driver.subscribe(ctx, s.prefix+channel)
+}
+
+// Sweep deletes every expired value now and returns how many. The
+// database driver also does this by itself, at most once a minute after
+// writes; memory and Redis expire values on their own (0).
+func (s *Store) Sweep(ctx context.Context) (int64, error) {
+	d, ok := s.driver.(*databaseStore)
+	if !ok {
+		return 0, nil
+	}
+	if err := d.setup(ctx); err != nil {
+		return 0, err
+	}
+	res, err := d.db.Run(ctx, d.sweepSQL(), clock.Now().UnixMilli())
+	return res.Changes, err
+}
+
 // Ping returns nil when the store answers.
 func (s *Store) Ping(ctx context.Context) error {
 	_, _, err := s.Get(ctx, "__ready")
@@ -145,6 +193,7 @@ type memoryValue struct {
 type memoryStore struct {
 	mu     sync.Mutex
 	values map[string]memoryValue
+	hub    *hub
 }
 
 func (m *memoryStore) name() string { return "memory" }
@@ -153,12 +202,12 @@ func expiry(ttl time.Duration) int64 {
 	if ttl <= 0 {
 		return 0
 	}
-	return time.Now().Add(ttl).UnixMilli()
+	return clock.Now().Add(ttl).UnixMilli()
 }
 
 func (m *memoryStore) live(key string) (memoryValue, bool) {
 	v, ok := m.values[key]
-	if ok && v.expires != 0 && v.expires <= time.Now().UnixMilli() {
+	if ok && v.expires != 0 && v.expires <= clock.Now().UnixMilli() {
 		delete(m.values, key)
 		return memoryValue{}, false
 	}
@@ -235,6 +284,11 @@ type databaseStore struct {
 	ready      bool
 	lastSweep  atomic.Int64
 	sweepEvery time.Duration
+
+	hub       *hub
+	published atomic.Int64
+	pollerMu  sync.Mutex
+	polling   bool
 }
 
 func (s *databaseStore) name() string { return "database" }
@@ -323,7 +377,7 @@ func (s *databaseStore) maybeSweep() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, _ = s.db.Run(ctx, s.sweepSQL(), time.Now().UnixMilli()) // the next sweep catches up
+		_, _ = s.db.Run(ctx, s.sweepSQL(), clock.Now().UnixMilli()) // the next sweep catches up
 	}()
 }
 
@@ -336,7 +390,7 @@ func (s *databaseStore) get(ctx context.Context, key string) (any, bool, error) 
 		return nil, false, err
 	}
 	exp, _ := row.Get("expires_at")
-	if n, ok := db.Int64(exp); ok && exp != nil && n <= time.Now().UnixMilli() {
+	if n, ok := db.Int64(exp); ok && exp != nil && n <= clock.Now().UnixMilli() {
 		return nil, false, s.delete(ctx, key)
 	}
 	text, _ := row.String("value")
@@ -357,7 +411,7 @@ func (s *databaseStore) set(ctx context.Context, key string, value any, ttl time
 	}
 	var expires any
 	if ttl > 0 {
-		expires = time.Now().Add(ttl).UnixMilli()
+		expires = clock.Now().Add(ttl).UnixMilli()
 	}
 	k, v, e := s.q("key"), s.q("value"), s.q("expires_at")
 	if s.db.Dialect().IsMySQL() {
@@ -404,7 +458,7 @@ func (s *databaseStore) increment(ctx context.Context, key string, by int64, ttl
 		return 0, err
 	}
 	s.maybeSweep()
-	now := time.Now().UnixMilli()
+	now := clock.Now().UnixMilli()
 	var fresh any
 	if ttl > 0 {
 		fresh = now + ttl.Milliseconds()

@@ -49,23 +49,26 @@ export async function goApp(baseDir) {
   return path.join(baseDir, go.dir(baseDir))
 }
 
-// Generators that write server code. A Go app gets its own with step G6
-// (docs/roadmap/BACKENDS.md); until then they stop instead of writing
-// Node code the app doesn't run. make:auth and make:mail work: they write
-// migrations and mail views, which every backend shares.
-export const GO_LATER_COMMANDS = [
-  'make:feature', 'make:api', 'make:service', 'make:job', 'make:channel', 'make:permissions', 'make:pdf', 'make:export',
-  ...Object.keys(NODE_API_COMMANDS),
-]
+// Commands that only write Node code, in a Go app: what to do instead.
+// make:feature, make:api, make:service, make:job, make:channel, make:mail,
+// make:pdf, make:export and make:permissions write Go there (makeGo.js).
+export const GO_NODE_API_COMMANDS = {
+  'make:controller': 'Routes and their handlers are Go: run "tylix make:api <name>" or "tylix make:feature <Name> field:type ...", which write server/routes/.',
+  'make:validator': 'Validate in Go: the struct a PostJSON/PutJSON route takes is checked by its validate tags (`validate:"email,max_length=200"`) and answers 422 with the same errors as the Node validators. "tylix make:feature" writes one.',
+  'make:observer': 'Model observers run only for writes made by Node code, and the API writes from Go. Put the work in the route (or queue a job: "tylix make:job <Name>") instead.',
+  'make:model': 'Models are Go structs embedding tylix.Model (`table:"..." fillable:"..."`). "tylix make:feature <Name> field:type ..." writes one with its migration and routes; "tylix make:migration <name>" makes just the table.',
+  'make:trait': 'Traits add behaviour to Node ORM models, which a Go app doesn\'t use. Share code between routes with "tylix make:service <Name>".',
+  'field:add': 'Run "tylix make:migration <name>" for the column, then add the field to the structs in server/routes/.',
+  'field:remove': 'Run "tylix make:migration <name>" to drop the column, then remove the field from the structs in server/routes/.',
+  'remove:feature': 'Delete server/routes/<name>.go and its line in func All of server/routes/routes.go, then add a migration that drops the table.',
+}
 
 export async function refuseInGoApp(command, baseDir = process.cwd()) {
-  if (!GO_LATER_COMMANDS.includes(command)) return
+  const hint = GO_NODE_API_COMMANDS[command]
+  if (!hint) return
   const server = await goApp(baseDir)
   if (!server) return
-  const instead = NODE_API_COMMANDS[command]
-    ? 'Write the route in server/routes/ and add a migration with "tylix make:migration <name>".'
-    : 'Until then, write it in server/routes/ (see server/routes/posts.go); migrations come from "tylix make:migration <name>".'
-  throw new Error(`${command} isn't available for the Go backend yet (step G6): it would write Node code, which this app doesn't run. ${instead}`)
+  throw new Error(`${command} writes Node code, which this app doesn't run: its server code is Go (${path.relative(baseDir, server)}/). ${hint}`)
 }
 
 const KEYWORDS = new Set(

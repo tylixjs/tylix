@@ -59,6 +59,11 @@ const PROFILES = {
     rename: (src) => src.replace('"Hello from Go"', '"Hello again from Go"'),
     breakIt: (src) => src.replace('Message: "Hello from Go"', 'Message: not_a_function()'),
     errorFile: /routes[\\/]routes\.go/,
+    // The generators write Go (make:feature, make:job, make:api), which
+    // must build and answer as the Node feature controller does.
+    generators: true,
+    // The starter's server/main_test.go (tylixtest).
+    tests: 'server/main_test.go',
   },
 }
 const P = PROFILES[BACKEND]
@@ -192,6 +197,33 @@ async function accountFlow(report, base, server, label) {
     const gone = await request(base, `/api/posts/${created.json.id}`, { method: 'DELETE', jar })
     check(gone.status === 204, `destroy ${gone.status}`)
   })
+  return jar
+}
+
+// The Product feature make:feature wrote: CRUD answering as the Node
+// feature controller does.
+async function featureFlow(report, base, jar, label) {
+  await report.step(`${label}: the generated Product feature (CRUD, 422, 404, login)`, async () => {
+    const created = await request(base, '/api/product', { method: 'POST', body: { name: 'Desk', price: 120.5, in_stock: true }, jar })
+    check(created.status === 201 && created.json?.data?.name === 'Desk' && created.json.data.in_stock === true, `store ${created.status} ${created.text}`)
+    const id = created.json.data.id
+    const invalid = await request(base, '/api/product', { method: 'POST', body: { price: 'x' }, jar })
+    check(invalid.status === 422 && invalid.json?.errors?.name && invalid.json.errors.price, `invalid ${invalid.status} ${invalid.text}`)
+    const list = await request(base, '/api/product?limit=5', { jar })
+    check(list.status === 200 && list.json?.data?.some((p) => p.id === id) && list.json.meta?.limit === 5 && typeof list.json.meta.totalPages === 'number', `index ${list.status} ${list.text.slice(0, 300)}`)
+    const updated = await request(base, `/api/product/${id}`, { method: 'PUT', body: { name: 'Standing desk', price: 300, in_stock: false }, jar })
+    check(updated.status === 200 && updated.json?.data?.name === 'Standing desk' && updated.json.data.in_stock === false, `update ${updated.status} ${updated.text}`)
+    const missing = await request(base, '/api/product/999999', { jar })
+    check(missing.status === 404 && missing.json?.error === 'Product not found', `missing ${missing.status} ${missing.text}`)
+    const anonymous = await request(base, '/api/product')
+    check(anonymous.status === 401, `anonymous ${anonymous.status}`)
+    const gone = await request(base, `/api/product/${id}`, { method: 'DELETE', jar })
+    check(gone.status === 204, `destroy ${gone.status}`)
+    const after = await request(base, `/api/product/${id}`, { jar })
+    check(after.status === 404, `after destroy ${after.status}`)
+    const stats = await request(base, '/api/stats')
+    check(stats.status === 200 && stats.json?.ok === true, `make:api route ${stats.status} ${stats.text}`)
+  })
 }
 
 const report = createReport(`${P.label} backend: scaffold and run (e2e/backend.mjs --backend ${BACKEND})`)
@@ -214,6 +246,16 @@ try {
     check(fs.readFileSync(path.join(APP, '.gitignore'), 'utf8').includes(P.gitignore), `.gitignore lacks ${P.gitignore}`)
   })
 
+  // (Once per app: --reuse keeps what they wrote.)
+  if (P.generators && !fs.existsSync(path.join(APP, 'server', 'routes', 'product.go'))) {
+    await report.step('tylix make:feature, make:job, make:api write the backend\'s code', async () => {
+      for (const args of [['make:feature', 'Product', 'name:string', 'price:number', 'in_stock:boolean'], ['make:job', 'SendInvoice'], ['make:api', 'stats', '--method=get', '--public'], ['migrate']]) {
+        const code = await run(process.execPath, [CLI, ...args])
+        check(code === 0, `tylix ${args.join(' ')} failed (see ${LOG})`)
+      }
+    })
+  }
+
   await report.step(`tylix routes:types writes the ${P.label} routes and types`, async () => {
     const code = await run(process.execPath, [CLI, 'routes:types'])
     check(code === 0, `routes:types failed (see ${LOG})`)
@@ -222,6 +264,13 @@ try {
       check(dts.includes(text), `api.d.ts lacks ${JSON.stringify(text)}`)
     }
   })
+
+  if (P.tests) {
+    await report.step(`tylix test runs the ${P.label} tests (${P.tests})`, async () => {
+      const code = await run(process.execPath, [CLI, 'test'])
+      check(code === 0, `tylix test failed (see ${LOG})`)
+    })
+  }
 
   // Production: one binary with the pages inside.
   await report.step('tylix build: pages, then the release binary', async () => {
@@ -247,7 +296,8 @@ try {
     const hello = await request(prod, '/api/hello')
     check(hello.json?.message === HELLO, `hello ${hello.text}`)
   })
-  await accountFlow(report, prod, server, 'production')
+  const prodJar = await accountFlow(report, prod, server, 'production')
+  if (P.generators) await featureFlow(report, prod, prodJar, 'production')
   await stop(server)
   server = null
 

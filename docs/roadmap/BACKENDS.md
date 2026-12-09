@@ -167,8 +167,8 @@ are §3.
 | 2FA endpoints (enable, confirm, challenge, disable, recovery) | ✗ (primitives only) | ✗ | ✗ | ✗ |
 | Same-origin write check, `safeRedirectPath` for `?next=` | ✓ | ✓ | ✓ G1 (write check), ✓ G2 (`safeRedirectPath`) | J1 |
 | Cookies: names, paths, HttpOnly, SameSite=Lax, Secure in production | ✓ | ✓ | ✓ G2 | J2 |
-| Auth mail views (`resources/mail` verify, reset) | ✓ | ✓ | G5 | J5 |
-| Welcome job after register | ✓ | ✓ | G5 | J5 |
+| Auth mail views (`resources/mail` verify, reset) | ✓ | ✓ | ✓ G2 | J5 |
+| Welcome job after register | ✓ | ✓ | ✓ G2 (dispatch), G5 (worker) | J5 |
 
 **2FA is missing everywhere**, Node included: `@tylix/auth` has the
 primitives, but the generated `AuthController` has no 2FA routes. Per the
@@ -263,7 +263,7 @@ Per backend:
 
 | | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Builders | ✓ objects | D2 (B1) | D2 (G5) | D2 (J5) |
+| Builders | ✓ objects | D2 (B1) | ✓ D2 (G5) | D2 (J5) |
 | Render | ✓ in-process | D1 worker (B1), D5 later | ✓ D1 (2026-12-09), D5 later | D1, D5 later (GraalJS is the most likely to pass) |
 | Read `.xlsx` | ✓ | D1 (B1) | ✓ D1 | D1 |
 | CSV | ✓ | D4 | D4 | D4 |
@@ -308,12 +308,12 @@ backend) is in RFC 0002, "Commands". In short:
 | Kind | Commands | Rust | Go | Java |
 |---|---|---|---|---|
 | Neutral | `migrate*`, `make:migration`, `make:queue-index`, `make:queue-retries`, `queue:failed/retry/flush/prune`, `off`/`on` (`down`/`up`), role commands, `make:page/component/capability/error-page/icon/pwa`, `export`, `plugins` | ✓ | ✓ once B0 | ✓ once B0 |
-| Delegated to the binary | `db:seed`, `queue:work`, `schedule:work`, `channels:work`, `routes:types`, `tinker` | ✓ | `routes:types` ✓ G3; the rest G5 | J3-J5 |
-| Generators | `make:feature`, `make:api`, `make:service`, `make:job`, `make:mail`, `make:auth`, `make:permissions` | ✓ | G6; until then they stop with a hint (G3), except `make:auth` and `make:mail`, which write only migrations and views | J6 |
-| Generators missing on Rust | `make:channel`, `make:pdf`, `make:export` | ✗ B1, D2 | G6, D2 | J6, D2 |
-| Lifecycle | `dev`, `build`, `start`, `doctor`, `deploy:init` | ✓ (`deploy:init` ✗ B1) | `dev`, `build`, `start` ✓ G3; `doctor`, `deploy:init` G6 | J3, J6 |
+| Delegated to the binary | `db:seed`, `queue:work`, `schedule:work`, `channels:work`, `routes:types`, `tinker` | ✓ | `routes:types` ✓ G3; `db:seed`, `queue:work`, `schedule:work`, `channels:work` ✓ G5; `tinker` ✓ G6 | J3-J5 |
+| Generators | `make:feature`, `make:api`, `make:service`, `make:job`, `make:mail`, `make:auth`, `make:permissions` | ✓ | ✓ G6 (Go code; compile, vet and gofmt tests in CI) | J6 |
+| Generators missing on Rust | `make:channel`, `make:pdf`, `make:export` | ✗ B1, D2 | ✓ G6 | J6, D2 |
+| Lifecycle | `dev`, `build`, `start`, `doctor`, `deploy:init` | ✓ (`deploy:init` ✗ B1) | `dev`, `build`, `start` ✓ G3; `doctor`, `deploy:init` ✓ G6 | J3, J6 |
 | Neutral but Rust-blind | `log:tail`, `log:clear` (read `storage/logs`) | ✗ B1 | ✗ G1: stdout only, Node's files with B1 | J1 |
-| `check` reports backend compile errors | `.tyx` only today; `cargo check` errors in the same report ✗ B1 (found 2026-12-08) | `go vet`: open from G3, with Rust's in B1 | `javac` (J3) |
+| `check` reports backend compile errors | `.tyx` only today; `cargo check` errors in the same report ✗ B1 (found 2026-12-08) | ✓ G6 (`go vet`, `--no-backend` skips it) | `javac` (J3) |
 | `list:features` | ✓ routes from `describe`, grouped by resource (B0, 2026-12-08) | B0 | B0 |
 | Refused with a hint | `make:controller/validator/model/observer/trait`, `field:add/remove`, `remove:feature` | ✓ refused | refused | refused |
 | New | `tylix render:serve` (F3; documents use the D1 stdio worker instead), `tylix test` (§5.10), `tylix api:docs` (§5.3) | | | |
@@ -333,7 +333,7 @@ backend) is in RFC 0002, "Commands". In short:
 | Body parsing (JSON, form, size limits) | ✓ | ✓ | ✓ G1 | J1 |
 | Query parsing (`parseQuery`: `URLSearchParams`, the last of repeated names wins) | ✓ | ✓ | ✓ G1 | J1 |
 | Cookies (`parseCookies`; last value of a name wins; a value with a bad `%` escape is kept as sent, case `http.cookies.bad-escape`; Node answered 400 until 2026-12-08) | ✓ | ✓ | ✓ G1 | J1 |
-| Response helpers (`res.json`, status, `res.download`) | ✓ | ✓ (`download` with D2) | ✓ G1 (`download` with D2) | J1 |
+| Response helpers (`res.json`, status, `res.download`) | ✓ | ✓ (`download` with D2) | ✓ G1, `Download` ✓ D2 | J1 |
 | `HttpError` / `abort(status, message)` and the error body | ✓ | ✓ | ✓ G1 | J1 |
 | Security headers, CSP (report / enforce), HSTS behind a trusted proxy | ✓ | ✓ | ✓ G1 | J1 |
 | Trust proxy, client IP | ✓ | ✓ | ✓ G1 | J1 |
@@ -437,28 +437,28 @@ didn't.
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Transports: log, SMTP, Resend, SendGrid, Postmark, Mailgun, SES, memory | ✓ | ✓ | G5 | J5 |
-| Views in `resources/mail`, same rendering | ✓ | ✓ | G5 | J5 |
-| Attachments (incl. PDF/xlsx from D2) | ✓ | ✓ (documents ✗ D2) | G5 | J5 |
-| `mail_logs` table | ✓ | ✓ | G5 | J5 |
-| Queued mail | ✓ | ✓ | G5 | J5 |
-| Test fake | ✓ | ✓ (memory transport) | G5 | J5 |
-| Mailables (`make:mail`) | ✓ | ✓ | G6 | J6 |
+| Transports: log, SMTP, Resend, SendGrid, Postmark, Mailgun, SES, memory | ✓ | ✓ | ✓ G5 | J5 |
+| Views in `resources/mail`, same rendering | ✓ | ✓ | ✓ G5 | J5 |
+| Attachments (incl. PDF/xlsx from D2) | ✓ | ✓ (documents ✗ D2) | ✓ G5 (`c.Attachment`) | J5 |
+| `mail_logs` table | ✓ | ✓ | ✓ G5 | J5 |
+| Queued mail | ✓ | ✓ | ✓ G5 (a job that sends) | J5 |
+| Test fake | ✓ | ✓ (memory transport) | ✓ G5 | J5 |
+| Mailables (`make:mail`) | ✓ | ✓ | ✓ G6 (`server/mails/`) | J6 |
 
 ### 5.7 Queue, scheduler, cache, store, rate limits, channels (`@tylix/core`)
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Store: memory, database, Redis (same keys) | ✓ | ✓ | G5 | J5 |
-| Cache: get/set/forget/clear/remember, TTL | ✓ | ✓ | G5 | J5 |
+| Store: memory, database, Redis (same keys) | ✓ | ✓ | ✓ G5 | J5 |
+| Cache: get/set/forget/clear/remember, TTL | ✓ | ✓ | ✓ G5 | J5 |
 | Rate limits on the store | ✓ | ✓ | ✓ G2 | J2 |
-| Queue on the `jobs` table: claim, retries, backoff, delay | ✓ | ✓ | G5 | J5 |
-| Mixed workers (each claims only its own job names) | ✓ | ✓ | G5 | J5 |
+| Queue on the `jobs` table: claim, retries, backoff, delay | ✓ | ✓ | ✓ G5 | J5 |
+| Mixed workers (each claims only its own job names) | ✓ | ✓ | ✓ G5 | J5 |
 | Failed jobs, retry, flush, prune | ✓ (CLI) | ✓ | ✓ | ✓ |
-| Queue maintenance (stuck-job recovery) | ✓ | ✓ | G5 | J5 |
-| Scheduler (cron, overlap prevention) | ✓ | ✓ | G5 | J5 |
-| Seeders | ✓ | ✓ | G5 | J5 |
-| Channels server (Node's protocol), `broadcast` | ✓ | ✓ | G5 | J5 |
+| Queue maintenance (stuck-job recovery) | ✓ | ✓ | ✓ G5 | J5 |
+| Scheduler (cron, overlap prevention) | ✓ | ✓ | ✓ G5 (`Every`, `Daily`, as Rust) | J5 |
+| Seeders | ✓ | ✓ | ✓ G5 | J5 |
+| Channels server (Node's protocol), `broadcast` | ✓ | ✓ | ✓ G5 | J5 |
 | Job payload `version`, unique jobs, batches, chains | ✗ ROADMAP Phase 5 | ✗ | ✗ | ✗ |
 
 ### 5.8 Observability
@@ -489,9 +489,9 @@ didn't.
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| In-process test client on the real DB (`@tylix/cli/testing`, `{ status, data }`) | ✓ | ✗ B1: `tylix::testing::Client` | G6: `tylixtest.Client` | J6: `TylixTest.client()` (JUnit 5) |
-| Fakes: mail, queue, time | ✓ (mail) | ✗ B1 | G6 | J6 |
-| Database per test (transaction rolled back) | ✗ ROADMAP Testing | ✗ | G6 | J6 |
+| In-process test client on the real DB (`@tylix/cli/testing`, `{ status, data }`) | ✓ | ✗ B1: `tylix::testing::Client` | ✓ G6: `tylixtest.Client` | J6: `TylixTest.client()` (JUnit 5) |
+| Fakes: mail, queue, time | ✓ (mail) | ✗ B1 | ✓ G6 (`c.Mail()`, `c.Dispatched`, `FreezeTime` on `go/clock`) | J6 |
+| Database per test (transaction rolled back) | ✗ ROADMAP Testing | ✗ | ✓ G6 (`db.Begin`) | J6 |
 | `tylix test` runs the language's runner (`node --test`, `cargo test`, `go test`, `gradle test`) | ✓ | ✓ | ✓ G3 | J3 |
 
 `tylix test` (B0, done 2026-12-08) runs the driver's `testCommand` (Rust:
@@ -504,20 +504,20 @@ are any. Rust and Go starters have `tylix test` as `package.json`'s
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
 | `tylix dev`: rebuild on save, proxy, reload tabs, typed client refresh | ✓ | ✓ | ✓ G3 | J3 |
-| `doctor` checks toolchain | ✓ | ✓ | G6 | J6 |
-| `tinker` against the backend | ✓ | ✓ | G6 | J6 |
+| `doctor` checks toolchain | ✓ | ✓ | ✓ G6 | J6 |
+| `tinker` against the backend | ✓ | ✓ | ✓ G6 | J6 |
 | Editor: `.tyx` LSP | ✓ | ✓ | ✓ | ✓ |
 | Editor: backend code | n/a | rust-analyzer | gopls | jdtls / IntelliJ |
-| Dockerfile, compose | ✓ (deploy:init) | ✗ B1 | G6 | J6 |
+| Dockerfile, compose | ✓ (deploy:init) | ✗ B1 | ✓ G6 (Dockerfile; no compose for any backend yet) | J6 |
 | Devcontainer | ✗ ROADMAP Phase 6 | ✗ | ✗ | ✗ |
 
 ### 5.12 Deploy (Tylix Flux, `deploy:init`)
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Flux site type | ✓ `tylix` | ✓ `tylix-rust` | G6 `tylix-go` | J6 `tylix-java` |
-| Deploy + rollback run on a real server | ✓ | ✗ only run locally (found 2026-12-08) | G6 | J6 |
-| Server import detects the backend | ✓ | ✗ imported as `tylix` (`ServerImport.ts`, found 2026-12-08) | G6 | J6 |
+| Flux site type | ✓ `tylix` | ✓ `tylix-rust` | G6 `tylix-go` (after the F steps) | J6 `tylix-java` |
+| Deploy + rollback run on a real server | ✓ | ✗ only run locally (found 2026-12-08) | G6 (after the F steps) | J6 |
+| Server import detects the backend | ✓ | ✗ imported as `tylix` (`ServerImport.ts`, found 2026-12-08) | G6 (after the F steps) | J6 |
 | Build on server | ✓ | ✓ (cargo cache shared by releases, LTO off by default) | G6 (Go build cache, like `laravel-go`) | J6 (Gradle cache; jar or `jlink` image) |
 | Upload a prebuilt artifact | ✗ | ✗ P7 | ✗ | ✗ |
 | `tylix migrate --force` in the default deploy script | ✗ (left to the build command) | ✗ | G6 | J6 |
@@ -526,7 +526,7 @@ are any. Rust and Go starters have `tylix test` as `package.json`'s
 | Schedule and channels workers as presets or plugins | ✗ | ✗ | ✗ | ✗ |
 | Render sidecar unit (SSR, documents) | n/a | F6 | F6 | F6 |
 | Runtime settings | Node version | target triple | GOOS/GOARCH | JDK version, heap (`-Xmx`), GC, `-Duser.timezone=UTC` |
-| `deploy:init` templates (docker, fly, render, railway, pm2) | ✓ | ✗ B1 | G6 | J6 |
+| `deploy:init` templates (docker, fly, render, railway, pm2) | ✓ | ✗ B1 | ✓ G6 | J6 |
 
 ### 5.13 Releases, supply chain, CI
 
@@ -544,8 +544,8 @@ are any. Rust and Go starters have `tylix test` as `package.json`'s
 | Item | Rust | Go | Java |
 |---|---|---|---|
 | README in the runtime folder | ✓ `crates/README.md` | ✓ `go/README.md` (G0) | J0 `jvm/README.md` |
-| Docs site section "Tylix Rust / Go / Java" (tylix-docs) | ✗ B1 | G6 | J6 |
-| "Coming from Gin/Echo/Fiber" guide | n/a | G6 | n/a |
+| Docs site section "Tylix Rust / Go / Java" (tylix-docs) | ✗ B1 | ✓ G6 (`go.md`) | J6 |
+| "Coming from Gin/Echo/Fiber" guide | n/a | ✓ G6 (`coming-from-gin.md`) | n/a |
 | "Coming from Spring Boot" guide | n/a | n/a | J6 |
 | API reference | rustdoc | pkg.go.dev | javadoc |
 
@@ -643,7 +643,7 @@ of its choices are already decided differently.
    the rest of B1 runs beside the Go steps. Go copies Node's bytes (the
    contract), so a missing Rust feature doesn't block the Go step that
    adds it.
-7. **G0 → G6** (with F2/F3, D2-D4, BR for Go); **REF** on Go. G0 done 2026-12-08: `go/` module, `auth` and `ordered` packages, CI job "Go backend". G1 done 2026-12-08 (contract/http 88/88 from disk and from a pack): `env`, `pages`, `tylix` packages, `cmd/tylix-pack`; open in G1: log files, `/metrics` and the debug payload, which follow Node's format together with Rust's (B1). G2 done 2026-12-09 (contract/auth on SQLite: go matches node on 82/82 steps, auth.mixed 33/33, next to Rust): `db` (SQLite), `store`, `ratelimit`, `mail`, `permissions`, `queue` (dispatch) packages and the auth routes in `tylix` (`App.Auth`, `RequireAuth`); forgot/reset and Google/GitHub sign-in came with it, ahead of G4. Open from G2: the ORM rows of §5.4 beyond what auth uses (`find`, `paginate`, `select`, `latest`), which come with G4's other databases. G3 done 2026-12-09 (`e2e/backend.mjs --backend go`: scaffold, dev, build, start): the Go driver, `create-tylix --backend go` (SQLite only until G4, every SQL database since), the typed client from `describe` (`contract/describe` 3/3 with the new auth golden), and D1 for Go ahead of D2 (`documents` package over the stdio worker). Open from G3: `go vet` in `tylix check`, hosted frontends (F2), `doctor` and the generators (G6). G4 done 2026-12-09 (`contract/auth --db all`: Node, Rust and Go match on 93/93 steps and auth.mixed 33/33 on SQLite, MySQL, MariaDB, PostgreSQL and CockroachDB, with the new `auth.permissions` steps; `contract/http` 98/98 with nine `http.validation.*` cases): MySQL/MariaDB (`go-sql-driver/mysql`) and PostgreSQL/CockroachDB (`pgx`) read like Node's drivers, models (`db.Model`, soft deletes, relations, firstOrCreate/updateOrCreate/updateWhere, paginate), transactions, the slow-query log, `go/validate` (struct tags, `unique`, all 2 998 vectors), typed bodies answering 422, `.Permission()` and the `Ctx` checks with teams and rules, Discord/GitLab/Microsoft/custom sign-in, the auth hooks, and `create-tylix --backend go` on every SQL database. The Rust auth fixture moved its HTTP fixture to `crates/tylix/examples/http_conformance.rs` (for `Valid<T>`) and gained `Ctx::can_in` for team checks; CockroachDB now runs in both CI database jobs. Found on the way: Node's `Model.findOrFail` answers 500, not 404 (it throws a plain Error with a status, which `isHttpError` doesn't accept); and contract/auth never reset rate limits on MySQL/MariaDB (`key` is a reserved word there), fixed.
+7. **G0 → G6** (with F2/F3, D2-D4, BR for Go); **REF** on Go. G0 done 2026-12-08: `go/` module, `auth` and `ordered` packages, CI job "Go backend". G1 done 2026-12-08 (contract/http 88/88 from disk and from a pack): `env`, `pages`, `tylix` packages, `cmd/tylix-pack`; open in G1: log files, `/metrics` and the debug payload, which follow Node's format together with Rust's (B1). G2 done 2026-12-09 (contract/auth on SQLite: go matches node on 82/82 steps, auth.mixed 33/33, next to Rust): `db` (SQLite), `store`, `ratelimit`, `mail`, `permissions`, `queue` (dispatch) packages and the auth routes in `tylix` (`App.Auth`, `RequireAuth`); forgot/reset and Google/GitHub sign-in came with it, ahead of G4. Open from G2: the ORM rows of §5.4 beyond what auth uses (`find`, `paginate`, `select`, `latest`), which come with G4's other databases. G3 done 2026-12-09 (`e2e/backend.mjs --backend go`: scaffold, dev, build, start): the Go driver, `create-tylix --backend go` (SQLite only until G4, every SQL database since), the typed client from `describe` (`contract/describe` 3/3 with the new auth golden), and D1 for Go ahead of D2 (`documents` package over the stdio worker). Open from G3: `go vet` in `tylix check`, hosted frontends (F2), `doctor` and the generators (G6). G4 done 2026-12-09 (`contract/auth --db all`: Node, Rust and Go match on 93/93 steps and auth.mixed 33/33 on SQLite, MySQL, MariaDB, PostgreSQL and CockroachDB, with the new `auth.permissions` steps; `contract/http` 98/98 with nine `http.validation.*` cases): MySQL/MariaDB (`go-sql-driver/mysql`) and PostgreSQL/CockroachDB (`pgx`) read like Node's drivers, models (`db.Model`, soft deletes, relations, firstOrCreate/updateOrCreate/updateWhere, paginate), transactions, the slow-query log, `go/validate` (struct tags, `unique`, all 2 998 vectors), typed bodies answering 422, `.Permission()` and the `Ctx` checks with teams and rules, Discord/GitLab/Microsoft/custom sign-in, the auth hooks, and `create-tylix --backend go` on every SQL database. The Rust auth fixture moved its HTTP fixture to `crates/tylix/examples/http_conformance.rs` (for `Valid<T>`) and gained `Ctx::can_in` for team checks; CockroachDB now runs in both CI database jobs. Found on the way: Node's `Model.findOrFail` answers 500, not 404 (it throws a plain Error with a status, which `isHttpError` doesn't accept); and contract/auth never reset rate limits on MySQL/MariaDB (`key` is a reserved word there), fixed. G5 done 2026-12-09 (`contract/subsystems --db all --store all --only go`: 44/44 on SQLite, MySQL, MariaDB and PostgreSQL with the database and Redis stores, sharing the queue, store and channels with Node): `go/queue` worker (claim, retries, backoff, timeouts, permanent errors, heartbeat, stuck-job recovery, prune), `go/mail` transports (SMTP, Resend, SendGrid, Postmark, Mailgun, SES), attachments and Node's MIME, `go/store` messages and Redis, `go/cache`, `go/channels`, seeders, the scheduler, `queue:work`/`db:seed`/`schedule:work`/`channels:work` delegated to the binary, and D2 for Go (`documents.NewPDF`/`NewWorkbook`, all D0 vectors, `Ctx.Download`, `Ctx.Attachment`). Open from G5: a three-way Node+Rust+Go worker run (the harness pairs Node with one backend), CockroachDB in `contract/subsystems`, and `contract/http` download cases (waiting for Rust's D2). G6 done 2026-12-09, except the deployer (`e2e/backend.mjs --backend go`: 16/16 with `make:feature`/`make:job`/`make:api` built and the generated CRUD answering like Node, and `tylix test` on the starter's `main_test.go`): every `make:*` writes Go (`makeGo.js`; compile, `go vet` and gofmt tests in CI), `go/tylixtest` (in-process client, `As`, rollback per test with `db.Begin`, mail and queue fakes, `FreezeTime` on the new `go/clock`), `go vet` in `tylix check`, `deploy:init` for Go, tinker and doctor checked, docs (`go.md`, `coming-from-gin.md` in tylix-docs). Open from G6, by the owner's decision until the frontends (F steps) are done: the Flux `tylix-go` site type, deploy and rollback on a real server, ServerImport detection, the Go build cache, migrations in the deploy script, the queue worker preset. Also open: a lockstep tagged Go module (`go/vX.Y.Z`).
 8. **J0 → J6** starting when Go reaches G3 (with F2/F3, D2-D4, BR for Java); **REF** on Java; **J7** native image.
 9. **S1/S2** as soon as ROADMAP Phase 1-2 produce the IR.
 10. **D5** embedded document rendering, per backend, if the vectors pass.

@@ -161,6 +161,27 @@ const go = {
     return { ok: code === 0, output, diagnostics }
   },
 
+  // `tylix check`: go vet on every package (a pack to embed and go.sum
+  // first, as build makes sure). Resolves { ok, output, diagnostics }.
+  lintCommand: 'go vet',
+  async lint(baseDir, { env = {} } = {}) {
+    const cmd = goCommand()
+    const cwd = path.join(baseDir, GO_DIR)
+    const childEnv = { ...process.env, TYLIX_APP_DIR: baseDir, ...env }
+    if (!existsSync(path.join(cwd, 'go.sum'))) {
+      const tidy = await run(cmd, ['mod', 'tidy'], { cwd, env: childEnv })
+      if (tidy.code !== 0) return { ok: false, output: tidy.output, diagnostics: [] }
+    }
+    if (!existsSync(path.join(cwd, PACK_FILE))) await fs.writeFile(path.join(cwd, PACK_FILE), emptyPack())
+    const { code, output } = await run(cmd, ['vet', './...'], { cwd, env: childEnv })
+    const diagnostics = []
+    for (const line of output.split('\n')) {
+      const d = await goDiagnostic(baseDir, line.replace(/^vet: /, ''))
+      if (d) diagnostics.push(d)
+    }
+    return { ok: code === 0, output, diagnostics }
+  },
+
   // The compiler's errors, without the "# package" headers.
   compileErrors(output) {
     const lines = output.split('\n').filter((l) => !/^#\s/.test(l))
@@ -186,9 +207,9 @@ const go = {
   },
 
   hints: {
-    jobs: 'jobs come to the Go backend with step G5',
-    schedule: 'scheduled tasks come to the Go backend with step G5',
-    seeders: 'seeders come to the Go backend with step G5',
+    jobs: 'register them with App.Jobs() in server/main.go (see server/jobs/jobs.go)',
+    schedule: 'register tasks with App.Schedule() in server/main.go (see server/schedule/schedule.go)',
+    seeders: 'register them with App.Seeders() in server/main.go (see server/seeders/seeders.go)',
   },
 }
 

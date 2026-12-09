@@ -28,10 +28,22 @@ type Ctx struct {
 	header  http.Header
 	srv     *server
 	user    *AuthUser
+	// ctx replaces the request's context: in a transaction, and in a job,
+	// seeder or task (which have no Request).
+	ctx context.Context
 }
 
-// Context is the request's context, cancelled when the client goes away.
-func (c *Ctx) Context() context.Context { return c.Request.Context() }
+// Context is the request's context, cancelled when the client goes away
+// (in a job, seeder or task: the worker's).
+func (c *Ctx) Context() context.Context {
+	if c.ctx != nil {
+		return c.ctx
+	}
+	if c.Request == nil {
+		return context.Background()
+	}
+	return c.Request.Context()
+}
 
 // Param is a route param, percent-decoded ("" when the route has none of
 // that name).

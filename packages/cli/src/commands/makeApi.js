@@ -108,6 +108,10 @@ export async function makeApi(name, options = {}) {
   // backend: "rust": the route is Rust, in server/src/routes/.
   const crate = await rustCrate(baseDir)
   if (crate) return makeRustApi({ name, method, route, isPublic, params }, { baseDir, crate })
+  // backend: "go": the route is Go, in server/routes/.
+  const { goApp, makeGoApi } = await import('./makeGo.js')
+  const server = await goApp(baseDir)
+  if (server) return makeGoApi({ name, method, route, isPublic, params }, { baseDir, server })
 
   const language = await detectLanguage(baseDir)
   const isTs = language === 'typescript'

@@ -63,7 +63,7 @@ jobs:
       - run: node contract/http/run.mjs --only rust,rust-pack
       - run: node contract/auth/run.mjs --only rust
       # contract/subsystems: cache, queue, mail and channels shared by both.
-      - run: node contract/subsystems/run.mjs
+      - run: node contract/subsystems/run.mjs --only rust
       # contract/describe: what TYLIX_DESCRIBE=1 prints and the binary's
       # command line, the same for every backend.
       - run: node contract/describe/run.mjs --only rust
@@ -105,8 +105,16 @@ jobs:
       # databases: go-databases).
       - run: node contract/auth/run.mjs --only go
         working-directory: .
+      # contract/subsystems: cache, queue (Node's and Go's workers on one
+      # jobs table), mail over SMTP, channels and seeders.
+      - run: node contract/subsystems/run.mjs --only go
+        working-directory: .
       # contract/describe: the routes and types the typed client is made from.
       - run: node contract/describe/run.mjs --only go
+        working-directory: .
+      # The Go the generators write (make:feature, make:api, make:job, ...)
+      # must compile, pass go vet and be gofmt'd, in the starter app.
+      - run: node --test packages/cli/src/commands/makeGo.test.js
         working-directory: .
 
   rust-databases:
@@ -167,12 +175,12 @@ jobs:
       - run: cargo test -- --include-ignored
         working-directory: crates
       - run: node contract/auth/run.mjs --db all --only rust
-      - run: node contract/subsystems/run.mjs --db all --store all
+      - run: node contract/subsystems/run.mjs --db all --store all --only rust
 
   go-databases:
-    name: Go backend on MySQL, MariaDB, Postgres and CockroachDB
+    name: Go backend on MySQL, MariaDB, Postgres, CockroachDB and Redis
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     services:
       mysql:
         image: mysql:8.4
@@ -195,11 +203,16 @@ jobs:
           POSTGRES_DB: tylix_test
         ports: ['35432:5432']
         options: --health-cmd="pg_isready -U postgres" --health-interval=5s --health-timeout=5s --health-retries=20
+      redis:
+        image: redis:7-alpine
+        ports: ['36379:6379']
+        options: --health-cmd="redis-cli ping" --health-interval=5s --health-timeout=5s --health-retries=20
     env:
       TYLIX_TEST_MYSQL: mysql://root:secret@127.0.0.1:33306/tylix_test
       TYLIX_TEST_MARIADB: mariadb://root:secret@127.0.0.1:33307/tylix_test
       TYLIX_TEST_POSTGRES: postgres://postgres:secret@127.0.0.1:35432/tylix_test
       TYLIX_TEST_COCKROACH: cockroach://root@127.0.0.1:36257/defaultdb
+      TYLIX_TEST_REDIS: redis://127.0.0.1:36379
     steps:
       - uses: actions/checkout@v4
       # CockroachDB needs a command, which services can't take.
@@ -223,6 +236,9 @@ jobs:
         working-directory: go
       # contract/auth: Node and Go on one database, each server in turn.
       - run: node contract/auth/run.mjs --db all --only go
+      # contract/subsystems on every database, with the database and the
+      # Redis store.
+      - run: node contract/subsystems/run.mjs --db all --store all --only go
 
   rust-e2e:
     name: E2E (Rust backend)

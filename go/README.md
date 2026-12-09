@@ -8,8 +8,11 @@ database and the `tylix` CLI.
 Steps **G0** (auth), **G1** (the HTTP server and pages), **G2** (sign-up
 and sessions), **G3** (`tylix dev`, `create-tylix --backend go`, the
 typed client) and **G4** (every SQL database, models, validation,
-permissions, more sign-in providers, auth hooks) are done, a preview:
-jobs, mail, cache, channels and seeders come with G5.
+permissions, more sign-in providers, auth hooks) and **G5** (jobs,
+mail, cache, the store's messages, channels, seeders, the scheduler and
+the document builders) and **G6** (the `make:*` generators, `tylixtest`,
+`go vet` in `tylix check`, deploy templates) are done. Still to come: the
+Tylix Flux site type for deploys, and hosted frontends.
 `docs/roadmap/BACKENDS.md` tracks every feature.
 
 ```sh
@@ -22,13 +25,18 @@ cd my-app && npm run dev   # builds server/ with go build, rebuilds on save
 | `tylix` | The server: routes and middleware, errors (`tylix.Abort`), body limits, security headers, CSP, the same-site write check, JSON compression, error pages, `/health`, `/ready`, maintenance mode, graceful shutdown. Passes `contract/http` byte for byte. G1. Sign-up, login, sessions, email verification, password reset and Google/GitHub sign-in (`App.Auth`, `RequireAuth`) on the tables `tylix make:auth` creates. Passes `contract/auth`, sharing a database with Node. G2. |
 | `db` | The app's database: SQLite, MySQL, MariaDB, PostgreSQL and CockroachDB (pure Go drivers), a query builder, models (`db.Model`: soft deletes, relations, pagination), transactions, rows as the ORM returns them. G2, G4. |
 | `validate` | `@tylix/shared/validation` in Go: the same rules and messages (all 2 998 shared vectors pass), schemas from struct tags, `unique`. G4. |
-| `store`, `ratelimit` | The shared store (memory or database, Node's keys) and the rate limits and login throttle on it. G2. |
+| `store`, `ratelimit` | The shared store (memory, database or Redis, Node's keys), its messages (publish and subscribe, between Node, Rust and Go), and the rate limits and login throttle on it. G2, G5. |
+| `cache` | `cache.Remember` and friends on the store, under Node's `cache:` keys. G5. |
+| `channels` | The channel server (WebSockets) and `Broadcast`, sharing channels with Node and Rust through the store. G5. |
 | `permissions` | Roles and permissions on the shared tables: wildcards, inheritance, denies, teams, expiring grants, resource rules. G2, G4. |
-| `mail`, `queue` | What auth needs from them: mail views and the log transport with `mail_logs`, dispatching a job. The rest comes with G5. G2. |
-| `documents` | PDFs and workbooks (`@tylix/pdf`, `@tylix/excel`) rendered by a Node worker the package starts and keeps (D1), and `.xlsx` read back into rows. |
+| `mail` | Mail views, attachments, SMTP, Resend, SendGrid, Postmark, Mailgun and SES, `mail_logs`, a fake for tests; messages built as `@tylix/mail` builds them. G2, G5. |
+| `queue` | The jobs table: dispatch, a worker that claims jobs next to Node's and Rust's workers, retries with backoff, timeouts, stuck-job recovery, pruning. G2, G5. |
+| `documents` | PDFs and workbooks (`@tylix/pdf`, `@tylix/excel`): builders that make Node's descriptions (D2), rendered by a Node worker the package starts and keeps (D1), and `.xlsx` read back into rows. |
 | `pages` | The page bundle (`.tylix/pages`), `public/`, PWA files, and packs to embed in a binary (the same format as the Rust crate's). G1. |
 | `env` | `.env` files and `.tylix/config.json`, read as Node reads them. G1. |
 | `auth` | Password hashes, keyring, JWTs, refresh hashes, cookies, sealed values, legacy tokens, TOTP and recovery codes, byte-compatible with `@tylix/auth` and `tylix-auth`. Passes `contract/auth/vectors.json` both ways. Works on its own, in any Go program. G0. |
+| `tylixtest` | API tests: requests in-process as any user, on the real database in a transaction rolled back after each test, mail faked, queued jobs readable, a frozen clock. G6. |
+| `clock` | The time Tylix reads for data (timestamps, expiry, TTLs, due jobs), which tests can stop. G6. |
 | `ordered` | JSON as JavaScript sees it: objects keep key order, and `Marshal` writes the bytes `JSON.stringify` writes. G0. |
 
 ## A server
@@ -171,24 +179,144 @@ and a `Profile` function; each is on once `<ID>_CLIENT_ID` and
 
 ```go
 func invoice(c *tylix.Ctx) (*tylix.Reply, error) {
-	pdf, err := c.Documents().PDF(c.Context(), map[string]any{
-		"content": []any{"Invoice 42", map[string]any{"text": "Thank you.", "fontSize": 9}},
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &tylix.Reply{Status: 200, ContentType: "application/pdf", Body: pdf}, nil
+	pdf := documents.NewPDF().Title("Invoice 42").PageNumbers().
+		H1("Invoice 42").
+		Table(documents.Table(lines).Col("Item", "name").ColFmt("Price", "price", documents.Currency)).
+		Text(documents.Span("Thank you.").Size(9))
+	return c.Download(pdf, "invoice-42.pdf") // or DownloadOptions{Inline: true}
 }
+
+book := documents.NewWorkbook().Sheet(
+	documents.NewSheet("Orders").Col("Order", "id").Col("Total", "total").Rows(rows).Freeze("A2"))
 ```
 
-The description is the one `renderPdf` and `renderXlsx` take in Node
-(`contract/documents/` has examples with the bytes they render to).
+The builders make the description `pdf()` and `workbook()` make in Node,
+key for key (`contract/documents/vectors.json`); `documents.Table`,
+`Columns`, `Stack`, `QR`, `Barcode`, `Chart` and the rest are nodes for
+`Add`. `c.Documents().Render(ctx, doc)` returns the bytes,
+`c.Download(doc, name)` answers with them as Node's `res.download` does,
+and `c.Attachment(doc, name)` makes a mail attachment. A description of
+your own (a `map[string]any` or `*ordered.Object`) goes to
+`c.Documents().PDF` or `.XLSX`.
+
 Rendering runs in `node` with `@tylix/cli`'s `renderer/worker.mjs`, which
 `tylix dev` and `tylix start` point the binary at (`TYLIX_NODE`,
 `TYLIX_RENDERER`); a worker starts on the first document, two at most by
 default, and stops after five idle minutes. `documents.New(Options{...})`
 makes a renderer of your own. `ReadXLSX` returns a workbook's sheets as
 rows.
+
+### Jobs
+
+```go
+tylix.New().Pack(pack).Routes(routes).Jobs(func(q *tylix.Jobs) {
+	q.Job("SendInvoice", sendInvoice).Tries(5).Backoff(queue.Exponential()).Timeout(time.Minute)
+}).Run()
+
+func sendInvoice(job *tylix.Job) error {
+	var in struct{ OrderID int64 `json:"order_id"` }
+	if err := job.Bind(&in); err != nil {
+		return queue.Permanent(err) // no more tries
+	}
+	// job.DB(), job.Mail(), job.Documents(): the app's, as in a handler
+	return nil
+}
+
+_, err := c.Dispatch("SendInvoice", tylix.Map{"order_id": 42}, 10*time.Second) // the delay is optional
+```
+
+`tylix queue:work` runs the binary's worker (`<binary> queue:work`) on the
+`jobs` table Node uses, so Node, Rust and Go workers can share one queue:
+each claims only the jobs it has a handler for. A failed job is tried
+again after its backoff (`queue.Fixed`, `queue.List`, `queue.Exponential`
+with jitter) until `Tries`; `Failed` runs after the last. Jobs whose worker
+stopped are taken back after five minutes without a heartbeat, and done
+jobs are pruned after `QUEUE_KEEP_DONE_DAYS` (7). The defaults come from
+`QUEUE_TRIES`, `QUEUE_BACKOFF`, `QUEUE_TIMEOUT` and `queue` in
+`tylix.config`.
+
+### Cache, store and channels
+
+```go
+stats, err := cache.Remember(c.Context(), c.Cache(), "stats", time.Minute, loadStats)
+err = c.Cache().Forget(c.Context(), "stats")
+
+app.Channels(func(ch *channels.Channels) {
+	ch.Channel("chat").Relay() // what a client sends goes to everyone on the channel
+	ch.Channel("orders").OnConnect(func(cl *channels.Client, s *channels.Server) { ... })
+})
+err = c.Broadcast("orders", tylix.Map{"id": 42, "status": "paid"})
+```
+
+The store is `STORE_DRIVER` (`memory`, `database` or `redis` with
+`REDIS_URL`), keyed with Node's prefix, so a value cached or a limit
+counted by one backend is seen by the others. `c.Store().Publish` and
+`Subscribe` carry messages between processes; `Broadcast` uses them, so a
+job on a Go worker reaches clients of a channel server run by Node, Rust or
+Go. `tylix channels:work` runs the binary's channel server on
+`CHANNELS_PORT` (6001); a `memory` store only reaches clients of the
+same process.
+
+### Mail
+
+```go
+_, err := c.Mail().Send(c.Context(), mail.Message{
+	To: []string{user.Email}, Subject: "Your invoice",
+	View: "invoice", Data: tylix.Map{"name": user.Name}, // resources/mail/invoice.html (+ .txt)
+	Attachments: []mail.Attachment{pdf},                    // c.Attachment(doc, "invoice.pdf")
+})
+```
+
+`MAIL_DRIVER` is `log` (the default), `smtp` (`MAIL_HOST`, `MAIL_PORT`,
+`MAIL_USER`, `MAIL_PASSWORD`, `MAIL_SECURE`), `resend`, `sendgrid`,
+`postmark`, `mailgun` or `ses`, with the settings Node reads. Every send is
+recorded in `mail_logs`. Messages are built as `@tylix/mail` builds them
+(the same headers and parts); without a text part, one is made from the
+HTML. To send from a job, dispatch a job that sends. In tests,
+`c.Mail().Fake()` keeps messages instead of sending them and `Faked()`
+returns them.
+
+### Seeders and the scheduler
+
+```go
+app.Seeders(func(s *tylix.Seeders) {
+	s.Seeder("Users", seedUsers).Seeder("Posts", seedPosts) // run in this order
+}).Schedule(func(s *tylix.Schedule) {
+	s.Every("5m", "prune-carts", pruneCarts)
+	s.Daily("03:00", "nightly-report", nightlyReport) // server time
+})
+```
+
+`tylix db:seed` runs every seeder (`--class Users` one of them);
+`tylix schedule:work` runs the scheduler. `tylix` finds the binary's
+jobs, channels, seeders and tasks in its `TYLIX_DESCRIBE` output, so these
+commands need nothing else.
+
+### Testing
+
+```go
+// server/main.go: func newApp() *tylix.App { return tylix.New().Pack(pack).Auth().Routes(routes.All) }
+
+func TestPosts(t *testing.T) {
+	c := tylixtest.New(t, newApp)
+	res := c.Post("/api/posts", tylix.Map{"title": "Hi", "body": "..."}, tylixtest.As(userID))
+	res.AssertStatus(201)
+	if len(c.Dispatched("SendWelcomeEmail")) != 0 || len(c.Mail()) != 0 { ... }
+	clock := tylixtest.FreezeTime(t, time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
+	clock.Advance(time.Hour) // tokens expire, delayed jobs become due
+}
+```
+
+`tylixtest.New` finds the app's folder (the one with `tylix.config`),
+sets the mode to `test` and the store to `memory` unless they're set, and
+runs the test in a transaction (`db.Begin`) rolled back at the end.
+`tylix test` runs `go test ./...` in `server/`. The starter has a
+`main_test.go`.
+
+`tylix make:feature`, `make:api`, `make:service`, `make:job`,
+`make:channel`, `make:mail`, `make:pdf` and `make:export` write Go in a Go
+app (`packages/cli/src/commands/makeGo.js`); what they write compiles,
+passes `go vet` and is gofmt'd (`makeGo.test.js`, run by CI's Go job).
 
 ## `auth` in any Go program
 
@@ -231,6 +359,9 @@ go test -race ./...        # includes contract/auth/vectors.json
 go run ./internal/cmd/auth-vectors | node ../scripts/auth-vectors.mjs --verify-go
 node ../contract/http/run.mjs --only go,go-pack   # Node and Go, byte for byte
 node ../contract/auth/run.mjs --only go           # Node and Go on one database
+node ../contract/subsystems/run.mjs --only go     # queue, cache, mail, channels, seeders with Node
+node --test ../packages/cli/src/commands/makeGo.test.js   # the generators' Go compiles
+node ../e2e/backend.mjs --backend go              # scaffold, generate, test, build, run
 ```
 
 CI also runs `gofmt`, `staticcheck` and `govulncheck` (job "Go backend").

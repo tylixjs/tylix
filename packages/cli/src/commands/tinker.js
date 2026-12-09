@@ -201,13 +201,22 @@ export async function tinker({ evalCode = null } = {}) {
   const { backendDriver } = await import('../server/backends/index.js')
   const compiled = backendDriver(config.backend)
   let backendServer = null
+  // One start, shared by calls that come in while it builds (lines pasted
+  // or piped together); a failed start is tried again on the next call.
+  let starting = null
   const startBackend = async () => {
     if (!backendServer) {
-      const { createBackendSupervisor } = await import('../server/backends/compiled.js')
-      if (!compiled.present(baseDir)) throw new Error(`backend is "${compiled.name}" but ${path.relative(baseDir, compiled.manifest(baseDir))} is missing.`)
-      console.log(`Building and starting the ${compiled.label} backend (${compiled.firstBuildNote})...`)
-      backendServer = createBackendSupervisor(compiled, baseDir)
-      await backendServer.start()
+      starting ??= (async () => {
+        const { createBackendSupervisor } = await import('../server/backends/compiled.js')
+        if (!compiled.present(baseDir)) throw new Error(`backend is "${compiled.name}" but ${path.relative(baseDir, compiled.manifest(baseDir))} is missing.`)
+        console.log(`Building and starting the ${compiled.label} backend (${compiled.firstBuildNote})...`)
+        const supervisor = createBackendSupervisor(compiled, baseDir)
+        await supervisor.start()
+        backendServer = supervisor
+      })().finally(() => {
+        starting = null
+      })
+      await starting
     }
     if (backendServer.state.status !== 'ready') throw new Error(backendServer.state.error ?? `The ${compiled.label} backend is not running.`)
     return backendServer

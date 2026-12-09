@@ -7,7 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"time"
+
+	"github.com/tylixjs/tylix/go/clock"
 )
 
 // ErrInvalidBase64URL is returned for text that isn't canonical,
@@ -80,7 +81,7 @@ func SHA256Hex(s string) string {
 // NowSeconds is the time in seconds since the Unix epoch, as the JS side
 // counts it.
 func NowSeconds() int64 {
-	return time.Now().Unix()
+	return clock.Now().Unix()
 }
 
 // utf16Length is a string's length as JavaScript measures it (UTF-16 code

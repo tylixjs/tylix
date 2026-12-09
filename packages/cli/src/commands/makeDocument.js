@@ -13,9 +13,18 @@ async function writeNew(file, source) {
   await fs.writeFile(file, source)
 }
 
+// backend: "go": the document is a Go builder in server/pdfs/ or
+// server/exports/.
+async function goServer(baseDir) {
+  const { goApp } = await import('./makeRust.js')
+  return goApp(baseDir)
+}
+
 // tylix make:pdf Invoice -> app/pdfs/InvoicePdf.js
 export async function makePdf(name) {
   const baseDir = process.cwd()
+  const go = await goServer(baseDir)
+  if (go) return (await import('./makeGo.js')).makeGoPdf(name, { baseDir, server: go })
   const isTs = (await detectLanguage(baseDir)) === 'typescript'
   const ext = isTs ? 'ts' : 'js'
   const fn = `${name.charAt(0).toLowerCase()}${name.slice(1)}Pdf`
@@ -60,6 +69,8 @@ export function ${fn}(${param}) {
 // tylix make:export Orders -> app/exports/OrdersExport.js
 export async function makeExport(name) {
   const baseDir = process.cwd()
+  const go = await goServer(baseDir)
+  if (go) return (await import('./makeGo.js')).makeGoExport(name, { baseDir, server: go })
   const isTs = (await detectLanguage(baseDir)) === 'typescript'
   const ext = isTs ? 'ts' : 'js'
   const fn = `${name.charAt(0).toLowerCase()}${name.slice(1)}Export`

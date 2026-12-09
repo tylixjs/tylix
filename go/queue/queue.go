@@ -1,7 +1,13 @@
-// Package queue puts jobs on the app's queue, as dispatch() does in Node:
-// a pending row in the jobs table that `tylix queue:work` (Node or any
-// other backend) runs. Workers in Go, retries and the scheduler follow in
-// step G5 (rfcs/0002-go-and-java-backends.md).
+// Package queue is the app's queue, on the jobs table `tylix queue:work`
+// uses, with Node's columns, statuses, claim and retry rules (@tylix/core's
+// dispatch and retry.js):
+//
+//	queue.Dispatch(ctx, d, "SendInvoice", map[string]any{"invoiceId": 7}, 0)
+//
+// A pending row that any worker with a handler for SendInvoice runs: Node
+// (app/jobs), Rust or Go (Worker, which App.Jobs registers handlers for).
+// Defaults come from QUEUE_TRIES, QUEUE_BACKOFF, QUEUE_TIMEOUT and
+// QUEUE_KEEP_DONE_DAYS (or queue in tylix.config), as in Node.
 package queue
 
 import (
@@ -10,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tylixjs/tylix/go/clock"
 	"github.com/tylixjs/tylix/go/db"
 	"github.com/tylixjs/tylix/go/ordered"
 )
@@ -25,7 +32,7 @@ func Dispatch(ctx context.Context, d *db.DB, job string, payload any, delay time
 	// Only set when delayed, so a jobs table made before retries (no
 	// available_at column) keeps working for jobs that run at once.
 	if delay > 0 {
-		values.Set("available_at", db.ISO(time.Now().Add(delay)))
+		values.Set("available_at", db.ISO(clock.Now().Add(delay)))
 	}
 	row, err := d.Table("jobs").Create(ctx, values)
 	var e *db.Error

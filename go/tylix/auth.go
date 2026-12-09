@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tylixjs/tylix/go/auth"
+	"github.com/tylixjs/tylix/go/cache"
 	"github.com/tylixjs/tylix/go/db"
 	"github.com/tylixjs/tylix/go/env"
 	"github.com/tylixjs/tylix/go/mail"
@@ -66,6 +67,7 @@ func (a *App) Auth() *App {
 type services struct {
 	db          *db.DB
 	store       *store.Store
+	cache       *cache.Cache
 	mailer      *mail.Mailer
 	permissions *permissions.Permissions
 	auth        *authState
@@ -98,7 +100,7 @@ func (a *App) buildServices(logger *slog.Logger) error {
 	}
 	views = append(views, mail.ViewsFromDir(filepath.Join(a.baseDir, "resources", "mail")), mail.BuiltInViews)
 	mailer := mail.FromEnv(e).WithViews(mail.FirstOf(views...)).OnSend(recordMail(d, logger))
-	svc := &services{db: d, store: st, mailer: mailer}
+	svc := &services{db: d, store: st, cache: cache.New(st), mailer: mailer}
 	if config := e.Config(); config != nil {
 		if p, ok := config.Get("permissions"); ok {
 			obj, _ := p.(*ordered.Object)
@@ -250,7 +252,7 @@ type AuthUser struct {
 // without it).
 func (c *Ctx) User() *AuthUser { return c.user }
 
-// DB is the app's database (nil unless the app uses it: App.Auth).
+// DB is the app's database.
 func (c *Ctx) DB() *db.DB {
 	if c.srv == nil || c.srv.services == nil {
 		return nil
@@ -259,8 +261,7 @@ func (c *Ctx) DB() *db.DB {
 }
 
 // Mail is the app's mailer: MAIL_DRIVER from the environment, views from
-// resources/mail (and the pack). Nil when the app has no database (no
-// Auth on the App).
+// resources/mail (and the pack).
 func (c *Ctx) Mail() *mail.Mailer {
 	if c.srv == nil || c.srv.services == nil {
 		return nil

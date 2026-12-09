@@ -3,7 +3,8 @@ import { broadcast, cache, dispatch, getStore } from '@tylix/core'
 import { loadConfig } from '@tylix/shared'
 
 // The routes the subsystems conformance module calls. The Rust app
-// registers the same ones (crates/tylix/examples/subsystems_conformance.rs).
+// registers the same ones (crates/tylix/examples/subsystems_conformance.rs),
+// and so does Go (go/internal/cmd/subsystems-conformance).
 const config = await loadConfig(process.cwd())
 
 export async function routes(router) {

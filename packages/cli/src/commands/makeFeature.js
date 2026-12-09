@@ -106,6 +106,10 @@ export async function makeFeature(
   // migration and model as usual.
   const crate = await rustCrate(baseDir)
   if (crate) return makeRustFeature(blueprint, { baseDir, crate, dashboard })
+  // backend: "go": the routes are Go (server/routes/).
+  const { goApp, makeGoFeature } = await import('./makeGo.js')
+  const server = await goApp(baseDir)
+  if (server) return makeGoFeature(blueprint, { baseDir, server, dashboard })
 
   const generator = new FeatureGenerator()
   const results = await generator.generate(blueprint, baseDir)

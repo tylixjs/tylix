@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tylixjs/tylix/go/clock"
 	"github.com/tylixjs/tylix/go/ordered"
 )
 
@@ -364,12 +365,39 @@ func (d *DB) Transaction(ctx context.Context, fn func(ctx context.Context) error
 	return t.commit(ctx)
 }
 
+// Begin starts a transaction and returns a context whose statements run
+// in it, and end, which commits it (commit true) or rolls it back.
+// Transaction is the usual way in; Begin is for work that isn't one
+// callback, such as a test that rolls back everything it did (tylixtest).
+// Inside another transaction, it joins it and end does nothing.
+func (d *DB) Begin(ctx context.Context) (context.Context, func(commit bool) error, error) {
+	if txFrom(ctx, d) != nil {
+		return ctx, func(bool) error { return nil }, nil
+	}
+	t, err := d.conn.begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var once sync.Once
+	end := func(commit bool) (err error) {
+		once.Do(func() {
+			if commit {
+				err = t.commit(ctx)
+			} else {
+				err = t.rollback()
+			}
+		})
+		return err
+	}
+	return context.WithValue(ctx, txKey{d}, t), end, nil
+}
+
 // InTransaction is whether ctx runs inside one of d's transactions.
 func (d *DB) InTransaction(ctx context.Context) bool { return txFrom(ctx, d) != nil }
 
 // NowISO is the current time as the ORM writes it (Date#toISOString:
 // UTC, milliseconds).
-func NowISO() string { return ISO(time.Now()) }
+func NowISO() string { return ISO(clock.Now()) }
 
 // ISO is t as Date#toISOString writes it.
 func ISO(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }

@@ -49,6 +49,7 @@ function go() {
 const GO_FIXTURES = {
   http: './internal/cmd/http-conformance',
   auth: './internal/cmd/auth-conformance',
+  subsystems: './internal/cmd/subsystems-conformance',
 }
 
 function goBuild(pkg, name) {
@@ -82,8 +83,8 @@ export const BACKENDS = {
     name: 'go',
     label: 'Go',
     // G1 (2026-12-08): http; G2: auth; G3: describe (on the auth
-    // fixture). subsystems come with G5.
-    modules: ['http', 'auth', 'describe'],
+    // fixture); G5: subsystems.
+    modules: ['http', 'auth', 'subsystems', 'describe'],
     fixture(module) {
       const pkg = GO_FIXTURES[module]
       if (!pkg) throw new Error(`The Go backend has no fixture for contract/${module} yet.`)

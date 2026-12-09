@@ -8,6 +8,10 @@ export async function makeService(name) {
   // backend: "rust": a Rust module in server/src/services/.
   const crate = await rustCrate(baseDir)
   if (crate) return makeRustService(name, { baseDir, crate })
+  // backend: "go": a Go package in server/services/.
+  const { goApp, makeGoService } = await import('./makeGo.js')
+  const server = await goApp(baseDir)
+  if (server) return makeGoService(name, { baseDir, server })
   const servicesDir = path.join(baseDir, 'app', 'services')
   await fs.mkdir(servicesDir, { recursive: true })
 

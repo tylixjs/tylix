@@ -8,7 +8,7 @@ const TEMPLATES = path.resolve(__dirname, '..', 'templates', 'go')
 const MONOREPO_GO = path.resolve(__dirname, '..', '..', '..', '..', 'go')
 export const TYLIX_GO = 'github.com/tylixjs/tylix/go'
 
-const FILES = ['main.go', 'routes/routes.go', 'routes/posts.go', 'routes/uploads.go']
+const FILES = ['main.go', 'main_test.go', 'routes/routes.go', 'routes/posts.go', 'routes/uploads.go', 'jobs/jobs.go', 'jobs/send_welcome_email.go', 'seeders/seeders.go', 'schedule/schedule.go']
 
 // A Go module path from the project name: lowercase letters, digits, "-"
 // and "_", starting with a letter. It is also the binary's name.
@@ -47,7 +47,7 @@ export function emptyPack() {
 export async function writeGoBackend(config) {
   const targetDir = path.join(process.cwd(), config.projectName)
   const serverDir = path.join(targetDir, 'server')
-  await fs.mkdir(path.join(serverDir, 'routes'), { recursive: true })
+  for (const dir of ['routes', 'jobs', 'seeders', 'schedule']) await fs.mkdir(path.join(serverDir, dir), { recursive: true })
 
   const module = moduleName(config.projectName)
   const local = localModule()

@@ -67,3 +67,18 @@ test('runCheck can be limited to paths and forced to typecheck', async () => {
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('runBackendLint: nothing to lint without a compiled backend', async () => {
+  const { runBackendLint } = await import('./check.js')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-check-lint-'))
+  try {
+    await fs.writeFile(path.join(dir, 'package.json'), '{"type":"module"}')
+    await fs.writeFile(path.join(dir, 'tylix.config.js'), 'export default {}\n')
+    assert.equal(await runBackendLint({ baseDir: dir }), null)
+    // backend: "go" without server/go.mod: still nothing to lint.
+    await fs.writeFile(path.join(dir, 'tylix.config.js'), 'export default { backend: "go" }\n')
+    assert.equal(await runBackendLint({ baseDir: dir }), null)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

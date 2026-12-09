@@ -1034,8 +1034,10 @@ export async function makePermissions({ baseDir = process.cwd(), quiet = false }
   // .permission() on routes): it needs app/permissions (the definition the
   // permission:* commands read) and the tables, not the Node models,
   // seeder or admin API.
-  const { rustCrate } = await import('./makeRust.js')
-  const rust = Boolean(await rustCrate(baseDir))
+  // A Go app the same, with the checks in go/tylix (c.Can, .Permission()).
+  const { rustCrate, goApp } = await import('./makeRust.js')
+  const go = Boolean(await goApp(baseDir))
+  const rust = go || Boolean(await rustCrate(baseDir))
 
   await writeIfMissing(baseDir, app(`permissions.${ext}`), permissionsConfigSource(ts), written, kept)
   if (!rust) {
@@ -1050,6 +1052,7 @@ export async function makePermissions({ baseDir = process.cwd(), quiet = false }
   else await writeIfMissing(baseDir, path.join(migrationsDir, `${timestamp()}_create_permission_tables.${ext}`), migrationSource(ts), written, kept)
 
   const hasUsers = await exists(app('models', `User.${ext}`))
+  if (go) notes.push('Check them in Go: .Permission("posts.create") on a route, c.Can("posts.update", post) in a handler.')
   if (rust) {
     notes.push('Load the roles in app/permissions into the database with "tylix permission:sync" (after "tylix migrate"); run it again when you change them.')
   } else if (hasUsers) {
