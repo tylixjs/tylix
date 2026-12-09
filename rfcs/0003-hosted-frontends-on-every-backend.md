@@ -287,6 +287,15 @@ the API to a Rust binary. With a hosted frontend on a non-Node backend:
 backend's `server/` is the same as with `.tyx` pages, plus the document
 hook in `main`.
 
+> **As built (2026-12-09):** no document hook was needed in `main`: the
+> pack `tylix build` makes already carries `dist/client` and
+> `.tylix/frontend`, and `App.pack` / `tylix.New().Pack` load the frontend
+> from it (F2). The one change to the frontend side is that `pruneNodeApi`
+> keeps `app/validators/AuthValidator`, which the starters' auth pages
+> import. Proof: `e2e/frontends.mjs --backend rust|go` now scaffolds with
+> `create-tylix --backend` and runs every hosted frontend in dev and
+> production.
+
 ### Commands
 
 What changes in the CLI for a hosted frontend on a non-Node backend:

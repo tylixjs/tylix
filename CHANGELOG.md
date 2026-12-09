@@ -66,7 +66,7 @@ All Tylix packages share one version number and are released together.
   codes, URIs and hashes as `@tylix/auth`. Checked both ways against
   `contract/auth/vectors.json`.
 
-### React, Vue, Svelte and Angular served by the Rust and Go backends (RFC 0003, steps F0-F4)
+### React, Vue, Svelte and Angular served by the Rust and Go backends (RFC 0003, steps F0-F5)
 - An app with a hosted frontend and `backend: "rust"` or `backend: "go"`
   now builds and runs: `tylix build` bundles the frontend, then the
   release binary, which carries `dist/client` and the page shell inside
@@ -105,7 +105,13 @@ All Tylix packages share one version number and are released together.
   restarting `tylix dev`.
 - Fixed in `tylix dev` with any compiled backend: a backend that fails its
   first build no longer empties the typed API client.
-- Not yet: `create-tylix --backend rust|go` with a hosted frontend.
+- `create-tylix` offers every frontend with every backend:
+  `npx create-tylix my-app --frontend react --backend go` (or Vue, Svelte,
+  Angular; Rust or Go). The installer asks for the backend whatever the
+  frontend. The frontend's files are the same as on Node; the API is
+  `server/`, and `app/validators/AuthValidator` stays because the auth
+  pages check their forms with it. The README and `tylix.config` say that
+  server rendering needs Node next to the binary.
 - Checked by `contract/frontend` (Node, Rust and Go on all four
   frameworks, client-rendered and server-rendered, and with no Node for
   the workers) and `node e2e/frontends.mjs --backend rust|go`.

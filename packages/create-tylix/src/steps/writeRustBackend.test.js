@@ -76,3 +76,25 @@ test('pruneNodeApi removes the Node code and keeps migrations and pages', async 
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('pruneNodeApi keeps AuthValidator for a hosted frontend, whose auth pages import it', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-rust-prune-hosted-'))
+  const cwd = process.cwd()
+  process.chdir(dir)
+  try {
+    const files = ['app/validators/AuthValidator.ts', 'app/validators/PostValidator.ts', 'app/validators/README.md', 'app/controllers/AuthController.ts', 'app/views/pages/Login.tsx']
+    for (const file of files) {
+      await fs.mkdir(path.join('app1', path.dirname(file)), { recursive: true })
+      await fs.writeFile(path.join('app1', file), '')
+    }
+    await pruneNodeApi({ projectName: 'app1', frontend: 'react' })
+    await fs.access(path.join('app1', 'app/validators/AuthValidator.ts'))
+    await fs.access(path.join('app1', 'app/views/pages/Login.tsx'))
+    for (const gone of ['app/validators/PostValidator.ts', 'app/validators/README.md', 'app/controllers']) {
+      await assert.rejects(fs.access(path.join('app1', gone)), { code: 'ENOENT' }, gone)
+    }
+  } finally {
+    process.chdir(cwd)
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

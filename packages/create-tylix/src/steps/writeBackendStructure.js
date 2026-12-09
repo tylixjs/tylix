@@ -221,13 +221,39 @@ tylix make:channel chat                                 # live channel + demo pa
 // services, which make:service writes in server/src/services/.
 const RUST_SKIPPED = [...NODE_ONLY_PATHS, 'app/services']
 
+// What a Rust or Go README says about the pages: .tyx pages, or a hosted
+// frontend (React, Vue, Svelte, Angular) whose typed client is
+// app/views/api.generated.ts.
+function compiledPages(config) {
+  const hosted = config.frontend && config.frontend !== 'tylix'
+  const name = FRONTEND_NAMES[config.frontend] ?? config.frontend
+  return hosted
+    ? {
+        intro: `${name} pages`,
+        layout: `app/views/              ${name} app: pages/, components/, entry-server (SSR)`,
+        validators: `\napp/validators/         AuthValidator: the form rules the auth pages share with the API`,
+        client: 'app/views/api.generated.ts',
+        ssr: `\n\nWith frontend.ssr on (tylix.config), the binary renders pages through Node\nworkers it starts from dist/server, so the server needs Node next to it.`,
+        makePage: `tylix make:page Reports                                 # a ${name} page`,
+      }
+    : {
+        intro: '.tyx pages',
+        layout: 'app/pages/              .tyx pages (the file name is the URL) and components/',
+        validators: '',
+        client: 'app/types/api.d.ts',
+        ssr: '',
+        makePage: 'tylix make:page Reports --auth                          # a page and its route',
+      }
+}
+
 // backend: "rust": the API is the Cargo crate in server/; app/ keeps the
 // pages and the Node code the CLI still runs for both backends.
 function rustReadme(config, ext) {
+  const pages = compiledPages(config)
   return `# ${config.projectName}
 
-A Tylix app: .tyx pages with the API in Rust (server/). Needs cargo
-(https://rustup.rs).
+A Tylix app: ${pages.intro} with the API in Rust (server/). Needs cargo
+(https://rustup.rs).${pages.ssr}
 
 ## Run it
 
@@ -235,7 +261,7 @@ A Tylix app: .tyx pages with the API in Rust (server/). Needs cargo
 npm run dev        # http://localhost:3000; rebuilds server/ when a .rs file is saved
 npm test           # tylix test: cargo test in server/
 npm run doctor     # checks config, database, migrations and frontend
-npm run build      # pages, then cargo build --release (one binary)
+npm run build      # pages, then cargo build --release (one binary, pages inside)
 npm start          # runs that binary (after build and migrate)
 \`\`\`
 
@@ -248,13 +274,13 @@ server/src/jobs/        background jobs (tylix queue:work)
 server/src/seeders/     sample data (tylix db:seed)
 server/src/schedule.rs  scheduled tasks (tylix schedule:work)
 server/src/services/    logic shared by routes and jobs (tylix make:service)
-app/pages/              .tyx pages (the file name is the URL) and components/
+${pages.layout}${pages.validators}
 resources/mail/         mail views (ctx.mail() in Rust)
 database/migrations/    schema changes (tylix migrate)
 public/                 static files, served as-is
 \`\`\`
 
-Routes in server/src/routes/ get typed clients in app/types/api.d.ts
+Routes in server/src/routes/ get typed clients in ${pages.client}
 (\`tylix routes:types\`, and on every rebuild in dev).
 
 ## Make things
@@ -266,7 +292,7 @@ tylix make:service Billing                              # server/src/services/bi
 tylix make:job SendInvoice                              # server/src/jobs/send_invoice.rs
 tylix make:mail Invoice                                 # resources/mail/invoice.html
 tylix make:migration add_status_to_invoices             # a schema change
-tylix make:page Reports --auth                          # a page and its route
+${pages.makePage}
 \`\`\`
 `
 }
@@ -274,10 +300,11 @@ tylix make:page Reports --auth                          # a page and its route
 // backend: "go": the API is the Go module in server/; app/ keeps the pages
 // and the Node code the CLI still runs for every backend.
 function goReadme(config) {
+  const pages = compiledPages(config)
   return `# ${config.projectName}
 
-A Tylix app: .tyx pages with the API in Go (server/). Needs Go 1.26 or
-newer (https://go.dev/dl).
+A Tylix app: ${pages.intro} with the API in Go (server/). Needs Go 1.26 or
+newer (https://go.dev/dl).${pages.ssr}
 
 ## Run it
 
@@ -292,30 +319,33 @@ npm start          # runs that binary (after build and migrate)
 ## Layout
 
 \`\`\`
-server/main.go          the app: tylix.New() with auth and routes
+server/main.go          the app: tylix.New() with auth, routes, jobs, seeders, schedule
 server/routes/          API routes, everything under /api/
+server/jobs/            background jobs (tylix queue:work)
+server/seeders/         sample data (tylix db:seed)
+server/schedule/        scheduled tasks (tylix schedule:work)
 server/tylix.pack       the pages the binary serves (written by the build)
-app/pages/              .tyx pages (the file name is the URL) and components/
+${pages.layout}${pages.validators}
 resources/mail/         mail views (c.Mail() in Go)
 database/migrations/    schema changes (tylix migrate)
 public/                 static files, served as-is
 \`\`\`
 
-Routes in server/routes/ get typed clients in app/types/api.d.ts
+Routes in server/routes/ get typed clients in ${pages.client}
 (\`tylix routes:types\`, and on every rebuild in dev): a handler's return
 type, and the body type of tylix.PostJSON, PutJSON and PatchJSON.
 
 ## Make things
 
 \`\`\`sh
-tylix make:migration add_status_to_posts   # a schema change
-tylix make:page Reports --auth             # a page and its route
-tylix make:mail Invoice                    # resources/mail/invoice.html
+tylix make:feature Invoice title:string total:number   # migration and Go CRUD routes
+tylix make:api contact --method=post                    # one Go route
+tylix make:service Billing                              # server/services/
+tylix make:job SendInvoice                              # server/jobs/
+tylix make:mail Invoice                                 # a mail and its view
+tylix make:migration add_status_to_invoices             # a schema change
+${pages.makePage}
 \`\`\`
-
-Generators that write Go (make:feature, make:api, make:job, ...) come
-with a later release; write routes by hand in server/routes/ meanwhile
-(server/routes/posts.go is a full example).
 `
 }
 

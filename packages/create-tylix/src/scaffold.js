@@ -106,31 +106,29 @@ async function runWizard(initialProjectName, options = {}) {
     select({
       message: 'Choose your frontend',
       choices: [
-        // The backend each one can use is said here, before it is asked:
-        // only .tyx pages can have the Rust API.
-        { label: 'Tylix', value: 'tylix', hint: `(Recommended) .tyx pages ${dim('· Node.js, Rust or Go API')}` },
-        { label: 'React', value: 'react', hint: `React + Vite ${dim('· Node.js API')}` },
-        { label: 'Svelte', value: 'svelte', hint: `Svelte 5 + Vite ${dim('· Node.js API')}` },
-        { label: 'Vue', value: 'vue', hint: `Vue 3 + Vite ${dim('· Node.js API')}` },
-        { label: 'Angular', value: 'angular', hint: `Angular + Vite, TypeScript only ${dim('· Node.js API')}` },
+        { label: 'Tylix', value: 'tylix', hint: '(Recommended) .tyx pages' },
+        { label: 'React', value: 'react', hint: 'React + Vite' },
+        { label: 'Svelte', value: 'svelte', hint: 'Svelte 5 + Vite' },
+        { label: 'Vue', value: 'vue', hint: 'Vue 3 + Vite' },
+        { label: 'Angular', value: 'angular', hint: 'Angular + Vite, TypeScript only' },
       ],
     }),
   )
 
   // The API server: Node (default), Rust (rfcs/0001-rust-backend.md) or Go
-  // (rfcs/0002). Both serve native .tyx pages only, so they are asked only for those.
-  const backend = frontend === 'tylix'
-    ? await resolve(options.backend, DEFAULTS.backend, () =>
-        select({
-          message: 'Choose your backend',
-          choices: [
-            { label: 'Node.js', value: 'node', hint: '(Recommended) API in JavaScript or TypeScript' },
-            { label: 'Rust', value: 'rust', hint: `Preview: API in Rust, one binary ${dim('· needs cargo; no MongoDB')}` },
-            { label: 'Go', value: 'go', hint: `Preview: API in Go, one binary ${dim('· needs Go')}` },
-          ],
-        }),
-      )
-    : 'node'
+  // (rfcs/0002), for any frontend (rfcs/0003 for React, Vue, Svelte and
+  // Angular). With a hosted frontend and SSR, the server needs Node too, for
+  // the render workers.
+  const backend = await resolve(options.backend, DEFAULTS.backend, () =>
+    select({
+      message: 'Choose your backend',
+      choices: [
+        { label: 'Node.js', value: 'node', hint: '(Recommended) API in JavaScript or TypeScript' },
+        { label: 'Rust', value: 'rust', hint: `Preview: API in Rust, one binary ${dim('· needs cargo; no MongoDB')}` },
+        { label: 'Go', value: 'go', hint: `Preview: API in Go, one binary ${dim('· needs Go; no MongoDB')}` },
+      ],
+    }),
+  )
 
   // Angular components need decorators, so Angular is TypeScript-only.
   const language = await resolve(

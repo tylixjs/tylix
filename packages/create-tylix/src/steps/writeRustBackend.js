@@ -88,9 +88,23 @@ export const NODE_ONLY_PATHS = [
   'app/schedule.js',
 ]
 
+// A hosted frontend's login, register and password pages import their
+// form rules from app/validators/AuthValidator (the same rules the API
+// applies), so that one file stays.
+const FRONTEND_KEEPS = /^AuthValidator\.(ts|js)$/
+
 export async function pruneNodeApi(config) {
   const targetDir = path.join(process.cwd(), config.projectName)
+  const hosted = config.frontend && config.frontend !== 'tylix'
   for (const relative of NODE_ONLY_PATHS) {
-    await fs.rm(path.join(targetDir, relative), { recursive: true, force: true })
+    const full = path.join(targetDir, relative)
+    if (hosted && relative === 'app/validators') {
+      const entries = await fs.readdir(full).catch(() => [])
+      for (const name of entries) {
+        if (!FRONTEND_KEEPS.test(name)) await fs.rm(path.join(full, name), { recursive: true, force: true })
+      }
+      continue
+    }
+    await fs.rm(full, { recursive: true, force: true })
   }
 }

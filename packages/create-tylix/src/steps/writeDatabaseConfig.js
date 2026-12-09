@@ -63,19 +63,29 @@ __BACKEND____FRONTEND__  auth: {
 });
 `
 
+// backend: "rust" or "go": where the API is, and what the build makes. A
+// hosted frontend with SSR also needs Node on the server, for the render
+// workers the binary starts.
+function backendBlock(config) {
+  const label = { rust: 'Rust', go: 'Go' }[config.backend]
+  if (!label) return ''
+  const hosted = config.frontend && config.frontend !== 'tylix'
+  const lines = [
+    `The API runs in ${label}: server/ (tylix dev builds and runs it; tylix`,
+    hosted
+      ? 'build makes one binary with the built frontend inside; tylix start runs'
+      : 'build makes one binary with the pages inside; tylix start runs it).',
+  ]
+  if (hosted) lines.push('it, and with ssr on it starts Node render workers from dist/server).')
+  return `${lines.map((l) => `  // ${l}`).join('\n')}\n  backend: "${config.backend}",\n`
+}
+
 export async function writeDatabaseConfig(config) {
   const targetDir = path.join(process.cwd(), config.projectName)
   const ext = config.language === 'typescript' ? 'ts' : 'js'
   const frontend = FRONTEND_BLOCK[config.frontend] ?? ''
   await fs.writeFile(
     path.join(targetDir, `tylix.config.${ext}`),
-    TYLIX_CONFIG.replace('__FRONTEND__', frontend).replace(
-      '__BACKEND__',
-      config.backend === 'rust'
-        ? '  // The API runs in Rust: server/ (tylix dev builds and runs it; tylix\n  // build makes one binary with the pages inside; tylix start runs it).\n  backend: "rust",\n'
-        : config.backend === 'go'
-          ? '  // The API runs in Go: server/ (tylix dev builds and runs it; tylix\n  // build makes one binary with the pages inside; tylix start runs it).\n  backend: "go",\n'
-          : '',
-    ),
+    TYLIX_CONFIG.replace('__FRONTEND__', frontend).replace('__BACKEND__', backendBlock(config)),
   )
 }

@@ -97,19 +97,13 @@ function parseCli(argv) {
 
   const nonInteractive = Boolean(values.yes)
   if (nonInteractive && !projectName) fail('--yes requires a project name.')
-  // The Rust backend (rfcs/0001-rust-backend.md) serves native .tyx pages
-  // on the SQL databases (not MongoDB).
-  if (resolved.backend === 'rust') {
-    if (resolved.frontend && resolved.frontend !== 'tylix') fail('--backend rust works with the native .tyx frontend for now. Drop --frontend or use --frontend tylix.')
-    if (resolved.database === 'mongodb') fail('--backend rust supports SQLite, PostgreSQL, MySQL, MariaDB and CockroachDB, not MongoDB. Use another --database or drop --backend rust.')
-    resolved.frontend = 'tylix'
-  }
-  // The Go backend (rfcs/0002-go-and-java-backends.md): native .tyx pages
-  // on the SQL databases (not MongoDB).
-  if (resolved.backend === 'go') {
-    if (resolved.frontend && resolved.frontend !== 'tylix') fail('--backend go works with the native .tyx frontend for now. Drop --frontend or use --frontend tylix.')
-    if (resolved.database === 'mongodb') fail('--backend go supports SQLite, PostgreSQL, MySQL, MariaDB and CockroachDB, not MongoDB. Use another --database or drop --backend go.')
-    resolved.frontend = 'tylix'
+  // The Rust and Go backends (rfcs/0001, rfcs/0002) serve every frontend
+  // (.tyx pages, and React, Vue, Svelte or Angular: rfcs/0003) on the SQL
+  // databases, not MongoDB.
+  for (const name of ['rust', 'go']) {
+    if (resolved.backend === name && resolved.database === 'mongodb') {
+      fail(`--backend ${name} supports SQLite, PostgreSQL, MySQL, MariaDB and CockroachDB, not MongoDB. Use another --database or drop --backend ${name}.`)
+    }
   }
   if (resolved.frontend === 'angular' && resolved.language === 'javascript') {
     fail('Angular projects are TypeScript-only (components need decorators). Drop --language or use --language ts.')

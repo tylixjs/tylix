@@ -21,10 +21,10 @@
 //               parity.mjs --ssr --existing (the account from the dev run)
 //               error-pages.mjs --production
 //
-// With --backend rust or go (hosted frontends only), the starter's API is
-// replaced by the backend's server/ (create-tylix's own step, until
-// create-tylix offers the combination: F5). In dev, tylix dev builds and
-// runs it behind the Node frontend host: hot-reload.mjs edits server/'s
+// With --backend rust or go (hosted frontends only), the app is scaffolded
+// with create-tylix --backend (rfcs/0003 F5), so the API is server/. In
+// dev, tylix dev builds and runs it behind the Node frontend host:
+// hot-reload.mjs edits server/'s
 // posts file and breaks it to see the compile error in the open tab, and
 // error-pages.mjs writes its abort() routes in Go or Rust. In production
 // tylix build packs dist/client and .tylix/frontend into the binary,
@@ -156,6 +156,8 @@ async function scaffold(frontend, name, log) {
     '--styling',
     'tailwind',
     '--no-git',
+    '--backend',
+    backend,
   ]
   const code = await run(process.execPath, args, { cwd: WORK, env: { TYLIX_LOCAL: '1' }, log })
   if (code !== 0) throw new Error(`scaffolding failed (see ${log})`)
@@ -185,33 +187,6 @@ function setSsr(appDir, ssr) {
   const text = fs.readFileSync(file, 'utf8')
   if (!/ssr:\s*(true|false)/.test(text)) throw new Error(`no "ssr:" in ${file}`)
   fs.writeFileSync(file, text.replace(/ssr:\s*(true|false)/, `ssr: ${ssr}`))
-}
-
-// The starter's API swapped for the backend's server/, with create-tylix's
-// own steps (what a "--frontend react --backend go" scaffold will do, F5).
-async function attachBackend(appDir, name, log) {
-  if (fs.existsSync(path.join(appDir, 'server'))) return
-  const steps = path.join(ROOT, 'packages', 'create-tylix', 'src', 'steps')
-  const script = `
-    const { writeRustBackend, NODE_ONLY_PATHS } = await import(${JSON.stringify(path.join(steps, 'writeRustBackend.js'))})
-    const { writeGoBackend, fetchGoModules } = await import(${JSON.stringify(path.join(steps, 'writeGoBackend.js'))})
-    const config = { projectName: ${JSON.stringify(name)}, database: 'sqlite' }
-    if (${JSON.stringify(backend)} === 'go') {
-      await writeGoBackend(config)
-      await fetchGoModules(config)
-    } else {
-      await writeRustBackend(config)
-    }
-    // The Node API goes, except app/validators: the hosted starters'
-    // pages import their client-side validation from it.
-    const fs = await import('node:fs/promises')
-    for (const rel of NODE_ONLY_PATHS) if (rel !== 'app/validators') await fs.rm(${JSON.stringify(name)} + '/' + rel, { recursive: true, force: true })
-  `
-  const code = await run(process.execPath, ['--input-type=module', '-e', script], { cwd: WORK, env: { TYLIX_LOCAL: '1' }, log })
-  if (code !== 0) throw new Error(`adding the ${backend} backend failed (see ${log})`)
-  const file = path.join(appDir, 'tylix.config.ts')
-  const text = fs.readFileSync(file, 'utf8')
-  fs.writeFileSync(file, text.replace(/defineConfig\(\{/, (open) => `${open}\n  backend: ${JSON.stringify(backend)},`))
 }
 
 // A verified account made through the production API: register, then the
@@ -265,10 +240,6 @@ async function runFrontend(frontend, index) {
   }
   linkSafeTypes(appDir)
   if (hosted) setSsr(appDir, !noSsr)
-  if (compiled) {
-    console.log(`  adding the ${backend} backend (server/)...`)
-    await attachBackend(appDir, name, log)
-  }
 
   // Dev ------------------------------------------------------------------
   let account = null

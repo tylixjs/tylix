@@ -11,7 +11,7 @@ npx create-tylix@latest my-app
 The installer asks for:
 
 - **Frontend**: native Tylix (`.tyx` pages), React, Vue, Svelte or Angular
-- **Backend** (Tylix frontend only): Node.js, or Rust (preview)
+- **Backend**: Node.js, Rust (preview) or Go (preview), with any frontend
 - **Language**: JavaScript or TypeScript (Angular is TypeScript)
 - **Database**: SQLite, PostgreSQL, MySQL, MariaDB, CockroachDB or MongoDB
 - **Styling**: Tailwind CSS or plain CSS
@@ -49,20 +49,27 @@ Image uploads (up to 2 MB) work out of the box: `.env` sets
 `MAX_BODY_BYTES=4194304` because base64 makes an upload about a third
 bigger than the image.
 
-## Rust backend (preview)
+## Rust and Go backends (preview)
 
 ```sh
 npx create-tylix@latest my-app --backend rust
+npx create-tylix@latest my-app --backend go --frontend react
 ```
 
-Serves the API from Rust instead of Node: writes `server/` (a Cargo crate
-on the `tylix` crate) and sets `backend: "rust"` in `tylix.config`. The
-API lives only in `server/src/routes/`: there is no `app/routes`,
-controllers or validators. Pages, models, jobs, migrations, auth and the
-CLI stay the same. Pick it in the installer, or
-pass the flag. It works with the native `.tyx` frontend and SQLite,
-PostgreSQL, MySQL, MariaDB or CockroachDB (not MongoDB), and needs a Rust
-toolchain (`cargo`). See the [Rust backend README](../../crates/README.md).
+Serves the API from Rust or Go instead of Node: writes `server/` (a Cargo
+crate on the `tylix` crate, or a Go module on `github.com/tylixjs/tylix/go`)
+and sets `backend: "rust"` or `backend: "go"` in `tylix.config`. The API
+lives only in `server/`: there is no `app/routes`, controllers, models or
+jobs in `app/`. Pages, migrations, auth and the CLI stay the same, and
+`tylix build` makes one binary with the pages inside.
+
+Both work with every frontend: `.tyx` pages, or React, Vue, Svelte and
+Angular, whose files are the same as on Node (a hosted frontend keeps
+`app/validators/AuthValidator`, the form rules its auth pages share with
+the API). With server rendering on (`frontend.ssr`), the binary renders
+pages through Node workers, so the server needs Node next to it. They
+support SQLite, PostgreSQL, MySQL, MariaDB and CockroachDB (not MongoDB),
+and need `cargo` or Go 1.26+. See the [Rust backend README](../../crates/README.md).
 
 Use `@latest`: a cached older version would create an app from older
 templates.
