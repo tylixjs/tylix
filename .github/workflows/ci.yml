@@ -67,6 +67,12 @@ jobs:
       # contract/describe: what TYLIX_DESCRIBE=1 prints and the binary's
       # command line, the same for every backend.
       - run: node contract/describe/run.mjs --only rust
+      # The Rust the generators write (make:feature, make:api, make:job,
+      # make:channel, make:pdf, ...) must build without warnings, with the
+      # starter's tests.
+      - run: node --test packages/cli/src/commands/makeRust.test.js
+        env:
+          TYLIX_CARGO_TESTS: '1'
 
   go:
     name: Go backend (go/)

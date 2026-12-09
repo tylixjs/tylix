@@ -46,9 +46,20 @@ impl App {
     /// An app in the current folder, configured from its `.env` files and
     /// the environment.
     pub fn new() -> Self {
+        // A test client (tylix::testing) building the app: its folder and
+        // test environment.
+        if let Some((dir, shell)) = crate::testing::building() {
+            let http = tylix_http::App::load(&dir, Some(shell))
+                .maintenance_file(dir.join(tylix_http::maintenance::MAINTENANCE_FILE));
+            return Self::from_http(http, dir);
+        }
+        Self::from_http(tylix_http::App::new(), PathBuf::from("."))
+    }
+
+    fn from_http(http: tylix_http::App, base_dir: PathBuf) -> Self {
         Self {
-            http: tylix_http::App::new(),
-            base_dir: PathBuf::from("."),
+            http,
+            base_dir,
             router: Router::new(),
             auth: None,
             permission_rules: Vec::new(),
@@ -277,8 +288,18 @@ impl App {
             mailer,
             auth: auth_state,
             permissions,
+            documents: crate::documents::Renderer::new(crate::documents::Options {
+                dir: self.base_dir.clone(),
+                ..Default::default()
+            }),
         });
         (http.extension(shared.clone()), shared, jobs, channels)
+    }
+
+    /// The server and what its requests share (for tylix::testing).
+    pub(crate) fn into_parts(self) -> (tylix_http::App, Arc<Shared>) {
+        let (http, shared, _, _) = self.build();
+        (http, shared)
     }
 
     /// The finished router (for tests, or to serve it yourself).

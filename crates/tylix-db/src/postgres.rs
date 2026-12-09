@@ -14,7 +14,9 @@ use std::str::FromStr;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use rust_decimal::Decimal;
 use serde_json::{Number, Value};
-use sqlx::postgres::{PgArguments, PgConnectOptions, PgPool, PgPoolOptions, PgRow, PgTypeInfo, PgTypeKind, PgValueRef};
+use sqlx::postgres::{
+    PgArguments, PgConnectOptions, PgConnection, PgPool, PgPoolOptions, PgRow, PgTypeInfo, PgTypeKind, PgValueRef,
+};
 use sqlx::{Arguments, Column, Decode, Either, Executor, Postgres, Row as _, Statement, TypeInfo, ValueRef};
 use uuid::Uuid;
 
@@ -214,8 +216,7 @@ enum Outcome {
 
 // Prepares `sql` (cached per connection), reads the parameter types the
 // server inferred, and runs it with each value converted to its type.
-async fn execute(pool: &PgPool, sql: &str, params: &[Value], fetch: bool) -> Result<Outcome, DbError> {
-    let mut conn = pool.acquire().await.map_err(|e| DbError::query(e, sql))?;
+async fn execute(conn: &mut PgConnection, sql: &str, params: &[Value], fetch: bool) -> Result<Outcome, DbError> {
     let statement = (&mut *conn)
         .prepare_with(sql, &[])
         .await
@@ -248,18 +249,18 @@ async fn execute(pool: &PgPool, sql: &str, params: &[Value], fetch: bool) -> Res
     }
 }
 
-pub(crate) async fn all(pool: &PgPool, sql: &str, params: &[Value]) -> Result<Vec<Row>, DbError> {
+pub(crate) async fn all(conn: &mut PgConnection, sql: &str, params: &[Value]) -> Result<Vec<Row>, DbError> {
     let sql = positional(sql);
-    match execute(pool, &sql, params, true).await? {
+    match execute(conn, &sql, params, true).await? {
         Outcome::Rows(rows) => rows.iter().map(to_row).collect(),
         Outcome::Done(_) => Ok(Vec::new()),
     }
 }
 
-pub(crate) async fn run(pool: &PgPool, sql: &str, params: &[Value]) -> Result<RunResult, DbError> {
+pub(crate) async fn run(conn: &mut PgConnection, sql: &str, params: &[Value]) -> Result<RunResult, DbError> {
     let sql = positional(&returning_id(sql));
     if sql.to_ascii_uppercase().contains("RETURNING") {
-        let Outcome::Rows(rows) = execute(pool, &sql, params, true).await? else {
+        let Outcome::Rows(rows) = execute(conn, &sql, params, true).await? else {
             return Ok(RunResult::default());
         };
         let last_insert_id = rows
@@ -272,7 +273,7 @@ pub(crate) async fn run(pool: &PgPool, sql: &str, params: &[Value]) -> Result<Ru
             last_insert_id,
         });
     }
-    match execute(pool, &sql, params, false).await? {
+    match execute(conn, &sql, params, false).await? {
         Outcome::Done(changes) => Ok(RunResult {
             changes,
             last_insert_id: None,

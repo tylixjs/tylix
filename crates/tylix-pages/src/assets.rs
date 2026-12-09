@@ -126,7 +126,7 @@ impl Assets {
         });
         // A hosted frontend's build, after public/ (as the Node server
         // serves them), when `tylix build` prepared it for Rust.
-        if app_dir.join(".tylix").join("frontend").join("frontend.json").is_file() {
+        if app_dir.join(".tylix").join("frontend").join("manifest.json").is_file() {
             mounts.push(Mount {
                 prefix: "/".into(),
                 root: Root::Dir(app_dir.join("dist").join("client")),

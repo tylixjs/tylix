@@ -286,7 +286,7 @@ func BuildPack(appDir string, options PackOptions) ([]byte, PackSummary, error) 
 	if !options.Empty {
 		pagesDir := filepath.Join(appDir, ".tylix", "pages")
 		// A hosted frontend (React, Vue, ...) has no .tyx page bundle.
-		hosted := isFile(filepath.Join(appDir, ".tylix", "frontend", "frontend.json"))
+		hosted := isFile(filepath.Join(appDir, ".tylix", "frontend", "manifest.json"))
 		if !hosted || isFile(filepath.Join(pagesDir, "manifest.json")) {
 			text, err := os.ReadFile(filepath.Join(pagesDir, "manifest.json"))
 			if err != nil {
@@ -376,7 +376,7 @@ func BuildPack(appDir string, options PackOptions) ([]byte, PackSummary, error) 
 		// the Node server does, and its document.
 		frontend := filepath.Join(appDir, ".tylix", "frontend")
 		client := filepath.Join(appDir, "dist", "client")
-		if isFile(filepath.Join(frontend, "frontend.json")) && isDir(client) {
+		if isFile(filepath.Join(frontend, "manifest.json")) && isDir(client) {
 			files, err := walk(frontend)
 			if err != nil {
 				return nil, summary, err

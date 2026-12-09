@@ -89,7 +89,11 @@ fn to_row(row: &MySqlRow) -> Result<Row, DbError> {
     Ok(out)
 }
 
-pub(crate) async fn all(pool: &MySqlPool, sql: &str, params: &[Value]) -> Result<Vec<Row>, DbError> {
+pub(crate) async fn all<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::MySql>,
+    sql: &str,
+    params: &[Value],
+) -> Result<Vec<Row>, DbError> {
     let rows = sqlx::query_with(sql, arguments(params)?)
         .fetch_all(pool)
         .await
@@ -97,7 +101,11 @@ pub(crate) async fn all(pool: &MySqlPool, sql: &str, params: &[Value]) -> Result
     rows.iter().map(to_row).collect()
 }
 
-pub(crate) async fn run(pool: &MySqlPool, sql: &str, params: &[Value]) -> Result<RunResult, DbError> {
+pub(crate) async fn run<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::MySql>,
+    sql: &str,
+    params: &[Value],
+) -> Result<RunResult, DbError> {
     let done = sqlx::query_with(sql, arguments(params)?)
         .execute(pool)
         .await

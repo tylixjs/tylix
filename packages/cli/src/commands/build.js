@@ -155,7 +155,9 @@ async function buildCompiledBackend(baseDir, config, driver) {
     console.log(`✔ ${path.relative(baseDir, bin)} built (pages and public/ inside).`)
     if (config.typedRoutes !== false) {
       const description = await describeBackend(driver, baseDir, { release: true })
-      const app = { routes: describedRoutes(driver, description), apiDefinitions: description.definitions, features: [], frontend: {} }
+      // A hosted frontend gets the client next to its source
+      // (app/views/api.generated.ts), as with the Node backend.
+      const app = { routes: describedRoutes(driver, description), apiDefinitions: description.definitions, features: [], frontend: { driver: resolveFrontendDriver(config) } }
       const { changed } = await writeRouteClient(baseDir, app)
       if (changed.length) console.log(`✔ Typed API client updated: ${changed.join(', ')}`)
     }
@@ -192,11 +194,16 @@ async function typecheckFrontend(baseDir, driver) {
   }
 }
 
-// Bundles a hosted frontend into dist/client with Vite.
+// Bundles a hosted frontend into dist/client with Vite, and writes
+// .tylix/frontend (the manifest every backend serves the document from).
 async function bundleFrontend(baseDir, driver, config) {
   console.log('\nBuilding the frontend...')
   try {
-    const { outDir, label } = await buildFrontend(baseDir, { driver, config })
+    // The same config the server will see: plugins can change it.
+    const plugins = await preparePlugins(baseDir, config)
+    await plugins.close()
+    const pwa = await createPwa(baseDir, config, { production: true })
+    const { outDir, label } = await buildFrontend(baseDir, { driver, config, extraHead: pwa?.head ?? '' })
     console.log(`✔ ${label} app built to ${path.relative(baseDir, outDir)}.`)
     return true
   } catch (err) {
@@ -250,16 +257,21 @@ export async function build() {
       results.push(await buildCompiledBackend(baseDir, config, backend))
     }
   } else {
-    if (backendDriver(config?.backend)) {
-      console.log(`✘ backend: "${config.backend}" serves native .tyx pages; a hosted frontend (React, Vue, ...) needs the Node backend for now (rfcs/0003).`)
-      results.push(false)
-    }
     if (language === 'typescript') {
       results.push(await typecheckFrontend(baseDir, driver))
     }
     // Tailwind runs inside the Vite build for hosted frontends.
     if (!results.includes(false)) {
       results.push(await bundleFrontend(baseDir, driver, config))
+    }
+    // A compiled backend serves the frontend itself (rfcs/0003): its
+    // release build packs dist/client and .tylix/frontend.
+    const backend = backendDriver(config?.backend)
+    if (!results.includes(false) && backend) {
+      if (config?.frontend?.ssr === true) {
+        console.log(`⚠ frontend.ssr is on: the ${backend.label} backend sends pages for the browser to render until server rendering through a render worker lands (rfcs/0003, F3).`)
+      }
+      results.push(await buildCompiledBackend(baseDir, config, backend))
     }
   }
 

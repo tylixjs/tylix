@@ -40,12 +40,13 @@ export async function writeRouteClient(baseDir, app, { check = false } = {}) {
 }
 
 // A compiled backend's routes, from a fresh build of server/.
-async function compiledApp(baseDir, driver) {
+async function compiledApp(baseDir, driver, config) {
+  const { resolveFrontendDriver } = await import('../frontend/frontendHost.js')
   const { buildBackend, describeBackend, describedRoutes } = await import('../server/backends/compiled.js')
   const built = await buildBackend(driver, baseDir)
   if (!built.ok) throw new Error(`The ${driver.label} backend failed to compile:\n${driver.compileErrors(built.output)}`)
   const description = await describeBackend(driver, baseDir)
-  return { routes: describedRoutes(driver, description), apiDefinitions: description.definitions, features: [], frontend: {}, close: async () => {} }
+  return { routes: describedRoutes(driver, description), apiDefinitions: description.definitions, features: [], frontend: { driver: resolveFrontendDriver(config) }, close: async () => {} }
 }
 
 // tylix routes:types [--check]
@@ -58,7 +59,7 @@ export async function routesTypes({ check = false } = {}) {
   // The real app, without its frontend: every API route, as registered.
   const { backendDriver } = await import('../server/backends/index.js')
   const driver = backendDriver(config.backend)
-  const app = driver ? await compiledApp(baseDir, driver) : await createApp(baseDir, { frontend: false })
+  const app = driver ? await compiledApp(baseDir, driver, config) : await createApp(baseDir, { frontend: false })
   try {
     const { changed, routes } = await writeRouteClient(baseDir, app, { check })
     if (check) {

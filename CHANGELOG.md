@@ -66,6 +66,61 @@ All Tylix packages share one version number and are released together.
   codes, URIs and hashes as `@tylix/auth`. Checked both ways against
   `contract/auth/vectors.json`.
 
+### React, Vue, Svelte and Angular served by the Rust and Go backends (RFC 0003, steps F0-F2)
+- An app with a hosted frontend and `backend: "rust"` or `backend: "go"`
+  now builds and runs: `tylix build` bundles the frontend, then the
+  release binary, which carries `dist/client` and the page shell inside
+  it. `tylix start` runs the binary alone, with no Node process.
+- The binary serves the frontend as `tylix start` does on Node, byte for
+  byte: the built files (`/assets/*` cached for good, the rest for an
+  hour), `index.html` for browser navigations with the channels port and
+  `window.__TYLIX_SESSION__` (from the app's own `GET /api/me`, run
+  in-process), the `frontend.protected` redirect to the login page, and
+  error statuses shown by the app's `pages/errors` components. Pages
+  render in the browser for now: with `frontend.ssr` on, `tylix build`
+  warns and the binary sends client-rendered pages.
+- `tylix build` writes `.tylix/frontend/manifest.json` next to a copy of
+  `index.html`: what every backend serves the page from. Node's
+  `tylix start` reads it too, in place of `tylix.config`.
+- The typed client for a hosted frontend on Rust or Go goes to
+  `app/views/api.generated.ts` (it went to `app/types/api.d.ts`).
+- Not yet: `tylix dev` and `create-tylix --backend rust|go` with a hosted
+  frontend.
+- Checked by `contract/frontend` (Node, Rust and Go on all four
+  frameworks) and `node e2e/frontends.mjs --backend go --no-ssr`.
+
+### Rust backend catches up with Go: documents, tests, generators, deploy (RFC 0002, step B1)
+- PDFs and workbooks from Rust: `tylix::documents` has builders that
+  write the same descriptions as Node and Go (`Pdf::new().title(...)
+  .h1(...).table(table(&rows).col(...))`, `Workbook::new().sheet(sheet(...)
+  .rows(&rows))`, `items![...]` for mixed content) and a `Renderer` that
+  sends them to `@tylix/cli`'s renderer worker over stdio (a small pool,
+  started on first use, restarted when a worker dies). The D0 vectors
+  render to the same bytes. `ctx.download(&pdf, "invoice.pdf")` answers
+  with `res.download()`'s headers; `ctx.attachment(...)` makes a mail
+  attachment; `ctx.documents().read_xlsx(...)` reads a workbook;
+  `tylix::download(bytes, name, options)` sends any file.
+- `tylix::testing::Client`: requests go to the app in-process, as a guest
+  or `.as_user(id)`, on the app's real database inside a transaction that
+  is rolled back when the test ends, with mail faked
+  (`c.mail()`, `c.mail_to(...)`) and queued jobs readable
+  (`c.dispatched("Name")`). The app is built from its folder in `test`
+  mode (`.env.test`) with the `memory` store. New `Db::pin_transaction()`
+  underneath (every query of a `Db` and its clones on one connection, in
+  one transaction).
+- The Rust starter builds its app in `fn app()`, which `main` runs and
+  the new `src/tests.rs` tests: `tylix test` runs them.
+- `tylix make:channel`, `make:pdf` and `make:export` write Rust in a Rust
+  app (`server/src/channels.rs`, `server/src/pdfs/`,
+  `server/src/exports/`) and wire them into `main.rs`. Every generator's
+  output is built with `cargo check --all-targets -D warnings` in the
+  tests.
+- `tylix check` runs `cargo check` on `server/` in a Rust app and reports
+  its errors with the `.tyx` ones (`--no-backend` skips it).
+- `tylix deploy:init` (docker, fly, render, railway, pm2) knows a Rust
+  backend: the build stage gets cargo and a C compiler, and only the
+  release binary goes into the image.
+
 ### Go backend: step G1, the HTTP server and pages (RFC 0002)
 - Package `tylix`: `tylix.New().Routes(...).Run()`, handlers as
   `func(c *tylix.Ctx) (T, error)` (`tylix.Get`, `Post`, `Put`, `Patch`,

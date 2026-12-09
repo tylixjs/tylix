@@ -20,11 +20,19 @@ async function goServer(baseDir) {
   return goApp(baseDir)
 }
 
+// backend: "rust": a Rust builder in server/src/pdfs/ or server/src/exports/.
+async function rustServer(baseDir) {
+  const { rustCrate } = await import('./makeRust.js')
+  return rustCrate(baseDir)
+}
+
 // tylix make:pdf Invoice -> app/pdfs/InvoicePdf.js
 export async function makePdf(name) {
   const baseDir = process.cwd()
   const go = await goServer(baseDir)
   if (go) return (await import('./makeGo.js')).makeGoPdf(name, { baseDir, server: go })
+  const crate = await rustServer(baseDir)
+  if (crate) return (await import('./makeRust.js')).makeRustPdf(name, { baseDir, crate })
   const isTs = (await detectLanguage(baseDir)) === 'typescript'
   const ext = isTs ? 'ts' : 'js'
   const fn = `${name.charAt(0).toLowerCase()}${name.slice(1)}Pdf`
@@ -71,6 +79,8 @@ export async function makeExport(name) {
   const baseDir = process.cwd()
   const go = await goServer(baseDir)
   if (go) return (await import('./makeGo.js')).makeGoExport(name, { baseDir, server: go })
+  const crate = await rustServer(baseDir)
+  if (crate) return (await import('./makeRust.js')).makeRustExport(name, { baseDir, crate })
   const isTs = (await detectLanguage(baseDir)) === 'typescript'
   const ext = isTs ? 'ts' : 'js'
   const fn = `${name.charAt(0).toLowerCase()}${name.slice(1)}Export`

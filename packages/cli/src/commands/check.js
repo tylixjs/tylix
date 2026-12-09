@@ -3,7 +3,7 @@
 // Parses (and, in TypeScript projects, typechecks) every .tyx file
 // under app/ -- pages, components, layouts and capabilities -- and
 // reports each problem with its file, line and column. With a compiled
-// backend that has a linter (Go: go vet), it runs that on server/ too,
+// backend (Rust: cargo check, Go: go vet), it runs that on server/ too,
 // unless paths or --no-backend are given. Exits 1 when anything is wrong,
 // so it can gate CI.
 //
@@ -96,7 +96,7 @@ export async function runCheck({
   return { files: results, errorCount, checked, typecheck: doTypecheck, settings }
 }
 
-// The compiled backend's linter (go vet for Go), or null when the app has
+// The compiled backend's linter (cargo check, go vet), or null when the app has
 // none. Resolves { label, command, ok, output, diagnostics }.
 export async function runBackendLint({ baseDir = process.cwd() } = {}) {
   let config

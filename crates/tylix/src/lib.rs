@@ -39,6 +39,8 @@ pub mod auth;
 pub mod cache;
 pub mod channels;
 mod ctx;
+pub mod documents;
+mod download;
 pub mod mail;
 pub mod permissions;
 pub mod queue;
@@ -46,12 +48,14 @@ pub mod ratelimit;
 mod shared;
 pub mod store;
 pub mod tasks;
+pub mod testing;
 pub mod validate;
 
 pub use api::{Body, Router};
 pub use app::App;
 pub use auth::AuthUser;
 pub use ctx::Ctx;
+pub use download::{DownloadOptions, download};
 #[doc(hidden)]
 pub use serde;
 pub use tylix_auth as auth_core;
@@ -67,6 +71,8 @@ pub use validate::Valid;
 /// What a route file needs.
 pub mod prelude {
     pub use crate::cache::Cache;
+    pub use crate::documents::{Document as _, Format, Pdf, Workbook};
+    pub use crate::items;
     pub use crate::mail::{Attachment, Message};
     pub use crate::queue::{Backoff, Delay, Job, JobError};
     pub use crate::tasks::{Schedule, Seeders, TaskError};
@@ -74,6 +80,7 @@ pub mod prelude {
     pub use axum::Json;
     pub use axum::extract::{Path, Query};
     pub use axum::http::StatusCode;
+    pub use axum::response::Response;
     pub use serde::{Deserialize, Serialize};
     pub use serde_json::{Value, json};
     pub use tylix_core::{HttpError, OrAbort, abort};

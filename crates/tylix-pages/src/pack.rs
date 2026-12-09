@@ -284,7 +284,7 @@ pub fn pack_app(app_dir: &Path, options: &PackOptions) -> io::Result<(Vec<u8>, P
     if options.include_pages {
         let pages_dir = app_dir.join(".tylix").join("pages");
         // A hosted frontend (React, Vue, ...) has no .tyx page bundle.
-        let hosted = app_dir.join(".tylix").join("frontend").join("frontend.json").is_file();
+        let hosted = app_dir.join(".tylix").join("frontend").join("manifest.json").is_file();
         if !hosted || pages_dir.join("manifest.json").is_file() {
             let manifest_text = fs::read(pages_dir.join("manifest.json")).map_err(|e| {
                 io::Error::new(
@@ -391,7 +391,7 @@ pub fn pack_app(app_dir: &Path, options: &PackOptions) -> io::Result<(Vec<u8>, P
         // after public/ as the Node server does, and its document.
         let frontend = app_dir.join(".tylix").join("frontend");
         let client = app_dir.join("dist").join("client");
-        if frontend.join("frontend.json").is_file() && client.is_dir() {
+        if frontend.join("manifest.json").is_file() && client.is_dir() {
             let mut files = Vec::new();
             walk(&frontend, &mut files)?;
             for file in files {

@@ -25,7 +25,7 @@ test('writes server/ with the tylix crates by path from a checkout, and ignores 
     assert.match(manifest, /^name = "app1"$/m)
     assert.match(manifest, /^tylix = \{ path = ".*crates\/tylix" \}$/m)
     assert.match(manifest, /^tylix-pages = \{ path = ".*crates\/tylix-pages" \}$/m)
-    for (const file of ['build.rs', 'src/main.rs', 'src/routes/mod.rs', 'src/routes/posts.rs', 'src/routes/uploads.rs', 'src/jobs/mod.rs', 'src/jobs/send_welcome_email.rs', 'src/seeders/mod.rs', 'src/schedule.rs']) {
+    for (const file of ['build.rs', 'src/main.rs', 'src/routes/mod.rs', 'src/routes/posts.rs', 'src/routes/uploads.rs', 'src/jobs/mod.rs', 'src/jobs/send_welcome_email.rs', 'src/seeders/mod.rs', 'src/schedule.rs', 'src/tests.rs']) {
       await fs.access(path.join('app1', 'server', file))
     }
     const main = await fs.readFile(path.join('app1', 'server', 'src', 'main.rs'), 'utf8')

@@ -12,6 +12,9 @@ use axum::routing::{MethodRouter, delete, get, patch, post, put};
 #[derive(Default)]
 pub struct Router {
     pub(crate) inner: axum::Router,
+    /// The paths registered with [`Router::get`] (a hosted frontend's
+    /// session needs to know whether `GET /api/me` is there).
+    pub(crate) gets: Vec<String>,
 }
 
 /// `/posts/:id` as axum writes it (`/posts/{id}`).
@@ -42,6 +45,7 @@ impl Router {
     }
 
     pub fn get<H: Handler<T, ()>, T: 'static>(&mut self, path: &str, handler: H) -> &mut Self {
+        self.gets.push(path.to_string());
         self.add(path, get(handler))
     }
 
@@ -63,6 +67,7 @@ impl Router {
 
     /// Adds every route of `other`.
     pub fn absorb(&mut self, other: Router) -> &mut Self {
+        self.gets.extend(other.gets);
         self.merge(other.inner)
     }
 

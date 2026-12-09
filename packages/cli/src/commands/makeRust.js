@@ -375,12 +375,13 @@ export function registerRouteModule(source, module) {
 }
 
 // Adds "mod <module>;" to main.rs, among its other mod lines (sorted when
-// they are). Returns null when main.rs has no "mod routes;".
+// they are; a mod under an attribute, such as #[cfg(test)] mod tests,
+// stays last). Returns null when main.rs has no "mod routes;".
 export function registerMainModule(source, module) {
   if (new RegExp(`^\\s*(pub\\s+)?mod\\s+${module}\\s*;`, 'm').test(source)) return source
   if (!/^mod routes;$/m.test(source)) return null
   const lines = source.split('\n')
-  const mods = lines.map((l, i) => (/^mod \w+;$/.test(l) ? i : -1)).filter((i) => i !== -1)
+  const mods = lines.map((l, i) => (/^mod \w+;$/.test(l) && !/^#\[/.test(lines[i - 1] ?? '') ? i : -1)).filter((i) => i !== -1)
   const after = mods.filter((i) => lines[i].slice(4, -1) < module).pop()
   const at = after === undefined ? mods[0] : after + 1
   lines.splice(at, 0, `mod ${module};`)
@@ -392,11 +393,22 @@ export function registerServicesModule(source) {
   return registerMainModule(source, 'services')
 }
 
-// Adds `.<method>(<module>::all)` to the App builder in main.rs, before
-// `.run();`. Returns null when main.rs isn't the starter's shape (one
-// `.run();` on a line of its own).
+// Adds `.<method>(<module>::all)` to the App builder in main.rs: at the
+// end of the chain in `fn app() -> tylix::App` (the starter since 2.5),
+// or before `.run();` (older starters). Returns null when main.rs has
+// neither shape.
 export function registerAppCall(source, method, module) {
   if (new RegExp(`\\.${method}\\(\\s*${module}::all\\s*\\)`).test(source)) return source
+  const lines = source.split('\n')
+  const start = lines.findIndex((l) => /^(pub(\(crate\))?\s+)?fn app\s*\(\s*\)\s*->\s*(tylix::)?App\s*\{\s*$/.test(l))
+  if (start !== -1) {
+    const end = lines.findIndex((l, i) => i > start && l === '}')
+    const last = end - 1
+    const m = end === -1 ? null : /^([ \t]+)\.\w+\(.*\)[ \t]*$/.exec(lines[last])
+    if (!m) return null
+    lines.splice(last + 1, 0, `${m[1]}.${method}(${module}::all)`)
+    return lines.join('\n')
+  }
   const runs = [...source.matchAll(/^([ \t]*)\.run\(\);[ \t]*$/gm)]
   if (runs.length !== 1) return null
   const [line, indent] = runs[0]
@@ -588,4 +600,176 @@ export async function makeRustJob(name, { baseDir, crate }) {
   console.log(`  Run jobs:  tylix queue:work\n`)
   if (updated === null) console.log(`⚠ Add to ${path.relative(baseDir, modFile)}: "mod ${module};" and, in pub fn all, q.job("${name}", ${module}::handle);\n`)
   if (wired === null) console.log(`⚠ Add "mod jobs;" and .jobs(jobs::all) to the App in ${path.relative(baseDir, mainFile)}.\n`)
+}
+
+// ---- make:channel, make:pdf, make:export ----------------------------------
+
+const CHANNELS_MOD = `//! WebSocket channels: \`tylix channels:work\` serves them on CHANNELS_PORT
+//! (6001), and pages join one with useChannel("name"). Send to everyone on
+//! a channel from a route or a job with ctx.broadcast("name", &data).
+//! \`tylix make:channel <name>\` adds one here.
+
+use tylix::channels::Channels;
+
+pub fn all(c: &mut Channels) {
+}
+`
+
+// What make:channel adds to channels::all: like Node's default channel,
+// what a client sends goes to everyone on it.
+export function rustChannelLines(name) {
+  return [
+    `    c.channel("${name}")`,
+    '        .on_connect(|_client, _server| {})',
+    '        .on_disconnect(|_client, _server| {})',
+    '        // What a client sends goes to everyone on the channel.',
+    '        .relay();',
+  ]
+}
+
+// Adds the channel to `pub fn all(c: &mut Channels)`; null when the file
+// hasn't that shape.
+export function registerRustChannel(source, name) {
+  if (source.includes(`c.channel("${name}")`)) return source
+  const lines = source.split('\n')
+  const start = lines.findIndex((l) => /^pub fn all\s*\(\s*c\s*:\s*&mut Channels\s*\)\s*\{\s*$/.test(l))
+  if (start === -1) return null
+  const end = lines.findIndex((l, i) => i > start && l === '}')
+  if (end === -1) return null
+  lines.splice(end, 0, ...rustChannelLines(name))
+  return lines.join('\n')
+}
+
+// mod.rs of a folder of documents, and the line that adds one.
+function documentsMod(what, command) {
+  return `//! The app's ${what} (\`tylix ${command} <Name>\` adds one here).
+// A document is used once a route renders it.
+#![allow(dead_code)]
+`
+}
+
+export function registerPubMod(source, module) {
+  if (new RegExp(`^\\s*pub\\s+mod\\s+${module}\\s*;`, 'm').test(source)) return source
+  return `${source.replace(/\n*$/, '\n')}${/^pub mod /m.test(source) ? '' : '\n'}pub mod ${module};\n`
+}
+
+export function rustPdfSource(name) {
+  const fn = rustIdent(name)
+  const type = `${pascalCase(name)}Item`
+  return `//! ${pascalCase(name)} (written by \`tylix make:pdf\`): the description
+//! @tylix/pdf renders. In a route:
+//!
+//!     ctx.download(&crate::pdfs::${fn}::${fn}(&items), "${snakeCase(name)}.pdf").await
+//!
+//! As a mail attachment: \`ctx.attachment(&${fn}(&items), "${snakeCase(name)}.pdf").await?\`
+
+use tylix::documents::{Format, Pdf, column, table};
+use tylix::prelude::*;
+
+/// One line of the table.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ${type} {
+    pub name: String,
+    pub quantity: i64,
+    pub price: f64,
+}
+
+pub fn ${fn}(items: &[${type}]) -> Pdf {
+    Pdf::new()
+        .title("${name}")
+        .page_numbers()
+        .h1("${name}")
+        .table(
+            table(items)
+                .add(column("Item", "name").width("*"))
+                .col("Qty", "quantity")
+                .col_fmt("Price", "price", Format::Currency)
+                .zebra(),
+        )
+}
+`
+}
+
+export function rustExportSource(name) {
+  const fn = rustIdent(name)
+  return `//! ${pascalCase(name)} (written by \`tylix make:export\`): the workbook
+//! @tylix/excel renders, from rows such as
+//! ctx.db()?.table("${snakeCase(name)}").get().await? returns. In a route:
+//!
+//!     ctx.download(&crate::exports::${fn}::${fn}(&rows), "${snakeCase(name)}.xlsx").await
+
+use tylix::documents::{Format, Workbook, column, sheet};
+use tylix::prelude::*;
+
+pub fn ${fn}(rows: &[Row]) -> Workbook {
+    Workbook::new().title("${name}").sheet(
+        sheet("${name}")
+            .col("ID", "id")
+            .col("Name", "name")
+            .add(column("Created", "created_at").format(Format::Date))
+            .rows(rows),
+    )
+}
+`
+}
+
+const rel = (baseDir, file) => path.relative(baseDir, file)
+
+// Adds "mod <module>;" and `.<module>(<module>::all)` to main.rs when
+// missing; says what to add when main.rs isn't the starter's shape.
+async function wireMain(baseDir, crate, module, appCall) {
+  const mainFile = path.join(crate, 'src', 'main.rs')
+  const main = await fs.readFile(mainFile, 'utf8').catch(() => null)
+  let wired = main === null ? null : registerMainModule(main, module)
+  if (wired !== null && appCall) wired = registerAppCall(wired, appCall, module)
+  if (wired !== null && wired !== main) await fs.writeFile(mainFile, wired)
+  if (wired === null) {
+    console.log(`⚠ Add "mod ${module};"${appCall ? ` and .${appCall}(${module}::all) to the App` : ''} in ${rel(baseDir, mainFile)}.\n`)
+  }
+}
+
+export async function makeRustChannel(channelName, { baseDir, crate }) {
+  const file = path.join(crate, 'src', 'channels.rs')
+  const current = await fs.readFile(file, 'utf8').catch(() => null)
+  if (current?.includes(`c.channel("${channelName}")`)) {
+    console.log(`— Channel "${channelName}" already registered in ${rel(baseDir, file)}, skipped`)
+    return
+  }
+  const updated = registerRustChannel(current ?? CHANNELS_MOD, channelName)
+  if (updated === null) {
+    console.log(`\nHeads up: ${rel(baseDir, file)} isn't the starter's shape and wasn't modified. Add to pub fn all:\n\n${rustChannelLines(channelName).join('\n')}\n`)
+    return
+  }
+  await fs.writeFile(file, updated)
+  console.log(`✔ ${rel(baseDir, file)}: "${channelName}" channel registered`)
+  await wireMain(baseDir, crate, 'channels', 'channels')
+}
+
+async function makeRustDocument(name, { baseDir, crate, folder, what, command, source }) {
+  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(name ?? '')) {
+    throw new Error(`"${name}" is not a valid name. Use letters and digits, e.g. Invoice.`)
+  }
+  const module = rustIdent(name)
+  const dir = path.join(crate, 'src', folder)
+  const file = path.join(dir, `${module}.rs`)
+  if (await exists(file)) throw new Error(`${rel(baseDir, file)} already exists.`)
+  const modFile = path.join(dir, 'mod.rs')
+  const mods = await fs.readFile(modFile, 'utf8').catch(() => null)
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(file, source)
+  await fs.writeFile(modFile, registerPubMod(mods ?? documentsMod(what, command), module))
+  await wireMain(baseDir, crate, folder, null)
+  return { file, module }
+}
+
+export async function makeRustPdf(name, { baseDir, crate }) {
+  const { file, module } = await makeRustDocument(name, { baseDir, crate, folder: 'pdfs', what: 'PDF documents', command: 'make:pdf', source: rustPdfSource(name) })
+  console.log(`\n✔ PDF created: ${rel(baseDir, file)} (Rust)`)
+  console.log(`  In a route:  ctx.download(&crate::pdfs::${module}::${module}(&items), "${snakeCase(name)}.pdf").await\n`)
+}
+
+export async function makeRustExport(name, { baseDir, crate }) {
+  const { file, module } = await makeRustDocument(name, { baseDir, crate, folder: 'exports', what: 'Excel exports', command: 'make:export', source: rustExportSource(name) })
+  console.log(`\n✔ Export created: ${rel(baseDir, file)} (Rust)`)
+  console.log(`  In a route:  ctx.download(&crate::exports::${module}::${module}(&rows), "${snakeCase(name)}.xlsx").await\n`)
 }

@@ -91,6 +91,42 @@ export async function readCargoMessages(baseDir, stdout) {
   return { text, diagnostics }
 }
 
+// Runs a cargo subcommand on the app's crate with JSON messages (on
+// stdout), which give each error's file, line and span for the dev error
+// page; their rendered text is what cargo would print. Resolves { ok,
+// output, diagnostics }.
+function runCargo(baseDir, [subcommand, ...rest], { onLine, env = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    let cargo
+    try {
+      cargo = cargoCommand()
+    } catch (err) {
+      return reject(err)
+    }
+    const args = [subcommand, '--manifest-path', rustManifest(baseDir), '--color', 'never', '--message-format=json', ...rest]
+    const child = spawn(cargo, args, {
+      cwd: baseDir,
+      env: { ...process.env, TYLIX_APP_DIR: baseDir, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString()
+    })
+    child.stderr.on('data', (chunk) => {
+      const text = chunk.toString()
+      stderr += text
+      if (onLine) for (const line of text.split('\n')) if (line.trim()) onLine(line)
+    })
+    child.on('error', reject)
+    child.on('close', async (code) => {
+      const { text, diagnostics } = await readCargoMessages(baseDir, stdout)
+      resolve({ ok: code === 0, output: `${stderr}${text}`, diagnostics })
+    })
+  })
+}
+
 const rust = {
   name: 'rust',
   label: 'Rust',
@@ -117,38 +153,24 @@ const rust = {
   // Runs cargo build. Resolves { ok, output, diagnostics }: output is what
   // cargo printed, diagnostics its errors for the dev error page.
   build(baseDir, { release = false, onLine, env = {} } = {}) {
-    return new Promise((resolve, reject) => {
-      let cargo
-      try {
-        cargo = cargoCommand()
-      } catch (err) {
-        return reject(err)
-      }
-      // JSON messages (on stdout) give each error's file, line and span for
-      // the dev error page; their rendered text is what cargo would print.
-      const args = ['build', '--manifest-path', rustManifest(baseDir), '--color', 'never', '--message-format=json']
-      if (release) args.push('--release')
-      const child = spawn(cargo, args, {
-        cwd: baseDir,
-        env: { ...process.env, TYLIX_APP_DIR: baseDir, ...env },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-      let stdout = ''
-      let stderr = ''
-      child.stdout.on('data', (chunk) => {
-        stdout += chunk.toString()
-      })
-      child.stderr.on('data', (chunk) => {
-        const text = chunk.toString()
-        stderr += text
-        if (onLine) for (const line of text.split('\n')) if (line.trim()) onLine(line)
-      })
-      child.on('error', reject)
-      child.on('close', async (code) => {
-        const { text, diagnostics } = await readCargoMessages(baseDir, stdout)
-        resolve({ ok: code === 0, output: `${stderr}${text}`, diagnostics })
-      })
+    return runCargo(baseDir, release ? ['build', '--release'] : ['build'], { onLine, env })
+  },
+
+  // `tylix check`: cargo check on the crate and its tests, examples and
+  // benches. Resolves { ok, output, diagnostics }.
+  lintCommand: 'cargo check',
+  async lint(baseDir, { env = {} } = {}) {
+    const result = await runCargo(baseDir, ['check', '--all-targets'], { env })
+    // Errors with a place ("aborting due to ..." has none), once each: the
+    // binary and its test build report the same error.
+    const seen = new Set()
+    const diagnostics = result.diagnostics.filter((d) => {
+      const key = `${d.file}:${d.line}:${d.column}:${d.message}`
+      if (!d.file || seen.has(key)) return false
+      seen.add(key)
+      return true
     })
+    return { ...result, diagnostics }
   },
 
   // The compiler's errors, without the "Compiling ..." progress lines.

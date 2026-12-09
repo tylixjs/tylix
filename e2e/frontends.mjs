@@ -5,6 +5,9 @@
 //   node e2e/frontends.mjs --only react,vue        some of them
 //   node e2e/frontends.mjs --reuse                 keep apps from an earlier run (skips scaffolding)
 //   node e2e/frontends.mjs --skip-production       dev checks only
+//   node e2e/frontends.mjs --no-ssr                frontend.ssr off (client rendering)
+//   node e2e/frontends.mjs --backend go --no-ssr   the API and the document served by the Rust
+//                                                  or Go binary (rfcs/0003 F2): production only
 //
 // Per frontend (React, Vue, Svelte and Angular, each with SSR on, plus the
 // native .tyx pages):
@@ -16,6 +19,16 @@
 //   production  tylix build, then tylix start with two workers:
 //               parity.mjs --ssr --existing (the account from the dev run)
 //               error-pages.mjs --production
+//
+// With --backend rust or go (hosted frontends only, client rendered until
+// F3), the starter's API is replaced by the backend's server/ (create-
+// tylix's own step, until create-tylix offers the combination: F5) and only
+// production runs (tylix dev with a compiled backend is F4): tylix build
+// packs dist/client and .tylix/frontend into the binary, tylix start runs
+// it, and parity.mjs logs in with an account made through the API and
+// verified with a token signed with AUTH_SECRET. error-pages.mjs is left
+// out: its abort() checks are a Node route file, and contract/frontend's
+// frontend.errors cases cover error documents on every backend.
 //
 // Apps go in $TYLIX_E2E_DIR (default: <tmp>/tylix-e2e), linked to the
 // packages in this checkout. Exits non-zero if any check failed.
@@ -42,6 +55,28 @@ for (const f of frontends) {
 }
 const reuse = flag('--reuse')
 const skipProduction = flag('--skip-production')
+const noSsr = flag('--no-ssr')
+const backendArg = process.argv.indexOf('--backend')
+const backend = backendArg > -1 ? process.argv[backendArg + 1] : 'node'
+const COMPILED = ['rust', 'go']
+if (backend !== 'node') {
+  if (!COMPILED.includes(backend)) {
+    console.error(`Unknown backend "${backend}". Pick from: node, ${COMPILED.join(', ')}`)
+    process.exit(2)
+  }
+  if (!noSsr) {
+    console.error(`--backend ${backend} serves client-rendered pages until the render worker (rfcs/0003 F3): add --no-ssr.`)
+    process.exit(2)
+  }
+  if (skipProduction) {
+    console.error(`--backend ${backend} runs production only (tylix dev with a compiled backend is F4): drop --skip-production.`)
+    process.exit(2)
+  }
+  if (frontends.includes('tylix')) {
+    console.error(`--backend ${backend} checks hosted frontends; native pages on ${backend} are e2e/backend.mjs. Use --only react,vue,svelte,angular.`)
+    process.exit(2)
+  }
+}
 
 // Runs a command to completion, appending its output to `log`.
 function run(cmd, args, { cwd, env, log }) {
@@ -149,6 +184,63 @@ function linkSafeTypes(appDir) {
   fs.writeFileSync(file, next)
 }
 
+// frontend.ssr in tylix.config, as text (the starter writes "ssr: true").
+function setSsr(appDir, ssr) {
+  const file = path.join(appDir, 'tylix.config.ts')
+  const text = fs.readFileSync(file, 'utf8')
+  if (!/ssr:\s*(true|false)/.test(text)) throw new Error(`no "ssr:" in ${file}`)
+  fs.writeFileSync(file, text.replace(/ssr:\s*(true|false)/, `ssr: ${ssr}`))
+}
+
+// The starter's API swapped for the backend's server/, with create-tylix's
+// own steps (what a "--frontend react --backend go" scaffold will do, F5).
+async function attachBackend(appDir, name, log) {
+  if (fs.existsSync(path.join(appDir, 'server'))) return
+  const steps = path.join(ROOT, 'packages', 'create-tylix', 'src', 'steps')
+  const script = `
+    const { writeRustBackend, NODE_ONLY_PATHS } = await import(${JSON.stringify(path.join(steps, 'writeRustBackend.js'))})
+    const { writeGoBackend, fetchGoModules } = await import(${JSON.stringify(path.join(steps, 'writeGoBackend.js'))})
+    const config = { projectName: ${JSON.stringify(name)}, database: 'sqlite' }
+    if (${JSON.stringify(backend)} === 'go') {
+      await writeGoBackend(config)
+      await fetchGoModules(config)
+    } else {
+      await writeRustBackend(config)
+    }
+    // The Node API goes, except app/validators: the hosted starters'
+    // pages import their client-side validation from it.
+    const fs = await import('node:fs/promises')
+    for (const rel of NODE_ONLY_PATHS) if (rel !== 'app/validators') await fs.rm(${JSON.stringify(name)} + '/' + rel, { recursive: true, force: true })
+  `
+  const code = await run(process.execPath, ['--input-type=module', '-e', script], { cwd: WORK, env: { TYLIX_LOCAL: '1' }, log })
+  if (code !== 0) throw new Error(`adding the ${backend} backend failed (see ${log})`)
+  const file = path.join(appDir, 'tylix.config.ts')
+  const text = fs.readFileSync(file, 'utf8')
+  fs.writeFileSync(file, text.replace(/defineConfig\(\{/, (open) => `${open}\n  backend: ${JSON.stringify(backend)},`))
+}
+
+// A verified account made through the production API: register, then the
+// verification link's token, signed with AUTH_SECRET as the server signs
+// it (the dev mail log that gives the real link doesn't exist here).
+async function createAccount(base, authSecret) {
+  const { createTokenSigner, sha256Hex } = await import(path.join(ROOT, 'packages', 'auth', 'src', 'index.js'))
+  const email = `e2e-${Date.now()}@example.test`
+  const password = `e2e-Pass-${Math.random().toString(36).slice(2)}-9`
+  const res = await fetch(`${base}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ name: 'E2E User', email, password }),
+  })
+  const body = await res.json().catch(() => ({}))
+  if (res.status !== 201 && res.status !== 200) throw new Error(`register answered ${res.status}: ${JSON.stringify(body)}`)
+  const user = body.user ?? body
+  const eh = (await sha256Hex(`email-verify:${user.email}`)).slice(0, 32)
+  const token = await createTokenSigner({ secret: authSecret }).sign({ uid: user.id, eh }, { type: 'email-verify', expiresIn: '24h' })
+  const verify = await fetch(`${base}/api/auth/verify-email?token=${encodeURIComponent(token)}`, { headers: { Accept: 'application/json' } })
+  if (verify.status !== 200) throw new Error(`verify-email answered ${verify.status}`)
+  return `${email}:${password}`
+}
+
 const summary = []
 
 async function runFrontend(frontend, index) {
@@ -159,12 +251,16 @@ async function runFrontend(frontend, index) {
   const prodPort = devPort + 1
   const base = (port) => `http://localhost:${port}`
   const hosted = frontend !== 'tylix'
+  const compiled = backend !== 'node'
+  // parity.mjs and error-pages.mjs check server-rendered HTML with --ssr.
+  const ssrArgs = hosted && !noSsr ? ['--ssr'] : []
   const failures = []
   const record = (label, ok) => {
     if (!ok) failures.push(label)
   }
 
-  console.log(`\n==> ${frontend}${hosted ? ' (SSR)' : ' (native pages)'}  ${appDir}`)
+  const mode = hosted ? (noSsr ? 'client rendered' : 'SSR') : 'native pages'
+  console.log(`\n==> ${frontend} (${mode}${compiled ? `, ${backend} backend` : ''})  ${appDir}`)
   fs.writeFileSync(log, '')
 
   if (!reuse || !fs.existsSync(path.join(appDir, 'node_modules'))) {
@@ -173,14 +269,20 @@ async function runFrontend(frontend, index) {
     await scaffold(frontend, name, log)
   }
   linkSafeTypes(appDir)
+  if (hosted) setSsr(appDir, !noSsr)
+  if (compiled) {
+    console.log(`  adding the ${backend} backend (server/)...`)
+    await attachBackend(appDir, name, log)
+  }
 
   // Dev ------------------------------------------------------------------
   let account = null
-  console.log(`  tylix dev on :${devPort}`)
-  const dev = await serve(appDir, ['dev', '--port', String(devPort)], { port: devPort, env: { APP_DEBUG: 'true' }, log })
-  try {
+  if (compiled) console.log(`  tylix dev: skipped (a hosted frontend on ${backend} in dev is rfcs/0003 F4)`)
+  const dev = compiled ? null : await serve(appDir, ['dev', '--port', String(devPort)], { port: devPort, env: { APP_DEBUG: 'true' }, log })
+  if (dev) console.log(`  tylix dev on :${devPort}`)
+  if (dev) try {
     if (hosted) {
-      const parity = await check('parity.mjs', [base(devPort), '--ssr'], { log })
+      const parity = await check('parity.mjs', [base(devPort), ...ssrArgs], { log })
       record('dev parity', parity.ok)
       account = /account: (\S+)/.exec(parity.output)?.[1] ?? null
     }
@@ -203,6 +305,11 @@ async function runFrontend(frontend, index) {
     else {
       console.log(`  tylix start --workers 2 on :${prodPort}`)
       const env = { NODE_ENV: 'production', AUTH_SECRET: `e2e-${Date.now()}-${Math.random()}`, APP_DEBUG: 'false' }
+      if (compiled) {
+        // A fresh database each run: the account is made below.
+        const migrated = (await run(process.execPath, [path.join(appDir, 'node_modules', '@tylix', 'cli', 'src', 'index.js'), 'migrate:fresh', '--force'], { cwd: appDir, log })) === 0
+        record('production migrate', migrated)
+      }
       let prod
       try {
         prod = await serve(appDir, ['start', '--port', String(prodPort), '--workers', '2'], { port: prodPort, env, log })
@@ -212,11 +319,18 @@ async function runFrontend(frontend, index) {
       }
       if (prod) {
         try {
-          if (hosted) {
-            if (account) record('production parity', (await check('parity.mjs', [base(prodPort), '--ssr', '--existing', account], { log })).ok)
-            else record('production parity (no account from the dev run)', false)
+          if (compiled) {
+            try {
+              account = await createAccount(base(prodPort), env.AUTH_SECRET)
+            } catch (err) {
+              console.log(`    ✘ creating an account: ${err.message}`)
+            }
           }
-          record('production error pages', (await check('error-pages.mjs', [appDir, base(prodPort), '--production'], { log })).ok)
+          if (hosted) {
+            if (account) record('production parity', (await check('parity.mjs', [base(prodPort), ...ssrArgs, '--existing', account], { log })).ok)
+            else record(`production parity (no account from the ${compiled ? 'API' : 'dev run'})`, false)
+          }
+          if (!compiled) record('production error pages', (await check('error-pages.mjs', [appDir, base(prodPort), '--production'], { log })).ok)
         } finally {
           await prod.stop()
         }

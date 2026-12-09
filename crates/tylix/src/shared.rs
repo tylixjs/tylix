@@ -18,4 +18,6 @@ pub struct Shared {
     pub mailer: tylix_mail::Mailer,
     pub auth: Option<Arc<AuthState>>,
     pub permissions: Option<crate::permissions::Permissions>,
+    /// PDFs and workbooks, through the Node worker (started on first use).
+    pub documents: crate::documents::Renderer,
 }

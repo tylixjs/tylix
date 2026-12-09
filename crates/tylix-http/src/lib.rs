@@ -24,6 +24,7 @@ mod body;
 mod compress;
 pub mod config;
 mod error;
+pub mod frontend;
 pub mod logging;
 pub mod maintenance;
 mod maintenance_text;

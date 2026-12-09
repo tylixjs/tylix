@@ -160,14 +160,31 @@ export function serializeForScript(value) {
     .replace(/\u2029/g, '\\u2029')
 }
 
+// The code of each script the document gets after <head> (see
+// contract/frontend/README.md, "The globals").
+
 // Marks the page as server-rendered (so the client hydrates instead of
 // rendering from scratch) and puts the data the render loaded in it, for
 // useApi to pick up during hydration instead of fetching it again.
+export function serverRenderScript(data) {
+  return `window.__TYLIX_SSR__=true;window.__TYLIX_DATA__=${serializeForScript(data ?? {})}`
+}
+
+export function sessionScript(session) {
+  return `window.__TYLIX_SESSION__=${serializeForScript(session)}`
+}
+
+export function httpErrorScript(error) {
+  return `window.__TYLIX_ERROR__=${serializeForScript(error)}`
+}
+
+// channels.port from tylix.config, else CHANNELS_PORT, else 6001.
+export function channelsPortScript(port) {
+  return `window.__TYLIX_CHANNELS_PORT__=${serializeForScript(port ?? (Number(process.env.CHANNELS_PORT) || 6001))}`
+}
+
 export function injectServerRender(html, data) {
-  return insertHeadScript(
-    html,
-    `window.__TYLIX_SSR__=true;window.__TYLIX_DATA__=${serializeForScript(data ?? {})}`,
-  )
+  return insertHeadScript(html, serverRenderScript(data))
 }
 
 function insertHeadScript(html, code) {
@@ -184,7 +201,7 @@ function insertHeadScript(html, code) {
 // inline scripts in <head> always execute before type="module" scripts.
 export function injectSession(html, session) {
   if (!session) return html
-  return insertHeadScript(html, `window.__TYLIX_SESSION__=${serializeForScript(session)}`)
+  return insertHeadScript(html, sessionScript(session))
 }
 
 // An error status the server decided for this navigation (abort(403), a
@@ -193,11 +210,11 @@ export function injectSession(html, session) {
 // pages/errors/ (the same names as app/pages/errors/ in .tyx apps).
 export function injectHttpError(html, error) {
   if (!error) return html
-  return insertHeadScript(html, `window.__TYLIX_ERROR__=${serializeForScript(error)}`)
+  return insertHeadScript(html, httpErrorScript(error))
 }
 
 // Tells @tylix/client which port the channel server ("tylix channels:work")
 // listens on, so channel()/useChannel connect without configuration.
-export function injectChannelsPort(html, port = Number(process.env.CHANNELS_PORT) || 6001) {
-  return insertHeadScript(html, `window.__TYLIX_CHANNELS_PORT__=${serializeForScript(port)}`)
+export function injectChannelsPort(html, port) {
+  return insertHeadScript(html, channelsPortScript(port))
 }

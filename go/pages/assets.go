@@ -123,7 +123,7 @@ func AssetsFromDir(appDir string) *Assets {
 		}
 	}
 	a.mounts = append(a.mounts, mount{prefix: "/", dir: filepath.Join(appDir, "public")})
-	if isFile(filepath.Join(appDir, ".tylix", "frontend", "frontend.json")) {
+	if isFile(filepath.Join(appDir, ".tylix", "frontend", "manifest.json")) {
 		a.mounts = append(a.mounts, mount{prefix: "/", dir: filepath.Join(appDir, "dist", "client")})
 	}
 	return a

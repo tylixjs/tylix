@@ -6,12 +6,20 @@ mod jobs;
 mod routes;
 mod schedule;
 mod seeders;
+#[cfg(test)]
+mod tests;
 
 // The pages and public/ files `tylix build` compiled (empty in debug
 // builds, where `tylix dev` serves them).
 static PACK: &[u8] = tylix::include_pack!();
 
 fn main() {
+    app().run();
+}
+
+/// The app: main runs it, and the tests in tests.rs build it too
+/// (tylix::testing).
+pub fn app() -> tylix::App {
     tylix::App::new()
         .pack(PACK)
         // Sign-up, login, sessions: POST /api/register, /api/login,
@@ -24,5 +32,4 @@ fn main() {
         .seeders(seeders::all)
         // tylix schedule:work
         .schedule(schedule::all)
-        .run();
 }

@@ -107,3 +107,26 @@ test('compile errors start at the first error line', () => {
   const output = '   Compiling shop v0.1.0\nerror[E0308]: mismatched types\n --> src/main.rs:1:1\n'
   assert.equal(rust.compileErrors(output), 'error[E0308]: mismatched types\n --> src/main.rs:1:1')
 })
+
+test('lint: cargo check reports the crate\'s errors with file and line', { skip: (() => { try { rust.toolchain(); return false } catch { return 'cargo is not installed' } })(), timeout: 120_000 }, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-cargo-check-'))
+  try {
+    await fs.mkdir(path.join(dir, 'server', 'src'), { recursive: true })
+    await fs.writeFile(path.join(dir, 'server', 'Cargo.toml'), '[package]\nname = "lintme"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n')
+    await fs.writeFile(path.join(dir, 'server', 'src', 'main.rs'), 'fn main() {\n    let x: i64 = "nope";\n    let _ = x;\n}\n')
+    const env = { CARGO_TARGET_DIR: path.join(dir, 'target') }
+    const broken = await rust.lint(dir, { env })
+    assert.equal(broken.ok, false)
+    assert.equal(rust.lintCommand, 'cargo check')
+    assert.equal(broken.diagnostics.length, 1)
+    assert.equal(broken.diagnostics[0].file, path.join(dir, 'server', 'src', 'main.rs'))
+    assert.equal(broken.diagnostics[0].line, 2)
+    assert.match(broken.diagnostics[0].message, /mismatched types/)
+    await fs.writeFile(path.join(dir, 'server', 'src', 'main.rs'), 'fn main() {}\n')
+    const fixed = await rust.lint(dir, { env })
+    assert.equal(fixed.ok, true)
+    assert.deepEqual(fixed.diagnostics, [])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

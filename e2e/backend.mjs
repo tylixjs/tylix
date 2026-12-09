@@ -48,6 +48,11 @@ const PROFILES = {
     rename: (src) => src.replace('"Hello from Rust"', '"Hello again from Rust"'),
     breakIt: (src) => src.replace('"Hello from Rust".into()', 'not_a_function()'),
     errorFile: /routes[\\/]mod\.rs/,
+    generators: 'server/src/routes/products.rs',
+    // The starter's server/src/tests.rs (tylix::testing).
+    tests: 'server/src/tests.rs',
+    // tylix check runs cargo check on server/.
+    check: 'cargo check',
   },
   go: {
     label: 'Go',
@@ -60,10 +65,12 @@ const PROFILES = {
     breakIt: (src) => src.replace('Message: "Hello from Go"', 'Message: not_a_function()'),
     errorFile: /routes[\\/]routes\.go/,
     // The generators write Go (make:feature, make:job, make:api), which
-    // must build and answer as the Node feature controller does.
-    generators: true,
+    // must build and answer as the Node feature controller does. (The file
+    // make:feature writes: the step runs once per app.)
+    generators: 'server/routes/product.go',
     // The starter's server/main_test.go (tylixtest).
     tests: 'server/main_test.go',
+    check: 'go vet',
   },
 }
 const P = PROFILES[BACKEND]
@@ -247,7 +254,7 @@ try {
   })
 
   // (Once per app: --reuse keeps what they wrote.)
-  if (P.generators && !fs.existsSync(path.join(APP, 'server', 'routes', 'product.go'))) {
+  if (P.generators && !fs.existsSync(path.join(APP, P.generators))) {
     await report.step('tylix make:feature, make:job, make:api write the backend\'s code', async () => {
       for (const args of [['make:feature', 'Product', 'name:string', 'price:number', 'in_stock:boolean'], ['make:job', 'SendInvoice'], ['make:api', 'stats', '--method=get', '--public'], ['migrate']]) {
         const code = await run(process.execPath, [CLI, ...args])
@@ -264,6 +271,13 @@ try {
       check(dts.includes(text), `api.d.ts lacks ${JSON.stringify(text)}`)
     }
   })
+
+  if (P.check) {
+    await report.step(`tylix check runs ${P.check} on server/`, async () => {
+      const code = await run(process.execPath, [CLI, 'check'])
+      check(code === 0, `tylix check failed (see ${LOG})`)
+    })
+  }
 
   if (P.tests) {
     await report.step(`tylix test runs the ${P.label} tests (${P.tests})`, async () => {

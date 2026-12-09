@@ -5,7 +5,7 @@ use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -22,6 +22,7 @@ use crate::body::read_body;
 use crate::compress::compress_json;
 use crate::config::{AccessLog, CspMode, ServerConfig, origin_of};
 use crate::error::{Failure, failure_response};
+use crate::frontend::{Frontend, serialize_for_script};
 use crate::maintenance::{MAINTENANCE_FILE, Maintenance};
 use crate::request::{RequestInfo, request_host, request_info};
 use crate::router::Router;
@@ -96,6 +97,7 @@ pub struct App {
     assets: Assets,
     checks: Vec<(String, Check)>,
     document: Option<DocumentFn>,
+    frontend: Option<Arc<Frontend>>,
     port_cell: Option<Arc<std::sync::atomic::AtomicU16>>,
     layers: Vec<Layer>,
     errors: Vec<String>,
@@ -535,6 +537,11 @@ impl Inner {
         }
 
         if info.wants_html {
+            // A hosted frontend shows it as its own 404 page (the document
+            // with the error), as for any error status.
+            if self.document.is_some() {
+                return failure_response(Failure::Http(tylix_core::HttpError::new(404)));
+            }
             let mut page = StatusPage::new(
                 "Page not found",
                 "The page you're looking for doesn't exist or has been moved.",
@@ -624,6 +631,110 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
     res
 }
 
+// Whether a page request carries credentials worth checking: a non-empty
+// tylix_access_token cookie or an Authorization header (session.js).
+fn has_credentials(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::AUTHORIZATION)
+        || headers.get_all(header::COOKIE).iter().any(|value| {
+            value.to_str().is_ok_and(|cookies| {
+                cookies.split(';').any(|pair| {
+                    pair.trim()
+                        .strip_prefix("tylix_access_token=")
+                        .is_some_and(|v| !v.is_empty())
+                })
+            })
+        })
+}
+
+// The app's own GET /api/me, in-process with the page request's
+// credentials: its body when it answers 200 with an object.
+async fn session_user(router: &axum::Router, info: &RequestInfo, headers: &HeaderMap) -> Option<Value> {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let mut builder = Request::builder()
+        .method(Method::GET)
+        .uri("/api/me")
+        .header(header::ACCEPT, "application/json");
+    for name in [header::COOKIE, header::AUTHORIZATION] {
+        for value in headers.get_all(&name) {
+            builder = builder.header(&name, value.clone());
+        }
+    }
+    let mut req = builder.body(Body::empty()).ok()?;
+    req.extensions_mut().insert(RequestInfo {
+        method: Method::GET,
+        path: "/api/me".into(),
+        url: "/api/me".into(),
+        wants_html: false,
+        ..info.clone()
+    });
+    let res = router.clone().oneshot(req).await.ok()?;
+    if res.status() != StatusCode::OK {
+        return None;
+    }
+    let bytes = res.into_body().collect().await.ok()?.to_bytes();
+    serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object)
+}
+
+// The standard hosted-frontend document (contract/frontend/README.md,
+// "Building the document"), client rendered.
+fn hosted_document(
+    frontend: Arc<Frontend>,
+    router: Arc<OnceLock<axum::Router>>,
+    auth: bool,
+    channels_port_env: Option<String>,
+) -> DocumentFn {
+    Arc::new(move |req: DocumentRequest| {
+        let frontend = frontend.clone();
+        let router = router.clone();
+        let channels_port_env = channels_port_env.clone();
+        Box::pin(async move {
+            let manifest = &frontend.manifest;
+            // Without app/views/pages/errors the server's own page is used.
+            if req.error.is_some() && !manifest.errors {
+                return None;
+            }
+            // A URL with a broken %-escape can't be routed by anyone: a 400
+            // (the error document, when the app has one).
+            if req.error.is_none() && tylix_pages::decode_uri_component(&req.info.path).is_err() {
+                return Some(failure_response(Failure::BadRequest));
+            }
+            let session = if auth {
+                let user = match router.get() {
+                    Some(router) if has_credentials(&req.headers) => session_user(router, &req.info, &req.headers).await,
+                    _ => None,
+                };
+                Some(json!({ "user": user.unwrap_or(Value::Null) }))
+            } else {
+                None
+            };
+            let signed_in = session.as_ref().is_some_and(|s| !s["user"].is_null());
+            if req.error.is_none() && !signed_in && req.info.path != manifest.login && frontend.is_protected(&req.info.path) {
+                let mut res = Response::new(Body::empty());
+                *res.status_mut() = StatusCode::FOUND;
+                if let Ok(location) = HeaderValue::from_str(&frontend.login_location(&req.info.url)) {
+                    res.headers_mut().insert(header::LOCATION, location);
+                }
+                res.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return Some(res);
+            }
+            let mut scripts = vec![frontend.channels_port_script(channels_port_env.as_deref())];
+            if let Some(session) = &session {
+                scripts.push(format!("window.__TYLIX_SESSION__={}", serialize_for_script(session)));
+            }
+            if let Some(error) = &req.error {
+                scripts.push(format!("window.__TYLIX_ERROR__={}", serialize_for_script(error)));
+            }
+            let mut res = html_response(StatusCode::OK, "text/html; charset=utf-8", frontend.document(&scripts));
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            Some(res)
+        })
+    })
+}
+
 impl Default for App {
     fn default() -> Self {
         Self::new()
@@ -635,12 +746,22 @@ impl App {
     /// current folder. A release build runs in production unless
     /// `NODE_ENV` says otherwise.
     pub fn new() -> Self {
+        Self::load(Path::new("."), None)
+    }
+
+    /// [`App::new`] for the app in `base_dir`, with `shell` in place of the
+    /// process's environment when given (tests).
+    pub fn load(base_dir: &Path, shell: Option<std::collections::HashMap<String, String>>) -> Self {
         let default_mode = if cfg!(debug_assertions) {
             "development"
         } else {
             "production"
         };
-        let mut app = match Env::load(Path::new("."), default_mode) {
+        let env = match shell {
+            Some(shell) => Env::load_with_shell(base_dir, default_mode, shell),
+            None => Env::load(base_dir, default_mode),
+        };
+        let mut app = match env {
             Ok(env) => Self::with_env(env),
             Err(err) => {
                 let mut app = Self::with_env(Env::from_map(Default::default()));
@@ -650,7 +771,7 @@ impl App {
         };
         // tylix.config as `tylix dev` / `tylix build` resolved it. A release
         // binary's embedded copy (see App::pack) replaces it.
-        match AppConfig::load(Path::new(".")) {
+        match AppConfig::load(base_dir) {
             Some(Ok(config)) => app.apply_config(config),
             Some(Err(err)) => app.errors.push(err),
             None => {}
@@ -695,6 +816,7 @@ impl App {
             assets: Assets::none(),
             checks: Vec::new(),
             document: None,
+            frontend: None,
             port_cell: None,
             layers: Vec::new(),
             errors: Vec::new(),
@@ -746,6 +868,11 @@ impl App {
                     Ok(pages) => self.pages = pages,
                     Err(err) => self.errors.push(err.to_string()),
                 }
+                match Frontend::from_pack(&pack) {
+                    Some(Ok(frontend)) => self.frontend = Some(Arc::new(frontend)),
+                    Some(Err(err)) => self.errors.push(err),
+                    None => {}
+                }
                 self.assets = Assets::from_pack(pack, Some(public_dir));
             }
             Err(err) => self.errors.push(format!("The embedded pack can't be read: {err}")),
@@ -774,6 +901,11 @@ impl App {
             }
         }
         self.assets = Assets::from_app_dir(dir);
+        match Frontend::from_dir(dir) {
+            Some(Ok(frontend)) => self.frontend = Some(Arc::new(frontend)),
+            Some(Err(err)) => self.errors.push(err),
+            None => self.frontend = None,
+        }
         self
     }
 
@@ -803,7 +935,9 @@ impl App {
 
     /// A hosted frontend's document renderer (React, Vue, Svelte,
     /// Angular): browser navigations no route, page or file answered get
-    /// it, and so do error statuses on browser navigations.
+    /// it, and so do error statuses on browser navigations. An app whose
+    /// folder or pack has a built frontend (`.tylix/frontend`) gets the
+    /// standard one (contract/frontend) without calling this.
     pub fn document(mut self, document: DocumentFn) -> Self {
         self.document = Some(document);
         self
@@ -830,12 +964,25 @@ impl App {
         if !self.errors.is_empty() {
             return Err(io::Error::other(self.errors.join("\n")));
         }
+        // The router as handlers see it, for in-process requests (a hosted
+        // frontend's /api/me), set once it is built.
+        let in_process: Arc<OnceLock<axum::Router>> = Arc::new(OnceLock::new());
+        let document = match (self.document, self.frontend) {
+            (Some(document), _) => Some(document),
+            (None, Some(frontend)) => Some(hosted_document(
+                frontend,
+                in_process.clone(),
+                self.router.gets.iter().any(|p| p == "/api/me"),
+                self.env.get("CHANNELS_PORT"),
+            )),
+            (None, None) => None,
+        };
         let shared = Shared(Arc::new(Inner {
             config: self.config,
             pages: self.pages,
             assets: self.assets,
             checks: self.checks,
-            document: self.document,
+            document,
             started: Instant::now(),
             maintenance: Maintenance::new(self.maintenance_file),
         }));
@@ -862,6 +1009,7 @@ impl App {
         for layer in self.layers {
             router = layer(router);
         }
+        let _ = in_process.set(router.clone());
         Ok(router.layer(from_fn_with_state(shared, pipeline)))
     }
 

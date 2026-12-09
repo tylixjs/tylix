@@ -109,11 +109,68 @@ enum Pool {
     Postgres(sqlx::PgPool),
 }
 
+// One transaction every query of a Db (and its clones) runs in while a
+// test pins it (Db::pin_transaction).
+enum Pinned {
+    Sqlite(sqlx::Transaction<'static, sqlx::Sqlite>),
+    Mysql(sqlx::Transaction<'static, sqlx::MySql>),
+    Postgres(sqlx::Transaction<'static, sqlx::Postgres>),
+}
+
+type PinSlot = Arc<std::sync::Mutex<Option<Arc<tokio::sync::Mutex<Option<Pinned>>>>>>;
+
 /// A connection pool to the app's database. Cheap to clone.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Db {
     pool: Arc<Pool>,
     dialect: Dialect,
+    pinned: PinSlot,
+}
+
+impl std::fmt::Debug for Db {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Db")
+            .field("pool", &self.pool)
+            .field("dialect", &self.dialect)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The transaction [`Db::pin_transaction`] started. Dropping it rolls the
+/// transaction back (when its connection closes, at the latest); [`end`]
+/// waits for that, or commits.
+///
+/// [`end`]: PinnedTransaction::end
+#[must_use = "the transaction ends when this is dropped"]
+pub struct PinnedTransaction {
+    slot: PinSlot,
+}
+
+impl PinnedTransaction {
+    /// Commits (`keep`) or rolls back what was written, and unpins the
+    /// database.
+    pub async fn end(self, keep: bool) -> Result<(), DbError> {
+        let pinned = self.slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let Some(pinned) = pinned else { return Ok(()) };
+        let taken = pinned.lock().await.take();
+        let result = match (taken, keep) {
+            (None, _) => Ok(()),
+            (Some(Pinned::Sqlite(tx)), true) => tx.commit().await,
+            (Some(Pinned::Sqlite(tx)), false) => tx.rollback().await,
+            (Some(Pinned::Mysql(tx)), true) => tx.commit().await,
+            (Some(Pinned::Mysql(tx)), false) => tx.rollback().await,
+            (Some(Pinned::Postgres(tx)), true) => tx.commit().await,
+            (Some(Pinned::Postgres(tx)), false) => tx.rollback().await,
+        };
+        result.map_err(|e| DbError::new(format!("Ending the test's transaction: {e}")))
+    }
+}
+
+impl Drop for PinnedTransaction {
+    fn drop(&mut self) {
+        // sqlx rolls a dropped transaction back.
+        self.slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+    }
 }
 
 /// Builds a [`Row`]: `row! { "title" => "Hi", "views" => 3 }`.
@@ -147,6 +204,7 @@ impl Db {
             Driver::Mysql(options) => Ok(Self {
                 pool: Arc::new(Pool::Mysql(mysql::pool(options, settings.max_connections))),
                 dialect: settings.dialect,
+                pinned: Default::default(),
             }),
             Driver::Postgres(options) => Ok(Self {
                 pool: Arc::new(Pool::Postgres(postgres::pool(
@@ -155,6 +213,7 @@ impl Db {
                     settings.dialect == Dialect::Cockroach,
                 ))),
                 dialect: settings.dialect,
+                pinned: Default::default(),
             }),
         }
     }
@@ -209,6 +268,7 @@ impl Db {
         Ok(Self {
             pool: Arc::new(Pool::Sqlite(sqlite::pool(path)?)),
             dialect: Dialect::Sqlite,
+            pinned: Default::default(),
         })
     }
 
@@ -229,17 +289,34 @@ impl Db {
     /// database.
     pub async fn get(&self, sql: &str, params: &[Value]) -> Result<Option<Row>, DbError> {
         match &*self.pool {
-            Pool::Sqlite(pool) => sqlite::get(pool, sql, params).await,
+            Pool::Sqlite(pool) => match self.pin() {
+                Some(pinned) => match pinned.lock().await.as_mut() {
+                    Some(Pinned::Sqlite(tx)) => sqlite::get(&mut **tx, sql, params).await,
+                    _ => Err(ended()),
+                },
+                None => sqlite::get(pool, sql, params).await,
+            },
             _ => Ok(self.all(sql, params).await?.into_iter().next()),
         }
     }
 
     /// Every row of a query.
     pub async fn all(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>, DbError> {
+        if let Some(pinned) = self.pin() {
+            return match pinned.lock().await.as_mut() {
+                Some(Pinned::Sqlite(tx)) => sqlite::all(&mut **tx, sql, params).await,
+                Some(Pinned::Mysql(tx)) => mysql::all(&mut **tx, sql, params).await,
+                Some(Pinned::Postgres(tx)) => postgres::all(tx, sql, params).await,
+                None => Err(ended()),
+            };
+        }
         match &*self.pool {
             Pool::Sqlite(pool) => sqlite::all(pool, sql, params).await,
             Pool::Mysql(pool) => mysql::all(pool, sql, params).await,
-            Pool::Postgres(pool) => postgres::all(pool, sql, params).await,
+            Pool::Postgres(pool) => {
+                let mut conn = pool.acquire().await.map_err(|e| DbError::query(e, sql))?;
+                postgres::all(&mut conn, sql, params).await
+            }
         }
     }
 
@@ -247,11 +324,47 @@ impl Db {
     /// without `RETURNING` gets `RETURNING id`, for
     /// [`RunResult::last_insert_id`] (as the ORM's adapter does).
     pub async fn run(&self, sql: &str, params: &[Value]) -> Result<RunResult, DbError> {
+        if let Some(pinned) = self.pin() {
+            return match pinned.lock().await.as_mut() {
+                Some(Pinned::Sqlite(tx)) => sqlite::run(&mut **tx, sql, params).await,
+                Some(Pinned::Mysql(tx)) => mysql::run(&mut **tx, sql, params).await,
+                Some(Pinned::Postgres(tx)) => postgres::run(tx, sql, params).await,
+                None => Err(ended()),
+            };
+        }
         match &*self.pool {
             Pool::Sqlite(pool) => sqlite::run(pool, sql, params).await,
             Pool::Mysql(pool) => mysql::run(pool, sql, params).await,
-            Pool::Postgres(pool) => postgres::run(pool, sql, params).await,
+            Pool::Postgres(pool) => {
+                let mut conn = pool.acquire().await.map_err(|e| DbError::query(e, sql))?;
+                postgres::run(&mut conn, sql, params).await
+            }
         }
+    }
+
+    fn pin(&self) -> Option<Arc<tokio::sync::Mutex<Option<Pinned>>>> {
+        self.pinned.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Starts a transaction that every query of this database and its
+    /// clones runs in, on one connection, until the returned value ends it
+    /// (for tests: `tylix::testing` rolls each test's writes back with
+    /// it). Queries wait for each other meanwhile.
+    pub async fn pin_transaction(&self) -> Result<PinnedTransaction, DbError> {
+        let begin = |e: sqlx::Error| DbError::new(format!("Starting the test's transaction: {e}"));
+        let pinned = match &*self.pool {
+            Pool::Sqlite(pool) => Pinned::Sqlite(pool.begin().await.map_err(begin)?),
+            Pool::Mysql(pool) => Pinned::Mysql(pool.begin().await.map_err(begin)?),
+            Pool::Postgres(pool) => Pinned::Postgres(pool.begin().await.map_err(begin)?),
+        };
+        let mut slot = self.pinned.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.is_some() {
+            return Err(DbError::new("This database is already in a pinned transaction."));
+        }
+        *slot = Some(Arc::new(tokio::sync::Mutex::new(Some(pinned))));
+        Ok(PinnedTransaction {
+            slot: self.pinned.clone(),
+        })
     }
 
     /// Resolves when the database answers (`/ready`).
@@ -306,6 +419,10 @@ impl Db {
             Pool::Postgres(pool) => pool.close().await,
         }
     }
+}
+
+fn ended() -> DbError {
+    DbError::new("The test's transaction has ended.")
 }
 
 /// Any serializable value as JSON (`Null` when it can't be).

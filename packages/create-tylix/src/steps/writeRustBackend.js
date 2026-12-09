@@ -17,6 +17,7 @@ const FILES = [
   'src/jobs/send_welcome_email.rs',
   'src/seeders/mod.rs',
   'src/schedule.rs',
+  'src/tests.rs',
 ]
 
 // A Cargo package name from the project name: lowercase letters, digits,

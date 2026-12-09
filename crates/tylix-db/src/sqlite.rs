@@ -6,7 +6,7 @@ use sqlx::sqlite::{
     SqliteArguments, SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
     SqliteValueRef,
 };
-use sqlx::{Arguments, Column, Decode, Row as _, Sqlite, SqlitePool, TypeInfo, ValueRef};
+use sqlx::{Arguments, Column, Decode, Executor, Row as _, Sqlite, SqlitePool, TypeInfo, ValueRef};
 
 use crate::{DbError, Row, RunResult};
 
@@ -86,7 +86,11 @@ fn to_row(row: &SqliteRow) -> Result<Row, DbError> {
     Ok(out)
 }
 
-pub(crate) async fn get(pool: &SqlitePool, sql: &str, params: &[Value]) -> Result<Option<Row>, DbError> {
+pub(crate) async fn get<'e>(
+    pool: impl Executor<'e, Database = Sqlite>,
+    sql: &str,
+    params: &[Value],
+) -> Result<Option<Row>, DbError> {
     let row = sqlx::query_with(sql, arguments(params)?)
         .fetch_optional(pool)
         .await
@@ -94,7 +98,11 @@ pub(crate) async fn get(pool: &SqlitePool, sql: &str, params: &[Value]) -> Resul
     row.as_ref().map(to_row).transpose()
 }
 
-pub(crate) async fn all(pool: &SqlitePool, sql: &str, params: &[Value]) -> Result<Vec<Row>, DbError> {
+pub(crate) async fn all<'e>(
+    pool: impl Executor<'e, Database = Sqlite>,
+    sql: &str,
+    params: &[Value],
+) -> Result<Vec<Row>, DbError> {
     let rows = sqlx::query_with(sql, arguments(params)?)
         .fetch_all(pool)
         .await
@@ -102,7 +110,11 @@ pub(crate) async fn all(pool: &SqlitePool, sql: &str, params: &[Value]) -> Resul
     rows.iter().map(to_row).collect()
 }
 
-pub(crate) async fn run(pool: &SqlitePool, sql: &str, params: &[Value]) -> Result<RunResult, DbError> {
+pub(crate) async fn run<'e>(
+    pool: impl Executor<'e, Database = Sqlite>,
+    sql: &str,
+    params: &[Value],
+) -> Result<RunResult, DbError> {
     let done = sqlx::query_with(sql, arguments(params)?)
         .execute(pool)
         .await

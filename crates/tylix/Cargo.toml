@@ -23,17 +23,18 @@ subtle.workspace = true
 getrandom.workspace = true
 regex.workspace = true
 axum.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "sync"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
 tracing.workspace = true
 chrono.workspace = true
+# tylix::testing sends requests to the router in-process (axum depends on it already).
+tower = { version = "0.5", default-features = false, features = ["util"] }
 
 
 [dev-dependencies]
-tower = { version = "0.5", default-features = false, features = ["util"] }
 http-body-util.workspace = true
 
 [lints]

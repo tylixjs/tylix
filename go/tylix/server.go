@@ -84,6 +84,7 @@ type App struct {
 	pack          *pages.Pack
 	pages         *pages.Bundle
 	assets        *pages.Assets
+	frontend      *Frontend
 	checks        []namedCheck
 	errs          []string
 	maintenance   string
@@ -184,6 +185,11 @@ func (a *App) withPack(p *pages.Pack, err error, publicDir string) *App {
 	} else {
 		a.pages = bundle
 	}
+	if frontend, err := FrontendFromPack(p); err != nil {
+		a.errs = append(a.errs, err.Error())
+	} else {
+		a.frontend = frontend
+	}
 	a.assets = pages.AssetsFromPack(p, publicDir)
 	return a
 }
@@ -191,8 +197,8 @@ func (a *App) withPack(p *pages.Pack, err error, publicDir string) *App {
 // PackHandle is the pack the app serves, or nil.
 func (a *App) PackHandle() *pages.Pack { return a.pack }
 
-// AppDir serves an app folder from disk: its .tylix/pages (when built) and
-// public/. The maintenance file, resources/mail and a relative SQLite
+// AppDir serves an app folder from disk: its .tylix/pages (when built),
+// public/, and a hosted frontend's build (.tylix/frontend and dist/client). The maintenance file, resources/mail and a relative SQLite
 // DATABASE_FILENAME are looked for there too.
 func (a *App) AppDir(dir string) *App {
 	a.baseDir = dir
@@ -206,6 +212,11 @@ func (a *App) AppDir(dir string) *App {
 		}
 	}
 	a.assets = pages.AssetsFromDir(dir)
+	if frontend, err := FrontendFromDir(dir); err != nil {
+		a.errs = append(a.errs, err.Error())
+	} else {
+		a.frontend = frontend
+	}
 	return a
 }
 
@@ -256,6 +267,12 @@ type server struct {
 	targetHeader string
 	services     *services
 	documents    *documents.Renderer
+
+	// A hosted frontend (contract/frontend), whether the app has auth (a
+	// GET /api/me route) and CHANNELS_PORT.
+	frontend        *Frontend
+	frontendAuth    bool
+	channelsPortEnv string
 }
 
 // Handler is the finished server as an http.Handler. Serve it with a
@@ -272,17 +289,21 @@ func (a *App) Handler() (http.Handler, error) {
 	if err := a.buildServices(logger); err != nil {
 		return nil, err
 	}
+	me, _ := a.router.match(http.MethodGet, "/api/me")
 	return &server{
-		services:    a.services,
-		documents:   a.Documents(),
-		config:      a.config,
-		router:      &a.router,
-		pages:       a.pages,
-		assets:      a.assets,
-		checks:      a.checks,
-		started:     time.Now(),
-		maintenance: newMaintenance(a.maintenance),
-		log:         logger,
+		services:        a.services,
+		documents:       a.Documents(),
+		config:          a.config,
+		router:          &a.router,
+		pages:           a.pages,
+		assets:          a.assets,
+		checks:          a.checks,
+		started:         time.Now(),
+		maintenance:     newMaintenance(a.maintenance),
+		log:             logger,
+		frontend:        a.frontend,
+		frontendAuth:    me != nil && me.Pattern == "/api/me",
+		channelsPortEnv: a.env.Get("CHANNELS_PORT"),
 	}, nil
 }
 
@@ -307,7 +328,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		res = s.fallback(&info, r)
 	}
 	if res.failure != nil {
-		res = s.renderFailure(&info, res.failure)
+		res = s.renderFailure(&info, r, res.failure)
 	}
 	s.applySecurityHeaders(&info, res.header)
 	compressJSON(res, r, s.config.CompressMinBytes)
@@ -377,7 +398,7 @@ func (s *server) runRoute(r *http.Request, info *RequestInfo, route *Route, raw 
 func (s *server) serveRaw(w http.ResponseWriter, r *http.Request, info *RequestInfo, route *Route, raw [][2]string, started time.Time) {
 	params, err := decodeParams(raw)
 	if err != nil {
-		res := s.renderFailure(info, &failure{badRequest: true})
+		res := s.renderFailure(info, r, &failure{badRequest: true})
 		s.applySecurityHeaders(info, res.header)
 		for k, v := range res.header {
 			w.Header()[k] = v
@@ -521,7 +542,57 @@ func samePagePath(url string) string {
 	return "/"
 }
 
-func (s *server) renderFailure(info *RequestInfo, f *failure) *response {
+// failureError is the error a hosted frontend's document shows for a
+// failure on a browser navigation (sendStatusPage's info): its status, the
+// error object and the headers to keep. ok is false for a JSON error.
+func (s *server) failureError(info *RequestInfo, f *failure) (status int, errObj *ordered.Object, headers [][2]string, ok bool) {
+	var code, title, message, requestID string
+	switch {
+	case f.http != nil:
+		status = f.http.status
+		shown, hasShown := f.http.ShownMessage()
+		title, message = DescribeStatus(status, shown, hasShown)
+		code = itoa(status)
+		if status >= 500 {
+			requestID = info.ID
+		}
+		headers = f.http.headers
+	case f.badRequest:
+		status, code, title = 400, "400", "Bad request"
+		message = "The address of this page isn't valid. Check the link and try again."
+	case f.json != nil:
+		return 0, nil, nil, false
+	default:
+		status, code, title, requestID = 500, "500", "Something went wrong", info.ID
+		message = "The server hit an unexpected error. Please try again in a moment."
+		if s.config.Debug {
+			message = f.internal
+		}
+	}
+	errObj = ordered.New("status", status, "code", code, "title", title, "message", message, "requestId", requestID, "path", info.Path)
+	return status, errObj, headers, true
+}
+
+func (s *server) renderFailure(info *RequestInfo, r *http.Request, f *failure) *response {
+	// A hosted frontend shows errors on browser navigations with its own
+	// error page (its document with the error embedded).
+	if s.frontend != nil && info.WantsHTML {
+		if status, errObj, headers, ok := s.failureError(info, f); ok {
+			if res := s.hostedDocument(r, info, errObj); res != nil {
+				switch {
+				case f.http != nil && status >= 500:
+					s.logFailure(info, f.http.Error())
+				case f.http == nil && !f.badRequest:
+					s.logFailure(info, f.internal)
+				}
+				res.status = status
+				for _, h := range headers {
+					setIfAbsent(res.header, h[0], h[1])
+				}
+				return res
+			}
+		}
+	}
 	switch {
 	case f.http != nil:
 		e := f.http
@@ -713,6 +784,11 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 			}
 			return res
 		}
+		// A hosted frontend: every other browser navigation gets its
+		// document, and its own router decides what to show.
+		if s.frontend != nil && info.WantsHTML && !strings.HasPrefix(info.Path, "/api/") {
+			return s.hostedDocument(r, info, nil)
+		}
 	}
 
 	notFound := func() *StatusPage {
@@ -737,6 +813,11 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 		return htmlResponse(404, "text/html", []byte(notFound().Render()))
 	}
 	if info.WantsHTML {
+		// A hosted frontend shows it as its own 404 page (the document
+		// with the error), as for any error status.
+		if s.frontend != nil {
+			return failureResponse(&failure{http: NewHTTPError(404)})
+		}
 		return s.statusPage(info, 404, notFound())
 	}
 	return jsonResponse(404, ordered.New("error", "Not found"))

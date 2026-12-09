@@ -1,4 +1,3 @@
-import { loadingScreenHtml } from '@tylix/compiler'
 import fs from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
@@ -7,7 +6,8 @@ import { buildDebugPayload, renderDebugPage } from '@tylix/core'
 import { FRONTEND_DRIVERS, resolveFrontendConfig, resolveViewsDir } from '@tylix/shared'
 import { MIME_TYPES } from '../utils/mime.js'
 import { createProjectImporter, resolveFromProject } from './importFromProject.js'
-import { injectChannelsPort, injectHttpError, injectServerRender, injectSession } from './session.js'
+import { assembleDocument, frontendSettings, readFrontendManifest, shellPositions, SSR_OUTLET, writeFrontendManifest } from './manifest.js'
+import { channelsPortScript, httpErrorScript, serverRenderScript, sessionScript } from './session.js'
 
 // Hosts a third-party frontend (React today) inside the Tylix server.
 //
@@ -34,8 +34,7 @@ export const FRONTEND_PACKAGES = {
 export const BUILD_DIR = path.join('dist', 'client')
 export const SERVER_BUILD_DIR = path.join('dist', 'server')
 
-// Where a server-rendered page's markup goes in index.html.
-export const SSR_OUTLET = '<!--ssr-outlet-->'
+export { SSR_OUTLET }
 
 // The module that renders a page on the server, looked up in the frontend
 // root. It exports render({ url, session, load }) and resolves
@@ -67,21 +66,25 @@ function ssrEnabled(config, adapter) {
   return true
 }
 
-// Turns index.html into the page for one request. With SSR, the server
-// entry renders the URL first; its redirect or status is honoured, and its
-// markup and loaded data go into the page. A render that throws falls back
-// to the client-rendered shell, so a server rendering bug degrades the page
-// instead of breaking it.
+// Turns the shell (index.html) into the page for one request, at the
+// byte offsets in `positions` (contract/frontend/README.md, "Building the
+// document"). With SSR, the server entry renders the URL first; its
+// redirect or status is honoured, and its markup and loaded data go into
+// the page. A render that throws falls back to the client-rendered shell,
+// so a server rendering bug degrades the page instead of breaking it.
 //
 // `fallback` is what the outlet becomes when the page is not server
 // rendered: SSR off, or a render that failed. Usually nothing (the outlet
 // sits inside the root element), but Angular renders <app-root> itself, so
 // its outlet replaces that element and the fallback puts it back.
-// `error` (an error status the server chose, see injectHttpError) is passed
-// to the render and put in the page, so the app shows its error page; the
-// response status is the error's, whatever the render says.
-async function renderDocument(template, { render, url, session, load, onRenderError, fallback = '', channelsPort, extraHead = '', loadingScreen = true, error = null }) {
-  let html = template.replace(SSR_OUTLET, fallback)
+// `error` (an error status the server chose, see httpErrorScript) is
+// passed to the render and put in the page, so the app shows its error
+// page; the response status is the error's, whatever the render says.
+// `loadingScreen` is the loading screen's markup, or null for none.
+async function renderDocument(shell, positions, { render, url, session, load, onRenderError, fallback = '', channelsPort, extraHead = '', loadingScreen = null, error = null }) {
+  let outlet = fallback
+  let renderHead = ''
+  let data = null
   let rendered = false
   let status = 200
   let renderError = null
@@ -92,11 +95,11 @@ async function renderDocument(template, { render, url, session, load, onRenderEr
       // An error page never redirects (a guard on the failed URL): the
       // browser renders it from the embedded error instead.
       if (out?.redirect) throw Object.assign(new Error('render redirected an error page'), { quiet: true })
-      html = template.replace(SSR_OUTLET, out?.html ?? '')
+      outlet = out?.html ?? ''
       // Head content the render produced (Svelte's <svelte:head>, Angular's
       // component styles) goes at the end of <head>.
-      if (out?.head) html = html.replace('</head>', `${out.head}</head>`)
-      html = injectServerRender(html, out?.data ?? {})
+      renderHead = out?.head ?? ''
+      data = out?.data ?? {}
       status = out?.status ?? 200
       rendered = true
     } catch (err) {
@@ -107,15 +110,20 @@ async function renderDocument(template, { render, url, session, load, onRenderEr
       }
     }
   }
-  // PWA tags and such, from the server.
-  if (extraHead) html = html.includes('</head>') ? html.replace('</head>', `${extraHead}\n</head>`) : extraHead + html
-  // A page the browser renders from scratch shows the loading screen
-  // until its root element fills; a server-rendered one has content already.
-  if (!rendered && loadingScreen) {
-    const screen = loadingScreenHtml({ root: '#root, #app, app-root' })
-    html = /<body[^>]*>/i.test(html) ? html.replace(/<body[^>]*>/i, (open) => `${open}\n  ${screen}`) : screen + html
-  }
-  html = injectChannelsPort(injectSession(injectHttpError(html, error), session), channelsPort)
+  const scripts = [channelsPortScript(channelsPort)]
+  if (session) scripts.push(sessionScript(session))
+  if (error) scripts.push(httpErrorScript(error))
+  if (rendered) scripts.push(serverRenderScript(data))
+  const html = assembleDocument(shell, positions, {
+    outlet,
+    renderHead,
+    // PWA tags and such, from the server.
+    extraHead,
+    // A page the browser renders from scratch shows the loading screen
+    // until its root element fills; a server-rendered one has content already.
+    loadingScreen: rendered ? null : loadingScreen,
+    scripts,
+  })
   return { html, status: error ? error.status : status, renderError }
 }
 
@@ -317,16 +325,16 @@ async function createDevHost(baseDir, options) {
       const entry = await server.ssrLoadModule(serverEntry)
       render = entry.render
     }
-    const result = await renderDocument(template, {
+    const result = await renderDocument(Buffer.from(template), shellPositions(template), {
       render,
       url,
       session,
       load,
       error,
-      fallback: options.adapter.ssrFallback,
-      channelsPort: options.channelsPort,
-      extraHead: options.extraHead,
-      loadingScreen: options.loadingScreen,
+      fallback: options.settings.fallback,
+      channelsPort: options.settings.channelsPort,
+      extraHead: options.settings.extraHead,
+      loadingScreen: options.settings.loadingScreen,
       onRenderError: (err) => server.ssrFixStacktrace(err),
     })
     if (result.renderError) result.html = injectSsrErrorOverlay(result.html, result.renderError)
@@ -342,6 +350,10 @@ async function createDevHost(baseDir, options) {
       return (await devDocument(req, { session, load, error, url: errorDocumentUrl(req.url) })).html
     },
     vite: server,
+    // The app's files can change while dev runs (pages/errors appears).
+    get settings() {
+      return { ...options.settings, errors: frontendSettings(baseDir, {}, options.adapter).errors }
+    },
     ssr: Boolean(serverEntry),
     // Modules, CSS and Vite's own client. Resolves false when Vite
     // passes the request on.
@@ -407,20 +419,32 @@ function escapeHtml(text) {
   return String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 }
 
-async function createProductionHost(baseDir, { ssr = false, fallback = '', channelsPort, extraHead = '', loadingScreen = true } = {}) {
-  const outDir = path.join(baseDir, BUILD_DIR)
+// The document settings and shell `tylix build` wrote to .tylix/frontend.
+// An app built before the manifest existed gets the same from tylix.config
+// and dist/client/index.html.
+async function loadProductionDocument(baseDir, outDir, { config, adapter, extraHead }) {
+  const built = await readFrontendManifest(baseDir)
+  if (built) return { settings: built.manifest, shell: built.shell, positions: built.manifest }
   const indexFile = path.join(outDir, 'index.html')
-  let html
+  let shell
   try {
-    html = await fs.readFile(indexFile, 'utf-8')
+    shell = await fs.readFile(indexFile)
   } catch {
     throw new Error(
       `The frontend has not been built (${path.relative(baseDir, indexFile)} is missing). Run "tylix build" first.`,
     )
   }
+  return { settings: frontendSettings(baseDir, config, adapter, { extraHead }), shell, positions: shellPositions(shell) }
+}
+
+async function createProductionHost(baseDir, { config, adapter, extraHead = '' }) {
+  const outDir = path.join(baseDir, BUILD_DIR)
+  const { settings, shell, positions } = await loadProductionDocument(baseDir, outDir, { config, adapter, extraHead })
+  const { fallback, channelsPort, loadingScreen } = settings
+  const documentExtraHead = settings.extraHead ?? ''
 
   let render = null
-  if (ssr) {
+  if (settings.ssr) {
     const serverFile = path.join(baseDir, SERVER_BUILD_DIR, 'entry-server.js')
     try {
       await fs.access(serverFile)
@@ -429,9 +453,10 @@ async function createProductionHost(baseDir, { ssr = false, fallback = '', chann
         `SSR is on, but ${path.relative(baseDir, serverFile)} is missing. Run "tylix build" first.`,
       )
     }
-    warnMissingOutlet(html, path.relative(baseDir, indexFile))
+    if (positions.outlet === null) warnMissingOutlet('', 'index.html')
     ;({ render } = await import(pathToFileURL(serverFile).href))
   }
+  const options = { render, fallback, channelsPort, extraHead: documentExtraHead, loadingScreen }
 
   return {
     mode: 'production',
@@ -466,39 +491,39 @@ async function createProductionHost(baseDir, { ssr = false, fallback = '', chann
       return true
     },
     async serveHtml(req, res, { session = null, load } = {}) {
-      sendDocument(res, await renderDocument(html, { render, url: req.url, session, load, fallback, channelsPort, extraHead, loadingScreen }))
+      sendDocument(res, await renderDocument(shell, positions, { ...options, url: req.url, session, load }))
     },
     async renderErrorDocument(req, { error, session = null, load } = {}) {
-      const result = await renderDocument(html, { render, url: errorDocumentUrl(req.url), session, load, error, fallback, channelsPort, extraHead, loadingScreen })
+      const result = await renderDocument(shell, positions, { ...options, url: errorDocumentUrl(req.url), session, load, error })
       return result.html
     },
+    // protected, login and errors, as createApp needs them.
+    settings,
     ssr: Boolean(render),
     reload() {},
     async close() {},
   }
 }
 
+// Production reads the document settings from .tylix/frontend/manifest.json
+// (what `tylix build` saw); dev takes them from tylix.config as it is now.
+// Either way the host's `settings` has protected, login and errors.
 export async function createFrontendHost(baseDir, { driver, production, config, extraHead = '' }) {
   const { adapter, importFromProject } = await loadFrontendAdapter(baseDir, driver)
-  const ssr = ssrEnabled(config, adapter)
-  const channelsPort = config?.channels?.port
-  const loadingScreen = config?.loadingScreen !== false
   const host = production
-    ? await createProductionHost(baseDir, { ssr, fallback: adapter.ssrFallback, channelsPort, extraHead, loadingScreen })
+    ? await createProductionHost(baseDir, { config, adapter, extraHead })
     : await createDevHost(baseDir, {
-        channelsPort,
-        extraHead,
-        loadingScreen,
+        settings: frontendSettings(baseDir, config, adapter, { extraHead }),
         adapter,
         importFromProject,
         userVite: config?.frontend?.vite,
-        ssr,
+        ssr: ssrEnabled(config, adapter),
       })
   return { ...host, driver, label: adapter.label ?? driver }
 }
 
 // `tylix build` for a hosted frontend: a production bundle in dist/client.
-export async function buildFrontend(baseDir, { driver, config }) {
+export async function buildFrontend(baseDir, { driver, config, extraHead = '' }) {
   const { adapter, importFromProject } = await loadFrontendAdapter(baseDir, driver)
   const { vite, config: viteConfig } = await baseViteConfig(baseDir, {
     adapter,
@@ -529,5 +554,10 @@ export async function buildFrontend(baseDir, { driver, config }) {
       }),
     )
   }
-  return { outDir, serverOutDir, label: adapter.label ?? driver }
+  // What every backend serves the document from (contract/frontend).
+  const manifest = await writeFrontendManifest(baseDir, {
+    clientDir: outDir,
+    settings: frontendSettings(baseDir, config, adapter, { extraHead }),
+  })
+  return { outDir, serverOutDir, manifest, label: adapter.label ?? driver }
 }

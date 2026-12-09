@@ -63,8 +63,10 @@ export const BACKENDS = {
   rust: {
     name: 'rust',
     label: 'Rust',
-    // The contract modules this backend has fixtures for.
-    modules: ['http', 'auth', 'subsystems', 'describe'],
+    // The contract modules this backend has fixtures for. "frontend"
+    // (rfcs/0003 F2) runs on the auth fixture, client-rendered builds only
+    // until "frontend-ssr" (F3).
+    modules: ['http', 'auth', 'subsystems', 'describe', 'frontend'],
     // Builds the module's fixture server and returns its path.
     fixture(module) {
       const spec = RUST_FIXTURES[module]
@@ -83,8 +85,9 @@ export const BACKENDS = {
     name: 'go',
     label: 'Go',
     // G1 (2026-12-08): http; G2: auth; G3: describe (on the auth
-    // fixture); G5: subsystems.
-    modules: ['http', 'auth', 'subsystems', 'describe'],
+    // fixture); G5: subsystems; F2: frontend (on the auth fixture,
+    // client-rendered builds until "frontend-ssr").
+    modules: ['http', 'auth', 'subsystems', 'describe', 'frontend'],
     fixture(module) {
       const pkg = GO_FIXTURES[module]
       if (!pkg) throw new Error(`The Go backend has no fixture for contract/${module} yet.`)

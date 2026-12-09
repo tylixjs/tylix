@@ -1,0 +1,359 @@
+//! A hosted frontend's document (React, Vue, Svelte, Angular), served the
+//! way `tylix start` serves it: `contract/frontend/README.md`, from the
+//! manifest and shell `tylix build` writes to `.tylix/frontend/`.
+//!
+//! [`App`](crate::App) loads them with its app folder or pack and answers
+//! browser navigations no route or file took with the document: the
+//! session from the app's own `GET /api/me` (called in-process), the
+//! `frontend.protected` redirect, and error statuses as the frontend's own
+//! error page. Pages render in the browser; server rendering comes with
+//! the render worker (rfcs/0003, F3).
+
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::Value;
+use tylix_pages::Pack;
+
+/// Where `tylix build` writes the manifest and shell, in the app folder.
+pub const FRONTEND_DIR: &str = ".tylix/frontend";
+/// The manifest format this server reads.
+pub const MANIFEST_VERSION: u64 = 1;
+const OUTLET: &str = "<!--ssr-outlet-->";
+
+/// `.tylix/frontend/manifest.json`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Manifest {
+    pub version: u64,
+    #[serde(default)]
+    pub driver: String,
+    pub shell: String,
+    /// Byte offset just after `<head ...>`.
+    pub head: usize,
+    /// Byte offset of `</head>`.
+    pub head_end: usize,
+    /// Byte offset just after `<body ...>`.
+    pub body: usize,
+    /// Byte offset of `<!--ssr-outlet-->`, when the shell has one.
+    pub outlet: Option<usize>,
+    /// What the outlet becomes when the page isn't server rendered.
+    #[serde(default)]
+    pub fallback: String,
+    #[serde(default)]
+    pub ssr: bool,
+    #[serde(default)]
+    pub protected: Vec<String>,
+    #[serde(default = "default_login")]
+    pub login: String,
+    /// `app/views/pages/errors` exists: error statuses get the document.
+    #[serde(default)]
+    pub errors: bool,
+    pub channels_port: Option<Value>,
+    pub loading_screen: Option<String>,
+    #[serde(default)]
+    pub extra_head: String,
+}
+
+fn default_login() -> String {
+    "/login".into()
+}
+
+/// A built hosted frontend: its manifest and shell.
+#[derive(Debug, Clone)]
+pub struct Frontend {
+    pub manifest: Manifest,
+    shell: Vec<u8>,
+}
+
+impl Frontend {
+    /// Checks the manifest against its shell.
+    pub fn new(manifest_json: &[u8], shell: Vec<u8>) -> Result<Self, String> {
+        let manifest: Manifest =
+            serde_json::from_slice(manifest_json).map_err(|e| format!("{FRONTEND_DIR}/manifest.json: {e}"))?;
+        if manifest.version != MANIFEST_VERSION {
+            return Err(format!(
+                "{FRONTEND_DIR}/manifest.json is format version {}; this server reads {MANIFEST_VERSION}. Run `tylix build` again.",
+                manifest.version
+            ));
+        }
+        let ordered = manifest.head <= manifest.head_end
+            && manifest.head_end < manifest.body
+            && manifest.body <= shell.len()
+            && match manifest.outlet {
+                Some(at) => at >= manifest.body && shell.get(at..at + OUTLET.len()) == Some(OUTLET.as_bytes()),
+                None => true,
+            };
+        if !ordered {
+            return Err(format!(
+                "{FRONTEND_DIR}/manifest.json doesn't match {FRONTEND_DIR}/{}. Run `tylix build` again.",
+                manifest.shell
+            ));
+        }
+        Ok(Self { manifest, shell })
+    }
+
+    /// From `<app_dir>/.tylix/frontend`, when `tylix build` wrote it.
+    pub fn from_dir(app_dir: &Path) -> Option<Result<Self, String>> {
+        let dir = app_dir.join(FRONTEND_DIR);
+        let manifest = match std::fs::read(dir.join("manifest.json")) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(err) => return Some(Err(format!("{FRONTEND_DIR}/manifest.json: {err}"))),
+        };
+        Some(shell_name(&manifest).and_then(|name| {
+            let shell = std::fs::read(dir.join(&name)).map_err(|e| format!("{FRONTEND_DIR}/{name}: {e}"))?;
+            Self::new(&manifest, shell)
+        }))
+    }
+
+    /// From a release pack (`frontend/` in it), when the app has one.
+    pub fn from_pack(pack: &Pack) -> Option<Result<Self, String>> {
+        let manifest = match pack.read("frontend/manifest.json") {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return None,
+            Err(err) => return Some(Err(format!("The embedded frontend manifest can't be read: {err}"))),
+        };
+        Some(shell_name(&manifest).and_then(|name| {
+            let shell = pack
+                .read(&format!("frontend/{name}"))
+                .map_err(|e| format!("The embedded frontend shell can't be read: {e}"))?
+                .ok_or_else(|| format!("The pack has no frontend/{name}. Run `tylix build` again."))?;
+            Self::new(&manifest, shell)
+        }))
+    }
+
+    /// Whether `frontend.protected` covers `path` (contract/frontend:
+    /// "/x", "/x/*", "/x/**", trailing slashes ignored).
+    pub fn is_protected(&self, path: &str) -> bool {
+        is_protected(&self.manifest.protected, path)
+    }
+
+    /// Where a guest asking for `target` (path and query) is sent.
+    pub fn login_location(&self, target: &str) -> String {
+        format!("{}?next={}", self.manifest.login, encode_uri_component(target))
+    }
+
+    /// The document: the shell with `scripts` after `<head ...>`, the
+    /// extra head before `</head>`, the loading screen after `<body ...>`
+    /// and the fallback in the outlet (a client-rendered page).
+    pub fn document(&self, scripts: &[String]) -> Vec<u8> {
+        let m = &self.manifest;
+        let shell = &self.shell;
+        let mut out = Vec::with_capacity(shell.len() + 8192);
+        out.extend_from_slice(&shell[..m.head]);
+        for code in scripts {
+            out.extend_from_slice(b"<script>");
+            out.extend_from_slice(code.as_bytes());
+            out.extend_from_slice(b"</script>");
+        }
+        out.extend_from_slice(&shell[m.head..m.head_end]);
+        if !m.extra_head.is_empty() {
+            out.extend_from_slice(m.extra_head.as_bytes());
+            out.push(b'\n');
+        }
+        out.extend_from_slice(&shell[m.head_end..m.body]);
+        if let Some(screen) = &m.loading_screen {
+            out.extend_from_slice(b"\n  ");
+            out.extend_from_slice(screen.as_bytes());
+        }
+        match m.outlet {
+            Some(at) => {
+                out.extend_from_slice(&shell[m.body..at]);
+                out.extend_from_slice(m.fallback.as_bytes());
+                out.extend_from_slice(&shell[at + OUTLET.len()..]);
+            }
+            None => out.extend_from_slice(&shell[m.body..]),
+        }
+        out
+    }
+
+    /// `window.__TYLIX_CHANNELS_PORT__=...`: the manifest's port, else
+    /// `channels_port_env` (CHANNELS_PORT) as a number, else 6001.
+    pub fn channels_port_script(&self, channels_port_env: Option<&str>) -> String {
+        let port = match &self.manifest.channels_port {
+            Some(port) if !port.is_null() => serialize_for_script(port),
+            _ => js_number(channels_port_env).unwrap_or_else(|| "6001".into()),
+        };
+        format!("window.__TYLIX_CHANNELS_PORT__={port}")
+    }
+}
+
+fn shell_name(manifest: &[u8]) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Shell {
+        shell: Option<String>,
+    }
+    let shell: Shell = serde_json::from_slice(manifest).map_err(|e| format!("{FRONTEND_DIR}/manifest.json: {e}"))?;
+    let name = shell.shell.unwrap_or_else(|| "index.html".into());
+    if name.contains('/') || name.contains('\\') || name.starts_with('.') {
+        return Err(format!("{FRONTEND_DIR}/manifest.json: bad shell name {name:?}"));
+    }
+    Ok(name)
+}
+
+// `Number(value) || 6001` as Node writes it: None for a missing value,
+// zero or something that isn't a number.
+fn js_number(value: Option<&str>) -> Option<String> {
+    let trimmed = value?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let n: f64 = trimmed.parse().ok()?;
+    if !n.is_finite() || n == 0.0 {
+        return None;
+    }
+    Some(if n.fract() == 0.0 && n.abs() < 1e21 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    })
+}
+
+/// The `frontend.protected` match (session.js `isProtectedPath`).
+pub fn is_protected(patterns: &[String], pathname: &str) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let path = if pathname.len() > 1 {
+        pathname.trim_end_matches('/')
+    } else {
+        pathname
+    };
+    patterns.iter().any(|pattern| {
+        if !pattern.starts_with('/') {
+            return false;
+        }
+        if let Some(base) = pattern.strip_suffix("/**") {
+            let base = if base.is_empty() { "/" } else { base };
+            return base == "/" || path == base || path.starts_with(&format!("{base}/"));
+        }
+        if let Some(base) = pattern.strip_suffix("/*") {
+            return match path.strip_prefix(&format!("{base}/")) {
+                Some(rest) => !rest.is_empty() && !rest.contains('/'),
+                None => false,
+            };
+        }
+        path == pattern.trim_end_matches('/')
+    })
+}
+
+/// JSON safe inside `<script>`: `<`, `>`, `&`, U+2028 and U+2029 as
+/// `\uXXXX` (session.js `serializeForScript`).
+pub fn serialize_for_script(value: &Value) -> String {
+    let json = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
+    let mut out = String::with_capacity(json.len() + 16);
+    for c in json.chars() {
+        match c {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// JavaScript's `encodeURIComponent` (on a string that is already valid
+/// UTF-8).
+pub fn encode_uri_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 3);
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const SHELL: &str = "<!DOCTYPE html>\n<html>\n<head lang=\"x\">\n  <title>Café</title>\n</head>\n<body class=\"a\">\n  <div id=\"root\"><!--ssr-outlet--></div>\n</body>\n</html>\n";
+
+    fn manifest(extra: Value) -> Vec<u8> {
+        let head = SHELL.find("<head lang=\"x\">").unwrap() + "<head lang=\"x\">".len();
+        let head_end = SHELL.find("</head>").unwrap();
+        let body = SHELL.find("<body class=\"a\">").unwrap() + "<body class=\"a\">".len();
+        let outlet = SHELL.find(OUTLET).unwrap();
+        let mut m = json!({
+            "version": 1, "driver": "react", "shell": "index.html",
+            "head": head, "headEnd": head_end, "body": body, "outlet": outlet,
+            "fallback": "", "ssr": false, "protected": ["/dashboard/**"], "login": "/login",
+            "errors": true, "channelsPort": null, "loadingScreen": "<div id=\"ls\"></div>", "extraHead": "<link rel=\"manifest\">"
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        serde_json::to_vec(&m).unwrap()
+    }
+
+    #[test]
+    fn builds_the_document_at_the_offsets() {
+        let f = Frontend::new(&manifest(json!({})), SHELL.as_bytes().to_vec()).unwrap();
+        let html = String::from_utf8(f.document(&["a=1".into(), "b=2".into()])).unwrap();
+        assert_eq!(
+            html,
+            "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script>a=1</script><script>b=2</script>\n  <title>Café</title>\n<link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"ls\"></div>\n  <div id=\"root\"></div>\n</body>\n</html>\n"
+        );
+        let angular = Frontend::new(
+            &manifest(json!({ "fallback": "<app-root></app-root>", "loadingScreen": null, "extraHead": "" })),
+            SHELL.as_bytes().to_vec(),
+        )
+        .unwrap();
+        let html = String::from_utf8(angular.document(&[])).unwrap();
+        assert!(html.contains("<div id=\"root\"><app-root></app-root></div>"));
+        assert!(html.contains("<head lang=\"x\">\n  <title>"));
+    }
+
+    #[test]
+    fn refuses_a_manifest_that_does_not_fit() {
+        assert!(Frontend::new(&manifest(json!({ "version": 2 })), SHELL.as_bytes().to_vec()).unwrap_err().contains("version 2"));
+        assert!(Frontend::new(&manifest(json!({ "outlet": 3 })), SHELL.as_bytes().to_vec()).is_err());
+        assert!(Frontend::new(&manifest(json!({})), b"<html>".to_vec()).is_err());
+    }
+
+    #[test]
+    fn protected_patterns() {
+        let p = |patterns: &[&str], path: &str| is_protected(&patterns.iter().map(|s| s.to_string()).collect::<Vec<_>>(), path);
+        assert!(p(&["/dashboard/**"], "/dashboard"));
+        assert!(p(&["/dashboard/**"], "/dashboard/"));
+        assert!(p(&["/dashboard/**"], "/dashboard/a/b"));
+        assert!(!p(&["/dashboard/**"], "/dashboards"));
+        assert!(p(&["/**"], "/anything"));
+        assert!(p(&["/x/*"], "/x/a"));
+        assert!(!p(&["/x/*"], "/x"));
+        assert!(!p(&["/x/*"], "/x/a/b"));
+        assert!(p(&["/x"], "/x/"));
+        assert!(!p(&["/x"], "/x/a"));
+        assert!(!p(&["x"], "/x"));
+        assert!(!p(&[], "/x"));
+    }
+
+    #[test]
+    fn script_values_and_urls_are_escaped_like_node() {
+        assert_eq!(
+            serialize_for_script(&json!({ "user": { "name": "</script>&\u{2028}\u{2029}é" } })),
+            "{\"user\":{\"name\":\"\\u003c/script\\u003e\\u0026\\u2028\\u2029é\"}}"
+        );
+        assert_eq!(encode_uri_component("/dashboard/s/?tab=a&b=c%20d é"), "%2Fdashboard%2Fs%2F%3Ftab%3Da%26b%3Dc%2520d%20%C3%A9");
+        assert_eq!(encode_uri_component("-_.!~*'()"), "-_.!~*'()");
+    }
+
+    #[test]
+    fn channels_port_follows_node() {
+        let f = Frontend::new(&manifest(json!({})), SHELL.as_bytes().to_vec()).unwrap();
+        assert_eq!(f.channels_port_script(None), "window.__TYLIX_CHANNELS_PORT__=6001");
+        assert_eq!(f.channels_port_script(Some(" 7003 ")), "window.__TYLIX_CHANNELS_PORT__=7003");
+        assert_eq!(f.channels_port_script(Some("abc")), "window.__TYLIX_CHANNELS_PORT__=6001");
+        assert_eq!(f.channels_port_script(Some("0")), "window.__TYLIX_CHANNELS_PORT__=6001");
+        let fixed = Frontend::new(&manifest(json!({ "channelsPort": 7100 })), SHELL.as_bytes().to_vec()).unwrap();
+        assert_eq!(fixed.channels_port_script(Some("7003")), "window.__TYLIX_CHANNELS_PORT__=7100");
+    }
+}

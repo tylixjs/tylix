@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   Router,
@@ -15,7 +15,7 @@ import {
   loadCustomRoutes,
 } from '@tylix/core'
 import { MailLog } from '@tylix/mail'
-import { loadConfig, loadEnv, detectLanguage, exists as pathExists, resolveViewsDir } from '@tylix/shared'
+import { loadConfig, loadEnv, detectLanguage, exists as pathExists } from '@tylix/shared'
 import { bootstrapDatabase } from '../bootstrap.js'
 import { configureObservability, registerOperationsRoutes } from './observability.js'
 import { openStore } from './store.js'
@@ -888,8 +888,10 @@ export async function createApp(
   let frontendHost = null
   const resolveSession = createSessionResolver(router)
   const internalFetch = createInternalFetch(router)
-  const protectedPaths = config.frontend?.protected ?? []
-  const loginPath = config.frontend?.loginPath ?? '/login'
+  // From tylix.config here; a hosted frontend's host replaces them with
+  // its settings (in production, .tylix/frontend/manifest.json).
+  let protectedPaths = config.frontend?.protected ?? []
+  let loginPath = config.frontend?.loginPath ?? '/login'
 
   if (!frontend) {
     // API only: no page routes, no frontend host.
@@ -935,6 +937,8 @@ export async function createApp(
       config,
       extraHead: pwa?.head ?? '',
     })
+    protectedPaths = frontendHost.settings.protected
+    loginPath = frontendHost.settings.login
     // Error statuses on browser navigations (abort(403), a crash in
     // production, ...) render the app's own pages/errors/ page: its
     // index.html with the error embedded, at the error's status.
@@ -942,11 +946,8 @@ export async function createApp(
     // Only for apps that have that folder (new starters do). An older app
     // would ignore the embedded error and show its normal route at the
     // error status, which is worse than the built-in page it gets instead.
-    const errorPagesDir = path.join(resolveViewsDir(baseDir), 'pages', 'errors')
-    let hasErrorPages = existsSync(errorPagesDir)
     serverOptions.errorPage = async (req, status, info) => {
-      if (!production) hasErrorPages = existsSync(errorPagesDir)
-      if (!hasErrorPages) return null
+      if (!frontendHost.settings.errors) return null
       const session = authEnabled ? ((await resolveSession(req).catch(() => null)) ?? { user: null }) : null
       return frontendHost.renderErrorDocument(req, {
         error: { ...info, status, requestId: info.requestId ?? '' },

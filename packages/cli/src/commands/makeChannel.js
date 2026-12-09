@@ -16,7 +16,9 @@ export async function makeChannel(name) {
   const isTs = language === 'typescript'
   const { goApp, makeGoChannel, validChannelName } = await import('./makeGo.js')
   const server = await goApp(baseDir)
-  if (server && !validChannelName(channelName)) {
+  const { rustCrate, makeRustChannel } = await import('./makeRust.js')
+  const crate = server ? null : await rustCrate(baseDir)
+  if ((server || crate) && !validChannelName(channelName)) {
     throw new Error(`"${name}" is not a valid channel name. Use letters, digits, "-", "_", "." and ":", e.g. chat.`)
   }
 
@@ -52,9 +54,10 @@ export async function makeChannel(name) {
     demoPath = await writeHostedDemo(baseDir, frontend.driver, pageName, channelName, isTs)
   }
 
-  // The channel itself: Go in server/channels/ for a Go app, else
-  // app/channels.
+  // The channel itself: Go in server/channels/ for a Go app, Rust in
+  // server/src/channels.rs for a Rust app, else app/channels.
   if (server) await makeGoChannel(channelName, { baseDir, server })
+  else if (crate) await makeRustChannel(channelName, { baseDir, crate })
   else await writeNodeChannel(baseDir, channelName, ext, isTs)
 
   console.log(

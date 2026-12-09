@@ -83,6 +83,46 @@ impl Ctx {
         &self.shared.mailer
     }
 
+    /// The app's PDF and workbook renderer (the Node worker, started on
+    /// first use).
+    pub fn documents(&self) -> &crate::documents::Renderer {
+        &self.shared.documents
+    }
+
+    /// Renders `doc` (a [`Pdf`](crate::documents::Pdf) or a
+    /// [`Workbook`](crate::documents::Workbook)) and answers with it as a
+    /// file to download, as `res.download()` does:
+    ///
+    /// ```ignore
+    /// ctx.download(&pdf, "invoice.pdf").await
+    /// ```
+    pub async fn download(&self, doc: &impl crate::documents::Document, filename: &str) -> Result<Response, Error> {
+        self.download_with(doc, filename, crate::DownloadOptions::default())
+            .await
+    }
+
+    /// [`Ctx::download`] with options (`inline: true` shows it in the
+    /// browser).
+    pub async fn download_with(
+        &self,
+        doc: &impl crate::documents::Document,
+        filename: &str,
+        options: crate::DownloadOptions,
+    ) -> Result<Response, Error> {
+        let data = self.shared.documents.render(doc).await?;
+        Ok(crate::download(data, filename, options))
+    }
+
+    /// Renders `doc` as a mail attachment.
+    pub async fn attachment(
+        &self,
+        doc: &impl crate::documents::Document,
+        filename: &str,
+    ) -> Result<crate::mail::Attachment, Error> {
+        let data = self.shared.documents.render(doc).await?;
+        Ok(crate::mail::Attachment::new(filename, data))
+    }
+
     fn permissions(&self) -> Result<&crate::permissions::Permissions, Error> {
         self.shared
             .permissions
