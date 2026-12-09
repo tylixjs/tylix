@@ -46,7 +46,8 @@ comes from the manifest. The Rust and Go release builds pack
   "errors": true,
   "channelsPort": null,
   "loadingScreen": "<div id=\"tylix-loading-screen\" ...</script>",
-  "extraHead": ""
+  "extraHead": "",
+  "serverBuild": null
 }
 ```
 
@@ -67,6 +68,7 @@ comes from the manifest. The Rust and Go release builds pack
 | `channelsPort` | `channels.port` from `tylix.config`, or `null`. |
 | `loadingScreen` | The loading-screen markup, or `null` when `loadingScreen: false`. |
 | `extraHead` | Tags that go before `</head>` (the PWA's), or `""`. |
+| `serverBuild` | With `ssr`: the SHA-256 of `dist/server` (`render.md`), which a render worker must report; else `null`. |
 
 Offsets are bytes into the shell, never found by searching. `tylix build`
 fails when the shell has no `<head>`, `</head>` or `<body>`, so `head`,
@@ -120,7 +122,10 @@ For a navigation, in this order:
    of the request target, query included>`, `Cache-Control: no-store`, no
    body.
 4. **Render** (SSR builds only, step F3): the outlet gets the rendered
-   markup; otherwise it gets `fallback`.
+   markup; otherwise it gets `fallback`. Node renders in-process; Rust and
+   Go send the render to a render worker (`render.md`), and a render that
+   fails, times out or has no worker gives the client-rendered document
+   at the status it would have with SSR off.
 5. **Inject**, into the shell:
    - before `</head>`: the render's head (SSR), then `extraHead` followed
      by `\n` when not empty;

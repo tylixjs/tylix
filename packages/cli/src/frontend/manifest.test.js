@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { assembleDocument, readFrontendManifest, shellPositions, writeFrontendManifest } from './manifest.js'
 import { channelsPortScript, injectChannelsPort, injectHttpError, injectServerRender, injectSession, sessionScript } from './session.js'
+import { serverBuildHash } from './serverRender.js'
 
 const SHELL = '<!DOCTYPE html>\n<html lang="en">\n<head lang="x">\n  <title>Café ✓</title>\n</head>\n<body class="a">\n  <div id="root"><!--ssr-outlet--></div>\n</body>\n</html>\n'
 
@@ -69,14 +70,22 @@ test('writeFrontendManifest writes the shell and its offsets, and refuses a shel
     await fs.mkdir(clientDir, { recursive: true })
     await fs.writeFile(path.join(clientDir, 'index.html'), SHELL)
     const settings = { driver: 'react', fallback: '', ssr: true, protected: ['/dashboard/**'], login: '/login', errors: false, channelsPort: null, loadingScreen: null, extraHead: '' }
-    const written = await writeFrontendManifest(dir, { clientDir, settings })
+    const serverDir = path.join(dir, 'dist', 'server')
+    await fs.mkdir(path.join(serverDir, 'assets'), { recursive: true })
+    await fs.writeFile(path.join(serverDir, 'entry-server.js'), 'export const render = () => ({})\n')
+    await fs.writeFile(path.join(serverDir, 'assets', 'chunk.js'), 'export {}\n')
+    const written = await writeFrontendManifest(dir, { clientDir, serverDir, settings })
     const { manifest, shell } = await readFrontendManifest(dir)
     assert.deepEqual(manifest, written)
     assert.equal(shell.toString(), SHELL)
     assert.deepEqual(
       Object.keys(manifest),
-      ['version', 'driver', 'shell', 'head', 'headEnd', 'body', 'outlet', 'fallback', 'ssr', 'protected', 'login', 'errors', 'channelsPort', 'loadingScreen', 'extraHead'],
+      ['version', 'driver', 'shell', 'head', 'headEnd', 'body', 'outlet', 'fallback', 'ssr', 'protected', 'login', 'errors', 'channelsPort', 'loadingScreen', 'extraHead', 'serverBuild'],
     )
+    // SSR: the digest the render worker reports for the dist/server it loaded.
+    assert.equal(manifest.serverBuild, serverBuildHash(serverDir))
+    assert.match(manifest.serverBuild, /^[0-9a-f]{64}$/)
+    assert.equal((await writeFrontendManifest(dir, { clientDir, serverDir, settings: { ...settings, ssr: false } })).serverBuild, null)
     assert.equal(await fs.readFile(path.join(dir, '.tylix', '.gitignore'), 'utf8'), '*\n')
 
     await fs.writeFile(path.join(clientDir, 'index.html'), '<html><head></head></html>')

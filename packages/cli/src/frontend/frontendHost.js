@@ -8,6 +8,7 @@ import { MIME_TYPES } from '../utils/mime.js'
 import { createProjectImporter, resolveFromProject } from './importFromProject.js'
 import { assembleDocument, frontendSettings, readFrontendManifest, shellPositions, SSR_OUTLET, writeFrontendManifest } from './manifest.js'
 import { channelsPortScript, httpErrorScript, serverRenderScript, sessionScript } from './session.js'
+import { errorDocumentUrl, runServerRender } from './serverRender.js'
 
 // Hosts a third-party frontend (React today) inside the Tylix server.
 //
@@ -89,25 +90,18 @@ async function renderDocument(shell, positions, { render, url, session, load, on
   let status = 200
   let renderError = null
   if (render) {
-    try {
-      const out = await render(error ? { url, session, load, error } : { url, session, load })
-      if (out?.redirect && !error) return { redirect: out.redirect }
-      // An error page never redirects (a guard on the failed URL): the
-      // browser renders it from the embedded error instead.
-      if (out?.redirect) throw Object.assign(new Error('render redirected an error page'), { quiet: true })
-      outlet = out?.html ?? ''
-      // Head content the render produced (Svelte's <svelte:head>, Angular's
-      // component styles) goes at the end of <head>.
-      renderHead = out?.head ?? ''
-      data = out?.data ?? {}
-      status = out?.status ?? 200
+    const out = await runServerRender(render, { url, session, load, error })
+    if (out.redirect) return { redirect: out.redirect }
+    if (out.rendered) {
+      outlet = out.html
+      renderHead = out.head
+      data = out.data
+      status = out.status
       rendered = true
-    } catch (err) {
-      if (!err?.quiet) {
-        onRenderError?.(err)
-        console.error(`[tylix] Server rendering failed for ${url}; sending the client-rendered page instead.`, err)
-        renderError = err
-      }
+    } else if (!out.quiet) {
+      onRenderError?.(out.error)
+      console.error(`[tylix] Server rendering failed for ${url}; sending the client-rendered page instead.`, out.error)
+      renderError = out.error
     }
   }
   const scripts = [channelsPortScript(channelsPort)]
@@ -144,19 +138,6 @@ export function injectSsrErrorOverlay(html, err) {
     `<script type="module">import { ErrorOverlay } from '/@vite/client';` +
     `document.body.appendChild(new ErrorOverlay(${json}))</script>`
   return html.includes('</body>') ? html.replace('</body>', `${script}</body>`) : html + script
-}
-
-// The URL an error page renders for. A malformed one (the very reason for
-// a 400) can't be decoded by Vite or a router, so the page renders as "/"
-// and shows the error from __TYLIX_ERROR__ (its path is checked against
-// location.pathname, which the browser keeps as sent).
-function errorDocumentUrl(url) {
-  try {
-    decodeURI(String(url))
-    return url
-  } catch {
-    return '/'
-  }
 }
 
 function sendDocument(res, result) {
@@ -557,6 +538,7 @@ export async function buildFrontend(baseDir, { driver, config, extraHead = '' })
   // What every backend serves the document from (contract/frontend).
   const manifest = await writeFrontendManifest(baseDir, {
     clientDir: outDir,
+    serverDir: serverOutDir,
     settings: frontendSettings(baseDir, config, adapter, { extraHead }),
   })
   return { outDir, serverOutDir, manifest, label: adapter.label ?? driver }

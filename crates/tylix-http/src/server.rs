@@ -23,6 +23,7 @@ use crate::compress::compress_json;
 use crate::config::{AccessLog, CspMode, ServerConfig, origin_of};
 use crate::error::{Failure, failure_response};
 use crate::frontend::{Frontend, serialize_for_script};
+use crate::render::{LoadFuture, RenderOptions, RenderOutcome, RenderPool};
 use crate::maintenance::{MAINTENANCE_FILE, Maintenance};
 use crate::request::{RequestInfo, request_host, request_info};
 use crate::router::Router;
@@ -646,49 +647,76 @@ fn has_credentials(headers: &HeaderMap) -> bool {
         })
 }
 
-// The app's own GET /api/me, in-process with the page request's
-// credentials: its body when it answers 200 with an object.
-async fn session_user(router: &axum::Router, info: &RequestInfo, headers: &HeaderMap) -> Option<Value> {
+// The router as handlers see it, and the server (weakly: it holds the
+// document function, which holds this), for in-process requests.
+struct InProcess {
+    router: axum::Router,
+    shared: std::sync::Weak<Inner>,
+}
+
+// GET `url` through the app's own router (no pipeline: no maintenance,
+// logging or compression), as the visitor of `headers`: their Cookie and
+// Authorization, `Accept: application/json`. A failure is answered as an
+// API client gets it (JSON). Set-Cookie is never passed on.
+async fn in_process_get(cell: &OnceLock<InProcess>, info: &RequestInfo, headers: &HeaderMap, url: &str) -> Option<(StatusCode, Vec<u8>)> {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
+    let in_process = cell.get()?;
     let mut builder = Request::builder()
         .method(Method::GET)
-        .uri("/api/me")
+        .uri(url)
         .header(header::ACCEPT, "application/json");
     for name in [header::COOKIE, header::AUTHORIZATION] {
         for value in headers.get_all(&name) {
             builder = builder.header(&name, value.clone());
         }
     }
-    let mut req = builder.body(Body::empty()).ok()?;
-    req.extensions_mut().insert(RequestInfo {
+    let Ok(mut req) = builder.body(Body::empty()) else {
+        return Some((StatusCode::BAD_REQUEST, br#"{"error":"Bad request"}"#.to_vec()));
+    };
+    let call = RequestInfo {
         method: Method::GET,
-        path: "/api/me".into(),
-        url: "/api/me".into(),
+        path: url.split('?').next().unwrap_or(url).to_string(),
+        url: url.to_string(),
         wants_html: false,
         ..info.clone()
-    });
-    let res = router.clone().oneshot(req).await.ok()?;
-    if res.status() != StatusCode::OK {
+    };
+    req.extensions_mut().insert(call.clone());
+    let mut res = in_process.router.clone().oneshot(req).await.ok()?;
+    if let Some(failure) = res.extensions_mut().remove::<Failure>() {
+        res = Shared(in_process.shared.upgrade()?).render_failure(&call, failure);
+    }
+    let status = res.status();
+    let bytes = res.into_body().collect().await.ok()?.to_bytes();
+    Some((status, bytes.to_vec()))
+}
+
+// The app's own GET /api/me, in-process with the page request's
+// credentials: its body when it answers 200 with an object.
+async fn session_user(cell: &OnceLock<InProcess>, info: &RequestInfo, headers: &HeaderMap) -> Option<Value> {
+    let (status, body) = in_process_get(cell, info, headers, "/api/me").await?;
+    if status != StatusCode::OK {
         return None;
     }
-    let bytes = res.into_body().collect().await.ok()?.to_bytes();
-    serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object)
+    serde_json::from_slice::<Value>(&body).ok().filter(Value::is_object)
 }
 
 // The standard hosted-frontend document (contract/frontend/README.md,
-// "Building the document"), client rendered.
+// "Building the document"): server rendered through `renderer` when the
+// build has SSR (contract/frontend/render.md), else client rendered.
 fn hosted_document(
     frontend: Arc<Frontend>,
-    router: Arc<OnceLock<axum::Router>>,
+    in_process: Arc<OnceLock<InProcess>>,
     auth: bool,
     channels_port_env: Option<String>,
+    renderer: Option<Arc<RenderPool>>,
 ) -> DocumentFn {
     Arc::new(move |req: DocumentRequest| {
         let frontend = frontend.clone();
-        let router = router.clone();
+        let in_process = in_process.clone();
         let channels_port_env = channels_port_env.clone();
+        let renderer = renderer.clone();
         Box::pin(async move {
             let manifest = &frontend.manifest;
             // Without app/views/pages/errors the server's own page is used.
@@ -701,9 +729,10 @@ fn hosted_document(
                 return Some(failure_response(Failure::BadRequest));
             }
             let session = if auth {
-                let user = match router.get() {
-                    Some(router) if has_credentials(&req.headers) => session_user(router, &req.info, &req.headers).await,
-                    _ => None,
+                let user = if has_credentials(&req.headers) {
+                    session_user(&in_process, &req.info, &req.headers).await
+                } else {
+                    None
                 };
                 Some(json!({ "user": user.unwrap_or(Value::Null) }))
             } else {
@@ -726,6 +755,45 @@ fn hosted_document(
             }
             if let Some(error) = &req.error {
                 scripts.push(format!("window.__TYLIX_ERROR__={}", serialize_for_script(error)));
+            }
+            if let Some(renderer) = &renderer {
+                let load = {
+                    let (in_process, info, headers) = (in_process.clone(), req.info.clone(), req.headers.clone());
+                    move |url: String| -> LoadFuture {
+                        let (in_process, info, headers) = (in_process.clone(), info.clone(), headers.clone());
+                        Box::pin(async move {
+                            match in_process_get(&in_process, &info, &headers, &url).await {
+                                Some((status, body)) => (status.as_u16(), body),
+                                None => (500, br#"{"error":"Server error"}"#.to_vec()),
+                            }
+                        })
+                    }
+                };
+                let session_value = session.clone().unwrap_or(Value::Null);
+                match renderer.render(&req.info.url, session_value, req.error.clone(), &load).await {
+                    RenderOutcome::Redirect(location) if req.error.is_none() => {
+                        let mut res = Response::new(Body::empty());
+                        *res.status_mut() = StatusCode::FOUND;
+                        if let Ok(location) = HeaderValue::from_str(&location) {
+                            res.headers_mut().insert(header::LOCATION, location);
+                        }
+                        res.headers_mut()
+                            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                        return Some(res);
+                    }
+                    RenderOutcome::Page { status, html, head, data } => {
+                        scripts.push(format!("window.__TYLIX_SSR__=true;window.__TYLIX_DATA__={data}"));
+                        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+                        let mut res = html_response(status, "text/html; charset=utf-8", frontend.rendered_document(&scripts, &html, &head));
+                        res.headers_mut()
+                            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                        return Some(res);
+                    }
+                    RenderOutcome::Failed { error, quiet: false } => {
+                        tracing::error!(request_id = %req.info.id, "Server rendering failed for {}; sending the client-rendered page instead: {error}", req.info.url);
+                    }
+                    _ => {}
+                }
             }
             let mut res = html_response(StatusCode::OK, "text/html; charset=utf-8", frontend.document(&scripts));
             res.headers_mut()
@@ -965,16 +1033,30 @@ impl App {
             return Err(io::Error::other(self.errors.join("\n")));
         }
         // The router as handlers see it, for in-process requests (a hosted
-        // frontend's /api/me), set once it is built.
-        let in_process: Arc<OnceLock<axum::Router>> = Arc::new(OnceLock::new());
+        // frontend's /api/me and its pages' loads), set once it is built.
+        let in_process: Arc<OnceLock<InProcess>> = Arc::new(OnceLock::new());
         let document = match (self.document, self.frontend) {
             (Some(document), _) => Some(document),
-            (None, Some(frontend)) => Some(hosted_document(
-                frontend,
-                in_process.clone(),
-                self.router.gets.iter().any(|p| p == "/api/me"),
-                self.env.get("CHANNELS_PORT"),
-            )),
+            (None, Some(frontend)) => {
+                // SSR: render workers, started now so the first page is
+                // rendered too (contract/frontend/render.md).
+                let renderer = frontend.manifest.ssr.then(|| {
+                    let env = &self.env;
+                    Arc::new(RenderPool::new(RenderOptions::new(&frontend.dir, frontend.manifest.server_build.clone(), |key| env.get(key))))
+                });
+                if let Some(pool) = &renderer
+                    && tokio::runtime::Handle::try_current().is_ok()
+                {
+                    pool.warm();
+                }
+                Some(hosted_document(
+                    frontend,
+                    in_process.clone(),
+                    self.router.gets.iter().any(|p| p == "/api/me"),
+                    self.env.get("CHANNELS_PORT"),
+                    renderer,
+                ))
+            }
             (None, None) => None,
         };
         let shared = Shared(Arc::new(Inner {
@@ -1009,7 +1091,7 @@ impl App {
         for layer in self.layers {
             router = layer(router);
         }
-        let _ = in_process.set(router.clone());
+        let _ = in_process.set(InProcess { router: router.clone(), shared: Arc::downgrade(&shared.0) });
         Ok(router.layer(from_fn_with_state(shared, pipeline)))
     }
 

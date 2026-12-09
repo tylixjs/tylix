@@ -93,6 +93,7 @@ type App struct {
 	auth          bool
 	services      *services
 	documents     *documents.Renderer
+	renderer      *renderPool
 	args          []string
 
 	jobs         *Jobs
@@ -273,6 +274,7 @@ type server struct {
 	frontend        *Frontend
 	frontendAuth    bool
 	channelsPortEnv string
+	renderer        *renderPool // SSR: the render workers
 }
 
 // Handler is the finished server as an http.Handler. Serve it with a
@@ -290,6 +292,17 @@ func (a *App) Handler() (http.Handler, error) {
 		return nil, err
 	}
 	me, _ := a.router.match(http.MethodGet, "/api/me")
+	var renderer *renderPool
+	if a.frontend != nil && a.frontend.Manifest.SSR {
+		build := ""
+		if a.frontend.Manifest.ServerBuild != nil {
+			build = *a.frontend.Manifest.ServerBuild
+		}
+		// Started now, so the first page is rendered too.
+		renderer = newRenderPool(newRenderOptions(a.frontend.Dir, build, a.env.Get), logger)
+		renderer.warm()
+		a.renderer = renderer
+	}
 	return &server{
 		services:        a.services,
 		documents:       a.Documents(),
@@ -304,6 +317,7 @@ func (a *App) Handler() (http.Handler, error) {
 		frontend:        a.frontend,
 		frontendAuth:    me != nil && me.Pattern == "/api/me",
 		channelsPortEnv: a.env.Get("CHANNELS_PORT"),
+		renderer:        renderer,
 	}, nil
 }
 
@@ -903,6 +917,9 @@ func (a *App) Serve(ctx context.Context, onListen func(port int)) error {
 	defer cancel()
 	err = srv.Shutdown(shutdown)
 	_ = a.Documents().Close()
+	if a.renderer != nil {
+		a.renderer.close()
+	}
 	return err
 }
 

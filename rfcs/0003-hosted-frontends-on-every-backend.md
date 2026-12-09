@@ -133,6 +133,12 @@ browser ──► backend (Rust/Go/Java) ──render──► render worker (No
                 └────────── load(/api/...) ◄──────────┘
 ```
 
+> **As built (2026-12-09):** the worker is a child process of the backend
+> spoken to over stdin/stdout with the D1 documents worker's
+> length-prefixed frames, not a Unix socket, and there is no
+> `tylix render:serve`. The messages below kept their shape; the exact
+> protocol is `contract/frontend/render.md`.
+
 The protocol (`contract/frontend/render.md`), JSON lines over a Unix
 socket (localhost TCP on platforms without one):
 

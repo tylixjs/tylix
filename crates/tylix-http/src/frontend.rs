@@ -53,6 +53,10 @@ pub struct Manifest {
     pub loading_screen: Option<String>,
     #[serde(default)]
     pub extra_head: String,
+    /// With SSR: the digest of `dist/server` the render worker must report
+    /// (contract/frontend/render.md).
+    #[serde(default)]
+    pub server_build: Option<String>,
 }
 
 fn default_login() -> String {
@@ -64,6 +68,8 @@ fn default_login() -> String {
 pub struct Frontend {
     pub manifest: Manifest,
     shell: Vec<u8>,
+    /// The app folder (`.` for a pack): where `dist/server` is for SSR.
+    pub dir: std::path::PathBuf,
 }
 
 impl Frontend {
@@ -90,7 +96,7 @@ impl Frontend {
                 manifest.shell
             ));
         }
-        Ok(Self { manifest, shell })
+        Ok(Self { manifest, shell, dir: ".".into() })
     }
 
     /// From `<app_dir>/.tylix/frontend`, when `tylix build` wrote it.
@@ -103,7 +109,7 @@ impl Frontend {
         };
         Some(shell_name(&manifest).and_then(|name| {
             let shell = std::fs::read(dir.join(&name)).map_err(|e| format!("{FRONTEND_DIR}/{name}: {e}"))?;
-            Self::new(&manifest, shell)
+            Ok(Self { dir: app_dir.to_path_buf(), ..Self::new(&manifest, shell)? })
         }))
     }
 
@@ -138,6 +144,16 @@ impl Frontend {
     /// extra head before `</head>`, the loading screen after `<body ...>`
     /// and the fallback in the outlet (a client-rendered page).
     pub fn document(&self, scripts: &[String]) -> Vec<u8> {
+        self.assemble(scripts, None)
+    }
+
+    /// The document of a server-rendered page: `html` in the outlet,
+    /// `head` before `</head>` (ahead of the extra head), no loading screen.
+    pub fn rendered_document(&self, scripts: &[String], html: &str, head: &str) -> Vec<u8> {
+        self.assemble(scripts, Some((html, head)))
+    }
+
+    fn assemble(&self, scripts: &[String], rendered: Option<(&str, &str)>) -> Vec<u8> {
         let m = &self.manifest;
         let shell = &self.shell;
         let mut out = Vec::with_capacity(shell.len() + 8192);
@@ -148,19 +164,22 @@ impl Frontend {
             out.extend_from_slice(b"</script>");
         }
         out.extend_from_slice(&shell[m.head..m.head_end]);
+        if let Some((_, head)) = rendered {
+            out.extend_from_slice(head.as_bytes());
+        }
         if !m.extra_head.is_empty() {
             out.extend_from_slice(m.extra_head.as_bytes());
             out.push(b'\n');
         }
         out.extend_from_slice(&shell[m.head_end..m.body]);
-        if let Some(screen) = &m.loading_screen {
+        if let Some(screen) = m.loading_screen.as_ref().filter(|s| rendered.is_none() && !s.is_empty()) {
             out.extend_from_slice(b"\n  ");
             out.extend_from_slice(screen.as_bytes());
         }
         match m.outlet {
             Some(at) => {
                 out.extend_from_slice(&shell[m.body..at]);
-                out.extend_from_slice(m.fallback.as_bytes());
+                out.extend_from_slice(rendered.map_or(m.fallback.as_str(), |(html, _)| html).as_bytes());
                 out.extend_from_slice(&shell[at + OUTLET.len()..]);
             }
             None => out.extend_from_slice(&shell[m.body..]),
@@ -310,6 +329,16 @@ mod tests {
         let html = String::from_utf8(angular.document(&[])).unwrap();
         assert!(html.contains("<div id=\"root\"><app-root></app-root></div>"));
         assert!(html.contains("<head lang=\"x\">\n  <title>"));
+    }
+
+    #[test]
+    fn a_rendered_document_has_the_markup_and_head_and_no_loading_screen() {
+        let f = Frontend::new(&manifest(json!({})), SHELL.as_bytes().to_vec()).unwrap();
+        let html = String::from_utf8(f.rendered_document(&["a=1".into()], "<p>hi</p>", "<style>x</style>")).unwrap();
+        assert_eq!(
+            html,
+            "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script>a=1</script>\n  <title>Café</title>\n<style>x</style><link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"root\"><p>hi</p></div>\n</body>\n</html>\n"
+        );
     }
 
     #[test]

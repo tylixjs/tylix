@@ -268,9 +268,9 @@ export async function build() {
     // release build packs dist/client and .tylix/frontend.
     const backend = backendDriver(config?.backend)
     if (!results.includes(false) && backend) {
-      if (config?.frontend?.ssr === true) {
-        console.log(`⚠ frontend.ssr is on: the ${backend.label} backend sends pages for the browser to render until server rendering through a render worker lands (rfcs/0003, F3).`)
-      }
+      // With SSR the binary renders pages through @tylix/cli's render
+      // worker (contract/frontend/render.md): Node and dist/server must be
+      // on the server next to it.
       results.push(await buildCompiledBackend(baseDir, config, backend))
     }
   }

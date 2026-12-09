@@ -61,12 +61,17 @@ type FrontendManifest struct {
 	ChannelsPort  json.RawMessage `json:"channelsPort"`
 	LoadingScreen *string         `json:"loadingScreen"`
 	ExtraHead     string          `json:"extraHead"`
+	// With SSR: the digest of dist/server the render worker must report
+	// (contract/frontend/render.md).
+	ServerBuild *string `json:"serverBuild"`
 }
 
 // Frontend is a built hosted frontend: its manifest and shell.
 type Frontend struct {
 	Manifest FrontendManifest
 	shell    []byte
+	// Dir is the app folder ("." for a pack): where dist/server is for SSR.
+	Dir string
 }
 
 // NewFrontend checks a manifest against its shell.
@@ -89,7 +94,7 @@ func NewFrontend(manifestJSON, shell []byte) (*Frontend, error) {
 	if !fits {
 		return nil, fmt.Errorf("%s/manifest.json doesn't match %s/%s. Run `tylix build` again.", FrontendDir, FrontendDir, m.Shell)
 	}
-	return &Frontend{Manifest: m, shell: shell}, nil
+	return &Frontend{Manifest: m, shell: shell, Dir: "."}, nil
 }
 
 // FrontendFromDir reads <appDir>/.tylix/frontend: nil, nil when `tylix
@@ -111,7 +116,12 @@ func FrontendFromDir(appDir string) (*Frontend, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s/%s: %w", FrontendDir, name, err)
 	}
-	return NewFrontend(manifest, shell)
+	f, err := NewFrontend(manifest, shell)
+	if err != nil {
+		return nil, err
+	}
+	f.Dir = appDir
+	return f, nil
 }
 
 // FrontendFromPack reads frontend/ in a release pack: nil, nil when the app
@@ -170,6 +180,17 @@ func (f *Frontend) LoginLocation(target string) string {
 // before </head>, the loading screen after <body ...> and the fallback in
 // the outlet (a client-rendered page).
 func (f *Frontend) Document(scripts []string) []byte {
+	return f.assemble(scripts, nil)
+}
+
+// RenderedDocument is the document of a server-rendered page: html in the
+// outlet, head before </head> (ahead of the extra head), no loading
+// screen.
+func (f *Frontend) RenderedDocument(scripts []string, html, head string) []byte {
+	return f.assemble(scripts, &[2]string{html, head})
+}
+
+func (f *Frontend) assemble(scripts []string, rendered *[2]string) []byte {
 	m, shell := &f.Manifest, f.shell
 	var out bytes.Buffer
 	out.Grow(len(shell) + 8192)
@@ -180,19 +201,26 @@ func (f *Frontend) Document(scripts []string) []byte {
 		out.WriteString("</script>")
 	}
 	out.Write(shell[m.Head:m.HeadEnd])
+	if rendered != nil {
+		out.WriteString(rendered[1])
+	}
 	if m.ExtraHead != "" {
 		out.WriteString(m.ExtraHead)
 		out.WriteByte('\n')
 	}
 	out.Write(shell[m.HeadEnd:m.Body])
-	if m.LoadingScreen != nil {
+	if m.LoadingScreen != nil && *m.LoadingScreen != "" && rendered == nil {
 		out.WriteString("\n  ")
 		out.WriteString(*m.LoadingScreen)
 	}
 	if m.Outlet != nil {
 		at := *m.Outlet
 		out.Write(shell[m.Body:at])
-		out.WriteString(m.Fallback)
+		if rendered != nil {
+			out.WriteString(rendered[0])
+		} else {
+			out.WriteString(m.Fallback)
+		}
 		out.Write(shell[at+len(ssrOutlet):])
 	} else {
 		out.Write(shell[m.Body:])
@@ -323,43 +351,50 @@ func hasCredentials(r *http.Request) bool {
 	return false
 }
 
-// sessionUser runs the app's own GET /api/me in-process with the page
-// request's credentials: its body when it answers 200 with an object.
-func (s *server) sessionUser(r *http.Request, info *RequestInfo) any {
-	route, params := s.router.match(http.MethodGet, "/api/me")
-	if route == nil {
-		return nil
+// inProcessGet runs GET url through the app's own routes (no logging,
+// maintenance or compression), as the visitor of r: their Cookie and
+// Authorization headers, Accept: application/json. A failure is answered
+// as an API client gets it (JSON); no route is a JSON 404. Set-Cookie is
+// never passed on.
+func (s *server) inProcessGet(r *http.Request, info *RequestInfo, url string) (int, []byte) {
+	path, _, _ := strings.Cut(url, "?")
+	call := *info
+	call.Method, call.Path, call.URL, call.WantsHTML = http.MethodGet, path, url, false
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, url, nil)
+	if err != nil {
+		return http.StatusBadRequest, []byte(`{"error":"Bad request"}`)
 	}
-	req := httptest.NewRequestWithContext(r.Context(), http.MethodGet, "/api/me", nil)
-	req.RemoteAddr = r.RemoteAddr
-	req.TLS = r.TLS
-	req.Host = r.Host
+	req.RemoteAddr, req.TLS, req.Host = r.RemoteAddr, r.TLS, r.Host
 	req.Header.Set("Accept", "application/json")
 	for _, name := range []string{"Cookie", "Authorization"} {
 		for _, v := range r.Header.Values(name) {
 			req.Header.Add(name, v)
 		}
 	}
-	me := *info
-	me.Method, me.Path, me.URL, me.WantsHTML = http.MethodGet, "/api/me", "/api/me", false
-
-	var status int
-	var body []byte
+	route, params := s.router.match(http.MethodGet, path)
+	if route == nil {
+		return http.StatusNotFound, []byte(`{"error":"Not found"}`)
+	}
 	if route.raw != nil {
-		rec := httptest.NewRecorder()
 		decoded, err := decodeParams(params)
 		if err != nil {
-			return nil
+			return http.StatusBadRequest, []byte(`{"error":"Bad request"}`)
 		}
+		rec := httptest.NewRecorder()
 		route.raw.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), paramsKey{}, decoded)))
-		status, body = rec.Code, rec.Body.Bytes()
-	} else {
-		res := s.runRoute(req, &me, route, params)
-		if res.failure != nil {
-			return nil
-		}
-		status, body = res.status, res.body
+		return rec.Code, rec.Body.Bytes()
 	}
+	res := s.runRoute(req, &call, route, params)
+	if res.failure != nil {
+		res = s.renderFailure(&call, req, res.failure)
+	}
+	return res.status, res.body
+}
+
+// sessionUser runs the app's own GET /api/me in-process with the page
+// request's credentials: its body when it answers 200 with an object.
+func (s *server) sessionUser(r *http.Request, info *RequestInfo) any {
+	status, body := s.inProcessGet(r, info, "/api/me")
 	if status != http.StatusOK {
 		return nil
 	}
@@ -374,7 +409,9 @@ func (s *server) sessionUser(r *http.Request, info *RequestInfo) any {
 }
 
 // hostedDocument is the standard hosted-frontend document
-// (contract/frontend/README.md, "Building the document"), client rendered.
+// (contract/frontend/README.md, "Building the document"): server rendered
+// through the render workers when the build has SSR
+// (contract/frontend/render.md), else client rendered.
 // errObj is the error to show, or nil. It returns nil when the server's
 // own page should be used (an error, and the app has no
 // app/views/pages/errors).
@@ -416,6 +453,24 @@ func (s *server) hostedDocument(r *http.Request, info *RequestInfo, errObj *orde
 	}
 	if errObj != nil {
 		scripts = append(scripts, "window.__TYLIX_ERROR__="+SerializeForScript(errObj))
+	}
+	if s.renderer != nil {
+		load := func(url string) (int, []byte) { return s.inProcessGet(r, info, url) }
+		out := s.renderer.render(r.Context(), info.URL, session, errObj, load)
+		switch {
+		case out.redirect != "" && errObj == nil:
+			res := &response{status: http.StatusFound, header: http.Header{}}
+			res.header.Set("Location", out.redirect)
+			res.header.Set("Cache-Control", "no-store")
+			return res
+		case out.page:
+			scripts = append(scripts, "window.__TYLIX_SSR__=true;window.__TYLIX_DATA__="+out.data)
+			res := htmlResponse(out.status, "text/html; charset=utf-8", f.RenderedDocument(scripts, out.html, out.head))
+			res.header.Set("Cache-Control", "no-store")
+			return res
+		case out.err != "" && !out.quiet:
+			s.log.Error("Server rendering failed for "+info.URL+"; sending the client-rendered page instead: "+out.err, "request_id", info.ID)
+		}
 	}
 	res := htmlResponse(http.StatusOK, "text/html; charset=utf-8", f.Document(scripts))
 	res.header.Set("Cache-Control", "no-store")

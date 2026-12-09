@@ -6,8 +6,9 @@
 //   node e2e/frontends.mjs --reuse                 keep apps from an earlier run (skips scaffolding)
 //   node e2e/frontends.mjs --skip-production       dev checks only
 //   node e2e/frontends.mjs --no-ssr                frontend.ssr off (client rendering)
-//   node e2e/frontends.mjs --backend go --no-ssr   the API and the document served by the Rust
-//                                                  or Go binary (rfcs/0003 F2): production only
+//   node e2e/frontends.mjs --backend go            the API and the document served by the Rust
+//                                                  or Go binary (rfcs/0003 F2, F3 with SSR through
+//                                                  the render worker): production only
 //
 // Per frontend (React, Vue, Svelte and Angular, each with SSR on, plus the
 // native .tyx pages):
@@ -20,8 +21,8 @@
 //               parity.mjs --ssr --existing (the account from the dev run)
 //               error-pages.mjs --production
 //
-// With --backend rust or go (hosted frontends only, client rendered until
-// F3), the starter's API is replaced by the backend's server/ (create-
+// With --backend rust or go (hosted frontends only; SSR goes through the
+// binary's render worker, contract/frontend/render.md), the starter's API is replaced by the backend's server/ (create-
 // tylix's own step, until create-tylix offers the combination: F5) and only
 // production runs (tylix dev with a compiled backend is F4): tylix build
 // packs dist/client and .tylix/frontend into the binary, tylix start runs
@@ -62,10 +63,6 @@ const COMPILED = ['rust', 'go']
 if (backend !== 'node') {
   if (!COMPILED.includes(backend)) {
     console.error(`Unknown backend "${backend}". Pick from: node, ${COMPILED.join(', ')}`)
-    process.exit(2)
-  }
-  if (!noSsr) {
-    console.error(`--backend ${backend} serves client-rendered pages until the render worker (rfcs/0003 F3): add --no-ssr.`)
     process.exit(2)
   }
   if (skipProduction) {

@@ -12,7 +12,7 @@ tylix-core.workspace = true
 tylix-auth.workspace = true
 tylix-pages.workspace = true
 axum.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "sync"] }
 http-body-util.workspace = true
 futures-util.workspace = true
 uuid.workspace = true

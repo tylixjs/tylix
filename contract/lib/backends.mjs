@@ -37,6 +37,8 @@ const RUST_FIXTURES = {
   http: { crate: 'tylix', example: 'http_conformance' },
   auth: { crate: 'tylix', example: 'auth_conformance' },
   subsystems: { crate: 'tylix', example: 'subsystems_conformance' },
+  // contract/frontend: auth and the starter's posts routes.
+  frontend: { crate: 'tylix', example: 'frontend_conformance' },
 }
 
 const rustExample = (name) => path.join(root, 'crates', 'target', 'debug', 'examples', name)
@@ -50,6 +52,7 @@ const GO_FIXTURES = {
   http: './internal/cmd/http-conformance',
   auth: './internal/cmd/auth-conformance',
   subsystems: './internal/cmd/subsystems-conformance',
+  frontend: './internal/cmd/frontend-conformance',
 }
 
 function goBuild(pkg, name) {
@@ -64,9 +67,10 @@ export const BACKENDS = {
     name: 'rust',
     label: 'Rust',
     // The contract modules this backend has fixtures for. "frontend"
-    // (rfcs/0003 F2) runs on the auth fixture, client-rendered builds only
-    // until "frontend-ssr" (F3).
-    modules: ['http', 'auth', 'subsystems', 'describe', 'frontend'],
+    // (rfcs/0003 F2) has its own fixture (auth and the starter's posts
+    // routes); "frontend-ssr" (F3) adds the server-rendered builds,
+    // through the render worker.
+    modules: ['http', 'auth', 'subsystems', 'describe', 'frontend', 'frontend-ssr'],
     // Builds the module's fixture server and returns its path.
     fixture(module) {
       const spec = RUST_FIXTURES[module]
@@ -85,9 +89,9 @@ export const BACKENDS = {
     name: 'go',
     label: 'Go',
     // G1 (2026-12-08): http; G2: auth; G3: describe (on the auth
-    // fixture); G5: subsystems; F2: frontend (on the auth fixture,
-    // client-rendered builds until "frontend-ssr").
-    modules: ['http', 'auth', 'subsystems', 'describe', 'frontend'],
+    // fixture); G5: subsystems; F2: frontend (auth and the starter's
+    // posts routes); F3: frontend-ssr (through the render worker).
+    modules: ['http', 'auth', 'subsystems', 'describe', 'frontend', 'frontend-ssr'],
     fixture(module) {
       const pkg = GO_FIXTURES[module]
       if (!pkg) throw new Error(`The Go backend has no fixture for contract/${module} yet.`)

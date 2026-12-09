@@ -13,6 +13,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { loadingScreenHtml } from '@tylix/compiler'
 import { resolveViewsDir } from '@tylix/shared'
+import { serverBuildHash } from './serverRender.js'
 
 export const FRONTEND_DIR = path.join('.tylix', 'frontend')
 export const MANIFEST_FILE = 'manifest.json'
@@ -61,9 +62,10 @@ export function frontendSettings(baseDir, config, adapter, { extraHead = '' } = 
   }
 }
 
-// Writes .tylix/frontend/ from a finished `vite build` (dist/client).
-// Throws when the shell can't take the document's scripts.
-export async function writeFrontendManifest(baseDir, { clientDir, settings }) {
+// Writes .tylix/frontend/ from a finished `vite build` (dist/client, and
+// dist/server with SSR). Throws when the shell can't take the document's
+// scripts.
+export async function writeFrontendManifest(baseDir, { clientDir, serverDir = null, settings }) {
   const shell = await fs.readFile(path.join(clientDir, 'index.html'))
   const positions = shellPositions(shell)
   for (const [key, tag] of [['head', '<head>'], ['headEnd', '</head>'], ['body', '<body>']]) {
@@ -88,6 +90,9 @@ export async function writeFrontendManifest(baseDir, { clientDir, settings }) {
     channelsPort: settings.channelsPort,
     loadingScreen: settings.loadingScreen,
     extraHead: settings.extraHead,
+    // With SSR: the digest of dist/server, which a Rust or Go backend's
+    // render worker must have loaded (contract/frontend/render.md).
+    serverBuild: settings.ssr && serverDir ? serverBuildHash(serverDir) : null,
   }
   const dir = path.join(baseDir, FRONTEND_DIR)
   await fs.rm(dir, { recursive: true, force: true })

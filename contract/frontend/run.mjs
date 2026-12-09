@@ -5,7 +5,8 @@
 // Angular), scaffolded from this checkout and built with `tylix build`,
 // once with `frontend.ssr: false` and once with `ssr: true`. Each build is
 // served by Node (`tylix start`, the reference) and by every other
-// backend's auth fixture pointed at the same app folder and database, and
+// backend's frontend fixture (auth and the starter's posts routes) pointed
+// at the same app folder and database, and
 // every case below is sent to each of them:
 //
 //   frontend.document   index.html for browser navigations: which requests
@@ -18,6 +19,9 @@
 //   frontend.session    __TYLIX_SESSION__ from the backend's own /api/me
 //   frontend.errors     error statuses on navigations render the document
 //                       with __TYLIX_ERROR__
+//   frontend.ssr-fallback  SSR builds, on each backend that renders through
+//                       a render worker (render.md), started with no Node:
+//                       client-rendered documents at SSR-off statuses
 //
 // Every case states what Node must do; every other backend's response must
 // match Node's (status, headers, body) once request ids are replaced.
@@ -391,6 +395,24 @@ function cases(ctx) {
 }
 
 
+// Server rendering that can't happen (render.md: no Node, a crashed or
+// timed-out worker) gives the client-rendered document, at the status
+// SSR off would give, and never an error page.
+function fallbackCases(ctx) {
+  const csr = { ...ctx, ssrRendered: false }
+  const guest = { user: null }
+  return [
+    { id: 'frontend.ssr-fallback.root', req: { path: '/', headers: NAVIGATE }, expect: (r) => documentResponse(r, csr, { session: guest }) },
+    { id: 'frontend.ssr-fallback.unknown-path', req: { path: '/no/such/page', headers: NAVIGATE }, expect: (r) => documentResponse(r, csr, { session: guest }) },
+    { id: 'frontend.ssr-fallback.user', req: { path: '/dashboard', headers: NAVIGATE }, as: 'user', expect: (r) => documentResponse(r, csr, { session: signedIn(ctx) }) },
+    {
+      id: 'frontend.ssr-fallback.error',
+      req: { path: '/posts/%E0%A4%A', headers: NAVIGATE },
+      expect: (r) => documentResponse(r, csr, { session: guest, status: 400, error: { status: 400, path: '/posts/%E0%A4%A' } }),
+    },
+  ]
+}
+
 // ---- Comparing with Node -----------------------------------------------------
 
 const COMPARED_HEADERS = [
@@ -581,9 +603,9 @@ function freePort() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-async function startServer(label, cmd, cmdArgs, { cwd }) {
+async function startServer(label, cmd, cmdArgs, { cwd, env = {} }) {
   const port = await freePort()
-  const child = spawn(cmd, cmdArgs, { cwd, env: appEnv({ NODE_ENV: 'production', PORT: String(port) }), stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(cmd, cmdArgs, { cwd, env: appEnv({ NODE_ENV: 'production', PORT: String(port), ...env }), stdio: ['ignore', 'pipe', 'pipe'] })
   child.output = ''
   child.stdout.on('data', (d) => (child.output += d))
   child.stderr.on('data', (d) => (child.output += d))
@@ -630,11 +652,11 @@ async function signIn(base) {
 
 // ---- Main --------------------------------------------------------------------
 
-async function runCases(target, ctx) {
+async function runCases(target, ctx, list = cases(ctx)) {
   const transcript = new Map()
   let passed = 0
   let failed = 0
-  for (const c of cases(ctx)) {
+  for (const c of list) {
     const cookie = c.as === 'user' ? `tylix_access_token=${ctx.access}` : c.as ? `tylix_access_token=${c.as}` : null
     const headers = { ...(c.req.headers ?? {}), ...(cookie ? { cookie } : {}) }
     try {
@@ -686,7 +708,7 @@ if (!ssrModes) {
 }
 
 console.log(`Frontend document contract (contract/frontend): ${frameworks.join(', ')}; node${others.map((b) => `, ${b.name}`).join('')}; apps in ${WORK}`)
-const fixtures = Object.fromEntries(others.map((b) => [b.name, b.fixture('auth')]))
+const fixtures = Object.fromEntries(others.map((b) => [b.name, b.fixture('frontend')]))
 let ok = true
 const summary = []
 
@@ -707,7 +729,7 @@ for (const framework of frameworks) {
       await freshDatabase(appDir)
       await prepareBackendConfig(appDir)
       targets.push(await startServer('node', process.execPath, [cliOf(appDir), 'start'], { cwd: appDir }))
-      // SSR on other backends needs the render worker (F3).
+      // SSR on other backends is the render worker (F3, render.md).
       for (const b of others) {
         if (ssr && !b.modules.includes('frontend-ssr')) continue
         targets.push(await startServer(b.name, fixtures[b.name], ['--app', appDir], { cwd: appDir }))
@@ -732,6 +754,20 @@ for (const framework of frameworks) {
         const differ = compare(results[0].transcript, results[i].transcript, targets[i].label)
         console.log(`  ${differ === 0 ? '✔' : '✘'} ${label}: ${targets[i].label} matches node on ${results[0].transcript.size - differ}/${results[0].transcript.size}`)
         if (differ) ok = false
+      }
+      // SSR builds: each backend again with no Node to run its render
+      // worker.
+      if (ssr) {
+        for (const b of others) {
+          if (!b.modules.includes('frontend-ssr')) continue
+          const label2 = `${b.name} without a render worker`
+          const down = await startServer(label2, fixtures[b.name], ['--app', appDir], { cwd: appDir, env: { TYLIX_NODE: path.join(WORK, 'no-such-node') } })
+          targets.push(down)
+          const r = await runCases(down, ctx, fallbackCases(ctx))
+          if (r.failed) ok = false
+          console.log(`  ${r.failed === 0 ? '✔' : '✘'} ${label} on ${label2}: ${r.passed}/${r.passed + r.failed} client-rendered`)
+          summary.push([label, label2, r.failed === 0])
+        }
       }
     } catch (err) {
       ok = false

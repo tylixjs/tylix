@@ -66,7 +66,7 @@ All Tylix packages share one version number and are released together.
   codes, URIs and hashes as `@tylix/auth`. Checked both ways against
   `contract/auth/vectors.json`.
 
-### React, Vue, Svelte and Angular served by the Rust and Go backends (RFC 0003, steps F0-F2)
+### React, Vue, Svelte and Angular served by the Rust and Go backends (RFC 0003, steps F0-F3)
 - An app with a hosted frontend and `backend: "rust"` or `backend: "go"`
   now builds and runs: `tylix build` bundles the frontend, then the
   release binary, which carries `dist/client` and the page shell inside
@@ -76,18 +76,29 @@ All Tylix packages share one version number and are released together.
   hour), `index.html` for browser navigations with the channels port and
   `window.__TYLIX_SESSION__` (from the app's own `GET /api/me`, run
   in-process), the `frontend.protected` redirect to the login page, and
-  error statuses shown by the app's `pages/errors` components. Pages
-  render in the browser for now: with `frontend.ssr` on, `tylix build`
-  warns and the binary sends client-rendered pages.
+  error statuses shown by the app's `pages/errors` components.
+- Server rendering (`frontend.ssr: true`) works there too. The binary
+  starts a few Node render workers (`TYLIX_RENDER_WORKERS`, default half
+  the CPUs) that load `dist/server/entry-server.js` and nothing else: no
+  database, no secrets. A page's `load()` calls come back to the binary
+  and run through its own routes as the visitor, so auth and permissions
+  apply as for a browser call. The page arrives with its markup and data,
+  as on Node. If Node is missing, a worker crashes, a render takes longer
+  than `TYLIX_RENDER_TIMEOUT_MS` (2 s) or the worker loaded another build,
+  the page is sent client-rendered and the reason is logged. Node and
+  `dist/server` must be on the server next to the binary; `tylix start`
+  tells the binary where Node and the worker are.
 - `tylix build` writes `.tylix/frontend/manifest.json` next to a copy of
-  `index.html`: what every backend serves the page from. Node's
-  `tylix start` reads it too, in place of `tylix.config`.
+  `index.html`: what every backend serves the page from, with a digest of
+  `dist/server` for SSR. Node's `tylix start` reads it too, in place of
+  `tylix.config`.
 - The typed client for a hosted frontend on Rust or Go goes to
   `app/views/api.generated.ts` (it went to `app/types/api.d.ts`).
 - Not yet: `tylix dev` and `create-tylix --backend rust|go` with a hosted
   frontend.
 - Checked by `contract/frontend` (Node, Rust and Go on all four
-  frameworks) and `node e2e/frontends.mjs --backend go --no-ssr`.
+  frameworks, client-rendered and server-rendered, and with no Node for
+  the workers) and `node e2e/frontends.mjs --backend rust|go`.
 
 ### Rust backend catches up with Go: documents, tests, generators, deploy (RFC 0002, step B1)
 - PDFs and workbooks from Rust: `tylix::documents` has builders that

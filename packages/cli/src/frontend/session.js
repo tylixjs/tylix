@@ -1,4 +1,5 @@
 import { parseCookies, parseQuery } from '@tylix/core'
+import { serializeForScript } from './serverRender.js'
 
 // Server-side session helpers for hosted frontends (React, ...).
 //
@@ -148,17 +149,9 @@ export function loginRedirectLocation(loginPath, url) {
   return `${loginPath}?next=${encodeURIComponent(url)}`
 }
 
-// JSON is not safe inside <script> as-is: a user named "</script><script>…"
-// would end the tag. Escaping <, > and & (plus the JS line separators)
-// keeps the value inert.
-export function serializeForScript(value) {
-  return JSON.stringify(value)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029')
-}
+// serializeForScript lives with the server render (the render worker
+// loads that file alone).
+export { serializeForScript }
 
 // The code of each script the document gets after <head> (see
 // contract/frontend/README.md, "The globals").

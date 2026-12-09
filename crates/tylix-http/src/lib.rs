@@ -28,6 +28,7 @@ pub mod frontend;
 pub mod logging;
 pub mod maintenance;
 mod maintenance_text;
+pub mod render;
 mod request;
 mod router;
 mod server;
