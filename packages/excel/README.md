@@ -155,6 +155,25 @@ await toXlsx({
 })
 ```
 
+## A workbook from plain data
+
+`renderXlsx` takes the whole workbook as data, for when it comes as JSON
+(from a Go, Rust or Java Tylix app, or a stored report definition). JSON
+has no dates, so in a `date`, `datetime` or `time` column an ISO 8601
+string is written as a date.
+
+```js
+const bytes = await renderXlsx({
+  title: 'Orders',
+  sheets: [{ name: 'Orders', columns: [{ header: 'Due', key: 'due', format: 'date' }], rows: [{ due: '2026-03-04' }] }],
+  names: [{ name: 'DueDates', ref: 'Orders!$A$2:$A$100' }],
+})
+```
+
+`created` and `modified` (a `Date` or an ISO string; `modified` defaults
+to now and also dates the files inside the .xlsx) fixed together give the
+same bytes from the same workbook.
+
 ## Reading
 
 ```js

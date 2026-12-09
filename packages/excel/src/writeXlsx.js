@@ -328,8 +328,11 @@ export async function writeXlsx(workbook) {
       '</sst>',
   })
 
-  const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
   const p = workbook.properties
+  // modified (default: now) also dates the zip entries, so a workbook with
+  // created and modified set gives the same bytes every time.
+  const modified = workbookDate(p.modified, 'modified') ?? new Date()
+  const now = w3cdtf(modified)
   files.push({
     name: 'docProps/core.xml',
     data:
@@ -341,7 +344,7 @@ export async function writeXlsx(workbook) {
       (p.keywords ? `<cp:keywords>${escapeXml([].concat(p.keywords).join(', '))}</cp:keywords>` : '') +
       (p.description ? `<dc:description>${escapeXml(p.description)}</dc:description>` : '') +
       `<cp:lastModifiedBy>${escapeXml(p.creator ?? 'Tylix')}</cp:lastModifiedBy>` +
-      `<dcterms:created xsi:type="dcterms:W3CDTF">${p.created ? new Date(p.created).toISOString().replace(/\.\d+Z$/, 'Z') : now}</dcterms:created>` +
+      `<dcterms:created xsi:type="dcterms:W3CDTF">${p.created ? w3cdtf(workbookDate(p.created, 'created')) : now}</dcterms:created>` +
       `<dcterms:modified xsi:type="dcterms:W3CDTF">${now}</dcterms:modified>` +
       '</cp:coreProperties>',
   })
@@ -364,8 +367,18 @@ export async function writeXlsx(workbook) {
     name: '[Content_Types].xml',
     data: XML_HEAD + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${contentTypes.join('')}</Types>`,
   })
-  return writeZip(files, { compress: opts.compress !== false })
+  return writeZip(files, { compress: opts.compress !== false, date: modified })
 }
+
+// created / modified: a Date or an ISO 8601 string.
+function workbookDate(value, name) {
+  if (value === undefined || value === null) return undefined
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) throw new TypeError(`${name} is not a date: ${JSON.stringify(value)}`)
+  return date
+}
+
+const w3cdtf = (date) => date.toISOString().replace(/\.\d+Z$/, 'Z')
 
 function relsXml(list) {
   return XML_HEAD + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list.join('')}</Relationships>`

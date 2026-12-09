@@ -6,14 +6,17 @@
 //                           is one line on stdout, exit 0
 //   describe.golden         the subsystems fixture's description equals
 //                           golden/subsystems.json (job names as <Label>Echo,
-//                           ...), so the typed client is the same on every
-//                           backend
+//                           ...), and the auth fixture's golden/auth.json, so
+//                           the typed client is the same on every backend
 //   describe.unknown-command
 //                           an unknown command exits 2 and says so
 //
 //   node contract/describe/run.mjs               every backend
 //   node contract/describe/run.mjs --only rust   the backends named
-//   node contract/describe/run.mjs --update      rewrite the golden file from Rust
+//   node contract/describe/run.mjs --update      rewrite the golden files from Rust
+//
+// A backend is checked on the fixtures it has (contract/lib/backends.mjs:
+// Go has no subsystems fixture before step G5).
 
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -24,7 +27,8 @@ import { BACKENDS, selectBackends } from '../lib/backends.mjs'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..', '..')
 const schema = JSON.parse(fs.readFileSync(path.join(here, 'schema.json'), 'utf8'))
-const goldenFile = path.join(here, 'golden', 'subsystems.json')
+const GOLDEN_MODULES = ['subsystems', 'auth']
+const goldenFile = (module) => path.join(here, 'golden', `${module}.json`)
 const args = process.argv.slice(2)
 const option = (name) => {
   const i = args.indexOf(name)
@@ -89,19 +93,21 @@ const check = (ok, message) => {
 }
 
 if (args.includes('--update')) {
-  const bin = BACKENDS.rust.fixture('subsystems')
-  const result = describe(bin, 'subsystems')
-  if (result.status !== 0) throw new Error(result.stderr)
-  fs.writeFileSync(goldenFile, `${JSON.stringify(normalize(JSON.parse(result.stdout), BACKENDS.rust), null, 2)}\n`)
-  console.log(`Wrote ${path.relative(root, goldenFile)}`)
+  for (const module of GOLDEN_MODULES) {
+    const bin = BACKENDS.rust.fixture(module)
+    const result = describe(bin, module)
+    if (result.status !== 0) throw new Error(result.stderr)
+    fs.writeFileSync(goldenFile(module), `${JSON.stringify(normalize(JSON.parse(result.stdout), BACKENDS.rust), null, 2)}\n`)
+    console.log(`Wrote ${path.relative(root, goldenFile(module))}`)
+  }
   process.exit(0)
 }
 
-const golden = JSON.parse(fs.readFileSync(goldenFile, 'utf8'))
+const golden = Object.fromEntries(GOLDEN_MODULES.map((m) => [m, JSON.parse(fs.readFileSync(goldenFile(m), 'utf8'))]))
 for (const backend of selectBackends(option('--only'), { module: 'describe' })) {
   console.log(`Describe contract (contract/describe) on ${backend.name}`)
   const before = { passed, failed }
-  for (const module of ['subsystems', 'auth']) {
+  for (const module of GOLDEN_MODULES.filter((m) => backend.modules.includes(m))) {
     const bin = backend.fixture(module)
     let description = null
     step(`describe.schema.${module}`, () => {
@@ -114,15 +120,15 @@ for (const backend of selectBackends(option('--only'), { module: 'describe' })) 
       check(errors.length === 0, errors.join('\n      '))
       check(description.backend === backend.name, `backend is ${JSON.stringify(description.backend)}, expected "${backend.name}"`)
     })
-    if (module === 'subsystems' && description) {
-      step('describe.golden', () => {
+    if (description) {
+      step(`describe.golden.${module}`, () => {
         const got = JSON.stringify(normalize(description, backend), null, 2)
-        const want = JSON.stringify(golden, null, 2)
+        const want = JSON.stringify(golden[module], null, 2)
         if (got === want) return
         const a = got.split('\n')
         const b = want.split('\n')
         const line = a.findIndex((l, i) => l !== b[i])
-        throw new Error(`differs from golden/subsystems.json at line ${line + 1}:\n      got  ${a[line]}\n      want ${b[line]}`)
+        throw new Error(`differs from golden/${module}.json at line ${line + 1}:\n      got  ${a[line]}\n      want ${b[line]}`)
       })
     }
     step(`describe.unknown-command.${module}`, () => {

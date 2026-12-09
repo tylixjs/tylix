@@ -377,6 +377,14 @@ const CASES = [
   },
   { id: 'http.csrf.reads-pass', req: { path: '/api/conformance/small', headers: { origin: 'https://evil.example' } }, expect: (r) => json(r, 200, { ok: true }) },
 
+  // Cookies: a value that isn't valid percent-encoding is kept as sent
+  // (Node answered 400 on every matched route before 2026-12-08).
+  {
+    id: 'http.cookies.bad-escape',
+    req: { path: '/api/conformance/small', headers: { cookie: 'theme=dark; bad=%E0%A4%A' } },
+    expect: (r) => json(r, 200, { ok: true }),
+  },
+
   // Bodies
   {
     id: 'http.body.json',

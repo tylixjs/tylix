@@ -7,6 +7,7 @@
 //   name, label             'rust', 'Rust'
 //   toolchainName           what `tylix doctor` checks ('cargo')
 //   buildCommand            shown while building ('cargo build')
+//   releaseBuildCommand     shown while tylix build builds ('cargo build --release')
 //   firstBuildNote          shown before the first dev build
 //   dir(baseDir)            the backend's folder, relative ('server')
 //   manifest(baseDir)       the file that marks it (server/Cargo.toml)
@@ -28,9 +29,10 @@
 // Running it, proxying to it and those commands are compiled.js, shared by
 // every driver.
 
+import go from './go.js'
 import rust from './rust.js'
 
-const DRIVERS = { rust }
+const DRIVERS = { rust, go }
 
 // Every value `backend` accepts.
 export const BACKENDS = ['node', ...Object.keys(DRIVERS)]

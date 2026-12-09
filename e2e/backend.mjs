@@ -7,6 +7,7 @@
 //
 //   node e2e/backend.mjs                     the Rust backend
 //   node e2e/backend.mjs --backend rust      the same; one name from PROFILES
+//   node e2e/backend.mjs --backend go        the Go backend
 //   node e2e/backend.mjs --reuse             keep the app from an earlier run
 //
 // The app goes in $TYLIX_E2E_DIR (default ~/.cache/tylix-e2e: npm install
@@ -47,6 +48,17 @@ const PROFILES = {
     rename: (src) => src.replace('"Hello from Rust"', '"Hello again from Rust"'),
     breakIt: (src) => src.replace('"Hello from Rust".into()', 'not_a_function()'),
     errorFile: /routes[\\/]mod\.rs/,
+  },
+  go: {
+    label: 'Go',
+    files: ['server/go.mod', 'server/main.go', 'server/routes/routes.go', 'server/routes/posts.go', 'server/tylix.pack'],
+    gitignore: 'server/bin/',
+    env: { PATH: `${process.env.PATH}:/usr/local/go/bin:${path.join(os.homedir(), 'go', 'bin')}` },
+    releaseBinary: () => path.join(APP, 'server', 'bin', 'release', NAME),
+    helloFile: 'server/routes/routes.go',
+    rename: (src) => src.replace('"Hello from Go"', '"Hello again from Go"'),
+    breakIt: (src) => src.replace('Message: "Hello from Go"', 'Message: not_a_function()'),
+    errorFile: /routes[\\/]routes\.go/,
   },
 }
 const P = PROFILES[BACKEND]

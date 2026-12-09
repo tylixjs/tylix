@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
+	"github.com/tylixjs/tylix/go/documents"
 	"github.com/tylixjs/tylix/go/ordered"
 	"github.com/tylixjs/tylix/go/pages"
 )
@@ -24,6 +26,8 @@ type Ctx struct {
 	body    any
 	status  int
 	header  http.Header
+	srv     *server
+	user    *AuthUser
 }
 
 // Context is the request's context, cancelled when the client goes away.
@@ -108,13 +112,13 @@ func parseQuery(target string) *ordered.Object {
 	return out
 }
 
-// parseCookies is parseCookies in @tylix/core. A value with a bad %
-// escape is an error, which Node answers with 400.
-func parseCookies(r *http.Request) (*ordered.Object, error) {
+// parseCookies is parseCookies in @tylix/core: the last value of a name
+// wins, and a value with a bad % escape is kept as sent.
+func parseCookies(r *http.Request) *ordered.Object {
 	out := &ordered.Object{}
 	header := strings.Join(r.Header.Values("Cookie"), "; ")
 	if header == "" {
-		return out, nil
+		return out
 	}
 	for _, pair := range strings.Split(header, ";") {
 		key, value, ok := strings.Cut(pair, "=")
@@ -122,11 +126,24 @@ func parseCookies(r *http.Request) (*ordered.Object, error) {
 		if !ok || key == "" {
 			continue
 		}
-		decoded, err := pages.DecodeURIComponent(strings.TrimSpace(value))
-		if err != nil {
-			return nil, err
-		}
-		out.Set(key, decoded)
+		value = strings.TrimSpace(value)
+		if decoded, err := pages.DecodeURIComponent(value); err == nil {
+			value = decoded
+		} // else kept as sent, as in Node
+		out.Set(key, value)
 	}
-	return out, nil
+	return out
 }
+
+// Documents renders PDFs and Excel workbooks (App.Documents):
+//
+//	pdf, err := c.Documents().PDF(c.Context(), map[string]any{"title": "Invoice", "content": content})
+func (c *Ctx) Documents() *documents.Renderer {
+	if c.srv == nil || c.srv.documents == nil {
+		return fallbackDocuments()
+	}
+	return c.srv.documents
+}
+
+// For a Ctx made outside a server (tests): one renderer, never several.
+var fallbackDocuments = sync.OnceValue(func() *documents.Renderer { return documents.New(documents.Options{}) })

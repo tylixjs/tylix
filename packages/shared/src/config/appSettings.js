@@ -76,7 +76,7 @@ const parsers = {
   },
   backend(value, label) {
     const backend = String(value).trim().toLowerCase()
-    if (!['node', 'rust'].includes(backend)) throw invalid(label, 'node or rust', value)
+    if (!['node', 'rust', 'go'].includes(backend)) throw invalid(label, 'node, rust or go', value)
     return backend
   },
   storeDriver(value, label) {

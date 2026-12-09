@@ -140,7 +140,7 @@ async function bundlePages(baseDir, config) {
 // embeds .tylix/pages and public/ in the binary (so it runs after
 // bundlePages). Also refreshes the typed client from the binary's routes.
 async function buildCompiledBackend(baseDir, config, driver) {
-  console.log(`\nBuilding the ${driver.label} backend (${driver.buildCommand} --release)...`)
+  console.log(`\nBuilding the ${driver.label} backend (${driver.releaseBuildCommand})...`)
   try {
     const result = await buildBackend(driver, baseDir, { release: true })
     if (!result.ok) {

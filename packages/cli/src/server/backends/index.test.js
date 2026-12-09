@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { BACKENDS, backendDriver, compiledDrivers } from './index.js'
 import { describedRoutes, missingFromBackend, parseDescription } from './compiled.js'
 
-const DRIVER_KEYS = ['name', 'label', 'toolchainName', 'buildCommand', 'firstBuildNote', 'dir', 'manifest', 'present', 'toolchain', 'toolchainVersion', 'build', 'compileErrors', 'binary', 'testCommand', 'watches', 'hints']
+const DRIVER_KEYS = ['name', 'label', 'toolchainName', 'buildCommand', 'releaseBuildCommand', 'firstBuildNote', 'dir', 'manifest', 'present', 'toolchain', 'toolchainVersion', 'build', 'compileErrors', 'binary', 'testCommand', 'watches', 'hints']
 
 test('node has no driver; every other backend has one with the whole interface', () => {
   assert.equal(backendDriver('node'), null)
@@ -17,7 +17,7 @@ test('node has no driver; every other backend has one with the whole interface',
 })
 
 test('an unknown backend names the ones that exist', () => {
-  assert.throws(() => backendDriver('cobol'), /Unknown backend "cobol": use node, rust/)
+  assert.throws(() => backendDriver('cobol'), /Unknown backend "cobol": use node, rust, go/)
 })
 
 test('a description must be version 1 with a routes list', () => {

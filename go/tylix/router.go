@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/tylixjs/tylix/go/pages"
@@ -30,6 +31,12 @@ type Route struct {
 	middleware []Middleware
 	handle     func(c *Ctx) (any, error)
 	raw        http.Handler
+
+	// For the description (api.go).
+	responseType reflect.Type
+	bodyType     reflect.Type
+	auth         bool
+	untyped      bool
 }
 
 // Next runs the rest of a middleware chain: the next middleware, and in
@@ -104,7 +111,7 @@ func (r *Router) add(method, pattern string, route *Route) *Route {
 }
 
 func handle[T any](r *Router, method, pattern string, h Handler[T]) *Route {
-	return r.add(method, pattern, &Route{handle: func(c *Ctx) (any, error) {
+	return r.add(method, pattern, &Route{responseType: reflect.TypeFor[T](), handle: func(c *Ctx) (any, error) {
 		v, err := h(c)
 		return v, err
 	}})

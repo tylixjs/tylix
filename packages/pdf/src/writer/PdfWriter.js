@@ -37,7 +37,7 @@ export class PdfWriter {
     return this.setStream(this.alloc(), dict, data, options)
   }
 
-  async build({ root, info }) {
+  async build({ root, info, documentId }) {
     // Compress streams in parallel; keep the raw bytes when compression
     // doesn't help (tiny streams).
     if (this.compress) {
@@ -77,7 +77,7 @@ export class PdfWriter {
     out.write(`xref\n0 ${this.objects.length + 1}\n0000000000 65535 f \n`)
     for (const offset of offsets) out.write(String(offset).padStart(10, '0') + ' 00000 n \n')
 
-    const id = hexString(fileId(this.objects.length, info))
+    const id = hexString(fileId(this.objects.length, documentId))
     out.write(
       'trailer\n' +
         serialize({ Size: this.objects.length + 1, Root: root, Info: info, ID: [id, id] }) +
@@ -87,11 +87,13 @@ export class PdfWriter {
   }
 }
 
-// A stable-enough document id (doesn't need to be cryptographic).
-function fileId(count, info) {
+// A stable-enough document id (doesn't need to be cryptographic). With
+// info.id the same id every time, so the same description gives the same
+// bytes (contract/documents); without it, a fresh one per document.
+function fileId(count, documentId) {
   let h1 = 0x811c9dc5
   let h2 = 0x01000193
-  const seed = `${count}:${Date.now()}:${Math.random()}:${info?.id ?? ''}`
+  const seed = documentId !== undefined && documentId !== null ? `id:${documentId}` : `${count}:${Date.now()}:${Math.random()}`
   for (let i = 0; i < seed.length; i++) {
     h1 = Math.imul(h1 ^ seed.charCodeAt(i), 16777619) >>> 0
     h2 = Math.imul(h2 + seed.charCodeAt(i), 2246822507) >>> 0

@@ -21,9 +21,20 @@ import { existsSync, watch } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { detectLanguage, loadConfig, loadEnv } from '@tylix/shared'
 import { readUserConfig, writeBackendConfig } from '../backendConfig.js'
 import { backendDriver } from './index.js'
+
+// The document worker this CLI ships (renderer/worker.mjs; BACKENDS.md §3,
+// D1). A binary renders PDFs and workbooks through it, with this Node.
+export const DOCUMENT_WORKER = fileURLToPath(new URL('../../../renderer/worker.mjs', import.meta.url))
+
+// The environment a backend binary runs with: the caller's, plus where the
+// document worker and Node are (unless already set), plus `extra`.
+export function binaryEnv(extra = {}) {
+  return { TYLIX_RENDERER: DOCUMENT_WORKER, TYLIX_NODE: process.execPath, ...process.env, ...extra }
+}
 
 // Writes .tylix/config.json (tylix.config for the binary; see
 // backendConfig.js). Runs before every build, so a release build embeds
@@ -135,7 +146,7 @@ export async function backendApp(baseDir, config = null) {
 // Runs `<binary> <command>` in this terminal: signals are passed on and the
 // promise resolves with its exit code.
 export function runBinary(baseDir, bin, args) {
-  const child = spawn(bin, args, { cwd: baseDir, env: process.env, stdio: 'inherit' })
+  const child = spawn(bin, args, { cwd: baseDir, env: binaryEnv(), stdio: 'inherit' })
   const forward = (signal) => child.kill(signal)
   process.on('SIGINT', forward)
   process.on('SIGTERM', forward)
@@ -239,7 +250,7 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
       const bin = await driver.binary(baseDir)
       const current = spawn(bin, [], {
         cwd: baseDir,
-        env: { ...process.env, PORT: String(port), AUTO_PORT: 'false', TYLIX_DEV: '1' },
+        env: binaryEnv({ PORT: String(port), AUTO_PORT: 'false', TYLIX_DEV: '1' }),
         stdio: ['ignore', 'pipe', 'pipe'],
       })
       child = current

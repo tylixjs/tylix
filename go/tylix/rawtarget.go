@@ -36,6 +36,11 @@ func newTargetHeader() string {
 type rawTargetListener struct {
 	net.Listener
 	header string
+	// mapV4: the socket is IPv6 and also takes IPv4 (no HOST, or HOST=::).
+	// Node then reports an IPv4 client as "::ffff:127.0.0.1", where Go
+	// reports "127.0.0.1". The client IP is part of the login throttle keys
+	// and of the device list, so Go reports it as Node does.
+	mapV4 bool
 }
 
 func (l *rawTargetListener) Accept() (net.Conn, error) {
@@ -43,7 +48,26 @@ func (l *rawTargetListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &rawTargetConn{Conn: c, header: l.header}, nil
+	conn := &rawTargetConn{Conn: c, header: l.header}
+	if a, ok := c.RemoteAddr().(*net.TCPAddr); ok && l.mapV4 && a.IP.To4() != nil {
+		conn.remote = mappedV4Addr{a}
+	}
+	return conn, nil
+}
+
+// mappedV4Addr is an IPv4 client of a dual-stack socket, written as Node
+// writes it: "[::ffff:127.0.0.1]:51234".
+type mappedV4Addr struct{ *net.TCPAddr }
+
+func (a mappedV4Addr) String() string {
+	return net.JoinHostPort("::ffff:"+a.IP.To4().String(), strconv.Itoa(a.Port))
+}
+
+func (c *rawTargetConn) RemoteAddr() net.Addr {
+	if c.remote != nil {
+		return c.remote
+	}
+	return c.Conn.RemoteAddr()
 }
 
 type framing int
@@ -60,6 +84,7 @@ const (
 
 type rawTargetConn struct {
 	net.Conn
+	remote  net.Addr // when set, replaces Conn.RemoteAddr
 	header  string
 	state   framing
 	head    []byte // the head (or chunk line) read so far

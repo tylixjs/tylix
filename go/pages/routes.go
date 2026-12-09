@@ -4,9 +4,8 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/tylixjs/tylix/go/internal/jsstr"
 	"github.com/tylixjs/tylix/go/ordered"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/language"
 )
 
 // ErrBadParam is returned when a route matched but one of its params has a
@@ -100,10 +99,6 @@ func compileNotFound(entries []NotFoundEntry) []compiledNotFound {
 	return out
 }
 
-// String.prototype.toLowerCase: Unicode default lowercasing, final sigma
-// included.
-var lower = cases.Lower(language.Und)
-
 // pickNotFound is the closest _not-found page for a path (pickNotFound in
 // packages/cli/src/server/pageSources.js): decoded, lowercased, the entry
 // with the most matching prefix segments; the earlier one on a tie.
@@ -115,7 +110,7 @@ func pickNotFound(entries []compiledNotFound, path string) (string, bool) {
 	var parts []string
 	for _, s := range strings.Split(decoded, "/") {
 		if s != "" {
-			parts = append(parts, lower.String(s))
+			parts = append(parts, jsstr.Lower(s))
 		}
 	}
 	var best *compiledNotFound

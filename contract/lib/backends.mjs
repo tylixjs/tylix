@@ -48,6 +48,7 @@ function go() {
 // go/: one command per module, built into go/bin (ignored by git).
 const GO_FIXTURES = {
   http: './internal/cmd/http-conformance',
+  auth: './internal/cmd/auth-conformance',
 }
 
 function goBuild(pkg, name) {
@@ -80,9 +81,9 @@ export const BACKENDS = {
   go: {
     name: 'go',
     label: 'Go',
-    // G1 (2026-12-08): http. auth comes with G2, subsystems with G5,
-    // describe (TYLIX_DESCRIBE) with G3.
-    modules: ['http'],
+    // G1 (2026-12-08): http; G2: auth; G3: describe (on the auth
+    // fixture). subsystems come with G5.
+    modules: ['http', 'auth', 'describe'],
     fixture(module) {
       const pkg = GO_FIXTURES[module]
       if (!pkg) throw new Error(`The Go backend has no fixture for contract/${module} yet.`)

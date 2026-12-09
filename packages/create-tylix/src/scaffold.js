@@ -46,6 +46,7 @@ import { writeCapabilities } from './steps/writeCapabilities.js'
 import { writeFrontend } from './steps/writeFrontend.js'
 import { writeBackendStructure } from './steps/writeBackendStructure.js'
 import { writeRustBackend, pruneNodeApi } from './steps/writeRustBackend.js'
+import { fetchGoModules, fetchGoModulesHint, writeGoBackend } from './steps/writeGoBackend.js'
 import { initGit } from './steps/initGit.js'
 
 // Values and links in the brand blue; commands keep cyan so they read as
@@ -107,7 +108,7 @@ async function runWizard(initialProjectName, options = {}) {
       choices: [
         // The backend each one can use is said here, before it is asked:
         // only .tyx pages can have the Rust API.
-        { label: 'Tylix', value: 'tylix', hint: `(Recommended) .tyx pages ${dim('· Node.js or Rust API')}` },
+        { label: 'Tylix', value: 'tylix', hint: `(Recommended) .tyx pages ${dim('· Node.js, Rust or Go API')}` },
         { label: 'React', value: 'react', hint: `React + Vite ${dim('· Node.js API')}` },
         { label: 'Svelte', value: 'svelte', hint: `Svelte 5 + Vite ${dim('· Node.js API')}` },
         { label: 'Vue', value: 'vue', hint: `Vue 3 + Vite ${dim('· Node.js API')}` },
@@ -116,8 +117,8 @@ async function runWizard(initialProjectName, options = {}) {
     }),
   )
 
-  // The API server: Node (default) or Rust (rfcs/0001-rust-backend.md).
-  // Rust serves native .tyx pages only, so it is asked only for those.
+  // The API server: Node (default), Rust (rfcs/0001-rust-backend.md) or Go
+  // (rfcs/0002). Both serve native .tyx pages only, so they are asked only for those.
   const backend = frontend === 'tylix'
     ? await resolve(options.backend, DEFAULTS.backend, () =>
         select({
@@ -125,6 +126,7 @@ async function runWizard(initialProjectName, options = {}) {
           choices: [
             { label: 'Node.js', value: 'node', hint: '(Recommended) API in JavaScript or TypeScript' },
             { label: 'Rust', value: 'rust', hint: `Preview: API in Rust, one binary ${dim('· needs cargo; no MongoDB')}` },
+            { label: 'Go', value: 'go', hint: `Preview: API in Go, one binary ${dim('· needs Go; SQLite for now')}` },
           ],
         }),
       )
@@ -138,8 +140,8 @@ async function runWizard(initialProjectName, options = {}) {
       select({
         // With a Rust API, the language is only for what stays in
         // JavaScript or TypeScript: pages, tylix.config and migrations.
-        message: backend === 'rust'
-          ? `Choose your language ${dim('for pages, config and migrations (the API is Rust)')}`
+        message: backend === 'rust' || backend === 'go'
+          ? `Choose your language ${dim(`for pages, config and migrations (the API is ${backend === 'go' ? 'Go' : 'Rust'})`)}`
           : 'Choose your language',
         choices: [
           {
@@ -152,8 +154,9 @@ async function runWizard(initialProjectName, options = {}) {
       }),
   )
 
+  // The Go backend runs on SQLite until step G4.
   const database = await resolve(
-    options.database,
+    backend === 'go' ? 'sqlite' : options.database,
     DEFAULTS.database,
     () =>
       select({
@@ -271,7 +274,7 @@ async function runWizard(initialProjectName, options = {}) {
     `Frontend          ${accent(FRONTEND_LABELS[frontend] ?? frontend)}`,
   )
   console.log(
-    `Backend           ${backend === 'rust' ? `${accent('Rust')} ${dim('(server/)')}` : accent('Node.js')}`,
+    `Backend           ${backend === 'rust' || backend === 'go' ? `${accent(backend === 'go' ? 'Go' : 'Rust')} ${dim('(server/)')}` : accent('Node.js')}`,
   )
   console.log(
     `Language          ${accent(language === 'javascript' ? 'JavaScript' : 'TypeScript')}`,
@@ -417,10 +420,13 @@ async function runBuildSteps(config) {
     )
   }
 
-  // backend: 'rust': the API is server/ (Rust), so the Node API folders
+  // backend: 'rust' or 'go': the API is server/, so the Node API folders
   // (routes, controllers, validators, middleware) are left out.
   const rust = config.backend === 'rust'
-  if (!rust) steps.push({ label: 'Creating middleware', fn: () => writeMiddleware(config) })
+  const golang = config.backend === 'go'
+  // Rust or Go: the API is a binary built from server/.
+  const compiled = rust || golang
+  if (!compiled) steps.push({ label: 'Creating middleware', fn: () => writeMiddleware(config) })
   if (!hosted) {
     steps.push(
       { label: 'Creating layouts', fn: () => writeLayout(config) },
@@ -431,6 +437,17 @@ async function runBuildSteps(config) {
     steps.push(
       { label: 'Creating backend folders', fn: () => writeBackendStructure(config) },
       { label: 'Creating the Rust backend', fn: () => writeRustBackend(config) },
+    )
+  } else if (golang) {
+    steps.push(
+      { label: 'Creating backend folders', fn: () => writeBackendStructure(config) },
+      { label: 'Creating the Go backend', fn: () => writeGoBackend(config) },
+      {
+        label: 'Fetching Go modules',
+        fn: () => fetchGoModules(config),
+        optional: true,
+        warningMessage: fetchGoModulesHint(config),
+      },
     )
   } else {
     steps.push(
@@ -452,14 +469,14 @@ async function runBuildSteps(config) {
             await writePage(config, 'posts/Index')
             await writePage(config, 'posts/[id]')
           }
-          if (!rust) await writePublicPostRoutes(config)
+          if (!compiled) await writePublicPostRoutes(config)
         },
       },
     )
   }
-  if (rust) {
+  if (compiled) {
     // After make:auth and the Post feature: they write the posts and users
-    // models and migrations the Rust app uses, and Node controllers it doesn't.
+    // models and migrations the Rust or Go app uses, and Node controllers it doesn't.
     steps.push({ label: 'Removing the Node API (served by server/)', fn: () => pruneNodeApi(config) })
   }
   if (config.pwa) {
@@ -570,10 +587,14 @@ function printSuccessScreen(config) {
     console.log(bold('Backend'))
     console.log(`${green('✓')} Rust ${dim('server/ (routes in server/src/routes/)')}\n`)
   }
+  if (config.backend === 'go') {
+    console.log(bold('Backend'))
+    console.log(`${green('✓')} Go ${dim('server/ (routes in server/routes/)')}\n`)
+  }
 
   if (config.authEnabled) {
     console.log(bold('API'))
-    if (config.backend === 'rust') console.log('GET    /api/hello')
+    if (config.backend === 'rust' || config.backend === 'go') console.log('GET    /api/hello')
     console.log('POST   /api/register')
     console.log('POST   /api/login')
     console.log('POST   /api/auth/refresh')
@@ -608,6 +629,9 @@ function printSuccessScreen(config) {
   console.log(cyan(runScriptCommand(pm, 'dev')))
   if (config.backend === 'rust') {
     console.log(dim('\nThe first "dev" compiles server/ with cargo, which takes a minute or two.'))
+  }
+  if (config.backend === 'go') {
+    console.log(dim('\nThe first "dev" compiles server/ with go build, which takes a few seconds.'))
   }
   if (config.authEnabled) {
     console.log(

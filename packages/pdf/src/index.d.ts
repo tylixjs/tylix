@@ -180,7 +180,18 @@ export interface PdfDefinition {
   subject?: string
   keywords?: string | string[]
   lang?: string
-  info?: { title?: string; author?: string; subject?: string; keywords?: string | string[]; creator?: string; producer?: string; creationDate?: Date }
+  info?: {
+    title?: string
+    author?: string
+    subject?: string
+    keywords?: string | string[]
+    creator?: string
+    producer?: string
+    /** A Date or an ISO 8601 string. Default: now. */
+    creationDate?: Date | string
+    /** Fixes the document id, so the same description gives the same bytes. Default: a new id per document. */
+    id?: string
+  }
   /** TrueType / OpenType fonts by family name. */
   fonts?: Record<string, Source | FontFiles>
   /** Families to use for characters the main font can't draw. */

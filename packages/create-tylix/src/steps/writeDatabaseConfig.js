@@ -73,7 +73,9 @@ export async function writeDatabaseConfig(config) {
       '__BACKEND__',
       config.backend === 'rust'
         ? '  // The API runs in Rust: server/ (tylix dev builds and runs it; tylix\n  // build makes one binary with the pages inside; tylix start runs it).\n  backend: "rust",\n'
-        : '',
+        : config.backend === 'go'
+          ? '  // The API runs in Go: server/ (tylix dev builds and runs it; tylix\n  // build makes one binary with the pages inside; tylix start runs it).\n  backend: "go",\n'
+          : '',
     ),
   )
 }

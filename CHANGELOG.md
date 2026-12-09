@@ -13,6 +13,28 @@ All Tylix packages share one version number and are released together.
   now rejects those as Node does. Both are checked against the new
   `contract/validation/vectors.json` (2 998 cases).
 
+### Fix: one badly encoded cookie made every route answer 400
+- `parseCookies` (`@tylix/core`) threw on a cookie value that isn't valid
+  percent-encoding (`bad=%E0%A4%A`), so every matched route answered
+  `400 Bad Request` while that cookie was set. Pages still loaded, which
+  hid it. Any site on a sibling subdomain can plant such a cookie. The
+  value is now kept as sent, as `@tylix/auth`'s cookie reader and the Rust
+  backend already did. Checked by the new `http.cookies.bad-escape` case.
+
+### PDF and Excel: the same document every time, and workbooks from data
+- `@tylix/pdf`: `info.id` fixes the document id and `info.creationDate`
+  takes an ISO 8601 string as well as a `Date`, so the same description
+  gives the same bytes.
+- `@tylix/excel`: `renderXlsx(description)` renders a workbook described
+  as plain data (`{ sheets: [{ name, columns, rows }], names }`), the twin
+  of `renderPdf`. In a date, datetime or time column an ISO 8601 string
+  is written as a date. New `modified` option (also dates the files inside
+  the .xlsx); `created` and `modified` take ISO strings.
+- `contract/documents/vectors.json`: PDFs, workbooks and CSV with the
+  bytes they must render to, the reference for Go, Rust and Java document
+  builders and renderers (BACKENDS.md §3, step D0). Checked by
+  `npm run test:contract`.
+
 ### More backends: shared groundwork (RFC 0002, step B0)
 - `tylix test` runs the app's tests with its backend's runner (Rust:
   `cargo test` on `server/`), then the Node tests in `tests/` if any.
@@ -61,6 +83,67 @@ All Tylix packages share one version number and are released together.
   byte for byte the same as Node. CI runs it in the "Go backend" job.
 - Internals: contract backends list the modules they have fixtures for, so
   `node contract/auth/run.mjs` without `--only` skips Go until G2.
+
+### Go backend: step G2, sign-up and sessions (RFC 0002)
+- `tylix.New().Auth()` serves the routes of the `AuthController` that
+  `tylix make:auth` generates for Node, on the same tables, cookies and
+  tokens: register, email verification, login with the shared throttle,
+  refresh (rotation, the grace for parallel tabs, reuse detection),
+  logout, logout-all, `/api/me` with roles and permissions, the device
+  list, change password, forgot / reset password and Google / GitHub
+  sign-in. `tylix.RequireAuth` guards routes of your own; `Ctx.User` is
+  the signed-in user.
+- Packages `db` (SQLite), `store` and `ratelimit` (Node's keys, so limits
+  count across Node and Go), and the parts of `mail`, `permissions` and
+  `queue` that auth needs.
+- The client IP of an IPv4 visitor on a dual-stack socket reads
+  `::ffff:127.0.0.1`, as in Node and Rust, so login throttles and the
+  device list agree across servers.
+- `contract/auth` passes on Go: 82 of 82 steps the same as Node, and
+  `auth.mixed` (sign up on one server, refresh on the other, one throttle,
+  a reset link mailed by Node used on Go) 33 of 33. The runner now resets
+  the per-IP route limits before each backend, since every server shares
+  them.
+
+### PDF and Excel from Go (and soon Rust and Java): the renderer worker (step D1)
+- `@tylix/cli` ships `renderer/documents.js`, `@tylix/pdf`, `@tylix/excel`
+  and `@tylix/charts` bundled into one file with no file system access,
+  and `renderer/worker.mjs`, which a backend starts with `node` and talks
+  to over stdin/stdout (length-prefixed JSON frames: render a PDF or a
+  workbook, read an .xlsx). No port and nothing to deploy: the worker
+  starts on the first document. `scripts/bundle-renderer.mjs --check`
+  keeps the bundle in step with the packages, and the D0 vectors render
+  through the worker to the same bytes as Node in-process.
+- Go: package `documents` (`c.Documents().PDF(ctx, doc)`, `.XLSX`,
+  `.ReadXLSX`) keeps a small pool of workers, restarts one that died, and
+  stops it when the request is cancelled. `tylix dev` and `tylix start`
+  tell the binary where Node and the worker are (`TYLIX_NODE`,
+  `TYLIX_RENDERER`).
+- Fix: a damaged PNG or a damaged .xlsx made `@tylix/pdf` and
+  `@tylix/excel` crash the process (an unhandled rejection inside the
+  decompressor) instead of throwing. They now throw "The compressed data
+  is damaged (incorrect data check)".
+
+### Go backend: step G3, `tylix dev` and `create-tylix --backend go` (RFC 0002)
+- `backend: "go"` in tylix.config. `tylix dev` builds `server/` with
+  `go build`, runs it behind the dev server, rebuilds when a `.go` file is
+  saved and shows compile errors on the dev error page. `tylix build`
+  packs the pages into the binary (`//go:embed tylix.pack`, built with
+  `CGO_ENABLED=0`), `tylix start` runs it, `tylix test` runs `go test ./...`.
+- `npm create tylix -- --backend go`: the starter app with its API in Go
+  (`server/main.go`, `server/routes/`: hello, posts and uploads, the
+  same routes and messages as the Node starter). .tyx pages and SQLite
+  for now; the other databases come with G4. Generators that would write
+  Node code (`make:feature`, `make:api`, `make:job`, ...) stop with a
+  hint until G6; `make:auth`, `make:mail` and `make:migration` work.
+- Typed client: `tylix.PostJSON`, `PutJSON` and `PatchJSON` decode the
+  body into a struct (type errors answer 422 with Node's messages), and
+  `tylix routes:types` writes `app/types/api.d.ts` from each handler's
+  return type and body type (`TYLIX_DESCRIBE`). `contract/describe` passes
+  on Go, with a new golden file for the auth routes (Rust passes it too).
+- Also new: `tylix.Invalid(field, msg)` for 422 answers, `Route.Auth()`,
+  `db.Decode[T]` and `db.DecodeAll[T]` for rows, `c.Mail()`.
+- Starter apps on Rust and Go get `tylix test` as their `npm test` script.
 
 ## 2.4.3
 

@@ -327,6 +327,14 @@ metadata; viewers show the title in their title bar.
 relative file paths; `compress: false` leaves streams readable for
 debugging.
 
+Each render gets a new document id and the current time. To get the same
+bytes from the same description (for tests, caching or checksums), fix
+both:
+
+```js
+await renderPdf({ info: { id: 'invoice-1042', creationDate: '2026-01-02T03:04:05Z' }, content })
+```
+
 ## Limits
 
 - **Complex scripts:** Arabic, Hebrew and Indic text needs shaping and

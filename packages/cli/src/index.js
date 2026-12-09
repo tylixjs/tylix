@@ -127,6 +127,10 @@ async function main() {
     const { refuseInRustApp } = await import('./commands/makeRust.js')
     await refuseInRustApp(command)
   }
+  if (command?.startsWith('make:') || command?.startsWith('field:') || command === 'remove:feature') {
+    const { refuseInGoApp } = await import('./commands/makeRust.js')
+    await refuseInGoApp(command)
+  }
 
   if (command === 'migrate') {
     await migrate()

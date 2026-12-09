@@ -1,0 +1,389 @@
+// Package store is the app's store (STORE_DRIVER), as @tylix/core's
+// getStore(): a key-value store with expiry and atomic counters, shared by
+// every process of the app (except the memory driver). Rate limits and
+// the login throttle count in it.
+//
+//	STORE_DRIVER=database (default)  the app's database: table tylix_store,
+//	                                 created on first use with Node's definition
+//	STORE_DRIVER=memory              this process only
+//
+// Keys (STORE_PREFIX, default the app name), values (JSON text) and
+// statements are Node's, so a Node and a Go server on one store count the
+// same login failures. Redis, messages (publish/subscribe) and the cache
+// follow in step G5 (rfcs/0002-go-and-java-backends.md).
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/tylixjs/tylix/go/db"
+	"github.com/tylixjs/tylix/go/env"
+	"github.com/tylixjs/tylix/go/ordered"
+)
+
+// Store is the app's store. Safe for concurrent use.
+type Store struct {
+	driver driver
+	prefix string
+}
+
+type driver interface {
+	get(ctx context.Context, key string) (any, bool, error)
+	set(ctx context.Context, key string, value any, ttl time.Duration) error
+	delete(ctx context.Context, key string) error
+	deletePrefix(ctx context.Context, prefix string) (int64, error)
+	increment(ctx context.Context, key string, by int64, ttl time.Duration) (int64, error)
+	name() string
+}
+
+// DefaultPrefix is the default STORE_PREFIX: the app name, lowercased,
+// with runs of other characters turned into "-", then ":".
+func DefaultPrefix(appName string) string {
+	var b strings.Builder
+	dash := false
+	for _, c := range strings.ToLower(appName) {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			b.WriteRune(c)
+			dash = false
+		} else if !dash {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	return b.String() + ":"
+}
+
+// FromEnv is the store .env describes: STORE_DRIVER (default database,
+// which needs d) and STORE_PREFIX (default from APP_NAME).
+func FromEnv(e *env.Env, d *db.DB) (*Store, error) {
+	prefix, ok := e.Lookup("STORE_PREFIX")
+	if !ok {
+		name := strings.TrimSpace(e.Get("APP_NAME"))
+		if name == "" {
+			name = "Tylix"
+		}
+		prefix = DefaultPrefix(name)
+	}
+	driver := strings.ToLower(strings.TrimSpace(e.Get("STORE_DRIVER")))
+	switch driver {
+	case "", "database":
+		if d == nil {
+			return nil, errors.New("STORE_DRIVER=database needs the app's database")
+		}
+		return Database(d, prefix), nil
+	case "memory":
+		return Memory(prefix), nil
+	case "redis":
+		return nil, errors.New("STORE_DRIVER=redis isn't supported by the Go backend yet (step G5 of rfcs/0002-go-and-java-backends.md); use database or memory")
+	default:
+		return nil, fmt.Errorf("unknown store driver %q: use memory, database or redis", driver)
+	}
+}
+
+// Memory is a store in this process only.
+func Memory(prefix string) *Store {
+	return &Store{driver: &memoryStore{values: map[string]memoryValue{}}, prefix: prefix}
+}
+
+// Database is a store in the app's database (tables created on first
+// use).
+func Database(d *db.DB, prefix string) *Store {
+	s := &databaseStore{db: d, sweepEvery: time.Minute}
+	s.lastSweep.Store(time.Now().UnixMilli())
+	return &Store{driver: s, prefix: prefix}
+}
+
+// Driver is "database" or "memory".
+func (s *Store) Driver() string { return s.driver.name() }
+
+// Get is a value (as ordered.Decode reads JSON) and whether it is set.
+func (s *Store) Get(ctx context.Context, key string) (any, bool, error) {
+	return s.driver.get(ctx, s.prefix+key)
+}
+
+// Set stores a value; ttl 0 keeps it until deleted.
+func (s *Store) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	return s.driver.set(ctx, s.prefix+key, value, max(ttl, 0))
+}
+
+// Delete removes a key.
+func (s *Store) Delete(ctx context.Context, key string) error {
+	return s.driver.delete(ctx, s.prefix+key)
+}
+
+// DeletePrefix removes every key that starts with prefix and returns how
+// many there were.
+func (s *Store) DeletePrefix(ctx context.Context, prefix string) (int64, error) {
+	return s.driver.deletePrefix(ctx, s.prefix+prefix)
+}
+
+// Increment adds by to a counter (created at by, with ttl, when missing or
+// expired) and returns the new count.
+func (s *Store) Increment(ctx context.Context, key string, by int64, ttl time.Duration) (int64, error) {
+	return s.driver.increment(ctx, s.prefix+key, by, max(ttl, 0))
+}
+
+// Ping returns nil when the store answers.
+func (s *Store) Ping(ctx context.Context) error {
+	_, _, err := s.Get(ctx, "__ready")
+	return err
+}
+
+// ---- memory ----
+
+type memoryValue struct {
+	value   any
+	expires int64 // ms; 0: never
+}
+
+type memoryStore struct {
+	mu     sync.Mutex
+	values map[string]memoryValue
+}
+
+func (m *memoryStore) name() string { return "memory" }
+
+func expiry(ttl time.Duration) int64 {
+	if ttl <= 0 {
+		return 0
+	}
+	return time.Now().Add(ttl).UnixMilli()
+}
+
+func (m *memoryStore) live(key string) (memoryValue, bool) {
+	v, ok := m.values[key]
+	if ok && v.expires != 0 && v.expires <= time.Now().UnixMilli() {
+		delete(m.values, key)
+		return memoryValue{}, false
+	}
+	return v, ok
+}
+
+func (m *memoryStore) get(_ context.Context, key string) (any, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.live(key)
+	if !ok {
+		return nil, false, nil
+	}
+	// Stored as JSON, as the shared drivers do: a caller never shares a
+	// value with the store.
+	text, err := ordered.Marshal(v.value)
+	if err != nil {
+		return nil, false, err
+	}
+	out, err := ordered.Decode(text)
+	return out, err == nil, err
+}
+
+func (m *memoryStore) set(_ context.Context, key string, value any, ttl time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.values[key] = memoryValue{value, expiry(ttl)}
+	return nil
+}
+
+func (m *memoryStore) delete(_ context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.values, key)
+	return nil
+}
+
+func (m *memoryStore) deletePrefix(_ context.Context, prefix string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for k := range m.values {
+		if strings.HasPrefix(k, prefix) {
+			delete(m.values, k)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *memoryStore) increment(_ context.Context, key string, by int64, ttl time.Duration) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.live(key)
+	if !ok {
+		m.values[key] = memoryValue{by, expiry(ttl)}
+		return by, nil
+	}
+	n, _ := db.Int64(v.value)
+	v.value = n + by
+	m.values[key] = v
+	return n + by, nil
+}
+
+// ---- database ----
+
+// databaseStore is STORE_DRIVER=database (createDatabaseStore): values in
+// tylix_store, the same table, index, statements and value encoding (JSON
+// text) as Node. Expired values are swept at most once a minute, after a
+// write.
+type databaseStore struct {
+	db         *db.DB
+	mu         sync.Mutex
+	ready      bool
+	lastSweep  atomic.Int64
+	sweepEvery time.Duration
+}
+
+func (s *databaseStore) name() string { return "database" }
+
+// Several processes start at once and race to create the same table or
+// index; the loser gets "already exists". The object is there, which is
+// all that's needed.
+func alreadyExists(err error) bool {
+	var e *db.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	m := strings.ToLower(e.Message)
+	return strings.Contains(m, "already exists") || strings.Contains(m, "duplicate key name") || db.IsUniqueViolation(err)
+}
+
+func (s *databaseStore) q(name string) string { return s.db.Quote(name) }
+
+func (s *databaseStore) setup(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ready {
+		return nil
+	}
+	statements := []string{
+		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s TEXT PRIMARY KEY, %s TEXT, %s INTEGER)", s.q("tylix_store"), s.q("key"), s.q("value"), s.q("expires_at")),
+		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s INTEGER PRIMARY KEY AUTOINCREMENT, %s TEXT, %s TEXT, %s INTEGER)", s.q("tylix_events"), s.q("id"), s.q("channel"), s.q("message"), s.q("created_at")),
+		fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s)", s.q("tylix_store_expires_at"), s.q("tylix_store"), s.q("expires_at")),
+		fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s)", s.q("tylix_events_created_at"), s.q("tylix_events"), s.q("created_at")),
+	}
+	for _, sql := range statements {
+		if _, err := s.db.Run(ctx, sql); err != nil && !alreadyExists(err) {
+			return err
+		}
+	}
+	s.ready = true
+	return nil
+}
+
+func (s *databaseStore) sweepSQL() string {
+	return fmt.Sprintf("DELETE FROM %s WHERE %s IS NOT NULL AND %s <= ?", s.q("tylix_store"), s.q("expires_at"), s.q("expires_at"))
+}
+
+// maybeSweep deletes expired values in the background when the last sweep
+// is old enough. Without it, keys nobody reads again (a rate limit's
+// window for one IP) would stay forever.
+func (s *databaseStore) maybeSweep() {
+	now := time.Now().UnixMilli()
+	last := s.lastSweep.Load()
+	if now-last < s.sweepEvery.Milliseconds() || !s.lastSweep.CompareAndSwap(last, now) {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = s.db.Run(ctx, s.sweepSQL(), time.Now().UnixMilli()) // the next sweep catches up
+	}()
+}
+
+func (s *databaseStore) get(ctx context.Context, key string) (any, bool, error) {
+	if err := s.setup(ctx); err != nil {
+		return nil, false, err
+	}
+	row, err := s.db.Get(ctx, fmt.Sprintf("SELECT %s, %s FROM %s WHERE %s = ?", s.q("value"), s.q("expires_at"), s.q("tylix_store"), s.q("key")), key)
+	if err != nil || row == nil {
+		return nil, false, err
+	}
+	exp, _ := row.Get("expires_at")
+	if n, ok := db.Int64(exp); ok && exp != nil && n <= time.Now().UnixMilli() {
+		return nil, false, s.delete(ctx, key)
+	}
+	text, _ := row.String("value")
+	v, err := ordered.Decode([]byte(text))
+	if err != nil {
+		return nil, false, nil
+	}
+	return v, true, nil
+}
+
+func (s *databaseStore) set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	if err := s.setup(ctx); err != nil {
+		return err
+	}
+	text, err := ordered.MarshalString(value)
+	if err != nil {
+		return err
+	}
+	var expires any
+	if ttl > 0 {
+		expires = time.Now().Add(ttl).UnixMilli()
+	}
+	k, v, e := s.q("key"), s.q("value"), s.q("expires_at")
+	_, err = s.db.Get(ctx, fmt.Sprintf("INSERT INTO %s (%s, %s, %s) VALUES (?, ?, ?) ON CONFLICT (%s) DO UPDATE SET %s = excluded.%s, %s = excluded.%s RETURNING %s",
+		s.q("tylix_store"), k, v, e, k, v, v, e, e, k), key, text, expires)
+	if err == nil {
+		s.maybeSweep()
+	}
+	return err
+}
+
+func (s *databaseStore) delete(ctx context.Context, key string) error {
+	if err := s.setup(ctx); err != nil {
+		return err
+	}
+	_, err := s.db.Run(ctx, fmt.Sprintf("DELETE FROM %s WHERE %s = ?", s.q("tylix_store"), s.q("key")), key)
+	return err
+}
+
+func (s *databaseStore) deletePrefix(ctx context.Context, prefix string) (int64, error) {
+	if err := s.setup(ctx); err != nil {
+		return 0, err
+	}
+	// "!" escapes LIKE wildcards: a backslash would itself need escaping
+	// on MySQL.
+	var b strings.Builder
+	for _, c := range prefix {
+		if c == '!' || c == '%' || c == '_' {
+			b.WriteByte('!')
+		}
+		b.WriteRune(c)
+	}
+	b.WriteByte('%')
+	res, err := s.db.Run(ctx, fmt.Sprintf("DELETE FROM %s WHERE %s LIKE ? ESCAPE '!'", s.q("tylix_store"), s.q("key")), b.String())
+	return res.Changes, err
+}
+
+func (s *databaseStore) increment(ctx context.Context, key string, by int64, ttl time.Duration) (int64, error) {
+	if err := s.setup(ctx); err != nil {
+		return 0, err
+	}
+	s.maybeSweep()
+	now := time.Now().UnixMilli()
+	var fresh any
+	if ttl > 0 {
+		fresh = now + ttl.Milliseconds()
+	}
+	t, k, v, e := s.q("tylix_store"), s.q("key"), s.q("value"), s.q("expires_at")
+	expired := fmt.Sprintf("%s.%s IS NOT NULL AND %s.%s <= ?", t, e, t, e)
+	by64 := fmt.Sprint(by)
+	row, err := s.db.Get(ctx, fmt.Sprintf(
+		"INSERT INTO %s (%s, %s, %s) VALUES (?, ?, ?) ON CONFLICT (%s) DO UPDATE SET %s = CASE WHEN %s THEN ? ELSE CAST(CAST(%s.%s AS INTEGER) + CAST(? AS INTEGER) AS TEXT) END, %s = CASE WHEN %s THEN ? ELSE %s.%s END RETURNING %s",
+		t, k, v, e, k, v, expired, t, v, e, expired, t, e, v),
+		key, by64, fresh, now, by64, by, now, fresh)
+	if err != nil || row == nil {
+		return by, err
+	}
+	value, _ := row.Get("value")
+	if n, ok := db.Int64(value); ok {
+		return n, nil
+	}
+	return by, nil
+}

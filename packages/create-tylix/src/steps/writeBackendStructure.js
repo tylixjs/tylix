@@ -156,6 +156,7 @@ ${cases.join('\n\n')}
 
 function readme(config, ext) {
   if (config.backend === 'rust') return rustReadme(config, ext)
+  if (config.backend === 'go') return goReadme(config)
   const hosted = config.frontend !== 'tylix'
   const frontend = FRONTEND_NAMES[config.frontend] ?? config.frontend
   const pages = hosted
@@ -232,7 +233,7 @@ A Tylix app: .tyx pages with the API in Rust (server/). Needs cargo
 
 \`\`\`sh
 npm run dev        # http://localhost:3000; rebuilds server/ when a .rs file is saved
-npm test           # cargo test in server/
+npm test           # tylix test: cargo test in server/
 npm run doctor     # checks config, database, migrations and frontend
 npm run build      # pages, then cargo build --release (one binary)
 npm start          # runs that binary (after build and migrate)
@@ -270,6 +271,54 @@ tylix make:page Reports --auth                          # a page and its route
 `
 }
 
+// backend: "go": the API is the Go module in server/; app/ keeps the pages
+// and the Node code the CLI still runs for every backend.
+function goReadme(config) {
+  return `# ${config.projectName}
+
+A Tylix app: .tyx pages with the API in Go (server/). Needs Go 1.26 or
+newer (https://go.dev/dl).
+
+## Run it
+
+\`\`\`sh
+npm run dev        # http://localhost:3000; rebuilds server/ when a .go file is saved
+npm test           # tylix test: go test ./... in server/
+npm run doctor     # checks config, database, migrations and frontend
+npm run build      # pages, then go build (one binary, pages inside)
+npm start          # runs that binary (after build and migrate)
+\`\`\`
+
+## Layout
+
+\`\`\`
+server/main.go          the app: tylix.New() with auth and routes
+server/routes/          API routes, everything under /api/
+server/tylix.pack       the pages the binary serves (written by the build)
+app/pages/              .tyx pages (the file name is the URL) and components/
+resources/mail/         mail views (c.Mail() in Go)
+database/migrations/    schema changes (tylix migrate)
+public/                 static files, served as-is
+\`\`\`
+
+Routes in server/routes/ get typed clients in app/types/api.d.ts
+(\`tylix routes:types\`, and on every rebuild in dev): a handler's return
+type, and the body type of tylix.PostJSON, PutJSON and PatchJSON.
+
+## Make things
+
+\`\`\`sh
+tylix make:migration add_status_to_posts   # a schema change
+tylix make:page Reports --auth             # a page and its route
+tylix make:mail Invoice                    # resources/mail/invoice.html
+\`\`\`
+
+Generators that write Go (make:feature, make:api, make:job, ...) come
+with a later release; write routes by hand in server/routes/ meanwhile
+(server/routes/posts.go is a full example).
+`
+}
+
 export async function writeBackendStructure(config) {
   const targetDir = path.join(process.cwd(), config.projectName)
   const isTs = config.language === 'typescript'
@@ -283,9 +332,9 @@ export async function writeBackendStructure(config) {
     })
   }
 
-  // A Rust app's API is server/: no Node routes, controllers, validators,
+  // A Rust or Go app's API is server/: no Node routes, controllers, validators,
   // middleware or in-process API tests (they would test Node, not Rust).
-  const rust = config.backend === 'rust'
+  const rust = config.backend === 'rust' || config.backend === 'go'
   for (const folder of Object.keys(GUIDES)) {
     if (rust && RUST_SKIPPED.includes(folder)) continue
     await write(path.join(folder, 'README.md'), guide(folder, ext))

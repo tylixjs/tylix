@@ -210,14 +210,14 @@ func TestQueryAndCookies(t *testing.T) {
 	}
 	r, _ := http.NewRequest("GET", "/", nil)
 	r.Header.Add("Cookie", "theme=dark; flag; =x;  name = a%20b ; theme=light")
-	c, err := parseCookies(r)
-	got, _ = ordered.MarshalString(c)
-	if err != nil || got != `{"theme":"light","name":"a b"}` {
-		t.Errorf("cookies %s %v", got, err)
+	got, _ = ordered.MarshalString(parseCookies(r))
+	if got != `{"theme":"light","name":"a b"}` {
+		t.Errorf("cookies %s", got)
 	}
-	r.Header.Set("Cookie", "bad=%E0%A4%A")
-	if _, err := parseCookies(r); err == nil {
-		t.Error("a bad escape in a cookie is a 400 in Node")
+	r.Header.Set("Cookie", "bad=%E0%A4%A; ok=%41")
+	got, _ = ordered.MarshalString(parseCookies(r))
+	if want := `{"bad":"%E0%A4%A","ok":"A"}`; got != want {
+		t.Errorf("a bad escape is kept as sent, as in Node: %s, want %s", got, want)
 	}
 }
 
@@ -289,5 +289,42 @@ func TestConfigDefaultsFollowNode(t *testing.T) {
 	dev := ConfigFromEnv(env.FromMap(nil))
 	if dev.CSPMode != CSPOff || !dev.AutoPort || dev.AccessLog != AccessLogAPI {
 		t.Errorf("development %+v", dev)
+	}
+}
+
+// An IPv4 client of a dual-stack socket reads as Node reports it
+// ("::ffff:127.0.0.1"), since the client IP is part of the shared login
+// throttle keys; a plain IPv4 socket reports "127.0.0.1".
+func TestClientIPOfDualStackSocket(t *testing.T) {
+	for _, tc := range []struct{ listen, want string }{
+		{"[::]:0", "::ffff:127.0.0.1"},
+		{"127.0.0.1:0", "127.0.0.1"},
+	} {
+		app := WithEnv(env.FromMap(map[string]string{"NODE_ENV": "production", "LOG_LEVEL": "silent"}))
+		app.Routes(func(r *Router) {
+			Get(r, "/api/ip", func(c *Ctx) (*ordered.Object, error) { return ordered.New("ip", c.Info.IP), nil })
+		})
+		h, err := app.Handler()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("tcp", tc.listen)
+		if err != nil {
+			t.Skipf("%s: %v", tc.listen, err)
+		}
+		srv := &http.Server{Handler: h}
+		go srv.Serve(Listener(ln, h))
+		port := ln.Addr().(*net.TCPAddr).Port
+		res, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/api/ip", port))
+		if err != nil {
+			srv.Close()
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		srv.Close()
+		if want := `{"ip":"` + tc.want + `"}`; string(body) != want {
+			t.Errorf("listening on %s: got %s, want %s", tc.listen, body, want)
+		}
 	}
 }

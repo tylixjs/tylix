@@ -1,17 +1,27 @@
 # Tylix Go backend (`github.com/tylixjs/tylix/go`)
 
 The Go side of `backend: 'go'` (see `rfcs/0002-go-and-java-backends.md`).
-Like the Rust backend, it will serve an app's API, and in production its
+Like the Rust backend, it serves an app's API, and in production its
 pages too, from one binary, while the app keeps its `.tyx` pages, its
 database and the `tylix` CLI.
 
-Steps **G0** (auth) and **G1** (the HTTP server and pages) are done.
-`backend: 'go'` in an app (`tylix dev`, `create-tylix --backend go`)
-arrives with G3; `docs/roadmap/BACKENDS.md` tracks every feature.
+Steps **G0** (auth), **G1** (the HTTP server and pages), **G2** (sign-up
+and sessions on SQLite) and **G3** (`tylix dev`, `create-tylix --backend
+go`, the typed client) are done, a preview: SQLite only until G4, jobs
+and seeders with G5. `docs/roadmap/BACKENDS.md` tracks every feature.
+
+```sh
+npm create tylix@latest my-app -- --backend go
+cd my-app && npm run dev   # builds server/ with go build, rebuilds on save
+```
 
 | Package | Status |
 |---|---|
-| `tylix` | The server: routes and middleware, errors (`tylix.Abort`), body limits, security headers, CSP, the same-site write check, JSON compression, error pages, `/health`, `/ready`, maintenance mode, graceful shutdown. Passes `contract/http` byte for byte. G1. |
+| `tylix` | The server: routes and middleware, errors (`tylix.Abort`), body limits, security headers, CSP, the same-site write check, JSON compression, error pages, `/health`, `/ready`, maintenance mode, graceful shutdown. Passes `contract/http` byte for byte. G1. Sign-up, login, sessions, email verification, password reset and Google/GitHub sign-in (`App.Auth`, `RequireAuth`) on the tables `tylix make:auth` creates. Passes `contract/auth`, sharing a database with Node. G2. |
+| `db` | The app's database (SQLite so far; MySQL, MariaDB and PostgreSQL with G4): a small query builder, rows as the ORM returns them. G2. |
+| `store`, `ratelimit` | The shared store (memory or database, Node's keys) and the rate limits and login throttle on it. G2. |
+| `mail`, `permissions`, `queue` | What auth needs from them: mail views and the log transport with `mail_logs`, the `access` snapshot, dispatching a job. The rest comes with G4 and G5. G2. |
+| `documents` | PDFs and workbooks (`@tylix/pdf`, `@tylix/excel`) rendered by a Node worker the package starts and keeps (D1), and `.xlsx` read back into rows. |
 | `pages` | The page bundle (`.tylix/pages`), `public/`, PWA files, and packs to embed in a binary (the same format as the Rust crate's). G1. |
 | `env` | `.env` files and `.tylix/config.json`, read as Node reads them. G1. |
 | `auth` | Password hashes, keyring, JWTs, refresh hashes, cookies, sealed values, legacy tokens, TOTP and recovery codes, byte-compatible with `@tylix/auth` and `tylix-auth`. Passes `contract/auth/vectors.json` both ways. Works on its own, in any Go program. G0. |
@@ -68,6 +78,58 @@ with a bare `400` before any handler runs; Node shows its error pages
 instead. `Run` (and `tylix.Listener`, if you serve `Handler()` yourself)
 handles those requests too, so the answers stay Node's.
 
+### Bodies, validation and the typed client
+
+```go
+type PostInput struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+func routes(r *tylix.Router) {
+	tylix.PostJSON(r, "/api/posts", store).Auth()
+}
+
+func store(c *tylix.Ctx, in PostInput) (*Post, error) {
+	if in.Title == "" {
+		return nil, tylix.Invalid("title", "The title field is required.") // 422 {"errors": {...}}
+	}
+	// ...
+}
+```
+
+`PostJSON`, `PutJSON` and `PatchJSON` decode the body into the struct; a
+field of the wrong type answers 422 with Node's message ("This field must
+be a string."). `.Auth()` lets only signed-in users through (`c.User()`).
+Run with `TYLIX_DESCRIBE=1`, the binary prints its routes and their types
+(`contract/describe`), which `tylix routes:types` turns into
+`app/types/api.d.ts`: each handler's return type is the response, the
+`PostJSON` struct the body. Rows decode into structs with
+`db.Decode[Post](row)` and `db.DecodeAll[Post](rows)`.
+
+### Documents
+
+```go
+func invoice(c *tylix.Ctx) (*tylix.Reply, error) {
+	pdf, err := c.Documents().PDF(c.Context(), map[string]any{
+		"content": []any{"Invoice 42", map[string]any{"text": "Thank you.", "fontSize": 9}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &tylix.Reply{Status: 200, ContentType: "application/pdf", Body: pdf}, nil
+}
+```
+
+The description is the one `renderPdf` and `renderXlsx` take in Node
+(`contract/documents/` has examples with the bytes they render to).
+Rendering runs in `node` with `@tylix/cli`'s `renderer/worker.mjs`, which
+`tylix dev` and `tylix start` point the binary at (`TYLIX_NODE`,
+`TYLIX_RENDERER`); a worker starts on the first document, two at most by
+default, and stops after five idle minutes. `documents.New(Options{...})`
+makes a renderer of your own. `ReadXLSX` returns a workbook's sheets as
+rows.
+
 ## `auth` in any Go program
 
 ```go
@@ -108,6 +170,7 @@ go vet ./...
 go test -race ./...        # includes contract/auth/vectors.json
 go run ./internal/cmd/auth-vectors | node ../scripts/auth-vectors.mjs --verify-go
 node ../contract/http/run.mjs --only go,go-pack   # Node and Go, byte for byte
+node ../contract/auth/run.mjs --only go           # Node and Go on one database
 ```
 
 CI also runs `gofmt`, `staticcheck` and `govulncheck` (job "Go backend").

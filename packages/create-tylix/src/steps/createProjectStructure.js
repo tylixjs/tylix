@@ -831,10 +831,10 @@ export async function createProjectStructure(config) {
       start: 'tylix start',
       migrate: 'tylix migrate',
       // API tests in tests/ with Node's test runner. TypeScript runs through
-      // tsx, the same loader the tylix CLI uses for .ts app code. A Rust
-      // API is tested with cargo.
-      test: config.backend === 'rust'
-        ? 'cargo test --manifest-path server/Cargo.toml'
+      // tsx, the same loader the tylix CLI uses for .ts app code. A Rust or
+      // Go API: tylix test runs cargo test or go test in server/.
+      test: config.backend === 'rust' || config.backend === 'go'
+        ? 'tylix test'
         : isTs
           ? 'node --import tsx --test "tests/**/*.test.ts"'
           : 'node --test "tests/**/*.test.js"',

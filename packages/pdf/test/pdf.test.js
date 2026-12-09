@@ -231,3 +231,19 @@ test('embedded TrueType fonts are subset with a ToUnicode map', { skip: !existsS
   assert.match(s, /beginbfchar/)
   assert.match(s, /[A-Z]{6}\+LiberationSans/)
 })
+
+test('info.id and an ISO creationDate give the same bytes every time', async () => {
+  const doc = { info: { id: 'invoice-1042', creationDate: '2026-01-02T03:04:05Z' }, content: [{ h1: 'Invoice' }] }
+  const a = await renderPdf(doc)
+  assert.deepEqual(a, await renderPdf(doc))
+  assert.match(latin(a), /\/CreationDate \(D:20260102030405Z\)/)
+  const ids = (bytes) => /\/ID \[<([0-9a-f]+)>/i.exec(latin(bytes))[1]
+  assert.notEqual(ids(await renderPdf({ content: [{ h1: 'Invoice' }] })), ids(await renderPdf({ content: [{ h1: 'Invoice' }] })))
+  await assert.rejects(renderPdf({ info: { creationDate: 'soon' }, content: [] }), /creationDate is not a date/)
+})
+
+test('a damaged PNG is an error with a reason, not a crash', async () => {
+  // A 1x1 PNG whose zlib checksum is wrong.
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f0005000201ffb6a3b10000000049454e44ae426082', 'hex')
+  await assert.rejects(renderPdf({ content: [{ image: `data:image/png;base64,${png.toString('base64')}` }] }), /The compressed data is damaged \(incorrect data check\)/)
+})

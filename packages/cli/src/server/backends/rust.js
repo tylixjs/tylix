@@ -96,6 +96,7 @@ const rust = {
   label: 'Rust',
   toolchainName: 'cargo',
   buildCommand: 'cargo build',
+  releaseBuildCommand: 'cargo build --release',
   // What `tylix dev` says while the first build runs.
   firstBuildNote: 'cargo build; the first build takes a while',
 

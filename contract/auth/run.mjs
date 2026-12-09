@@ -248,7 +248,18 @@ function recorder(target) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // auth.core and auth.sessions, against one backend.
+// The servers share one store and, from here, one client IP, so the
+// per-IP route limits (forgot-password: 10 per 15 minutes, register: 20 an
+// hour; keys "<app>:ratelimit:...") would add up across backends. Each
+// scenario starts from zero. The login throttle (keys "<app>:rl:...") is
+// per address, and addresses carry the backend's name, so it is left
+// alone. The table appears on first use.
+async function resetRouteLimits(db) {
+  await db.run("DELETE FROM tylix_store WHERE key LIKE '%ratelimit:%'").catch(() => {})
+}
+
 async function scenario(target, db) {
+  await resetRouteLimits(db)
   const { step, transcript, counts } = recorder(target)
   const L = target.label
   const email = `${L}.ann@example.com`
@@ -562,6 +573,7 @@ async function waitForMail(db, to, subject, before) {
 // auth.mixed: Node and one other backend on the same people. Every address
 // carries the backend's name, so several backends share one database.
 async function mixed(node, other, db) {
+  await resetRouteLimits(db)
   const o = other.label
   const addr = (who) => `mixed.${who}.${o}@example.com`
   let failed = 0

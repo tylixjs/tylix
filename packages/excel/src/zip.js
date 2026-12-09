@@ -23,13 +23,22 @@ export function crc32(bytes) {
 
 async function pipe(bytes, stream) {
   const writer = stream.writable.getWriter()
-  writer.write(bytes)
-  writer.close()
+  // Their failures reach the reader too; left unhandled they would crash
+  // the process (damaged data in a PNG or an .xlsx).
+  writer.write(bytes).catch(() => {})
+  writer.close().catch(() => {})
   const chunks = []
   let size = 0
   const reader = stream.readable.getReader()
   for (;;) {
-    const { done, value } = await reader.read()
+    let step
+    try {
+      step = await reader.read()
+    } catch (err) {
+      // Node's adapter throws a TypeError with no message; the reason is its cause.
+      throw new Error(`The compressed data is damaged (${err?.cause?.message || err?.message || err?.code || 'unreadable'})`)
+    }
+    const { done, value } = step
     if (done) break
     chunks.push(value)
     size += value.length

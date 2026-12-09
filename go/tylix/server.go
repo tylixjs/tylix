@@ -12,12 +12,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/tylixjs/tylix/go/documents"
 	"github.com/tylixjs/tylix/go/env"
 	"github.com/tylixjs/tylix/go/ordered"
 	"github.com/tylixjs/tylix/go/pages"
@@ -86,6 +88,11 @@ type App struct {
 	errs          []string
 	maintenance   string
 	logger        *slog.Logger
+	baseDir       string
+	auth          bool
+	services      *services
+	documents     *documents.Renderer
+	args          []string
 }
 
 // New is an app configured from the environment and the .env files in the
@@ -109,7 +116,7 @@ func New() *App {
 
 // WithEnv is an app configured from e.
 func WithEnv(e *env.Env) *App {
-	return &App{env: e, config: ConfigFromEnv(e), assets: &pages.Assets{}, maintenance: MaintenanceFile}
+	return &App{env: e, config: ConfigFromEnv(e), assets: &pages.Assets{}, maintenance: MaintenanceFile, baseDir: "."}
 }
 
 func (a *App) applyConfig(config *env.Config) {
@@ -175,8 +182,10 @@ func (a *App) withPack(p *pages.Pack, err error, publicDir string) *App {
 func (a *App) PackHandle() *pages.Pack { return a.pack }
 
 // AppDir serves an app folder from disk: its .tylix/pages (when built) and
-// public/. The maintenance file is looked for there too.
+// public/. The maintenance file, resources/mail and a relative SQLite
+// DATABASE_FILENAME are looked for there too.
 func (a *App) AppDir(dir string) *App {
+	a.baseDir = dir
 	a.maintenance = filepath.Join(dir, MaintenanceFile)
 	pagesDir := filepath.Join(dir, ".tylix", "pages")
 	if _, err := os.Stat(filepath.Join(pagesDir, "manifest.json")); err == nil {
@@ -235,6 +244,8 @@ type server struct {
 	maintenance  *maintenance
 	log          *slog.Logger
 	targetHeader string
+	services     *services
+	documents    *documents.Renderer
 }
 
 // Handler is the finished server as an http.Handler. Serve it with a
@@ -248,7 +259,12 @@ func (a *App) Handler() (http.Handler, error) {
 	if logger == nil {
 		logger = Logging(a.env, a.config.Production)
 	}
+	if err := a.buildServices(logger); err != nil {
+		return nil, err
+	}
 	return &server{
+		services:    a.services,
+		documents:   a.Documents(),
 		config:      a.config,
 		router:      &a.router,
 		pages:       a.pages,
@@ -301,23 +317,20 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) runRoute(r *http.Request, info *RequestInfo, route *Route, raw [][2]string) (res *response) {
-	// A bad % escape in a param or a cookie is the client's fault: 400, as
-	// Node's URIError.
+	// A bad % escape in a param is the client's fault: 400, as Node's
+	// URIError.
 	params, err := decodeParams(raw)
 	if err != nil {
 		return failureResponse(&failure{badRequest: true})
 	}
-	cookies, err := parseCookies(r)
-	if err != nil {
-		return failureResponse(&failure{badRequest: true})
-	}
+	cookies := parseCookies(r)
 	rawBody, body, early := s.readBody(r)
 	if early != nil {
 		return early
 	}
 	c := &Ctx{
 		Request: r, Info: *info, params: params, query: parseQuery(info.URL), cookies: cookies,
-		raw: rawBody, body: body, status: 200, header: http.Header{},
+		raw: rawBody, body: body, status: 200, header: http.Header{}, srv: s,
 	}
 	defer func() {
 		if p := recover(); p != nil {
@@ -329,18 +342,22 @@ func (s *server) runRoute(r *http.Request, info *RequestInfo, route *Route, raw 
 		}
 	}()
 	value, err := s.router.run(route, c)
-	if err != nil {
+	if reply, ok := value.(*Reply); ok && err == nil && reply != nil {
+		res = reply.response()
+	} else if invalid := (*ValidationError)(nil); errors.As(err, &invalid) {
+		res = jsonResponse(http.StatusUnprocessableEntity, ordered.New("errors", invalid.Errors))
+	} else if err != nil {
 		res = failureResponse(failureOf(err))
 	} else {
 		res = jsonResponse(c.status, value)
 	}
-	// Headers the handler set go on the response, whatever it is; the
-	// Content-Type of a JSON answer stays JSON.
+	// Headers the handler set go on the response, whatever it is (Set-Cookie
+	// adds to the reply's own); the Content-Type of an answer stays its own.
 	for k, v := range c.header {
 		if _, set := res.header[k]; set && k == "Content-Type" {
 			continue
 		}
-		res.header[k] = v
+		res.header[k] = append(res.header[k], v...)
 	}
 	return res
 }
@@ -740,7 +757,8 @@ func Listener(ln net.Listener, h http.Handler) net.Listener {
 	if s.targetHeader == "" {
 		s.targetHeader = newTargetHeader()
 	}
-	return &rawTargetListener{Listener: ln, header: s.targetHeader}
+	a, _ := ln.Addr().(*net.TCPAddr)
+	return &rawTargetListener{Listener: ln, header: s.targetHeader, mapV4: a != nil && a.IP.To4() == nil && a.IP.IsUnspecified()}
 }
 
 // Serve listens on PORT (the next free one with AUTO_PORT) until ctx is
@@ -792,12 +810,60 @@ func (a *App) Serve(ctx context.Context, onListen func(port int)) error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdown)
+	err = srv.Shutdown(shutdown)
+	_ = a.Documents().Close()
+	return err
 }
 
-// Run serves until SIGINT or SIGTERM, then finishes the open requests and
-// returns. It exits the process with status 1 if the server can't start.
+// Documents renders PDFs and Excel workbooks with the same renderer as
+// Node (package documents), through a Node worker started the first time
+// one is rendered: the app needs Node and node_modules/@tylix/cli next to
+// it, or TYLIX_RENDERER (which `tylix dev` and `tylix start` set).
+func (a *App) Documents() *documents.Renderer {
+	if a.documents == nil {
+		a.documents = documents.New(documents.Options{Dir: a.baseDir})
+	}
+	return a.documents
+}
+
+// The commands a Tylix binary takes (contract/describe). Go runs jobs,
+// the scheduler, channels and seeders from step G5.
+var binaryCommands = []string{"queue:work", "schedule:work", "channels:work", "db:seed"}
+
+// Args sets the command line Run reads (default: os.Args[1:]). Fixtures
+// that take their own flags first pass the rest here.
+func (a *App) Args(args []string) *App {
+	a.args = args
+	return a
+}
+
+// Run is the binary's main: with TYLIX_DESCRIBE=1 it prints the
+// description and exits 0; with a command (queue:work, db:seed, ...) it
+// runs it; otherwise it serves until SIGINT or SIGTERM, then finishes the
+// open requests and returns. It exits 1 when the server can't start or a
+// command fails, and 2 on an unknown command (contract/describe).
 func (a *App) Run() {
+	if os.Getenv("TYLIX_DESCRIBE") == "1" {
+		out, err := ordered.Marshal(a.Describe())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "✘ Describing the routes:", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(out))
+		os.Exit(0)
+	}
+	args := a.args
+	if args == nil {
+		args = os.Args[1:]
+	}
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		if slices.Contains(binaryCommands, args[0]) {
+			fmt.Fprintf(os.Stderr, "✘ %s: this app registers nothing for it (jobs, the scheduler, channels and seeders come to the Go backend with step G5).\n", args[0])
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "✘ Unknown command %q. Commands: %s, or none to serve.\n", args[0], strings.Join(binaryCommands, ", "))
+		os.Exit(2)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	mode := "development"

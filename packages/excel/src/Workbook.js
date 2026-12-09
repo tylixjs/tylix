@@ -21,6 +21,7 @@ export class Workbook {
       keywords: options.keywords,
       description: options.description,
       created: options.created,
+      modified: options.modified,
     }
     this.activeSheet = 0
   }
@@ -160,6 +161,42 @@ export async function toXlsx(rows, options = {}) {
     wb.addSheet(sheet, { ...rest, rows, columns: rest.columns ?? columnsFor(rows) })
   }
   return wb.toBuffer()
+}
+
+// A workbook described as plain data (JSON) -> .xlsx bytes: the workbook
+// options plus `sheets: [{ name, columns, rows, ...sheet options }]` and
+// `names: [{ name, ref }]`. It is what a Go, Rust or Java builder sends to
+// be rendered (docs/roadmap/BACKENDS.md §3). JSON has no dates, so in a
+// column whose format is date, datetime or time, an ISO 8601 string is
+// written as a date.
+export async function renderXlsx(description = {}) {
+  const { sheets = [], names = [], activeSheet, ...options } = description
+  const wb = new Workbook(options)
+  for (const { name, ...spec } of sheets) {
+    wb.addSheet(name, spec.rows && spec.columns ? { ...spec, rows: spec.rows.map((row) => isoDates(row, spec.columns)) } : spec)
+  }
+  for (const { name, ref } of names) wb.defineName(name, ref)
+  if (activeSheet !== undefined) wb.activeSheet = activeSheet
+  return wb.toUint8Array()
+}
+
+const DATE_FORMATS = new Set(['date', 'datetime', 'time'])
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
+
+function isoDates(row, columns) {
+  if (!row || typeof row !== 'object') return row
+  let out = row
+  columns.forEach((c, i) => {
+    if (typeof c !== 'object' || !DATE_FORMATS.has(c.format)) return
+    const key = Array.isArray(row) ? i : c.key
+    const v = row[key]
+    if (typeof v !== 'string' || !ISO_DATE.test(v)) return
+    const date = new Date(v.length === 10 ? `${v}T00:00:00Z` : v)
+    if (Number.isNaN(date.getTime())) return
+    if (out === row) out = Array.isArray(row) ? [...row] : { ...row }
+    out[key] = date
+  })
+  return out
 }
 
 // .xlsx / .csv -> array of objects keyed by the header row.

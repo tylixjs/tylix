@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createWorkbook, readWorkbook, toXlsx, fromXlsx, parseCsv, toCsv, columnName, columnIndex, parseRef, dateToSerial, serialToDate, formatCode } from '../src/index.js'
+import { createWorkbook, readWorkbook, renderXlsx, toXlsx, fromXlsx, parseCsv, toCsv, columnName, columnIndex, parseRef, dateToSerial, serialToDate, formatCode } from '../src/index.js'
 import { readZip, writeZip, crc32 } from '../src/zip.js'
 import { isDateFormat } from '../src/styles.js'
 
@@ -149,4 +149,29 @@ test('send() writes to a Node-style response', async () => {
   await wb.send(res, 'report.xlsx')
   assert.equal(headers['Content-Type'], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
   assert.match(headers['Content-Disposition'], /filename="report.xlsx"/)
+})
+
+test('renderXlsx: a workbook from plain data, the same bytes every time', async () => {
+  const description = {
+    title: 'Orders',
+    created: '2026-01-02T03:04:05Z',
+    modified: '2026-01-02T03:04:05Z',
+    sheets: [
+      {
+        name: 'Orders',
+        columns: [{ header: 'Day', key: 'day', format: 'date' }, { header: 'Total', key: 'total', format: 'currency' }],
+        rows: [{ day: '2026-03-04', total: 12.5 }, { day: 'not a date', total: 3 }],
+      },
+    ],
+    names: [{ name: 'Totals', ref: 'Orders!$B$2:$B$3' }],
+  }
+  const a = await renderXlsx(description)
+  assert.deepEqual(a, await renderXlsx(description))
+  const zip = readZip(a)
+  assert.match(await zip.get('docProps/core.xml').text(), /<dcterms:modified xsi:type="dcterms:W3CDTF">2026-01-02T03:04:05Z</)
+  assert.match(await zip.get('xl/workbook.xml').text(), /<definedName name="Totals">/)
+  const rows = (await readWorkbook(a)).sheet('Orders').toObjects()
+  assert.equal(rows[0].Day.toISOString(), '2026-03-04T00:00:00.000Z')
+  assert.equal(rows[1].Day, 'not a date')
+  await assert.rejects(renderXlsx({ modified: 'soon', sheets: [{ name: 'S' }] }), /modified is not a date/)
 })

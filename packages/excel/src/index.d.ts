@@ -177,7 +177,10 @@ export interface WorkbookOptions {
   company?: string
   keywords?: string | string[]
   description?: string
-  created?: Date
+  /** A Date or an ISO 8601 string. */
+  created?: Date | string
+  /** A Date or an ISO 8601 string (default: now). Also dates the files inside the .xlsx, so with created and modified set the same workbook gives the same bytes. */
+  modified?: Date | string
   /** For the 'currency' format (default USD). */
   currency?: string
   /** Default font and size (Calibri 11). */
@@ -200,7 +203,7 @@ export interface SendableResponse {
 export declare class Workbook {
   constructor(options?: WorkbookOptions)
   readonly sheets: Worksheet[]
-  properties: { title?: string; subject?: string; creator?: string; company?: string; keywords?: string | string[]; description?: string; created?: Date }
+  properties: { title?: string; subject?: string; creator?: string; company?: string; keywords?: string | string[]; description?: string; created?: Date | string; modified?: Date | string }
   activeSheet: number
   addSheet<Row = any>(name?: string, options?: SheetOptions<Row>): Worksheet<Row>
   sheet(nameOrIndex?: string | number): Worksheet | null
@@ -247,6 +250,14 @@ export declare function createWorkbook(options?: WorkbookOptions): Workbook
 export declare function readWorkbook(source: Source, options?: { sheets?: string | number | Array<string | number>; raw?: boolean; basePath?: string; types?: boolean; delimiter?: string; sheetName?: string }): Promise<Workbook>
 export declare function toXlsx<Row = any>(rows: Row[] | Record<string, Row[] | SheetOptions<Row>>, options?: WorkbookOptions & SheetOptions<Row> & { sheet?: string }): Promise<Uint8Array>
 export declare function fromXlsx<T = Record<string, any>>(source: Source, options?: { sheet?: string | number; headerRow?: number; raw?: boolean; basePath?: string }): Promise<T[]>
+/** A workbook described as plain data (JSON), e.g. by a Go, Rust or Java builder. */
+export interface WorkbookDescription extends WorkbookOptions {
+  sheets?: Array<SheetOptions & { name?: string }>
+  names?: Array<{ name: string; ref: string }>
+  activeSheet?: number
+}
+/** .xlsx bytes from a description. In a column whose format is date, datetime or time, an ISO 8601 string is written as a date. */
+export declare function renderXlsx(description: WorkbookDescription): Promise<Uint8Array>
 export declare function parseCsv(text: string, options: CsvParseOptions & { header: false }): any[][]
 export declare function parseCsv<T = Record<string, any>>(text: string, options?: CsvParseOptions): T[]
 export declare function toCsv(rows: Array<Record<string, unknown> | unknown[]>, options?: CsvWriteOptions): string

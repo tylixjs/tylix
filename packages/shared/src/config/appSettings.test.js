@@ -68,14 +68,15 @@ test('booleans accept the usual spellings; APP_URL loses its trailing slash', ()
   assert.equal(app.url, 'https://shop.example')
 })
 
-test('backend: node by default, rust from tylix.config or TYLIX_BACKEND', () => {
+test('backend: node by default, rust or go from tylix.config or TYLIX_BACKEND', () => {
   assert.equal(resolveAppSettings({}).backend, 'node')
   assert.equal(resolveAppSettings({ backend: 'rust' }).backend, 'rust')
+  assert.equal(resolveAppSettings({ backend: 'go' }).backend, 'go')
   process.env.TYLIX_BACKEND = 'Rust'
   try {
     assert.equal(resolveAppSettings({ backend: 'node' }).backend, 'rust')
-    process.env.TYLIX_BACKEND = 'go'
-    assert.throws(() => resolveAppSettings({}), /TYLIX_BACKEND.*node or rust/)
+    process.env.TYLIX_BACKEND = 'java'
+    assert.throws(() => resolveAppSettings({}), /TYLIX_BACKEND.*node, rust or go/)
   } finally {
     delete process.env.TYLIX_BACKEND
   }

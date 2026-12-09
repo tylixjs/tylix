@@ -89,7 +89,8 @@ async function runCompiledBackend(baseDir, driver, { port }) {
   if (!existsSync(bin)) {
     throw new Error(`${path.relative(baseDir, bin)} doesn't exist yet. Run "tylix build" first.`)
   }
-  const env = { ...process.env, NODE_ENV: 'production' }
+  const { binaryEnv } = await import('../server/backends/compiled.js')
+  const env = binaryEnv({ NODE_ENV: 'production' })
   if (port) env.PORT = String(port)
   const child = spawn(bin, [], { cwd: baseDir, env, stdio: 'inherit' })
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal))

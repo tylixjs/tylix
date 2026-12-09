@@ -15,8 +15,18 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # The Go driver's and create-tylix's tests build a Go starter.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: go/go.sum
       - run: npm ci
       - run: npm test
+      # contract/documents (BACKENDS.md §3, D0): @tylix/pdf and @tylix/excel
+      # still render the committed descriptions to the committed bytes.
+      - run: node scripts/document-vectors.mjs --check
+      # The bundled renderer every backend loads (D1) is up to date.
+      - run: node scripts/bundle-renderer.mjs --check
 
   rust:
     name: Rust backend (crates/)
@@ -51,12 +61,12 @@ jobs:
       # contract/auth: sign-up, sessions, and both servers on one database).
       - run: npm ci
       - run: node contract/http/run.mjs --only rust,rust-pack
-      - run: node contract/auth/run.mjs
+      - run: node contract/auth/run.mjs --only rust
       # contract/subsystems: cache, queue, mail and channels shared by both.
       - run: node contract/subsystems/run.mjs
       # contract/describe: what TYLIX_DESCRIBE=1 prints and the binary's
       # command line, the same for every backend.
-      - run: node contract/describe/run.mjs
+      - run: node contract/describe/run.mjs --only rust
 
   go:
     name: Go backend (go/)
@@ -90,6 +100,13 @@ jobs:
       - run: npm ci
         working-directory: .
       - run: node contract/http/run.mjs --only go,go-pack
+        working-directory: .
+      # contract/auth: Node and Go on one SQLite database (G2; the server
+      # databases come with G4).
+      - run: node contract/auth/run.mjs --only go
+        working-directory: .
+      # contract/describe: the routes and types the typed client is made from.
+      - run: node contract/describe/run.mjs --only go
         working-directory: .
 
   rust-databases:
@@ -142,7 +159,7 @@ jobs:
       # `cargo test`).
       - run: cargo test -- --include-ignored
         working-directory: crates
-      - run: node contract/auth/run.mjs --db all
+      - run: node contract/auth/run.mjs --db all --only rust
       - run: node contract/subsystems/run.mjs --db all --store all
 
   rust-e2e:
@@ -170,6 +187,32 @@ jobs:
         with:
           name: e2e-rust-backend-log
           path: ${{ runner.temp }}/tylix-e2e/rust-app.log
+
+  go-e2e:
+    name: E2E (Go backend)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: go/go.sum
+      - run: npm ci
+      # create-tylix --backend go, then the starter in tylix dev and
+      # tylix build + tylix start.
+      - run: node e2e/backend.mjs --backend go
+        env:
+          TYLIX_E2E_DIR: ${{ runner.temp }}/tylix-e2e
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-go-backend-log
+          path: ${{ runner.temp }}/tylix-e2e/go-app.log
 
   editor:
     name: Editor tooling

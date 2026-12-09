@@ -45,6 +45,7 @@
   },
   "files": [
     "src",
+    "renderer",
     "!**/*.test.js",
     "!**/*.test.mjs",
     "README.md",

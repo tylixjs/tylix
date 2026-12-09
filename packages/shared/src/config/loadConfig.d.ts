@@ -143,7 +143,7 @@ export interface SettingSource {
 
 export interface TylixConfig {
     /** TYLIX_BACKEND. Which server runs the API. Default 'node'. */
-    backend: 'node' | 'rust';
+    backend: 'node' | 'rust' | 'go';
     app: AppConfig;
     server: ServerConfig;
     channels: ChannelsConfig;
@@ -162,10 +162,11 @@ export interface TylixConfig {
 /** What a tylix.config file may contain: every section is optional. */
 export interface UserConfig {
     /**
-     * Which server runs the API: 'node' (default) or 'rust', the app's
-     * server/ crate. Pages, migrations, the database and auth are shared.
+     * Which server runs the API: 'node' (default), 'rust' (the app's
+     * server/ crate) or 'go' (its server/ module, a preview). Pages,
+     * migrations, the database and auth are shared.
      */
-    backend?: 'node' | 'rust';
+    backend?: 'node' | 'rust' | 'go';
     app?: Partial<Omit<AppConfig, 'production'>>;
     server?: Partial<Omit<ServerConfig, 'csp'>> & { csp?: Partial<ServerConfig['csp']> };
     channels?: Partial<ChannelsConfig>;

@@ -41,7 +41,7 @@
     "test:e2e": "node e2e/parity.mjs",
     "test:e2e:frontends": "node e2e/frontends.mjs",
     "test:compat": "node scripts/compat-matrix.mjs",
-    "test:contract": "node scripts/auth-vectors.mjs --check && node scripts/page-vectors.mjs --check && node scripts/validation-vectors.mjs --check",
+    "test:contract": "node scripts/auth-vectors.mjs --check && node scripts/page-vectors.mjs --check && node scripts/validation-vectors.mjs --check && node scripts/document-vectors.mjs --check && node scripts/bundle-renderer.mjs --check",
     "test:contract:http": "node contract/http/run.mjs",
     "test:contract:auth": "node contract/auth/run.mjs",
     "test:contract:subsystems": "node contract/subsystems/run.mjs",

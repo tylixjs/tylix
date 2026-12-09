@@ -253,7 +253,7 @@ export class PdfDocument {
     writer.set(resourcesRef, this.resources.toDict())
 
     const info = def.info ?? {}
-    const now = info.creationDate ?? new Date()
+    const now = documentDate(info.creationDate)
     const infoRef = writer.add({
       Title: info.title ?? def.title,
       Author: info.author ?? def.author,
@@ -276,7 +276,7 @@ export class PdfDocument {
       Lang: def.lang,
     })
     this.pageCount = this.pages.length
-    return writer.build({ root, info: infoRef })
+    return writer.build({ root, info: infoRef, documentId: info.id })
   }
 
   dest(target) {
@@ -482,3 +482,14 @@ export async function renderPdf(definition) {
   return createPdf(definition).toBuffer()
 }
 
+// info.creationDate: a Date, an ISO 8601 string (a description written as
+// JSON, e.g. by a Go or Rust builder), or a PDF date ("D:2026...") kept as
+// it is. None: now.
+function documentDate(value) {
+  if (value === undefined || value === null) return new Date()
+  if (value instanceof Date) return value
+  if (typeof value === 'string' && value.startsWith('D:')) return value
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) throw new TypeError(`info.creationDate is not a date: ${JSON.stringify(value)}`)
+  return date
+}

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { detectLanguage, exists, loadConfig } from '@tylix/shared'
+import go from '../server/backends/go.js'
 import rust, { rustDir } from '../server/backends/rust.js'
 
 // The make:* commands for an app with backend: "rust" in tylix.config.
@@ -38,6 +39,33 @@ export async function refuseInRustApp(command, baseDir = process.cwd()) {
   const crate = await rustCrate(baseDir)
   if (!crate) return
   throw new Error(`${command} writes Node code, which this app doesn't run: its server code is Rust (${path.relative(baseDir, crate)}/). ${hint}`)
+}
+
+// server/ when this is a Go app (backend: "go"), else null.
+export async function goApp(baseDir) {
+  if (!go.present(baseDir)) return null
+  const config = await loadConfig(baseDir, await detectLanguage(baseDir))
+  if (config.backend !== 'go') return null
+  return path.join(baseDir, go.dir(baseDir))
+}
+
+// Generators that write server code. A Go app gets its own with step G6
+// (docs/roadmap/BACKENDS.md); until then they stop instead of writing
+// Node code the app doesn't run. make:auth and make:mail work: they write
+// migrations and mail views, which every backend shares.
+export const GO_LATER_COMMANDS = [
+  'make:feature', 'make:api', 'make:service', 'make:job', 'make:channel', 'make:permissions', 'make:pdf', 'make:export',
+  ...Object.keys(NODE_API_COMMANDS),
+]
+
+export async function refuseInGoApp(command, baseDir = process.cwd()) {
+  if (!GO_LATER_COMMANDS.includes(command)) return
+  const server = await goApp(baseDir)
+  if (!server) return
+  const instead = NODE_API_COMMANDS[command]
+    ? 'Write the route in server/routes/ and add a migration with "tylix make:migration <name>".'
+    : 'Until then, write it in server/routes/ (see server/routes/posts.go); migrations come from "tylix make:migration <name>".'
+  throw new Error(`${command} isn't available for the Go backend yet (step G6): it would write Node code, which this app doesn't run. ${instead}`)
 }
 
 const KEYWORDS = new Set(

@@ -153,20 +153,20 @@ are §3.
 
 | Flow | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Register (+ mass-assignment guard) | ✓ | ✓ | G2 | J2 |
-| Verify email, resend verification | ✓ | ✓ | G2 | J2 |
-| Login with the shared throttle keys | ✓ | ✓ | G2 | J2 |
-| Refresh: rotation, 30 s grace, reuse detection revokes | ✓ | ✓ | G2 | J2 |
-| Logout, logout-all | ✓ | ✓ | G2 | J2 |
-| `/api/me` with `access` (roles and permissions) | ✓ | ✓ | G2 | J2 |
-| Sessions: list, revoke one | ✓ | ✓ | G2 | J2 |
-| Change password | ✓ | ✓ | G2 | J2 |
-| Forgot / reset password (+ mail) | ✓ | ✓ | G4 | J4 |
-| OAuth Google, GitHub (PKCE, state; a flow started on one backend finishes on another) | ✓ | ✓ | G4 | J4 |
+| Register (+ mass-assignment guard) | ✓ | ✓ | ✓ G2 | J2 |
+| Verify email, resend verification | ✓ | ✓ | ✓ G2 | J2 |
+| Login with the shared throttle keys | ✓ | ✓ | ✓ G2 (the client IP reads as Node's, `::ffff:127.0.0.1` on a dual-stack socket) | J2 |
+| Refresh: rotation, 30 s grace, reuse detection revokes | ✓ | ✓ | ✓ G2 | J2 |
+| Logout, logout-all | ✓ | ✓ | ✓ G2 | J2 |
+| `/api/me` with `access` (roles and permissions) | ✓ | ✓ | ✓ G2 | J2 |
+| Sessions: list, revoke one | ✓ | ✓ | ✓ G2 | J2 |
+| Change password | ✓ | ✓ | ✓ G2 | J2 |
+| Forgot / reset password (+ mail) | ✓ | ✓ | ✓ G2 (ahead of G4) | J4 |
+| OAuth Google, GitHub (PKCE, state; a flow started on one backend finishes on another) | ✓ | ✓ | ✓ G2 (ahead of G4) | J4 |
 | OAuth Discord, GitLab, Microsoft, custom `oauthProvider` | ✓ (library) | ✗ B1 | G4 | J4 |
 | 2FA endpoints (enable, confirm, challenge, disable, recovery) | ✗ (primitives only) | ✗ | ✗ | ✗ |
-| Same-origin write check, `safeRedirectPath` for `?next=` | ✓ | ✓ | ✓ G1 (write check); `safeRedirectPath` with the auth endpoints, G2 | J1 |
-| Cookies: names, paths, HttpOnly, SameSite=Lax, Secure in production | ✓ | ✓ | G2 | J2 |
+| Same-origin write check, `safeRedirectPath` for `?next=` | ✓ | ✓ | ✓ G1 (write check), ✓ G2 (`safeRedirectPath`) | J1 |
+| Cookies: names, paths, HttpOnly, SameSite=Lax, Secure in production | ✓ | ✓ | ✓ G2 | J2 |
 | Auth mail views (`resources/mail` verify, reset) | ✓ | ✓ | G5 | J5 |
 | Welcome job after register | ✓ | ✓ | G5 | J5 |
 
@@ -224,12 +224,36 @@ written in any language and the *renderer* can stay one implementation.
 | D. Same, rendered by an embedded JS engine with host-provided deflate and `Intl` | yes, if vectors pass | none (no Node) | shims per engine | **v2, per backend, only if D0 vectors pass byte for byte** |
 | E. A native library per language (printpdf, gofpdf, OpenPDF / Apache POI) | no | none | per-language API differences | rejected as the default; still possible in app code |
 
+### Decision (owner, 2026-12-08)
+
+Builders in each language with Node rendering (B and C) **count as
+"support"** for `@tylix/pdf` and `@tylix/excel` on Rust, Go and Java.
+CSV is native (D4). D5 stays the way to drop Node per backend.
+
+Agreed 2026-12-09, so documents don't wait for the SSR sidecar (F3, size
+L, not started):
+
+1. **D1 over stdio, not a socket.** The backend starts
+   `node <renderer>` itself the first time a document is rendered and
+   keeps a small pool. Requests and replies are length-prefixed frames on
+   stdin/stdout. There is no port, no service to deploy and nothing to
+   start when an app never renders. F3 can reuse the same framing when
+   it comes.
+2. **One renderer file for every path.** `@tylix/pdf` + `@tylix/excel`
+   bundled into a single file with no `fs`: fonts and images arrive as
+   bytes in the request. The stdio worker, the queued job (D3) and the
+   embedded engines (D5) all load that same file, and the D0 vectors
+   check it once.
+3. **Try D5 on Go early, as a spike next to G5.** `goja` is pure Go, so
+   if the D0 vectors pass, a Go app renders documents as one binary with
+   no Node at all. If they fail, Go stays on D1 and nothing is lost.
+
 ### Steps
 
 | Step | Delivers | Proof |
 |---|---|---|
-| D0 | `contract/documents/`: JSON Schema for PDF and workbook descriptions (generated from `index.d.ts`), golden vectors (description → SHA-256 of the bytes, with a fixed creation date and document id), CSV vectors | `npm run test:contract` on Node |
-| D1 | The sidecar (`tylix render:serve`, RFC 0003 F3) gains `{ "render": "pdf" \| "xlsx", "doc": {...} }` → bytes, and `{ "read": "xlsx", bytes }` → rows. Fonts and images by path resolve from the app's directory | D0 vectors through the socket equal Node in-process |
+| D0 | `contract/documents/`: JSON Schema for PDF and workbook descriptions (generated from `index.d.ts`), golden vectors (description → SHA-256 of the bytes, with a fixed creation date and document id), CSV vectors. **Vectors done 2026-12-09** (7 PDFs, 3 workbooks, 16 CSV cases; `renderXlsx(description)`, `info.id`, ISO dates and workbook `modified` added so the bytes can be fixed; uncompressed, since every host deflates differently). JSON Schema still to do | `npm run test:contract` on Node |
+| D1 | A renderer worker over stdio, not `tylix render:serve`: `packages/cli/renderer/worker.mjs` loads `renderer/documents.js` (the one bundled file, `scripts/bundle-renderer.mjs`) and answers frames `[u32 header length][JSON header][u32 body length][body]`: `{ "render": "pdf" \| "xlsx", "doc": {...} }` → bytes, `{ "read": "xlsx" }` with the bytes → sheets. Fonts and images arrive as data URLs. **Done 2026-12-09 for Go** (package `documents`: pool, restart, cancel; `TYLIX_NODE`/`TYLIX_RENDERER` from the CLI). Rust's client comes with B1 | D0 vectors through the worker equal Node in-process (`packages/cli/src/documents/worker.test.js`, `go/documents`) |
 | D2 | Typed builders per backend producing the description, `download` helper (Node's `res.download` headers: `Content-Type`, `Content-Disposition` with `inline`), mail attachments from a document, `make:pdf` / `make:export` writing builders | D0 vectors from each language's builder; `contract/http` download cases |
 | D3 | Background rendering: `dispatch("tylix.document", { doc, store_as })` run by a Node worker, result stored or mailed | `contract/subsystems` case: a Go handler dispatches, Node renders, the file appears |
 | D4 | CSV natively in each backend (`parse_csv`, `to_csv`: small, worth porting) | D0 CSV vectors |
@@ -240,11 +264,11 @@ Per backend:
 | | Node | Rust | Go | Java |
 |---|---|---|---|---|
 | Builders | ✓ objects | D2 (B1) | D2 (G5) | D2 (J5) |
-| Render | ✓ in-process | D1 sidecar, D5 later | D1, D5 later | D1, D5 later (GraalJS is the most likely to pass) |
-| Read `.xlsx` | ✓ | D1 | D1 | D1 |
+| Render | ✓ in-process | D1 worker (B1), D5 later | ✓ D1 (2026-12-09), D5 later | D1, D5 later (GraalJS is the most likely to pass) |
+| Read `.xlsx` | ✓ | D1 (B1) | ✓ D1 | D1 |
 | CSV | ✓ | D4 | D4 | D4 |
 | `make:pdf`, `make:export` | ✓ | ✗ D2 | D2 | D2 |
-| `@tylix/charts` inside a PDF | ✓ | via D1 (the chart is part of the description) | D1 | D1 |
+| `@tylix/charts` inside a PDF | ✓ | via D1 (the chart is part of the description) | ✓ D1 | D1 |
 
 Builder syntax (one example per language):
 
@@ -284,15 +308,15 @@ backend) is in RFC 0002, "Commands". In short:
 | Kind | Commands | Rust | Go | Java |
 |---|---|---|---|---|
 | Neutral | `migrate*`, `make:migration`, `make:queue-index`, `make:queue-retries`, `queue:failed/retry/flush/prune`, `off`/`on` (`down`/`up`), role commands, `make:page/component/capability/error-page/icon/pwa`, `export`, `plugins` | ✓ | ✓ once B0 | ✓ once B0 |
-| Delegated to the binary | `db:seed`, `queue:work`, `schedule:work`, `channels:work`, `routes:types`, `tinker` | ✓ | G3-G5 | J3-J5 |
-| Generators | `make:feature`, `make:api`, `make:service`, `make:job`, `make:mail`, `make:auth`, `make:permissions` | ✓ | G6 | J6 |
+| Delegated to the binary | `db:seed`, `queue:work`, `schedule:work`, `channels:work`, `routes:types`, `tinker` | ✓ | `routes:types` ✓ G3; the rest G5 | J3-J5 |
+| Generators | `make:feature`, `make:api`, `make:service`, `make:job`, `make:mail`, `make:auth`, `make:permissions` | ✓ | G6; until then they stop with a hint (G3), except `make:auth` and `make:mail`, which write only migrations and views | J6 |
 | Generators missing on Rust | `make:channel`, `make:pdf`, `make:export` | ✗ B1, D2 | G6, D2 | J6, D2 |
-| Lifecycle | `dev`, `build`, `start`, `doctor`, `deploy:init` | ✓ (`deploy:init` ✗ B1) | G3, G6 | J3, J6 |
+| Lifecycle | `dev`, `build`, `start`, `doctor`, `deploy:init` | ✓ (`deploy:init` ✗ B1) | `dev`, `build`, `start` ✓ G3; `doctor`, `deploy:init` G6 | J3, J6 |
 | Neutral but Rust-blind | `log:tail`, `log:clear` (read `storage/logs`) | ✗ B1 | ✗ G1: stdout only, Node's files with B1 | J1 |
-| `check` reports backend compile errors | `.tyx` only today; `cargo check` errors in the same report ✗ B1 (found 2026-12-08) | `go vet` (G3) | `javac` (J3) |
+| `check` reports backend compile errors | `.tyx` only today; `cargo check` errors in the same report ✗ B1 (found 2026-12-08) | `go vet`: open from G3, with Rust's in B1 | `javac` (J3) |
 | `list:features` | ✓ routes from `describe`, grouped by resource (B0, 2026-12-08) | B0 | B0 |
 | Refused with a hint | `make:controller/validator/model/observer/trait`, `field:add/remove`, `remove:feature` | ✓ refused | refused | refused |
-| New | `tylix render:serve` (F3, D1), `tylix test` (§5.10), `tylix api:docs` (§5.3) | | | |
+| New | `tylix render:serve` (F3; documents use the D1 stdio worker instead), `tylix test` (§5.10), `tylix api:docs` (§5.3) | | | |
 
 ---
 
@@ -305,10 +329,10 @@ backend) is in RFC 0002, "Commands". In short:
 | Routes `GET/POST/PUT/PATCH/DELETE`, `:params`; when several match, the first registered wins; HEAD falls back to GET | ✓ | differs: a static segment beats a param (matchit) ✗ B1 (found 2026-12-08) | ✓ G1 | J1 |
 | Per-route handler chain, global middleware (`router.use`) | ✓ | ✓ (tower layers) | ✓ G1 (`Router.Use`, `Route.Use`) | J1 |
 | Route groups with a prefix and shared middleware | ✗ | ✗ | ✗ | ✗ |
-| `.auth()`, `.permission()` | ✓ | ✓ | G2 | J2 |
+| `.auth()`, `.permission()` | ✓ | ✓ | ✓ G2 (`RequireAuth`); `.permission()` G4 | J2 |
 | Body parsing (JSON, form, size limits) | ✓ | ✓ | ✓ G1 | J1 |
 | Query parsing (`parseQuery`: `URLSearchParams`, the last of repeated names wins) | ✓ | ✓ | ✓ G1 | J1 |
-| Cookies (`parseCookies`; a bad `%` escape in a value answers 400 on matched routes) | ✓ | no 400 for a bad cookie ✗ B1 (found 2026-12-08) | ✓ G1 | J1 |
+| Cookies (`parseCookies`; last value of a name wins; a value with a bad `%` escape is kept as sent, case `http.cookies.bad-escape`; Node answered 400 until 2026-12-08) | ✓ | ✓ | ✓ G1 | J1 |
 | Response helpers (`res.json`, status, `res.download`) | ✓ | ✓ (`download` with D2) | ✓ G1 (`download` with D2) | J1 |
 | `HttpError` / `abort(status, message)` and the error body | ✓ | ✓ | ✓ G1 | J1 |
 | Security headers, CSP (report / enforce), HSTS behind a trusted proxy | ✓ | ✓ | ✓ G1 | J1 |
@@ -354,7 +378,7 @@ differing both ways: Node accepted days that don't exist (`2026-02-30`,
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Typed client `app/types/api.d.ts` (`.tyx`) | ✓ | ✓ (`TYLIX_DESCRIBE`) | G3 | J3 |
+| Typed client `app/types/api.d.ts` (`.tyx`) | ✓ | ✓ (`TYLIX_DESCRIBE`) | ✓ G3 (handler return types, `PostJSON`/`PutJSON`/`PatchJSON` bodies) | J3 |
 | Typed client `app/views/api.generated.ts` (hosted frontends) | ✓ | F1 | F1 | F1 |
 | OpenAPI 3.1 document (`tylix api:docs`) | ✗ ROADMAP Phase 3 | from `describe` | from `describe` | from `describe` |
 
@@ -365,7 +389,7 @@ backend, so it never needs a per-language implementation.
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| SQLite, MySQL, MariaDB, PostgreSQL | ✓ | ✓ | G2/G4 | J2/J4 |
+| SQLite, MySQL, MariaDB, PostgreSQL | ✓ | ✓ | ✓ G2 (SQLite); the others G4 | J2/J4 |
 | CockroachDB | ✓ | implemented, no contract job in CI ✗ B1 (found 2026-12-08) | G4 | J4 |
 | MongoDB | ✓ | n/a (ROADMAP out of scope) | n/a | n/a |
 | Rows as JSON in column order, ORM value formats (booleans, dates `toISOString`) | ✓ | ✓ | G2 | J2 |
@@ -402,7 +426,7 @@ didn't.
 | Teams, expiring grants | ✓ | implemented, no contract case ✗ B1 (found 2026-12-08) | G4 | J4 |
 | `can`, `canAny`, `canAll`, `hasRole`, `authorize` (403) | ✓ | ✓ | G4 | J4 |
 | Resource rules in code | ✓ `app/permissions` | ✓ `Permissions::rule` | G4 | J4 |
-| `access` snapshot on `/api/me` | ✓ | ✓ | G2 | J2 |
+| `access` snapshot on `/api/me` | ✓ | ✓ | ✓ G2 | J2 |
 | Role commands in the CLI | ✓ | ✓ (shared tables) | ✓ | ✓ |
 | Client helpers (React, Vue, Svelte, Angular, `.tyx`) | ✓ | ✓ (read `access`) | ✓ | ✓ |
 
@@ -424,7 +448,7 @@ didn't.
 |---|---|---|---|---|
 | Store: memory, database, Redis (same keys) | ✓ | ✓ | G5 | J5 |
 | Cache: get/set/forget/clear/remember, TTL | ✓ | ✓ | G5 | J5 |
-| Rate limits on the store | ✓ | ✓ | G2 | J2 |
+| Rate limits on the store | ✓ | ✓ | ✓ G2 | J2 |
 | Queue on the `jobs` table: claim, retries, backoff, delay | ✓ | ✓ | G5 | J5 |
 | Mixed workers (each claims only its own job names) | ✓ | ✓ | G5 | J5 |
 | Failed jobs, retry, flush, prune | ✓ (CLI) | ✓ | ✓ | ✓ |
@@ -443,7 +467,7 @@ didn't.
 | Access log | ✓ | ✓ | ✓ G1 | J1 |
 | `/metrics` (Prometheus text, `METRICS=true`) and custom metrics API | ✓ | ✗ B1 | ✗ G1 (with B1) | J1 |
 | Debug page and payload (`APP_DEBUG`) | ✓ | message only ✗ B1 | message only ✗ G1 (with B1) | J1 |
-| Compile errors in the dev overlay | n/a | ✓ | G3 (`go build` output) | J3 (`javac` output) |
+| Compile errors in the dev overlay | n/a | ✓ | ✓ G3 (`go build` output) | J3 (`javac` output) |
 | OpenTelemetry tracing | ✗ ROADMAP | ✗ | ✗ | ✗ |
 
 ### 5.9 Pages, PWA, frontends
@@ -451,7 +475,7 @@ didn't.
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
 | Page bundle v1 (`.tylix/pages`, props slot by offset) | ✓ | ✓ | ✓ G1 | J1 |
-| Bundle embedded in the binary / jar | n/a | ✓ | ✓ G1 (`go/cmd/tylix-pack`, `//go:embed`; the build wires it in G3) | J1 |
+| Bundle embedded in the binary / jar | n/a | ✓ | ✓ G1 (`go/cmd/tylix-pack`, `//go:embed`), wired into `tylix build` in G3 | J1 |
 | `public/` with `?v=` hashes | ✓ | ✓ | ✓ G1 | J1 |
 | PWA files (`Service-Worker-Allowed`, no-cache) | ✓ | ✓ | ✓ G1 | J1 |
 | Hosted frontends, client-rendered | ✓ | F2 | F2 (G3) | F2 (J3) |
@@ -465,18 +489,18 @@ didn't.
 | In-process test client on the real DB (`@tylix/cli/testing`, `{ status, data }`) | ✓ | ✗ B1: `tylix::testing::Client` | G6: `tylixtest.Client` | J6: `TylixTest.client()` (JUnit 5) |
 | Fakes: mail, queue, time | ✓ (mail) | ✗ B1 | G6 | J6 |
 | Database per test (transaction rolled back) | ✗ ROADMAP Testing | ✗ | G6 | J6 |
-| `tylix test` runs the language's runner (`node --test`, `cargo test`, `go test`, `gradle test`) | ✓ | ✓ | G3 | J3 |
+| `tylix test` runs the language's runner (`node --test`, `cargo test`, `go test`, `gradle test`) | ✓ | ✓ | ✓ G3 | J3 |
 
 `tylix test` (B0, done 2026-12-08) runs the driver's `testCommand` (Rust:
 `cargo test` on the crate), then the Node tests in `tests/` when there
-are any. Scaffolds still write the runner into `package.json`'s `test`
-script; switching them to `tylix test` comes with G3.
+are any. Rust and Go starters have `tylix test` as `package.json`'s
+`test` script (G3); Node starters still call `node --test` directly.
 
 ### 5.11 Dev experience and tooling
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| `tylix dev`: rebuild on save, proxy, reload tabs, typed client refresh | ✓ | ✓ | G3 | J3 |
+| `tylix dev`: rebuild on save, proxy, reload tabs, typed client refresh | ✓ | ✓ | ✓ G3 | J3 |
 | `doctor` checks toolchain | ✓ | ✓ | G6 | J6 |
 | `tinker` against the backend | ✓ | ✓ | G6 | J6 |
 | Editor: `.tyx` LSP | ✓ | ✓ | ✓ | ✓ |
@@ -609,14 +633,14 @@ of its choices are already decided differently.
 2. **B0** (done 2026-12-08): backend drivers, open contract runners, `contract/describe`, `contract/validation/vectors.json`, `tylix test`, `e2e/backend.mjs`.
 3. **B1 + BR**: Rust catch-up (every ✗ in the Rust column above) and backend branding for Node and Rust.
 4. **Node-first features** found by this inventory: 2FA routes (`auth.mfa`), route groups, then uploads.
-5. **F0 → F1 → F2 (Rust) → F3 + D1 → F4 → F5**: hosted frontends and the sidecar on Rust; **D0, D2, D3, D4** documents on Rust.
+5. **F0 → F1 → F2 (Rust) → F3 → F4 → F5**: hosted frontends and the sidecar on Rust; **D2, D3, D4** documents on Rust, and Rust's D1 client (D0 and the D1 worker done 2026-12-09).
 6. **Gate G5**: decided 2026-12-08, yes (Go first). Go starts after B0;
    B1 runs beside G0 (Go's auth primitives need nothing from B1). On
    2026-12-08 the owner started G1 after Rust's TOTP and recovery codes;
    the rest of B1 runs beside the Go steps. Go copies Node's bytes (the
    contract), so a missing Rust feature doesn't block the Go step that
    adds it.
-7. **G0 → G6** (with F2/F3, D2-D4, BR for Go); **REF** on Go. G0 done 2026-12-08: `go/` module, `auth` and `ordered` packages, CI job "Go backend". G1 done 2026-12-08 (contract/http 88/88 from disk and from a pack): `env`, `pages`, `tylix` packages, `cmd/tylix-pack`; open in G1: log files, `/metrics` and the debug payload, which follow Node's format together with Rust's (B1).
+7. **G0 → G6** (with F2/F3, D2-D4, BR for Go); **REF** on Go. G0 done 2026-12-08: `go/` module, `auth` and `ordered` packages, CI job "Go backend". G1 done 2026-12-08 (contract/http 88/88 from disk and from a pack): `env`, `pages`, `tylix` packages, `cmd/tylix-pack`; open in G1: log files, `/metrics` and the debug payload, which follow Node's format together with Rust's (B1). G2 done 2026-12-09 (contract/auth on SQLite: go matches node on 82/82 steps, auth.mixed 33/33, next to Rust): `db` (SQLite), `store`, `ratelimit`, `mail`, `permissions`, `queue` (dispatch) packages and the auth routes in `tylix` (`App.Auth`, `RequireAuth`); forgot/reset and Google/GitHub sign-in came with it, ahead of G4. Open from G2: the ORM rows of §5.4 beyond what auth uses (`find`, `paginate`, `select`, `latest`), which come with G4's other databases. G3 done 2026-12-09 (`e2e/backend.mjs --backend go`: scaffold, dev, build, start): the Go driver, `create-tylix --backend go` (SQLite only until G4), the typed client from `describe` (`contract/describe` 3/3 with the new auth golden), and D1 for Go ahead of D2 (`documents` package over the stdio worker). Open from G3: `go vet` in `tylix check`, hosted frontends (F2), `doctor` and the generators (G6).
 8. **J0 → J6** starting when Go reaches G3 (with F2/F3, D2-D4, BR for Java); **REF** on Java; **J7** native image.
 9. **S1/S2** as soon as ROADMAP Phase 1-2 produce the IR.
 10. **D5** embedded document rendering, per backend, if the vectors pass.
