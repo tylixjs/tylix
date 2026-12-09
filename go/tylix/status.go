@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+
+	"github.com/tylixjs/tylix/go/ordered"
+	"github.com/tylixjs/tylix/go/permissions"
 )
 
 // The titles and messages error pages show, as STATUS_TEXT and
@@ -164,6 +167,10 @@ func failureOf(err error) *failure {
 	var j *JSONError
 	if errors.As(err, &j) {
 		return &failure{json: j}
+	}
+	var f *permissions.Forbidden
+	if errors.As(err, &f) {
+		return &failure{json: &JSONError{Status: 403, Body: ordered.New("error", permissions.ForbiddenMessage, "required", f.Permission)}}
 	}
 	return &failure{internal: err.Error()}
 }

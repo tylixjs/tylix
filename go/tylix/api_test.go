@@ -44,21 +44,21 @@ type Article struct {
 
 var _ = Article{secret: "kept out of TYLIX_DESCRIBE"}
 
-type Page[T any] struct {
+type Listing[T any] struct {
 	Items []T  `json:"items"`
 	Next  *int `json:"next"`
 }
 
 type ArticleInput struct {
-	Title string `json:"title"`
-	Draft bool   `json:"draft"`
-	Score int    `json:"score"`
+	Title string `json:"title" validate:"max_length=20"`
+	Draft bool   `json:"draft" validate:"optional"`
+	Score int    `json:"score" validate:"optional,min=0"`
 }
 
 func TestDescribeTypes(t *testing.T) {
 	app := WithEnv(env.FromMap(nil))
 	app.Routes(func(r *Router) {
-		Get(r, "/api/posts", func(*Ctx) (Page[Article], error) { return Page[Article]{}, nil })
+		Get(r, "/api/posts", func(*Ctx) (Listing[Article], error) { return Listing[Article]{}, nil })
 		Get(r, "/api/posts/:id", func(*Ctx) (*Article, error) { return nil, nil }).Auth()
 		PostJSON(r, "/api/posts", func(*Ctx, ArticleInput) (*ordered.Object, error) { return nil, nil })
 		Delete(r, "/api/posts/:id", func(*Ctx) (*Reply, error) { return NoContent(), nil }).Use(RequireAuth)
@@ -84,7 +84,7 @@ func TestDescribeTypes(t *testing.T) {
 		t.Fatalf("description: %s", got)
 	}
 	want := []string{
-		`{"method":"GET","pattern":"/api/posts","auth":false,"permission":null,"body":null,"response":"Page_Article"}`,
+		`{"method":"GET","pattern":"/api/posts","auth":false,"permission":null,"body":null,"response":"Listing_Article"}`,
 		`{"method":"GET","pattern":"/api/posts/:id","auth":true,"permission":null,"body":null,"response":"Article"}`,
 		`{"method":"POST","pattern":"/api/posts","auth":false,"permission":null,"body":"ArticleInput","response":"Record<string, unknown>"}`,
 		`{"method":"DELETE","pattern":"/api/posts/:id","auth":true,"permission":null,"body":null,"response":null}`,
@@ -105,7 +105,7 @@ func TestDescribeTypes(t *testing.T) {
 		"export interface Article {\n  id: number\n  created_at: string\n  title: string\n  cover_image: string | null\n  tags: string[]\n  meta: Record<string, unknown>\n  author: Author\n  data: string\n  count: string\n  extra: unknown\n  \"weird-name\": string\n  scores: Record<string, number[]>\n  inline: { A: boolean }\n  row: Record<string, unknown>\n  untyped: unknown\n}",
 		"export interface ArticleInput {\n  title: string\n  draft: boolean\n  score: number\n}",
 		"export interface Author {\n  name: string\n  posts: (Article | null)[] | null\n}",
-		"export interface Page_Article {\n  items: Article[]\n  next: number | null\n}",
+		"export interface Listing_Article {\n  items: Article[]\n  next: number | null\n}",
 	}, "\n\n")
 	if defs != wantDefs {
 		t.Errorf("definitions:\n%s\n\nwant:\n%s", defs, wantDefs)
@@ -116,7 +116,7 @@ func TestJSONBodies(t *testing.T) {
 	app := WithEnv(env.FromMap(map[string]string{"NODE_ENV": "production", "LOG_LEVEL": "silent"}))
 	app.Routes(func(r *Router) {
 		PostJSON(r, "/api/posts", func(c *Ctx, in ArticleInput) (*ordered.Object, error) {
-			if in.Title == "" {
+			if in.Title == "nope" {
 				return nil, Invalid("title", "Give the post a title.").Add("title", "Really.")
 			}
 			return ordered.New("title", in.Title, "draft", in.Draft, "score", in.Score), nil
@@ -153,8 +153,12 @@ func TestJSONBodies(t *testing.T) {
 		{`{"title":5}`, 422, `{"errors":{"title":["This field must be a string."]}}`},
 		{`{"title":"x","score":2.5}`, 422, `{"errors":{"score":["This field must be a whole number."]}}`},
 		{`{"title":"x","draft":"yes"}`, 422, `{"errors":{"draft":["This field must be true or false."]}}`},
-		{`[1]`, 422, `{"errors":{"body":["This field has the wrong type."]}}`},
-		{``, 422, `{"errors":{"title":["Give the post a title.","Really."]}}`},
+		{`{"title":"x","score":-1}`, 422, `{"errors":{"score":["This field must be at least 0."]}}`},
+		{`{"title":"Hi","extra":1,"draft":null}`, 200, `{"title":"Hi","draft":false,"score":0}`},
+		{`{"title":"nope"}`, 422, `{"errors":{"title":["Give the post a title.","Really."]}}`},
+		{`[1]`, 422, `{"errors":{"title":["This field is required."]}}`},
+		{``, 422, `{"errors":{"title":["This field is required."]}}`},
+		{`{"title":`, 400, `{"error":"Invalid JSON body"}`},
 	} {
 		status, body := post(tc.body)
 		if status != tc.status || body != tc.want {

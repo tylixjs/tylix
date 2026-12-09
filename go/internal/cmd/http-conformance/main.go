@@ -1,7 +1,7 @@
 // Command http-conformance is the HTTP conformance fixture
 // (contract/http/fixture) served by Go. It registers the same routes as the
-// fixture's app/routes/conformance.js and crates/tylix-http/examples/
-// conformance.rs.
+// fixture's app/routes/conformance.js and crates/tylix/examples/
+// http_conformance.rs.
 //
 //	http-conformance --app <app dir>                  pages and public/ from disk
 //	http-conformance --app <app dir> --pack <file>    pages and public/ from a pack
@@ -67,6 +67,9 @@ func main() {
 		tylix.Post(r, "/api/conformance/echo", func(c *tylix.Ctx) (*ordered.Object, error) {
 			return ordered.New("body", c.Body(), "raw", string(c.RawBody())), nil
 		})
+		tylix.PostJSON(r, "/api/conformance/signup", func(_ *tylix.Ctx, in signup) (signup, error) {
+			return in, nil
+		})
 		tylix.Get(r, "/api/conformance/big", func(*tylix.Ctx) (*ordered.Object, error) {
 			items := make([]any, 200)
 			for i := range items {
@@ -79,6 +82,15 @@ func main() {
 		})
 	})
 	app.Run()
+}
+
+// The same rules as the Node fixture's signup schema.
+type signup struct {
+	Name     string  `json:"name" validate:"max_length=20,required_message='Tell us your name.'"`
+	Email    string  `json:"email" validate:"email"`
+	Age      *int64  `json:"age,omitempty" validate:"min=13,max=120"`
+	Role     *string `json:"role,omitempty" validate:"one_of=admin|member"`
+	Password string  `json:"password" validate:"min_length=8,confirmed"`
 }
 
 func usage() {

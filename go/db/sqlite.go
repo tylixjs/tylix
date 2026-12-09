@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -16,8 +17,9 @@ import (
 // enforced, WAL (readers keep reading while the queue worker or a Node CLI
 // command writes), synchronous = NORMAL, and a 5 s busy timeout. ":memory:"
 // is one private in-memory database. Connections open on first use.
-func OpenSQLite(path string) (*DB, error) {
-	size := 8
+func OpenSQLite(path string) (*DB, error) { return openSQLite(path, 8) }
+
+func openSQLite(path string, size int) (*DB, error) {
 	if path == ":memory:" {
 		size = 1 // every connection would be its own database
 	}
@@ -144,7 +146,65 @@ func (p *sqlitePool) query(ctx context.Context, query string, params []any, limi
 		return nil, err
 	}
 	defer p.release(c)
+	return sqliteQuery(ctx, c, query, params, limit)
+}
+
+func (p *sqlitePool) run(ctx context.Context, query string, params []any) (Result, error) {
+	c, err := p.acquire(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer p.release(c)
+	return sqliteRun(ctx, c, query, params)
+}
+
+// begin holds a connection for the transaction. BEGIN IMMEDIATE takes the
+// write lock up front: with several connections, a transaction that reads
+// and then writes could otherwise fail at its first write.
+func (p *sqlitePool) begin(ctx context.Context) (tx, error) {
+	c, err := p.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := sqliteRun(ctx, c, "BEGIN IMMEDIATE", nil); err != nil {
+		p.release(c)
+		return nil, err
+	}
+	return &sqliteTx{pool: p, conn: c}, nil
+}
+
+type sqliteTx struct {
+	pool *sqlitePool
+	conn *sqlite3.Conn
+	once sync.Once
+}
+
+func (t *sqliteTx) query(ctx context.Context, query string, params []any, limit int) ([]Row, error) {
+	return sqliteQuery(ctx, t.conn, query, params, limit)
+}
+
+func (t *sqliteTx) run(ctx context.Context, query string, params []any) (Result, error) {
+	return sqliteRun(ctx, t.conn, query, params)
+}
+
+func (t *sqliteTx) end(statement string) error {
+	err := errors.New("db: the transaction is over")
+	t.once.Do(func() {
+		_, err = sqliteRun(context.Background(), t.conn, statement, nil)
+		if err != nil && statement == "COMMIT" {
+			_, _ = sqliteRun(context.Background(), t.conn, "ROLLBACK", nil)
+		}
+		t.pool.release(t.conn)
+	})
+	return err
+}
+
+func (t *sqliteTx) commit(context.Context) error { return t.end("COMMIT") }
+func (t *sqliteTx) rollback() error              { return t.end("ROLLBACK") }
+
+func sqliteQuery(ctx context.Context, c *sqlite3.Conn, query string, params []any, limit int) ([]Row, error) {
 	c.SetInterrupt(ctx)
+	defer c.SetInterrupt(context.Background())
 	stmt, _, err := prepare(c, query, params)
 	if err != nil || stmt == nil {
 		return nil, err
@@ -178,13 +238,9 @@ func (p *sqlitePool) query(ctx context.Context, query string, params []any, limi
 	return out, nil
 }
 
-func (p *sqlitePool) run(ctx context.Context, query string, params []any) (Result, error) {
-	c, err := p.acquire(ctx)
-	if err != nil {
-		return Result{}, err
-	}
-	defer p.release(c)
+func sqliteRun(ctx context.Context, c *sqlite3.Conn, query string, params []any) (Result, error) {
 	c.SetInterrupt(ctx)
+	defer c.SetInterrupt(context.Background())
 	var result Result
 	for rest := query; strings.TrimSpace(rest) != ""; {
 		stmt, tail, err := prepare(c, rest, params)

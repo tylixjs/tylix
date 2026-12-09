@@ -118,12 +118,32 @@ impl Ctx {
         if self.can(user, permission).await? {
             Ok(())
         } else {
-            Err(Error::json(
-                403,
-                serde_json::json!({ "error": "You do not have permission to do that.", "required": permission }),
-            ))
+            Err(forbidden(permission))
         }
     }
+
+    /// [`Ctx::can`] in a team: the team's grants and the global ones
+    /// (`permissions.can(user, permission, { team })`).
+    pub async fn can_in(&self, user: &crate::AuthUser, team: &str, permission: &str) -> Result<bool, Error> {
+        let access = self.permissions()?.access(&user.subject(), Some(team)).await?;
+        Ok(access.super_admin || access.allows(permission))
+    }
+
+    /// [`Ctx::authorize`] in a team.
+    pub async fn authorize_in(&self, user: &crate::AuthUser, team: &str, permission: &str) -> Result<(), Error> {
+        if self.can_in(user, team, permission).await? {
+            Ok(())
+        } else {
+            Err(forbidden(permission))
+        }
+    }
+}
+
+fn forbidden(permission: &str) -> Error {
+    Error::json(
+        403,
+        serde_json::json!({ "error": "You do not have permission to do that.", "required": permission }),
+    )
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Ctx {

@@ -125,12 +125,21 @@ func emailFingerprint(email string) string {
 
 // createUser is User.create() and the generated UserObserver's created
 // hook, which queues the welcome email (`tylix queue:work` sends it).
-func createUser(ctx context.Context, d *db.DB, name any, email, password string) (db.Row, error) {
+func createUser(ctx context.Context, d *db.DB, name any, email, password string, extra ...*ordered.Object) (db.Row, error) {
 	hashed, err := auth.HashPassword(password)
 	if err != nil {
 		return nil, err
 	}
-	user, err := d.Table("users").Create(ctx, ordered.New("name", name, "email", normalizeEmail(email), "password", hashed))
+	values := ordered.New("name", name, "email", normalizeEmail(email), "password", hashed)
+	for _, more := range extra {
+		for _, k := range more.Keys() {
+			if _, taken := values.Get(k); !taken {
+				v, _ := more.Get(k)
+				values.Set(k, v)
+			}
+		}
+	}
+	user, err := d.Table("users").Create(ctx, values)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +363,11 @@ func authRegister(c *Ctx) (any, error) {
 	if !limit.Allowed {
 		return tooMany(c, limit.RetryAfter, "Too many sign-ups from this address.")
 	}
-	if errs := validateRegister(c.Body()); errs != nil {
+	extra, errs, err := registerExtras(c, st.hooks.registerFields, validateRegister(c.Body()))
+	if err != nil {
+		return nil, err
+	}
+	if errs != nil {
 		return invalid(c, errs)
 	}
 	email := normalizeEmail(bodyText(c, "email"))
@@ -369,7 +382,24 @@ func authRegister(c *Ctx) (any, error) {
 	} else if existing != nil {
 		return invalidField(c, "email", "This email is already registered.")
 	}
-	user, err := createUser(ctx, st.db, name, email, password)
+	var user db.Row
+	if len(st.hooks.onRegister) == 0 {
+		user, err = createUser(ctx, st.db, name, email, password, extra)
+	} else {
+		err = c.Transaction(func(c *Ctx) error {
+			created, err := createUser(c.Context(), st.db, name, email, password, extra)
+			if err != nil {
+				return err
+			}
+			for _, hook := range st.hooks.onRegister {
+				if err := hook(c, created); err != nil {
+					return err
+				}
+			}
+			user, err = findUser(c.Context(), st.db, userID(created))
+			return err
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -417,6 +447,11 @@ func authLogin(c *Ctx) (any, error) {
 	}
 	if err := st.throttle.Succeed(ctx, st.store, email, c.Info.IP); err != nil {
 		return nil, err
+	}
+	for _, hook := range st.hooks.onLogin {
+		if err := hook(c, user); err != nil {
+			return nil, err
+		}
 	}
 	id := userID(user)
 	// Old-format or weaker hashes are upgraded while we have the password.
@@ -522,6 +557,11 @@ func authMe(c *Ctx) (any, error) {
 			st.log.Error("[permissions] could not load access for /api/me: " + err.Error())
 		} else {
 			body.Set("access", access.Object())
+		}
+	}
+	for _, add := range st.hooks.meFields {
+		if err := add(c, user, body); err != nil {
+			return nil, err
 		}
 	}
 	return body, nil

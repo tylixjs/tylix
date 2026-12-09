@@ -36,6 +36,7 @@ type Route struct {
 	responseType reflect.Type
 	bodyType     reflect.Type
 	auth         bool
+	permissions  []string
 	untyped      bool
 }
 

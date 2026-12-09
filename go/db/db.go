@@ -12,12 +12,18 @@
 //	user, err := d.Table("users").Where("email", "ann@example.com").First(ctx)
 //	id, err := d.Table("posts").Insert(ctx, ordered.New("title", "Hi"))
 //
-// Drivers: SQLite (github.com/ncruces/go-sqlite3: SQLite translated to
-// Go, so CGO_ENABLED=0 builds a static binary). MySQL, MariaDB, PostgreSQL
-// and CockroachDB follow in G4 (rfcs/0002-go-and-java-backends.md). Values
-// follow node:sqlite: integers and reals are numbers (int64, float64), text
-// is the stored text (DATE and DATETIME columns too: nothing is parsed),
-// NULL is nil.
+// Drivers, all pure Go (CGO_ENABLED=0 builds a static binary):
+//
+//   - SQLite (github.com/ncruces/go-sqlite3), with node:sqlite's values:
+//     integers and reals are numbers (int64, float64), text is the stored
+//     text (DATE and DATETIME columns too: nothing is parsed), NULL is nil.
+//   - MySQL and MariaDB (github.com/go-sql-driver/mysql), with mysql2's
+//     values: DATETIME as an ISO time, DECIMAL as text, JSON parsed.
+//   - PostgreSQL and CockroachDB (github.com/jackc/pgx/v5), with
+//     node-postgres's: parameters sent as text for the server to type,
+//     BIGINT and NUMERIC as text, TIMESTAMP as an ISO time, JSON parsed.
+//
+// Times without a zone are read as UTC, as the Node backend writes them.
 package db
 
 import (
@@ -27,6 +33,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tylixjs/tylix/go/ordered"
@@ -108,13 +115,70 @@ func IsMissingTable(err error) bool {
 type DB struct {
 	conn    driver
 	dialect Dialect
+
+	mu      sync.RWMutex
+	onQuery []func(QueryEvent)
+}
+
+// runner runs statements: the pool, or one transaction's connection.
+type runner interface {
+	query(ctx context.Context, query string, params []any, limit int) ([]Row, error)
+	run(ctx context.Context, query string, params []any) (Result, error)
 }
 
 // driver is one database engine.
 type driver interface {
-	query(ctx context.Context, query string, params []any, limit int) ([]Row, error)
-	run(ctx context.Context, query string, params []any) (Result, error)
+	runner
+	// begin starts a transaction on a connection of its own.
+	begin(ctx context.Context) (tx, error)
 	close() error
+}
+
+// tx is an open transaction.
+type tx interface {
+	runner
+	commit(ctx context.Context) error
+	rollback() error
+}
+
+// QueryEvent is one statement the database ran (onQuery in @tylix/orm):
+// for slow-query logs and metrics.
+type QueryEvent struct {
+	// Driver is the DATABASE_DRIVER name (sqlite, mysql, ...).
+	Driver   string
+	SQL      string
+	Duration time.Duration
+	// Err is the statement's error, if it failed.
+	Err error
+}
+
+// OnQuery calls fn after every statement, with its duration. fn runs on
+// the request's goroutine: keep it quick, and never let it panic.
+func (d *DB) OnQuery(fn func(QueryEvent)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.onQuery = append(d.onQuery, fn)
+}
+
+// timed runs f, reporting it to the OnQuery listeners when there are any.
+func timed[T any](d *DB, ctx context.Context, query string, f func(runner) (T, error)) (T, error) {
+	var target runner = d.conn
+	if t := txFrom(ctx, d); t != nil {
+		target = t
+	}
+	d.mu.RLock()
+	listeners := d.onQuery
+	d.mu.RUnlock()
+	if len(listeners) == 0 {
+		return f(target)
+	}
+	start := time.Now()
+	out, err := f(target)
+	event := QueryEvent{Driver: d.dialect.Name(), SQL: query, Duration: time.Since(start), Err: err}
+	for _, fn := range listeners {
+		fn(event)
+	}
+	return out, err
 }
 
 // Dialect is which database this is.
@@ -129,18 +193,22 @@ func (d *DB) Quote(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-// args turns values as the ORM binds them: booleans as 0/1, arrays and
-// objects as JSON text (the ORM's json columns).
-func args(params []any) ([]any, error) {
+// args turns values as the ORM binds them: booleans as 0/1 (true and
+// false on PostgreSQL, as node-postgres sends them), arrays and objects as
+// JSON text (the ORM's json columns).
+func (d *DB) args(params []any) ([]any, error) {
 	out := make([]any, len(params))
 	for i, p := range params {
 		switch v := p.(type) {
 		case nil, string, int64, float64:
 			out[i] = v
 		case bool:
-			if v {
+			switch {
+			case d.dialect.IsPostgres():
+				out[i] = strconv.FormatBool(v)
+			case v:
 				out[i] = int64(1)
-			} else {
+			default:
 				out[i] = int64(0)
 			}
 		case int:
@@ -179,11 +247,11 @@ func args(params []any) ([]any, error) {
 }
 
 func (d *DB) query(ctx context.Context, query string, params []any, limit int) ([]Row, error) {
-	bound, err := args(params)
+	bound, err := d.args(params)
 	if err != nil {
 		return nil, err
 	}
-	return d.conn.query(ctx, query, bound, limit)
+	return timed(d, ctx, query, func(r runner) ([]Row, error) { return r.query(ctx, query, bound, limit) })
 }
 
 // Get is the first row of a query, or nil. Placeholders are ? on every
@@ -204,11 +272,11 @@ func (d *DB) All(ctx context.Context, query string, params ...any) ([]Row, error
 // Run runs a statement that returns no rows. Without params, query may
 // hold several statements (a schema), run in order.
 func (d *DB) Run(ctx context.Context, query string, params ...any) (Result, error) {
-	bound, err := args(params)
+	bound, err := d.args(params)
 	if err != nil {
 		return Result{}, err
 	}
-	return d.conn.run(ctx, query, bound)
+	return timed(d, ctx, query, func(r runner) (Result, error) { return r.run(ctx, query, bound) })
 }
 
 // Ping returns nil when the database answers (/ready).
@@ -217,16 +285,34 @@ func (d *DB) Ping(ctx context.Context) error {
 	return err
 }
 
-// HasTable is whether a table exists.
+// HasTable is whether a table exists (in the current database or schema).
 func (d *DB) HasTable(ctx context.Context, table string) (bool, error) {
-	row, err := d.Get(ctx, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table)
+	var query string
+	switch {
+	case d.dialect == SQLite:
+		query = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+	case d.dialect.IsMySQL():
+		query = "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?"
+	default:
+		query = "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?"
+	}
+	row, err := d.Get(ctx, query, table)
 	return row != nil, err
 }
 
 // Columns are a table's columns in table order (none when it doesn't
 // exist).
 func (d *DB) Columns(ctx context.Context, table string) ([]string, error) {
-	rows, err := d.All(ctx, "SELECT name FROM pragma_table_info(?)", table)
+	var query string
+	switch {
+	case d.dialect == SQLite:
+		query = "SELECT name FROM pragma_table_info(?)"
+	case d.dialect.IsMySQL():
+		query = "SELECT column_name AS name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position"
+	default:
+		query = "SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position"
+	}
+	rows, err := d.All(ctx, query, table)
 	if err != nil {
 		return nil, err
 	}
@@ -241,6 +327,45 @@ func (d *DB) Columns(ctx context.Context, table string) ([]string, error) {
 
 // Close closes every connection.
 func (d *DB) Close() error { return d.conn.close() }
+
+type txKey struct{ db *DB }
+
+func txFrom(ctx context.Context, d *DB) tx {
+	t, _ := ctx.Value(txKey{d}).(tx)
+	return t
+}
+
+// Transaction runs fn inside a transaction (transaction(fn) in the ORM):
+// committed when fn returns nil, rolled back when it returns an error or
+// panics. Statements see the transaction through the ctx fn receives;
+// anything run with another context runs outside it. A Transaction inside
+// another joins it. MySQL commits by itself before schema changes, so
+// those can't be rolled back there.
+func (d *DB) Transaction(ctx context.Context, fn func(ctx context.Context) error) (err error) {
+	if txFrom(ctx, d) != nil {
+		return fn(ctx)
+	}
+	t, err := d.conn.begin(ctx)
+	if err != nil {
+		return err
+	}
+	done := false
+	defer func() {
+		if !done {
+			_ = t.rollback()
+		}
+	}()
+	if err := fn(context.WithValue(ctx, txKey{d}, t)); err != nil {
+		done = true
+		_ = t.rollback()
+		return err
+	}
+	done = true
+	return t.commit(ctx)
+}
+
+// InTransaction is whether ctx runs inside one of d's transactions.
+func (d *DB) InTransaction(ctx context.Context) bool { return txFrom(ctx, d) != nil }
 
 // NowISO is the current time as the ORM writes it (Date#toISOString:
 // UTC, milliseconds).

@@ -34,7 +34,7 @@ function cargo() {
 
 // crates/: one cargo example per module.
 const RUST_FIXTURES = {
-  http: { crate: 'tylix-http', example: 'conformance' },
+  http: { crate: 'tylix', example: 'http_conformance' },
   auth: { crate: 'tylix', example: 'auth_conformance' },
   subsystems: { crate: 'tylix', example: 'subsystems_conformance' },
 }

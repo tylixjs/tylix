@@ -6,9 +6,11 @@ pages too, from one binary, while the app keeps its `.tyx` pages, its
 database and the `tylix` CLI.
 
 Steps **G0** (auth), **G1** (the HTTP server and pages), **G2** (sign-up
-and sessions on SQLite) and **G3** (`tylix dev`, `create-tylix --backend
-go`, the typed client) are done, a preview: SQLite only until G4, jobs
-and seeders with G5. `docs/roadmap/BACKENDS.md` tracks every feature.
+and sessions), **G3** (`tylix dev`, `create-tylix --backend go`, the
+typed client) and **G4** (every SQL database, models, validation,
+permissions, more sign-in providers, auth hooks) are done, a preview:
+jobs, mail, cache, channels and seeders come with G5.
+`docs/roadmap/BACKENDS.md` tracks every feature.
 
 ```sh
 npm create tylix@latest my-app -- --backend go
@@ -18,9 +20,11 @@ cd my-app && npm run dev   # builds server/ with go build, rebuilds on save
 | Package | Status |
 |---|---|
 | `tylix` | The server: routes and middleware, errors (`tylix.Abort`), body limits, security headers, CSP, the same-site write check, JSON compression, error pages, `/health`, `/ready`, maintenance mode, graceful shutdown. Passes `contract/http` byte for byte. G1. Sign-up, login, sessions, email verification, password reset and Google/GitHub sign-in (`App.Auth`, `RequireAuth`) on the tables `tylix make:auth` creates. Passes `contract/auth`, sharing a database with Node. G2. |
-| `db` | The app's database (SQLite so far; MySQL, MariaDB and PostgreSQL with G4): a small query builder, rows as the ORM returns them. G2. |
+| `db` | The app's database: SQLite, MySQL, MariaDB, PostgreSQL and CockroachDB (pure Go drivers), a query builder, models (`db.Model`: soft deletes, relations, pagination), transactions, rows as the ORM returns them. G2, G4. |
+| `validate` | `@tylix/shared/validation` in Go: the same rules and messages (all 2 998 shared vectors pass), schemas from struct tags, `unique`. G4. |
 | `store`, `ratelimit` | The shared store (memory or database, Node's keys) and the rate limits and login throttle on it. G2. |
-| `mail`, `permissions`, `queue` | What auth needs from them: mail views and the log transport with `mail_logs`, the `access` snapshot, dispatching a job. The rest comes with G4 and G5. G2. |
+| `permissions` | Roles and permissions on the shared tables: wildcards, inheritance, denies, teams, expiring grants, resource rules. G2, G4. |
+| `mail`, `queue` | What auth needs from them: mail views and the log transport with `mail_logs`, dispatching a job. The rest comes with G5. G2. |
 | `documents` | PDFs and workbooks (`@tylix/pdf`, `@tylix/excel`) rendered by a Node worker the package starts and keeps (D1), and `.xlsx` read back into rows. |
 | `pages` | The page bundle (`.tylix/pages`), `public/`, PWA files, and packs to embed in a binary (the same format as the Rust crate's). G1. |
 | `env` | `.env` files and `.tylix/config.json`, read as Node reads them. G1. |
@@ -82,30 +86,86 @@ handles those requests too, so the answers stay Node's.
 
 ```go
 type PostInput struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
+	Title  string  `json:"title" validate:"max_length=255,required_message='Give the post a title.'"`
+	Slug   string  `json:"slug" validate:"matches='^[a-z0-9-]+$',unique=posts,ignore=id"`
+	Status *string `json:"status" validate:"one_of=draft|published"`
 }
 
 func routes(r *tylix.Router) {
-	tylix.PostJSON(r, "/api/posts", store).Auth()
+	tylix.PostJSON(r, "/api/posts", store).Permission("posts.create")
+	tylix.PutJSON(r, "/api/posts/:id", update).Auth()
 }
 
 func store(c *tylix.Ctx, in PostInput) (*Post, error) {
-	if in.Title == "" {
-		return nil, tylix.Invalid("title", "The title field is required.") // 422 {"errors": {...}}
-	}
-	// ...
+	return tylix.Create[Post](c, in)
 }
 ```
 
-`PostJSON`, `PutJSON` and `PatchJSON` decode the body into the struct; a
-field of the wrong type answers 422 with Node's message ("This field must
-be a string."). `.Auth()` lets only signed-in users through (`c.User()`).
+`PostJSON`, `PutJSON` and `PatchJSON` check the body against the struct's
+`validate` tags before the handler runs and answer 422 `{ "errors": {
+field: [message] } }` with Node's messages. A field that isn't a pointer,
+slice or map is required, and its type adds a type rule; the other rules
+are `optional`, `nullable`, `email`, `url`, `date`, `min_length=`,
+`max_length=`, `min=`, `max=`, `one_of=a|b`, `matches=`, `confirmed`,
+`unique=table[.column]` (with `ignore=id`, a body field or route
+parameter), `message=` and `required_message=`. Only declared fields
+reach the handler. For a body without a struct, `c.Validate(schema)` with
+a `validate.Schema`. `tylix.Invalid("title", "...")` answers 422 from the
+handler.
+
+`.Auth()` lets only signed-in users through (`c.User()`);
+`.Permission("posts.create")` also needs the permission (403 `{ error,
+required }`). In a handler: `c.Can("posts.update", post)`, `c.CanAny`,
+`c.CanAll`, `c.HasRole`, `c.Authorize` (an error to return), and
+`c.Permissions().For(user).Team("acme")` for team checks; rules for
+checks with a resource go in `app.PermissionRule`.
+
 Run with `TYLIX_DESCRIBE=1`, the binary prints its routes and their types
 (`contract/describe`), which `tylix routes:types` turns into
 `app/types/api.d.ts`: each handler's return type is the response, the
-`PostJSON` struct the body. Rows decode into structs with
-`db.Decode[Post](row)` and `db.DecodeAll[Post](rows)`.
+`PostJSON` struct the body.
+
+### Models and transactions
+
+```go
+type Post struct {
+	tylix.Model `table:"posts" fillable:"title,slug,status,user_id" softDeletes:"true"`
+	ID          int64   `json:"id"`
+	Title       string  `json:"title"`
+	UserID      int64   `json:"user_id"`
+	DeletedAt   *string `json:"deleted_at"`
+}
+
+posts, err := tylix.Query[Post](c).Where("user_id", id).Latest().Paginate(ctx, page, 20)
+post, err := tylix.FindOrFail[Post](c, c.Param("id")) // 404 when missing
+err = c.Transaction(func(c *tylix.Ctx) error {         // rolls back on an error
+	_, err := tylix.Create[Post](c, tylix.Map{"title": "Hi", "user_id": id})
+	return err
+})
+```
+
+The database is `DATABASE_DRIVER` and friends from `.env`, as Node reads
+them: SQLite, MySQL, MariaDB, PostgreSQL or CockroachDB. Values come back
+the way Node's drivers give them (dates as ISO text, JSON parsed). Also:
+`db.FirstOrCreate`, `UpdateOrCreate`, `UpdateWhere`, `BelongsTo`,
+`HasMany`, `WithTrashed`, `Restore`, `ForceDelete`, and rows into structs
+with `db.Decode[Post](row)`. Queries slower than `SLOW_QUERY_MS` (200 ms)
+are logged.
+
+### Customizing auth
+
+```go
+app.Auth().
+	OAuth(tylix.Discord(), tylix.GitLab(""), tylix.Microsoft("common")). // after Google and GitHub
+	RegisterFields(validate.SchemaOf[SignupExtras]()).                    // more sign-up fields, stored in users
+	OnRegister(createTeam).                                               // in the sign-up's transaction
+	OnLogin(refuseClosedAccounts).
+	MeFields(addPlan)                                                     // more on /api/me
+```
+
+A provider of your own is a `tylix.OAuthProvider` with its URLs, scopes
+and a `Profile` function; each is on once `<ID>_CLIENT_ID` and
+`<ID>_CLIENT_SECRET` are set.
 
 ### Documents
 

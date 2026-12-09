@@ -23,6 +23,10 @@
 //                  /api/me (tylix make:permissions), social sign-in up to
 //                  the provider (providers list, consent redirect, state
 //                  cookie, failed callbacks)
+//   auth.permissions
+//                  routes behind permissions (the fixture's app/routes/
+//                  conformance.js): default and assigned roles,
+//                  inheritance, grants in a team, expired grants, denies
 //
 // Each core/sessions step states what the response must be, and every
 // backend's responses must match Node's once tokens, ids and times are
@@ -31,7 +35,8 @@
 //   node contract/auth/run.mjs                 build, run both servers, every module (SQLite)
 //   node contract/auth/run.mjs --db postgres   on PostgreSQL (TYLIX_TEST_POSTGRES=postgres://...)
 //   node contract/auth/run.mjs --db all        SQLite, then every database with a URL set
-//                                              (TYLIX_TEST_MYSQL, TYLIX_TEST_MARIADB, TYLIX_TEST_POSTGRES)
+//                                              (TYLIX_TEST_MYSQL, TYLIX_TEST_MARIADB, TYLIX_TEST_POSTGRES,
+//                                              TYLIX_TEST_COCKROACH)
 //   node contract/auth/run.mjs --only rust     Node plus the backends named (default: every
 //                                              backend in contract/lib/backends.mjs)
 //   node contract/auth/run.mjs --keep          leave the work folder (path printed)
@@ -254,8 +259,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // scenario starts from zero. The login throttle (keys "<app>:rl:...") is
 // per address, and addresses carry the backend's name, so it is left
 // alone. The table appears on first use.
+// `key` is a reserved word in MySQL: quoted per dialect, or the delete
+// fails there and the limits carry over from one backend's run to the
+// next. The store's table appears with its first write.
 async function resetRouteLimits(db) {
-  await db.run("DELETE FROM tylix_store WHERE key LIKE '%ratelimit:%'").catch(() => {})
+  const key = ['mysql', 'mariadb'].includes(ENV.DATABASE_DRIVER) ? '`key`' : '"key"'
+  await db.run(`DELETE FROM tylix_store WHERE ${key} LIKE '%ratelimit:%'`).catch((err) => {
+    if (!/no such table|doesn't exist|does not exist/i.test(err.message)) throw err
+  })
 }
 
 async function scenario(target, db) {
@@ -520,6 +531,36 @@ async function scenario(target, db) {
     eq(r.json.access.superAdmin, false, 'superAdmin')
   })
 
+  // ---- auth.permissions -------------------------------------------------------
+  // Ann has the default role (member: posts.view, posts.create) and, only
+  // in some teams, more. Her global access may already be cached (Node
+  // keeps snapshots 30 s), so only team grants are added, before any
+  // team's access is read.
+  const annId = String(user?.id ?? 0)
+  const grant = (permission, effect, team, expiresAt) =>
+    db.run("INSERT INTO model_has_permissions (subject_type, subject_id, permission, effect, team, expires_at) VALUES ('user', ?, ?, ?, ?, ?)", [annId, permission, effect, team, expiresAt])
+  const assign = (role, team, expiresAt) =>
+    db.run("INSERT INTO model_has_roles (subject_type, subject_id, role, team, expires_at) VALUES ('user', ?, ?, ?, ?)", [annId, role, team, expiresAt])
+  await grant('users.view', 'allow', 'acme', null)
+  await grant('users.view', 'allow', 'old', '2000-01-01T00:00:00.000Z')
+  await assign('admin', 'staff', '2100-01-01T00:00:00.000Z')
+  await assign('admin', 'blocked', null)
+  await grant('users.view', 'deny', 'blocked', null)
+  const annJar = keep({}, (await step('auth.permissions.login', login({ email, password: newPassword }), (r) => json(r, 200))) ?? { cookies: [] })
+  const as = (jar, method, urlPath) => ({ method, path: urlPath, headers: cookieHeader(jar) })
+  const denied = (required) => (r) => json(r, 403, { error: 'You do not have permission to do that.', required })
+  const allowed = (r) => json(r, 200, { ok: true })
+  await step('auth.permissions.no-session', { method: 'POST', path: '/api/conformance/posts' }, (r) => json(r, 401, { error: 'Not authenticated.' }))
+  await step('auth.permissions.default-role', as(annJar, 'POST', '/api/conformance/posts'), allowed)
+  await step('auth.permissions.missing', as(annJar, 'DELETE', '/api/conformance/posts/1'), denied('posts.delete'))
+  await step('auth.permissions.wildcard', as(roleJar, 'DELETE', '/api/conformance/posts/1'), allowed)
+  await step('auth.permissions.team-only', as(annJar, 'GET', '/api/conformance/users'), denied('users.view'))
+  await step('auth.permissions.team-grant', as(annJar, 'GET', '/api/conformance/teams/acme/users'), allowed)
+  await step('auth.permissions.other-team', as(annJar, 'GET', '/api/conformance/teams/zeta/users'), denied('users.view'))
+  await step('auth.permissions.expired', as(annJar, 'GET', '/api/conformance/teams/old/users'), denied('users.view'))
+  await step('auth.permissions.team-role', as(annJar, 'GET', '/api/conformance/teams/staff/users'), allowed)
+  await step('auth.permissions.deny-beats-role', as(annJar, 'GET', '/api/conformance/teams/blocked/users'), denied('users.view'))
+
   // Social sign-in, up to the provider.
   await step('auth.extras.providers', { path: '/api/auth/providers' }, (r) =>
     json(r, 200, { providers: [{ id: 'google', name: 'Google', enabled: false }, { id: 'github', name: 'GitHub', enabled: true }] }),
@@ -710,7 +751,9 @@ async function prepare(dir) {
 
 // ---- Databases -------------------------------------------------------------
 
-const DATABASES = { sqlite: null, mysql: 'TYLIX_TEST_MYSQL', mariadb: 'TYLIX_TEST_MARIADB', postgres: 'TYLIX_TEST_POSTGRES' }
+const DATABASES = { sqlite: null, mysql: 'TYLIX_TEST_MYSQL', mariadb: 'TYLIX_TEST_MARIADB', postgres: 'TYLIX_TEST_POSTGRES', cockroach: 'TYLIX_TEST_COCKROACH' }
+// The database an admin connection opens to create and drop the test one.
+const ADMIN_DATABASE = { postgres: 'postgres', cockroach: 'defaultdb', mysql: 'mysql', mariadb: 'mysql' }
 
 function connection(url) {
   const u = new URL(url)
@@ -728,16 +771,17 @@ async function freshDatabase(driver) {
   if (!url) throw new Error(`--db ${driver} needs ${DATABASES[driver]} (a ${driver}:// URL with a user that can create databases).`)
   const conn = connection(url)
   const name = `tylix_auth_${process.pid}_${Date.now().toString(36)}`
-  const admin = createAdapter({ driver, ...conn, database: driver === 'postgres' ? 'postgres' : 'mysql' })
+  const admin = createAdapter({ driver, ...conn, database: ADMIN_DATABASE[driver] })
   await admin.connect()
   await admin.run(`CREATE DATABASE ${name}`)
   await admin.close()
   delete ENV.DATABASE_FILENAME
   Object.assign(ENV, { DATABASE_DRIVER: driver, DATABASE_HOST: conn.host, DATABASE_PORT: String(conn.port), DATABASE_USER: conn.user, DATABASE_PASSWORD: conn.password, DATABASE_NAME: name })
   return async () => {
-    const again = createAdapter({ driver, ...conn, database: driver === 'postgres' ? 'postgres' : 'mysql' })
+    const again = createAdapter({ driver, ...conn, database: ADMIN_DATABASE[driver] })
     await again.connect()
     if (driver === 'postgres') await again.run(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
+    else if (driver === 'cockroach') await again.run(`DROP DATABASE IF EXISTS ${name} CASCADE`)
     else await again.run(`DROP DATABASE IF EXISTS ${name}`)
     await again.close()
   }
@@ -805,7 +849,7 @@ async function runOn(driver) {
     for (const t of targets) {
       const result = await scenario(t, db)
       results.push({ target: t, ...result })
-      console.log(`${result.failed === 0 ? '✔' : '✘'} ${t.label}: ${result.passed}/${result.passed + result.failed} auth.core + auth.sessions + auth.password + auth.extras steps`)
+      console.log(`${result.failed === 0 ? '✔' : '✘'} ${t.label}: ${result.passed}/${result.passed + result.failed} auth.core + auth.sessions + auth.password + auth.extras + auth.permissions steps`)
       if (result.failed > 0) ok = false
     }
 

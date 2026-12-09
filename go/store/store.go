@@ -259,18 +259,51 @@ func (s *databaseStore) setup(ctx context.Context) error {
 	if s.ready {
 		return nil
 	}
+	// Node's definitions on each database.
+	dialect := s.db.Dialect()
+	bigint, key, text, increments := "BIGINT", "TEXT", "TEXT", "SERIAL PRIMARY KEY"
+	switch {
+	case dialect == db.SQLite:
+		bigint, increments = "INTEGER", "INTEGER PRIMARY KEY AUTOINCREMENT"
+	case dialect.IsMySQL():
+		key, text, increments = "VARCHAR(255)", "MEDIUMTEXT", "INT AUTO_INCREMENT PRIMARY KEY"
+	}
 	statements := []string{
-		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s TEXT PRIMARY KEY, %s TEXT, %s INTEGER)", s.q("tylix_store"), s.q("key"), s.q("value"), s.q("expires_at")),
-		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s INTEGER PRIMARY KEY AUTOINCREMENT, %s TEXT, %s TEXT, %s INTEGER)", s.q("tylix_events"), s.q("id"), s.q("channel"), s.q("message"), s.q("created_at")),
-		fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s)", s.q("tylix_store_expires_at"), s.q("tylix_store"), s.q("expires_at")),
-		fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s)", s.q("tylix_events_created_at"), s.q("tylix_events"), s.q("created_at")),
+		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s %s PRIMARY KEY, %s %s, %s %s)", s.q("tylix_store"), s.q("key"), key, s.q("value"), text, s.q("expires_at"), bigint),
+		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (%s %s, %s %s, %s %s, %s %s)", s.q("tylix_events"), s.q("id"), increments, s.q("channel"), key, s.q("message"), text, s.q("created_at"), bigint),
 	}
 	for _, sql := range statements {
 		if _, err := s.db.Run(ctx, sql); err != nil && !alreadyExists(err) {
 			return err
 		}
 	}
+	for _, index := range [][3]string{{"tylix_store", "tylix_store_expires_at", "expires_at"}, {"tylix_events", "tylix_events_created_at", "created_at"}} {
+		if err := s.ensureIndex(ctx, index[0], index[1], index[2]); err != nil {
+			return err
+		}
+	}
 	s.ready = true
+	return nil
+}
+
+func (s *databaseStore) ensureIndex(ctx context.Context, table, name, column string) error {
+	create := "CREATE INDEX IF NOT EXISTS "
+	if s.db.Dialect().IsMySQL() {
+		// MySQL has no CREATE INDEX IF NOT EXISTS (MariaDB does).
+		row, err := s.db.Get(ctx, "SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?", table, name)
+		if err != nil {
+			return err
+		}
+		if n, _ := row.Get("n"); n != nil {
+			if c, _ := db.Int64(n); c > 0 {
+				return nil
+			}
+		}
+		create = "CREATE INDEX "
+	}
+	if _, err := s.db.Run(ctx, fmt.Sprintf("%s%s ON %s (%s)", create, s.q(name), s.q(table), s.q(column))); err != nil && !alreadyExists(err) {
+		return err
+	}
 	return nil
 }
 
@@ -327,8 +360,13 @@ func (s *databaseStore) set(ctx context.Context, key string, value any, ttl time
 		expires = time.Now().Add(ttl).UnixMilli()
 	}
 	k, v, e := s.q("key"), s.q("value"), s.q("expires_at")
-	_, err = s.db.Get(ctx, fmt.Sprintf("INSERT INTO %s (%s, %s, %s) VALUES (?, ?, ?) ON CONFLICT (%s) DO UPDATE SET %s = excluded.%s, %s = excluded.%s RETURNING %s",
-		s.q("tylix_store"), k, v, e, k, v, v, e, e, k), key, text, expires)
+	if s.db.Dialect().IsMySQL() {
+		_, err = s.db.Run(ctx, fmt.Sprintf("INSERT INTO %s (%s, %s, %s) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE %s = VALUES(%s), %s = VALUES(%s)",
+			s.q("tylix_store"), k, v, e, v, v, e, e), key, text, expires)
+	} else {
+		_, err = s.db.Get(ctx, fmt.Sprintf("INSERT INTO %s (%s, %s, %s) VALUES (?, ?, ?) ON CONFLICT (%s) DO UPDATE SET %s = excluded.%s, %s = excluded.%s RETURNING %s",
+			s.q("tylix_store"), k, v, e, k, v, v, e, e, k), key, text, expires)
+	}
 	if err == nil {
 		s.maybeSweep()
 	}
@@ -372,6 +410,27 @@ func (s *databaseStore) increment(ctx context.Context, key string, by int64, ttl
 		fresh = now + ttl.Milliseconds()
 	}
 	t, k, v, e := s.q("tylix_store"), s.q("key"), s.q("value"), s.q("expires_at")
+	if s.db.Dialect().IsMySQL() {
+		// MySQL: the stored count is exact; the returned one can be off
+		// by concurrent increments (as in Node).
+		by64 := fmt.Sprint(by)
+		_, err := s.db.Run(ctx, fmt.Sprintf(
+			"INSERT INTO %s (%s, %s, %s) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE %s = IF(%s IS NOT NULL AND %s <= ?, ?, CAST(%s AS SIGNED) + ?), %s = IF(%s IS NOT NULL AND %s <= ?, ?, %s)",
+			t, k, v, e, v, e, e, v, e, e, e, e),
+			key, by64, fresh, now, by64, by, now, fresh)
+		if err != nil {
+			return by, err
+		}
+		row, err := s.db.Get(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE %s = ?", v, t, k), key)
+		if err != nil || row == nil {
+			return by, err
+		}
+		value, _ := row.Get("value")
+		if n, ok := db.Int64(value); ok {
+			return n, nil
+		}
+		return by, nil
+	}
 	expired := fmt.Sprintf("%s.%s IS NOT NULL AND %s.%s <= ?", t, e, t, e)
 	by64 := fmt.Sprint(by)
 	row, err := s.db.Get(ctx, fmt.Sprintf(

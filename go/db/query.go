@@ -41,8 +41,9 @@ type Query struct {
 	table      string
 	conditions []condition
 	order      []order
-	limit      int64 // -1: none
-	offset     int64 // -1: none
+	columns    []string // Select; none: *
+	limit      int64    // -1: none
+	offset     int64    // -1: none
 }
 
 // Table starts a query on one table.
@@ -104,6 +105,41 @@ func (q *Query) OrderBy(column string, dir Direction) *Query {
 	n := *q
 	n.order = append(append([]order(nil), q.order...), order{column, dir})
 	return &n
+}
+
+// Latest is newest first: ORDER BY created_at (or the column given) DESC.
+func (q *Query) Latest(column ...string) *Query {
+	return q.OrderBy(firstOr(column, "created_at"), Desc)
+}
+
+// Oldest is oldest first: ORDER BY created_at (or the column given) ASC.
+func (q *Query) Oldest(column ...string) *Query {
+	return q.OrderBy(firstOr(column, "created_at"), Asc)
+}
+
+func firstOr(values []string, fallback string) string {
+	if len(values) > 0 && values[0] != "" {
+		return values[0]
+	}
+	return fallback
+}
+
+// Select reads only these columns (Get, First, Paginate).
+func (q *Query) Select(columns ...string) *Query {
+	c := *q
+	c.columns = append([]string(nil), columns...)
+	return &c
+}
+
+func (q *Query) selected() string {
+	if len(q.columns) == 0 {
+		return "*"
+	}
+	quoted := make([]string, len(q.columns))
+	for i, c := range q.columns {
+		quoted[i] = q.db.Quote(c)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // Limit sets LIMIT.
@@ -186,14 +222,38 @@ func (q *Query) selectSQL(columns string) (string, []any) {
 
 // Get is every matching row.
 func (q *Query) Get(ctx context.Context) ([]Row, error) {
-	query, params := q.selectSQL("*")
+	query, params := q.selectSQL(q.selected())
 	return q.db.All(ctx, query, params...)
 }
 
 // First is the first matching row, or nil.
 func (q *Query) First(ctx context.Context) (Row, error) {
-	query, params := q.Limit(1).selectSQL("*")
+	query, params := q.Limit(1).selectSQL(q.selected())
 	return q.db.Get(ctx, query, params...)
+}
+
+// Find is the row whose id is id, or nil.
+func (q *Query) Find(ctx context.Context, id any) (Row, error) {
+	return q.Where("id", id).First(ctx)
+}
+
+// Paginate is one page of rows and { page, limit, total, totalPages }
+// (Model.paginate): page from 1, limit from 1 to 100.
+func (q *Query) Paginate(ctx context.Context, page, limit int64) (Page[Row], error) {
+	page = max(page, 1)
+	limit = min(max(limit, 1), 100)
+	total, err := q.Count(ctx)
+	if err != nil {
+		return Page[Row]{}, err
+	}
+	rows, err := q.Limit(limit).Offset((page - 1) * limit).Get(ctx)
+	if err != nil {
+		return Page[Row]{}, err
+	}
+	if rows == nil {
+		rows = []Row{}
+	}
+	return Page[Row]{Data: rows, Meta: PageMeta{Page: page, Limit: limit, Total: total, TotalPages: (total + limit - 1) / limit}}, nil
 }
 
 // Count is how many rows match (order, limit and offset don't change it).

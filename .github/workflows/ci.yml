@@ -101,8 +101,8 @@ jobs:
         working-directory: .
       - run: node contract/http/run.mjs --only go,go-pack
         working-directory: .
-      # contract/auth: Node and Go on one SQLite database (G2; the server
-      # databases come with G4).
+      # contract/auth: Node and Go on one SQLite database (the server
+      # databases: go-databases).
       - run: node contract/auth/run.mjs --only go
         working-directory: .
       # contract/describe: the routes and types the typed client is made from.
@@ -110,7 +110,7 @@ jobs:
         working-directory: .
 
   rust-databases:
-    name: Rust backend on MySQL, MariaDB, Postgres and Redis
+    name: Rust backend on MySQL, MariaDB, Postgres, CockroachDB and Redis
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
@@ -143,9 +143,16 @@ jobs:
       TYLIX_TEST_MYSQL: mysql://root:secret@127.0.0.1:33306/tylix_test
       TYLIX_TEST_MARIADB: mariadb://root:secret@127.0.0.1:33307/tylix_test
       TYLIX_TEST_POSTGRES: postgres://postgres:secret@127.0.0.1:35432/tylix_test
+      TYLIX_TEST_COCKROACH: cockroach://root@127.0.0.1:36257/defaultdb
       TYLIX_TEST_REDIS: redis://127.0.0.1:36379
     steps:
       - uses: actions/checkout@v4
+      # CockroachDB needs a command, which services can't take.
+      - name: Start CockroachDB
+        run: |
+          docker run -d --name cockroach -p 36257:26257 cockroachdb/cockroach:v24.3.5 start-single-node --insecure
+          for i in $(seq 60); do docker exec cockroach ./cockroach sql --insecure -e 'SELECT 1' >/dev/null 2>&1 && exit 0; sleep 2; done
+          docker logs cockroach; exit 1
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -161,6 +168,61 @@ jobs:
         working-directory: crates
       - run: node contract/auth/run.mjs --db all --only rust
       - run: node contract/subsystems/run.mjs --db all --store all
+
+  go-databases:
+    name: Go backend on MySQL, MariaDB, Postgres and CockroachDB
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: secret
+          MYSQL_DATABASE: tylix_test
+        ports: ['33306:3306']
+        options: --health-cmd="mysqladmin ping -psecret" --health-interval=5s --health-timeout=5s --health-retries=20
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: secret
+          MARIADB_DATABASE: tylix_test
+        ports: ['33307:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=5s --health-retries=20
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: secret
+          POSTGRES_DB: tylix_test
+        ports: ['35432:5432']
+        options: --health-cmd="pg_isready -U postgres" --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      TYLIX_TEST_MYSQL: mysql://root:secret@127.0.0.1:33306/tylix_test
+      TYLIX_TEST_MARIADB: mariadb://root:secret@127.0.0.1:33307/tylix_test
+      TYLIX_TEST_POSTGRES: postgres://postgres:secret@127.0.0.1:35432/tylix_test
+      TYLIX_TEST_COCKROACH: cockroach://root@127.0.0.1:36257/defaultdb
+    steps:
+      - uses: actions/checkout@v4
+      # CockroachDB needs a command, which services can't take.
+      - name: Start CockroachDB
+        run: |
+          docker run -d --name cockroach -p 36257:26257 cockroachdb/cockroach:v24.3.5 start-single-node --insecure
+          for i in $(seq 60); do docker exec cockroach ./cockroach sql --insecure -e 'SELECT 1' >/dev/null 2>&1 && exit 0; sleep 2; done
+          docker logs cockroach; exit 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: go/go.sum
+      - run: npm ci
+      # The driver, model and store tests on each server (they skip without
+      # TYLIX_TEST_*).
+      - run: go test ./db/... ./store/... ./tylix/...
+        working-directory: go
+      # contract/auth: Node and Go on one database, each server in turn.
+      - run: node contract/auth/run.mjs --db all --only go
 
   rust-e2e:
     name: E2E (Rust backend)

@@ -1,6 +1,7 @@
 package tylix
 
 import (
+	"context"
 	"encoding"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/tylixjs/tylix/go/ordered"
+	"github.com/tylixjs/tylix/go/permissions"
+	"github.com/tylixjs/tylix/go/validate"
 )
 
 // End-to-end types: what each route takes and returns, in TypeScript, for
@@ -64,9 +67,10 @@ func PatchJSON[B, T any](r *Router, pattern string, h BodyHandler[B, T]) *Route 
 }
 
 func handleJSON[B, T any](r *Router, method, pattern string, h BodyHandler[B, T]) *Route {
+	schema := validate.SchemaOf[B]() // a bad validate tag panics here, at registration
 	route := handle(r, method, pattern, func(c *Ctx) (T, error) {
 		var body B
-		if err := BindJSON(c, &body); err != nil {
+		if err := bindValid(c, &body, schema); err != nil {
 			var zero T
 			return zero, err
 		}
@@ -76,14 +80,80 @@ func handleJSON[B, T any](r *Router, method, pattern string, h BodyHandler[B, T]
 	return route
 }
 
+// bindValid checks the body against B's schema (its validate tags) and
+// decodes what passed: only the declared fields reach the handler.
+func bindValid(c *Ctx, v any, schema validate.Schema) error {
+	if schema == nil {
+		return BindJSON(c, v)
+	}
+	data, err := c.Validate(schema)
+	if err != nil {
+		return err
+	}
+	clean, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return decodeJSON(clean, v)
+}
+
+// Validate checks the request's JSON body against schema
+// (validate.SchemaOf[T]() or a validate.Schema of your own): the declared
+// fields that passed, or a *ValidationError (422 { errors }). A unique
+// rule looks in the app's database. No body is {}; a body that isn't JSON
+// is an error on "body".
+func (c *Ctx) Validate(schema validate.Schema) (*ordered.Object, error) {
+	var input any = ordered.New()
+	if raw := c.RawBody(); len(strings.TrimSpace(string(raw))) > 0 {
+		decoded, err := ordered.Decode(raw)
+		if err != nil {
+			return nil, Invalid("body", "The request body is not what this route takes.")
+		}
+		input = decoded
+	}
+	data, errs, err := validate.ValidateIn(validate.Env{
+		Context: c.Context(),
+		Taken:   c.taken,
+		Param: func(name string) (string, bool) {
+			v := c.Param(name)
+			return v, v != ""
+		},
+	}, input, schema)
+	if err != nil {
+		return nil, err
+	}
+	if errs != nil {
+		return nil, &ValidationError{Errors: errs}
+	}
+	return data, nil
+}
+
+// taken is the unique rule's question for the app's database.
+func (c *Ctx) taken(ctx context.Context, table, column string, value, ignore any) (bool, error) {
+	d := c.DB()
+	if d == nil {
+		return false, errNoDatabase
+	}
+	q := d.Table(table).Where(column, value)
+	if ignore != nil {
+		q = q.WhereOp("id", "!=", ignore)
+	}
+	return q.Exists(ctx)
+}
+
 // BindJSON reads the request's JSON body into v (a pointer). No body
 // leaves v as it is. A value of the wrong type is a *ValidationError
-// (422 { errors: { field: [message] } }, Node's messages).
+// (422 { errors: { field: [message] } }, Node's messages). It doesn't
+// run validate tags: typed routes and Ctx.Validate do.
 func BindJSON(c *Ctx, v any) error {
 	raw := c.RawBody()
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return nil
 	}
+	return decodeJSON(raw, v)
+}
+
+func decodeJSON(raw []byte, v any) error {
 	err := json.Unmarshal(raw, v)
 	var typeErr *json.UnmarshalTypeError
 	switch {
@@ -161,6 +231,43 @@ func (rt *Route) Auth() *Route {
 	return rt
 }
 
+// Permission makes the route need a signed-in user (Auth) who may do
+// permission (wildcards and denies as in @tylix/permissions): 401 without
+// a session, 403 { error, required } without the permission. Called again,
+// the route needs each one. The typed client marks it.
+//
+//	tylix.Post(r, "/api/posts", create).Permission("posts.create")
+func (rt *Route) Permission(permission string) *Route {
+	rt.Auth()
+	if len(rt.permissions) == 0 {
+		rt.middleware = append(rt.middleware, func(c *Ctx, next Next) (any, error) {
+			for _, p := range rt.permissions {
+				if err := c.Authorize(p); err != nil {
+					var forbidden *permissions.Forbidden
+					var j *JSONError
+					if errors.As(err, &forbidden) || errors.As(err, &j) {
+						return nil, err
+					}
+					if c.srv != nil {
+						c.srv.log.Error("[permissions] check failed: " + err.Error())
+					}
+					return nil, JSON(500, ordered.New("error", "Couldn't check your permissions."))
+				}
+			}
+			return next()
+		})
+	}
+	rt.permissions = append(rt.permissions, permission)
+	return rt
+}
+
+func permissionOf(rt *Route) any {
+	if len(rt.permissions) == 0 {
+		return nil
+	}
+	return strings.Join(rt.permissions, " + ")
+}
+
 // Untyped leaves the route's body and response out of the typed client
 // (both null in the description).
 func (rt *Route) Untyped() *Route {
@@ -202,7 +309,7 @@ func (a *App) Describe() *ordered.Object {
 		}
 		routes = append(routes, ordered.New(
 			"method", route.Method, "pattern", route.Pattern, "auth", auth,
-			"permission", nil, "body", body, "response", response,
+			"permission", permissionOf(route), "body", body, "response", response,
 		))
 	}
 	return ordered.New(

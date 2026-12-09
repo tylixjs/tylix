@@ -3,7 +3,9 @@ package tylix
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -37,25 +39,186 @@ var oauthClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+// OAuthProvider is a social sign-in provider: oauthProvider({ ... }) in
+// @tylix/auth. Google and GitHub are always listed; add others with
+// App.OAuth (Discord, GitLab and Microsoft are ready made):
+//
+//	app.Auth().OAuth(tylix.Discord(), tylix.GitLab(""), tylix.Microsoft("common"))
+//
+// Each is on once <Env>_CLIENT_ID and <Env>_CLIENT_SECRET are set; its
+// callback URL is <APP_URL>/api/auth/oauth/<ID>/callback.
+type OAuthProvider struct {
+	// ID is the provider in the URL: /api/auth/oauth/<ID>.
+	ID string
+	// Name is what the sign-in button says ("Continue with <Name>").
+	Name string
+	// Env is the prefix of its settings (default: ID in capitals).
+	Env                        string
+	AuthorizationURL, TokenURL string
+	Scopes                     []string
+	// AuthorizationParams are added to the consent URL.
+	AuthorizationParams [][2]string
+	// OIDC sends a nonce (OpenID Connect providers).
+	OIDC bool
+	// Profile reads the account with the access token: get fetches a URL
+	// with it and decodes the JSON. EmailVerified must be true only when
+	// the provider vouches for the address (accounts are matched by it).
+	Profile func(get OAuthGet) (OAuthProfile, error)
+
+	profile func(get OAuthGet) (*oauthProfile, error) // the presets
+}
+
+// OAuthGet fetches a provider URL with the user's access token and
+// decodes its JSON (*ordered.Object or []any).
+type OAuthGet func(url string) (any, error)
+
+// OAuthProfile is the account a provider signed in.
+type OAuthProfile struct {
+	ID            string
+	Email         string
+	EmailVerified bool
+	Name          string
+}
+
 type oauthProvider struct {
-	id, name, env                       string
-	oidc                                bool
-	authorizationURL, tokenURL, api     string
-	scopes                              []string
-	authorizationParams                 [][2]string
+	OAuthProvider
 	clientID, clientSecret, redirectURI string
+}
+
+// OAuth adds sign-in providers after Google and GitHub (one with the same
+// ID replaces it). A provider without an ID, URLs or Profile panics.
+func (a *App) OAuth(providers ...OAuthProvider) *App {
+	for _, p := range providers {
+		if p.ID == "" || p.AuthorizationURL == "" || p.TokenURL == "" || (p.Profile == nil && p.profile == nil) {
+			panic("tylix: an OAuthProvider needs ID, AuthorizationURL, TokenURL and Profile")
+		}
+		if p.Name == "" {
+			p.Name = p.ID
+		}
+		if p.Env == "" {
+			p.Env = strings.ToUpper(strings.ReplaceAll(p.ID, "-", "_"))
+		}
+		a.oauthProviders = slices.DeleteFunc(a.oauthProviders, func(q OAuthProvider) bool { return q.ID == p.ID })
+		a.oauthProviders = append(a.oauthProviders, p)
+	}
+	return a
+}
+
+// text is a profile field: a string, or a number's text.
+func text(v any, key string) string {
+	o, _ := v.(*ordered.Object)
+	s, _ := jsonText(o, key)
+	return s
+}
+
+func textOr(v any, keys ...string) string {
+	o, _ := v.(*ordered.Object)
+	for _, k := range keys {
+		if s, ok := jsonText(o, k); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+// emailOf is the email field; ok is whether there is one (even "").
+func emailOf(v any, key string) (string, bool) {
+	o, _ := v.(*ordered.Object)
+	return jsonText(o, key)
+}
+
+// oidcProfile reads an OpenID userinfo endpoint.
+func oidcProfile(url string, trustEmail bool, nameKeys ...string) func(OAuthGet) (*oauthProfile, error) {
+	return func(get OAuthGet) (*oauthProfile, error) {
+		u, err := get(url)
+		if err != nil {
+			return nil, err
+		}
+		p := &oauthProfile{id: text(u, "sub"), name: textOr(u, nameKeys...)}
+		p.email, p.hasEmail = emailOf(u, "email")
+		o, _ := u.(*ordered.Object)
+		p.emailVerified = trustEmail && jsonTrue(o, "email_verified")
+		return p, nil
+	}
 }
 
 // oauthPresets are the providers the generated AuthController lists, in
 // its order.
-var oauthPresets = []oauthProvider{
-	{id: "google", name: "Google", env: "GOOGLE", oidc: true,
-		authorizationURL: "https://accounts.google.com/o/oauth2/v2/auth", tokenURL: "https://oauth2.googleapis.com/token",
-		api: "https://openidconnect.googleapis.com", scopes: []string{"openid", "email", "profile"},
-		authorizationParams: [][2]string{{"prompt", "select_account"}}},
-	{id: "github", name: "GitHub", env: "GITHUB",
-		authorizationURL: "https://github.com/login/oauth/authorize", tokenURL: "https://github.com/login/oauth/access_token",
-		api: "https://api.github.com", scopes: []string{"read:user", "user:email"}},
+var oauthPresets = []OAuthProvider{
+	{ID: "google", Name: "Google", Env: "GOOGLE", OIDC: true,
+		AuthorizationURL: "https://accounts.google.com/o/oauth2/v2/auth", TokenURL: "https://oauth2.googleapis.com/token",
+		Scopes: []string{"openid", "email", "profile"}, AuthorizationParams: [][2]string{{"prompt", "select_account"}},
+		profile: oidcProfile("https://openidconnect.googleapis.com/v1/userinfo", true, "name")},
+	{ID: "github", Name: "GitHub", Env: "GITHUB",
+		AuthorizationURL: "https://github.com/login/oauth/authorize", TokenURL: "https://github.com/login/oauth/access_token",
+		Scopes: []string{"read:user", "user:email"}, profile: githubProfile},
+}
+
+func githubProfile(get OAuthGet) (*oauthProfile, error) {
+	u, err := get("https://api.github.com/user")
+	if err != nil {
+		return nil, err
+	}
+	p := &oauthProfile{id: text(u, "id"), name: textOr(u, "name", "login")}
+	// The public profile email may be unverified; the emails API says.
+	if v, err := get("https://api.github.com/user/emails"); err == nil {
+		list, _ := v.([]any)
+		for _, item := range list {
+			e, _ := item.(*ordered.Object)
+			if jsonTrue(e, "primary") {
+				p.email, p.hasEmail = jsonText(e, "email")
+				p.emailVerified = jsonTrue(e, "verified")
+				break
+			}
+		}
+	}
+	return p, nil
+}
+
+// Discord is discord() from @tylix/auth: DISCORD_CLIENT_ID and
+// DISCORD_CLIENT_SECRET.
+func Discord() OAuthProvider {
+	return OAuthProvider{ID: "discord", Name: "Discord", Env: "DISCORD",
+		AuthorizationURL: "https://discord.com/oauth2/authorize", TokenURL: "https://discord.com/api/oauth2/token",
+		Scopes: []string{"identify", "email"},
+		profile: func(get OAuthGet) (*oauthProfile, error) {
+			u, err := get("https://discord.com/api/users/@me")
+			if err != nil {
+				return nil, err
+			}
+			o, _ := u.(*ordered.Object)
+			p := &oauthProfile{id: text(u, "id"), name: textOr(u, "global_name", "username"), emailVerified: jsonTrue(o, "verified")}
+			p.email, p.hasEmail = emailOf(u, "email")
+			return p, nil
+		}}
+}
+
+// GitLab is gitlab({ baseUrl }) from @tylix/auth: GitLab.com, or your own
+// instance's URL. GITLAB_CLIENT_ID and GITLAB_CLIENT_SECRET.
+func GitLab(baseURL string) OAuthProvider {
+	base := strings.TrimRight(cmpOr(baseURL, "https://gitlab.com"), "/")
+	return OAuthProvider{ID: "gitlab", Name: "GitLab", Env: "GITLAB", OIDC: true,
+		AuthorizationURL: base + "/oauth/authorize", TokenURL: base + "/oauth/token",
+		Scopes:  []string{"openid", "email", "profile"},
+		profile: oidcProfile(base+"/oauth/userinfo", true, "name", "nickname")}
+}
+
+// Microsoft is microsoft({ tenant }) from @tylix/auth ("common" when
+// empty): MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET. Its email is
+// never taken as verified: Entra ID lets tenant admins set any address
+// without checking it ("nOAuth"), so accounts aren't matched by it.
+func Microsoft(tenant string) OAuthProvider {
+	tenant = cmpOr(tenant, "common")
+	return OAuthProvider{ID: "microsoft", Name: "Microsoft", Env: "MICROSOFT", OIDC: true,
+		AuthorizationURL: "https://login.microsoftonline.com/" + tenant + "/oauth2/v2.0/authorize",
+		TokenURL:         "https://login.microsoftonline.com/" + tenant + "/oauth2/v2.0/token",
+		Scopes:           []string{"openid", "email", "profile", "User.Read"},
+		profile:          oidcProfile("https://graph.microsoft.com/oidc/userinfo", false, "name")}
+}
+
+// providers are Google, GitHub and the app's own.
+func (st *authState) providers() []OAuthProvider {
+	return append(slices.Clip(oauthPresets), st.extraProviders...)
 }
 
 type oauthProfile struct {
@@ -175,10 +338,10 @@ func (st *authState) envSet(key string) (string, bool) {
 // providerFor is the provider, configured for this app, or the login error
 // code.
 func (st *authState) providerFor(c *Ctx, id string) (*oauthProvider, string) {
-	var preset *oauthProvider
-	for i := range oauthPresets {
-		if oauthPresets[i].id == id {
-			preset = &oauthPresets[i]
+	var preset *OAuthProvider
+	for _, p := range st.providers() {
+		if p.ID == id {
+			preset = &p
 		}
 	}
 	if preset == nil {
@@ -192,13 +355,13 @@ func (st *authState) providerFor(c *Ctx, id string) (*oauthProvider, string) {
 		}
 		base = "http://" + host
 	}
-	p := *preset
+	p := oauthProvider{OAuthProvider: *preset}
 	p.redirectURI = strings.TrimRight(base, "/") + "/api/auth/oauth/" + id + "/callback"
-	clientID, okID := st.envSet(p.env + "_CLIENT_ID")
-	clientSecret, okSecret := st.envSet(p.env + "_CLIENT_SECRET")
+	clientID, okID := st.envSet(p.Env + "_CLIENT_ID")
+	clientSecret, okSecret := st.envSet(p.Env + "_CLIENT_SECRET")
 	if !okID || !okSecret {
-		st.log.Warn("[auth] " + p.name + " sign-in isn't configured. Set " + p.env + "_CLIENT_ID and " + p.env +
-			"_CLIENT_SECRET in .env, and register " + p.redirectURI + " as the callback URL with " + p.name + ".")
+		st.log.Warn("[auth] " + p.Name + " sign-in isn't configured. Set " + p.Env + "_CLIENT_ID and " + p.Env +
+			"_CLIENT_SECRET in .env, and register " + p.redirectURI + " as the callback URL with " + p.Name + ".")
 		return nil, "oauth_unavailable"
 	}
 	p.clientID, p.clientSecret = clientID, clientSecret
@@ -209,11 +372,12 @@ func (st *authState) stateCookieSecure(c *Ctx) bool { return st.production || c.
 
 func authProviders(c *Ctx) (any, error) {
 	st := authOf(c)
-	list := make([]any, 0, len(oauthPresets))
-	for _, p := range oauthPresets {
-		_, okID := st.envSet(p.env + "_CLIENT_ID")
-		_, okSecret := st.envSet(p.env + "_CLIENT_SECRET")
-		list = append(list, ordered.New("id", p.id, "name", p.name, "enabled", okID && okSecret))
+	providers := st.providers()
+	list := make([]any, 0, len(providers))
+	for _, p := range providers {
+		_, okID := st.envSet(p.Env + "_CLIENT_ID")
+		_, okSecret := st.envSet(p.Env + "_CLIENT_SECRET")
+		list = append(list, ordered.New("id", p.ID, "name", p.Name, "enabled", okID && okSecret))
 	}
 	return ordered.New("providers", list), nil
 }
@@ -236,22 +400,22 @@ func authOAuthStart(c *Ctx) (any, error) {
 	challenge := sha256.Sum256([]byte(verifier))
 	pairs := [][2]string{
 		{"response_type", "code"}, {"client_id", p.clientID}, {"redirect_uri", p.redirectURI},
-		{"scope", strings.Join(p.scopes, " ")}, {"state", state},
+		{"scope", strings.Join(p.Scopes, " ")}, {"state", state},
 		{"code_challenge", auth.Base64URLEncode(challenge[:])}, {"code_challenge_method", "S256"},
 	}
-	if p.oidc {
+	if p.OIDC {
 		n := auth.RandomToken(24)
 		nonce = n
 		pairs = append(pairs, [2]string{"nonce", n})
 	}
-	pairs = append(pairs, p.authorizationParams...)
-	sealed, err := st.sealer.Seal(ordered.New("p", p.id, "s", state, "v", verifier, "n", nonce,
+	pairs = append(pairs, p.AuthorizationParams...)
+	sealed, err := st.sealer.Seal(ordered.New("p", p.ID, "s", state, "v", verifier, "n", nonce,
 		"r", safeRedirectPath(returnTo, "/")), "oauth-state", oauthStateTTL)
 	if err != nil {
 		return nil, err
 	}
 	cookie := auth.SetCookie(oauthStateCookieName(secure), sealed, "/", int64(oauthStateTTL/time.Second), secure)
-	return oauthRedirect(c, p.authorizationURL+"?"+formQuery(pairs), []string{cookie})
+	return oauthRedirect(c, p.AuthorizationURL+"?"+formQuery(pairs), []string{cookie})
 }
 
 func formQuery(pairs [][2]string) string {
@@ -286,7 +450,7 @@ func authOAuthCallback(c *Ctx) (any, error) {
 		if oerr.code == "provider_error" {
 			return backToLogin(c, "oauth_cancelled", clear)
 		}
-		st.log.Warn("[auth] " + p.name + " sign-in failed (" + oerr.code + "): " + oerr.message)
+		st.log.Warn("[auth] " + p.Name + " sign-in failed (" + oerr.code + "): " + oerr.message)
 		return backToLogin(c, "oauth_failed", clear)
 	}
 	user, failure, err := st.userForProfile(ctx, profile)
@@ -322,7 +486,7 @@ func (st *authState) oauthCallback(ctx context.Context, p *oauthProvider, c *Ctx
 	if stored == nil {
 		return nil, "", stateMismatch()
 	}
-	if sp, _ := stored.String("p"); sp != p.id {
+	if sp, _ := stored.String("p"); sp != p.ID {
 		return nil, "", stateMismatch()
 	}
 	if ss, ok := stored.String("s"); !ok || !auth.TimingSafeEqual(ss, state) {
@@ -335,7 +499,7 @@ func (st *authState) oauthCallback(ctx context.Context, p *oauthProvider, c *Ctx
 		form = append(form, [2]string{"client_secret", p.clientSecret})
 	}
 	unreachable := &oauthError{"token_exchange_failed", "Could not reach the sign-in provider."}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.tokenURL, strings.NewReader(formQuery(form)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.TokenURL, strings.NewReader(formQuery(form)))
 	if err != nil {
 		return nil, "", unreachable
 	}
@@ -373,60 +537,38 @@ func (st *authState) oauthCallback(ctx context.Context, p *oauthProvider, c *Ctx
 		return nil, "", &oauthError{"token_exchange_failed", "Unexpected token type."}
 	}
 	profileFailed := &oauthError{"profile_failed", "Could not load your profile from the provider."}
-	get := func(path string) (any, bool) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.api+path, nil)
+	errGet := errors.New("profile request failed")
+	get := func(url string) (any, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return nil, false
+			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", "@tylix/auth")
 		res, err := oauthClient.Do(req)
 		if err != nil {
-			return nil, false
+			return nil, err
 		}
 		if res.StatusCode < 200 || res.StatusCode > 299 {
 			res.Body.Close()
-			return nil, false
+			return nil, errGet
 		}
-		v, err := readJSON(res)
-		return v, err == nil
+		return readJSON(res)
 	}
-	profile := &oauthProfile{provider: p.id}
-	if p.id == "google" {
-		v, ok := get("/v1/userinfo")
-		if !ok {
-			return nil, "", profileFailed
-		}
-		u, _ := v.(*ordered.Object)
-		profile.id, _ = jsonText(u, "sub")
-		profile.email, profile.hasEmail = jsonText(u, "email")
-		profile.emailVerified = jsonTrue(u, "email_verified")
-		profile.name, _ = jsonText(u, "name")
+	var profile *oauthProfile
+	if p.profile != nil {
+		profile, err = p.profile(get)
 	} else {
-		v, ok := get("/user")
-		if !ok {
-			return nil, "", profileFailed
-		}
-		u, _ := v.(*ordered.Object)
-		profile.id, _ = jsonText(u, "id")
-		var hasName bool
-		if profile.name, hasName = jsonText(u, "name"); !hasName {
-			profile.name, _ = jsonText(u, "login")
-		}
-		// The public profile email may be unverified; the emails API says.
-		if v, ok := get("/user/emails"); ok {
-			list, _ := v.([]any)
-			for _, item := range list {
-				e, _ := item.(*ordered.Object)
-				if jsonTrue(e, "primary") {
-					profile.email, profile.hasEmail = jsonText(e, "email")
-					profile.emailVerified = jsonTrue(e, "verified")
-					break
-				}
-			}
-		}
+		var custom OAuthProfile
+		custom, err = p.Profile(get)
+		profile = &oauthProfile{id: custom.ID, email: custom.Email, hasEmail: custom.Email != "",
+			emailVerified: custom.EmailVerified, name: custom.Name}
 	}
+	if err != nil {
+		return nil, "", profileFailed
+	}
+	profile.provider = p.ID
 	if profile.id == "" {
 		return nil, "", &oauthError{"profile_failed", "The provider returned no account id."}
 	}

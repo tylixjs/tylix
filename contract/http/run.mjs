@@ -2,8 +2,8 @@
 //
 // Black-box cases for what every Tylix backend must answer the same way:
 // pages from the page bundle, not-found and error pages, public/ files,
-// security headers, cross-site write checks, request bodies, JSON
-// compression, the PWA files, /health and maintenance mode. Each case states what the
+// security headers, cross-site write checks, request bodies, validated
+// bodies (422), JSON compression, the PWA files, /health and maintenance mode. Each case states what the
 // response must be; on top of that, every backend's response must match
 // the Node backend's (status, headers, body) byte for byte.
 //
@@ -17,7 +17,7 @@
 //   --keep                                        leave the work folder (path printed)
 //
 // The fixture is contract/http/fixture; its routes are app/routes/
-// conformance.js for Node, crates/tylix-http/examples/conformance.rs for
+// conformance.js for Node, crates/tylix/examples/http_conformance.rs for
 // Rust and go/internal/cmd/http-conformance for Go.
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -427,6 +427,35 @@ const CASES = [
     req: { method: 'POST', path: '/api/nope', headers: { 'content-type': 'application/json' }, body: 'x'.repeat(3000) },
     expect: (r) => json(r, 404, { error: 'Not found' }),
   },
+
+  // Validated bodies: one schema, written as Node rules, Rust's
+  // #[derive(Validate)] and Go's validate tags, must answer alike.
+  ...[
+    ['ok', '{"name":"Ada","email":"ada@example.com","age":36,"role":"admin","password":"hunter2hunter2","password_confirmation":"hunter2hunter2","admin":true}', 200,
+      { name: 'Ada', email: 'ada@example.com', age: 36, role: 'admin', password: 'hunter2hunter2' }],
+    ['optional-absent', '{"name":"Ada","email":"ada@example.com","password":"hunter2hunter2","password_confirmation":"hunter2hunter2"}', 200,
+      { name: 'Ada', email: 'ada@example.com', password: 'hunter2hunter2' }],
+    ['empty', '{}', 422,
+      { errors: { name: ['Tell us your name.'], email: ['This field is required.'], password: ['This field is required.'] } }],
+    ['no-body', '', 422,
+      { errors: { name: ['Tell us your name.'], email: ['This field is required.'], password: ['This field is required.'] } }],
+    ['types', '{"name":5,"email":true,"age":"x","role":3,"password":[]}', 422,
+      { errors: { name: ['This field must be a string.'], email: ['This field must be a string.'], age: ['This field must be a whole number.'], role: ['This field must be a string.'], password: ['This field is required.'] } }],
+    ['rules', '{"name":"Ada Augusta King, Countess of Lovelace","email":"ada@","age":12.5,"role":"root","password":"short","password_confirmation":"short"}', 422,
+      { errors: { name: ['This field must be at most 20 characters.'], email: ['This field must be a valid email address.'], age: ['This field must be a whole number.'], role: ['This field must be one of: admin, member.'], password: ['This field must be at least 8 characters.'] } }],
+    ['bounds', '{"name":"Ada","email":"a@b.co","age":121,"password":"hunter2hunter2","password_confirmation":"nope"}', 422,
+      { errors: { age: ['This field must be at most 120.'], password: ['The confirmation does not match.'] } }],
+    // Blank optional fields pass; what the handler then sees is the
+    // language's own (null in Node, None in Rust, nil in Go): status only.
+    ['blank-optional', '{"name":"Ada","email":"a@b.co","age":null,"role":"","password":"hunter2hunter2","password_confirmation":"hunter2hunter2"}', 200, null],
+    ['not-an-object', '[1,2]', 422,
+      { errors: { name: ['Tell us your name.'], email: ['This field is required.'], password: ['This field is required.'] } }],
+  ].map(([name, body, status, want]) => ({
+    id: `http.validation.${name}`,
+    req: { method: 'POST', path: '/api/conformance/signup', headers: { 'content-type': 'application/json' }, body },
+    expect: (r) => (want === null ? eq(r.status, status, 'status') : json(r, status, want)),
+    ...(want === null ? { parity: 'status' } : {}),
+  })),
 
   // JSON compression
   {

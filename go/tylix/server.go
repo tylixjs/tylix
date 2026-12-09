@@ -93,6 +93,10 @@ type App struct {
 	services      *services
 	documents     *documents.Renderer
 	args          []string
+
+	permissionRules []namedRule
+	oauthProviders  []OAuthProvider
+	hooks           authHooks
 }
 
 // New is an app configured from the environment and the .env files in the

@@ -210,7 +210,7 @@ func TestFromEnv(t *testing.T) {
 	for _, bad := range []map[string]string{
 		{"DATABASE_DRIVER": "mongodb"},
 		{"DATABASE_DRIVER": "oracle"},
-		{"DATABASE_DRIVER": "postgres"},
+		{"DATABASE_DRIVER": "postgres", "DATABASE_PORT": "x"},
 		{"DATABASE_POOL_MAX": "0"},
 		{"DATABASE_FILENAME": "missing/app.sqlite"},
 	} {

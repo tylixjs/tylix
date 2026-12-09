@@ -5,6 +5,7 @@
 //	auth-conformance --app <app dir> [command]
 //
 // The command line is the app binary's (contract/describe), plus --app.
+// Its routes behind permissions are the fixture's app/routes/conformance.js.
 package main
 
 import (
@@ -12,6 +13,7 @@ import (
 	"os"
 
 	"github.com/tylixjs/tylix/go/env"
+	"github.com/tylixjs/tylix/go/ordered"
 	"github.com/tylixjs/tylix/go/tylix"
 )
 
@@ -45,5 +47,21 @@ func main() {
 	if config != nil {
 		e = e.WithConfig(config)
 	}
-	tylix.WithEnv(e).AppDir(appDir).Auth().Args(rest).Run()
+	tylix.WithEnv(e).AppDir(appDir).Routes(routes).Auth().Args(rest).Run()
+}
+
+func done(*tylix.Ctx) (*ordered.Object, error) { return ordered.New("ok", true), nil }
+
+func routes(r *tylix.Router) {
+	tylix.Post(r, "/api/conformance/posts", done).Permission("posts.create").Untyped()
+	tylix.Delete(r, "/api/conformance/posts/:id", done).Permission("posts.delete").Untyped()
+	tylix.Get(r, "/api/conformance/users", done).Permission("users.view").Untyped()
+	// In the team named in the path: its grants and the global ones.
+	tylix.Get(r, "/api/conformance/teams/:team/users", func(c *tylix.Ctx) (*ordered.Object, error) {
+		user := c.Permissions().For(c.User().Subject()).Team(c.Param("team"))
+		if err := user.Authorize(c.Context(), "users.view"); err != nil {
+			return nil, err
+		}
+		return done(c)
+	}).Auth().Untyped()
 }

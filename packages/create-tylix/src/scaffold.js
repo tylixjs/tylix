@@ -126,7 +126,7 @@ async function runWizard(initialProjectName, options = {}) {
           choices: [
             { label: 'Node.js', value: 'node', hint: '(Recommended) API in JavaScript or TypeScript' },
             { label: 'Rust', value: 'rust', hint: `Preview: API in Rust, one binary ${dim('· needs cargo; no MongoDB')}` },
-            { label: 'Go', value: 'go', hint: `Preview: API in Go, one binary ${dim('· needs Go; SQLite for now')}` },
+            { label: 'Go', value: 'go', hint: `Preview: API in Go, one binary ${dim('· needs Go')}` },
           ],
         }),
       )
@@ -154,9 +154,8 @@ async function runWizard(initialProjectName, options = {}) {
       }),
   )
 
-  // The Go backend runs on SQLite until step G4.
   const database = await resolve(
-    backend === 'go' ? 'sqlite' : options.database,
+    options.database,
     DEFAULTS.database,
     () =>
       select({
@@ -167,8 +166,8 @@ async function runWizard(initialProjectName, options = {}) {
           { label: 'MySQL', value: 'mysql', hint: 'Production ready' },
           { label: 'MariaDB', value: 'mariadb', hint: 'Open-source MySQL fork' },
           { label: 'CockroachDB', value: 'cockroach', hint: 'Distributed SQL, PostgreSQL compatible' },
-          // The Rust backend speaks SQL only.
-          ...(backend === 'rust' ? [] : [{ label: 'MongoDB', value: 'mongodb', hint: 'Document database' }]),
+          // The Rust and Go backends speak SQL only.
+          ...(backend === 'rust' || backend === 'go' ? [] : [{ label: 'MongoDB', value: 'mongodb', hint: 'Document database' }]),
         ],
       }),
   )

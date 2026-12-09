@@ -145,6 +145,41 @@ All Tylix packages share one version number and are released together.
   `db.Decode[T]` and `db.DecodeAll[T]` for rows, `c.Mail()`.
 - Starter apps on Rust and Go get `tylix test` as their `npm test` script.
 
+### Go backend: step G4, databases, models, validation, permissions (RFC 0002)
+- MySQL, MariaDB, PostgreSQL and CockroachDB, next to SQLite (pure Go
+  drivers; binaries stay `CGO_ENABLED=0`). Values read the way Node's
+  drivers give them: dates as ISO text, `DECIMAL`/`BIGINT` on Postgres as
+  text, JSON parsed. `create-tylix --backend go` asks for any SQL database.
+- Models: embed `tylix.Model` in a struct (`table`, `fillable`,
+  `softDeletes` tags) and use `tylix.Query[T](c)`, `Find`, `FindOrFail`,
+  `Create`, `Update`, `Destroy`, `db.FirstOrCreate`, `UpdateOrCreate`,
+  `UpdateWhere`, `BelongsTo`, `HasMany`, `Paginate`, `Latest`, `Select`,
+  soft deletes with `WithTrashed`, `Restore` and `ForceDelete`.
+- Transactions: `c.Transaction(func(c *tylix.Ctx) error { ... })` commits,
+  or rolls back on an error or a panic; a nested call joins the outer one.
+  Queries slower than `SLOW_QUERY_MS` (200 ms) are logged; `DB.OnQuery`
+  sees every query.
+- Validation: `go/validate` has every rule of `@tylix/shared/validation`
+  and passes all 2 998 shared vectors. Typed bodies (`PostJSON`, ...)
+  are checked by their struct tags before the handler runs
+  (`validate:"max_length=255"`, `email`, `one_of=draft|published`,
+  `confirmed`, `unique=users`, `message='...'`; a field that isn't a
+  pointer is required) and answer 422 `{ errors }`. Only declared fields
+  reach the handler. `c.Validate(schema)` checks any body.
+- Permissions: `.Permission("posts.create")` on a route (401, then 403
+  `{ error, required }`), `c.Can`, `c.CanAny`, `c.CanAll`, `c.HasRole`,
+  `c.Authorize`, team checks with `c.Permissions().For(user).Team(t)`,
+  and resource rules with `app.PermissionRule`.
+- Sign-in with Discord, GitLab, Microsoft or a provider of your own:
+  `app.OAuth(tylix.Discord(), tylix.OAuthProvider{...})`.
+- Auth hooks: `RegisterFields` (more sign-up fields, stored in `users`),
+  `OnRegister` (in the sign-up's transaction; an error refuses it),
+  `OnLogin` and `MeFields`.
+- Rust: `Ctx::can_in` and `Ctx::authorize_in` check a permission in a
+  team. CockroachDB runs in CI for Rust and Go, and `contract/auth` has
+  `auth.permissions` steps (default and team roles, expired grants,
+  denies) that Node, Rust and Go pass on every database.
+
 ## 2.4.3
 
 ### Fix: pages served through the service worker got JSON

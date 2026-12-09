@@ -118,6 +118,8 @@ type RuleInput struct {
 	// Granted is whether the subject's stored permissions allow it.
 	Granted bool
 	Access  Access
+	// Team is the team checked in ("" for global).
+	Team string
 }
 
 // Rule decides a check that has a resource.
@@ -340,19 +342,132 @@ func (p *Permissions) Access(ctx context.Context, subject any, team string) (Acc
 
 // Can is permissions.can(user, permission, resource): resource may be nil.
 func (p *Permissions) Can(ctx context.Context, user any, permission string, resource any) (bool, error) {
-	access, err := p.Access(ctx, user, "")
-	if err != nil || access.SuperAdmin {
-		return access.SuperAdmin, err
+	if resource == nil {
+		return p.For(user).Can(ctx, permission)
 	}
-	granted := access.Allows(permission)
-	if rule, ok := p.rules[permission]; ok && resource != nil {
-		return rule(RuleInput{User: user, Resource: resource, Granted: granted, Access: access}), nil
-	}
-	return granted, nil
+	return p.For(user).Can(ctx, permission, resource)
 }
 
 // HasRole is whether user has role (a super admin has every role).
 func (p *Permissions) HasRole(ctx context.Context, user any, role string) (bool, error) {
-	access, err := p.Access(ctx, user, "")
-	return access.HasRole(role) || access.SuperAdmin, err
+	return p.For(user).HasRole(ctx, role)
 }
+
+// Subject is one user's checks, globally or in one team:
+// permissions.for(user, { team }).
+//
+//	ok, err := perms.For(user).Team("acme").Can(ctx, "invoices.view")
+type Subject struct {
+	p    *Permissions
+	user any
+	team string
+}
+
+// For is the checks of user: a user row, req.user ({ userId }) or an id.
+func (p *Permissions) For(user any) Subject { return Subject{p: p, user: user} }
+
+// Team is the same checks in team: its grants and the global ones.
+func (s Subject) Team(team string) Subject {
+	s.team = team
+	return s
+}
+
+// Access is the subject's roles and permissions (inheritance followed,
+// expired grants left out).
+func (s Subject) Access(ctx context.Context) (Access, error) {
+	return s.p.Access(ctx, s.user, s.team)
+}
+
+// Can is whether the subject may do permission. With a resource, the
+// permission's rule (Permissions.Rule) decides, told whether the stored
+// permissions grant it. A super admin may do anything.
+func (s Subject) Can(ctx context.Context, permission string, resource ...any) (bool, error) {
+	return s.CanAll(ctx, []string{permission}, resource...)
+}
+
+// CanAll is whether the subject may do every one of permissions (false
+// for none).
+func (s Subject) CanAll(ctx context.Context, permissions []string, resource ...any) (bool, error) {
+	if len(permissions) == 0 {
+		return false, nil
+	}
+	access, err := s.Access(ctx)
+	if err != nil || access.SuperAdmin {
+		return access.SuperAdmin, err
+	}
+	for _, name := range permissions {
+		granted := access.Allows(name)
+		if rule, ok := s.p.rules[name]; ok && len(resource) > 0 {
+			if !rule(RuleInput{User: s.user, Resource: resource[0], Granted: granted, Access: access, Team: s.team}) {
+				return false, nil
+			}
+		} else if !granted {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// CanAny is whether the subject may do at least one of permissions.
+func (s Subject) CanAny(ctx context.Context, permissions []string, resource ...any) (bool, error) {
+	for _, name := range permissions {
+		ok, err := s.Can(ctx, name, resource...)
+		if ok || err != nil {
+			return ok, err
+		}
+	}
+	return false, nil
+}
+
+// HasRole is whether the subject has any of roles (a super admin has
+// every role).
+func (s Subject) HasRole(ctx context.Context, roles ...string) (bool, error) {
+	access, err := s.Access(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, role := range roles {
+		if access.SuperAdmin || access.HasRole(role) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// HasAllRoles is whether the subject has every one of roles (false for
+// none).
+func (s Subject) HasAllRoles(ctx context.Context, roles ...string) (bool, error) {
+	access, err := s.Access(ctx)
+	if err != nil || len(roles) == 0 {
+		return false, err
+	}
+	for _, role := range roles {
+		if !access.SuperAdmin && !access.HasRole(role) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// Authorize is nil when the subject may do permission, else a
+// *Forbidden (403 { error, required } from a handler).
+func (s Subject) Authorize(ctx context.Context, permission string, resource ...any) error {
+	ok, err := s.Can(ctx, permission, resource...)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &Forbidden{Permission: permission}
+	}
+	return nil
+}
+
+// Forbidden is a failed Authorize: ForbiddenError in Node.
+type Forbidden struct {
+	Permission string
+}
+
+// ForbiddenMessage is what a refused check answers.
+const ForbiddenMessage = "You do not have permission to do that."
+
+func (f *Forbidden) Error() string { return ForbiddenMessage }

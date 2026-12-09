@@ -132,8 +132,8 @@ and responses. The JS framework integrations stay JavaScript.
 | `randomToken`, `timingSafeEqual`, `sha256Hex`, base64url | ✓ | ✓ | ✓ G0 | J0 |
 | TOTP (`generateTotpSecret`, `generateTotp`, `verifyTotp`, `totpUri`, base32) | ✓ | ✓ B1 | ✓ G0 | J0 |
 | Recovery codes (`generateRecoveryCodes`, `verifyRecoveryCode`) | ✓ | ✓ B1 | ✓ G0 | J0 |
-| Password strength (`checkPasswordStrength`) | ✓ | ✓ | G4 | J4 |
-| Breached-password check (`breachCount`, k-anonymity) | ✓ | ✓ | G4 | J4 |
+| Password strength (`checkPasswordStrength`) | ✓ | ✓ | ✓ G2 (ahead of G4) | J4 |
+| Breached-password check (`breachCount`, k-anonymity) | ✓ | ✓ | ✓ G2 (ahead of G4) | J4 |
 
 Since G0 (2026-12-08) `vectors.json` also covers sealed values, legacy
 tokens, TOTP (with the RFC 6238 test vectors), base32, `otpauth://` URIs
@@ -163,7 +163,7 @@ are §3.
 | Change password | ✓ | ✓ | ✓ G2 | J2 |
 | Forgot / reset password (+ mail) | ✓ | ✓ | ✓ G2 (ahead of G4) | J4 |
 | OAuth Google, GitHub (PKCE, state; a flow started on one backend finishes on another) | ✓ | ✓ | ✓ G2 (ahead of G4) | J4 |
-| OAuth Discord, GitLab, Microsoft, custom `oauthProvider` | ✓ (library) | ✗ B1 | G4 | J4 |
+| OAuth Discord, GitLab, Microsoft, custom `oauthProvider` | ✓ (library) | ✗ B1 | ✓ G4 (`App.OAuth(tylix.Discord(), tylix.GitLab(url), tylix.Microsoft(tenant), tylix.OAuthProvider{...})`; Google and GitHub stay the default list) | J4 |
 | 2FA endpoints (enable, confirm, challenge, disable, recovery) | ✗ (primitives only) | ✗ | ✗ | ✗ |
 | Same-origin write check, `safeRedirectPath` for `?next=` | ✓ | ✓ | ✓ G1 (write check), ✓ G2 (`safeRedirectPath`) | J1 |
 | Cookies: names, paths, HttpOnly, SameSite=Lax, Secure in production | ✓ | ✓ | ✓ G2 | J2 |
@@ -186,7 +186,7 @@ a second version.
 | Controller, validator, models, observer, mailer, welcome job | ✓ generated JS/TS | built into the crate (`App::auth()`) | built into the module (`app.Auth()`) | built in (`Tylix.auth()`) |
 | Login, register, forgot, reset pages (`.tyx` and the four hosted frontends) | ✓ | ✓ (pages are backend-neutral) | ✓ | ✓ |
 | `OAuthButtons` component | ✓ | ✓ | ✓ | ✓ |
-| Customizing auth (extra register fields, hooks) | edit the controller | ✗ B1: `App::auth().on_register(...)`, `.register_fields::<T>()` | G4 | J4 |
+| Customizing auth (extra register fields, hooks) | edit the controller | ✗ B1: `App::auth().on_register(...)`, `.register_fields::<T>()` | ✓ G4: `RegisterFields(schema)`, `OnRegister` (in the sign-up's transaction), `OnLogin`, `MeFields` | J4 |
 
 Built-in auth is the right default for compiled backends: the flows are
 security code that must match byte for byte. They need hooks, though,
@@ -329,7 +329,7 @@ backend) is in RFC 0002, "Commands". In short:
 | Routes `GET/POST/PUT/PATCH/DELETE`, `:params`; when several match, the first registered wins; HEAD falls back to GET | ✓ | differs: a static segment beats a param (matchit) ✗ B1 (found 2026-12-08) | ✓ G1 | J1 |
 | Per-route handler chain, global middleware (`router.use`) | ✓ | ✓ (tower layers) | ✓ G1 (`Router.Use`, `Route.Use`) | J1 |
 | Route groups with a prefix and shared middleware | ✗ | ✗ | ✗ | ✗ |
-| `.auth()`, `.permission()` | ✓ | ✓ | ✓ G2 (`RequireAuth`); `.permission()` G4 | J2 |
+| `.auth()`, `.permission()` | ✓ | ✓ | ✓ G2 (`RequireAuth`, `.Auth()`); ✓ G4 (`.Permission()`) | J2 |
 | Body parsing (JSON, form, size limits) | ✓ | ✓ | ✓ G1 | J1 |
 | Query parsing (`parseQuery`: `URLSearchParams`, the last of repeated names wins) | ✓ | ✓ | ✓ G1 | J1 |
 | Cookies (`parseCookies`; last value of a name wins; a value with a bad `%` escape is kept as sent, case `http.cookies.bad-escape`; Node answered 400 until 2026-12-08) | ✓ | ✓ | ✓ G1 | J1 |
@@ -355,15 +355,15 @@ and Phase 5 "File storage").
 
 | Rule | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| `required`, `nullable` | ✓ | ✓ | G4 | J4 |
-| `isString`, `isBoolean`, `isInteger`, `isNumber`, `isArray` | ✓ | ✓ | G4 | J4 |
-| `isEmail`, `isUrl`, `isDate` | ✓ | ✓ | G4 | J4 |
-| `minLength`, `maxLength`, `min`, `max` | ✓ | ✓ | G4 | J4 |
-| `oneOf`, `matches`, `confirmed` | ✓ | ✓ | G4 | J4 |
-| `unique` (async, queries the database) | ✓ | ✗ B1 | G4 | J4 |
-| Custom messages (`withMessage`, last argument) | ✓ | ✓ | G4 | J4 |
-| Optional fields skip rules on `""` | ✓ | ✓ | G4 | J4 |
-| `422 { errors: { field: [messages] } }` | ✓ | ✓ | G4 | J4 |
+| `required`, `nullable` | ✓ | ✓ | ✓ G4 | J4 |
+| `isString`, `isBoolean`, `isInteger`, `isNumber`, `isArray` | ✓ | ✓ | ✓ G4 | J4 |
+| `isEmail`, `isUrl`, `isDate` | ✓ | ✓ | ✓ G4 | J4 |
+| `minLength`, `maxLength`, `min`, `max` | ✓ | ✓ | ✓ G4 | J4 |
+| `oneOf`, `matches`, `confirmed` | ✓ | ✓ | ✓ G4 | J4 |
+| `unique` (async, queries the database) | ✓ | ✗ B1 | ✓ G4 (`unique=table[.column]`, `ignore=id` from the body or the route) | J4 |
+| Custom messages (`withMessage`, last argument) | ✓ | ✓ | ✓ G4 (`message=`, `required_message=`, `Rule.Message`) | J4 |
+| Optional fields skip rules on `""` | ✓ | ✓ | ✓ G4 | J4 |
+| `422 { errors: { field: [messages] } }` | ✓ | ✓ | ✓ G4 (typed bodies by their `validate` tags, `c.Validate(schema)`) | J4 |
 | Same rules in the browser | ✓ | ✓ (rules come from the shared JS) | same | same |
 
 `contract/validation/vectors.json` (B0, done 2026-12-08): 2 998 schemas
@@ -372,7 +372,10 @@ and inputs with what `@tylix/shared/validation` answers, written by
 `crates/tylix/tests/validation_vectors.rs`. The first run found `isDate`
 differing both ways: Node accepted days that don't exist (`2026-02-30`,
 `Date.parse` rolls them into March) and Rust accepted impossible times
-(`T25:00`). Both now reject them.
+(`T25:00`). Both now reject them. Go (`go/validate`) passes all of them
+since G4, and `contract/http` has `http.validation.*` cases: one schema
+written as Node rules, Rust's `#[derive(Validate)]` and Go's `validate`
+tags, answering alike.
 
 ### 5.3 API types and docs
 
@@ -389,22 +392,22 @@ backend, so it never needs a per-language implementation.
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| SQLite, MySQL, MariaDB, PostgreSQL | ✓ | ✓ | ✓ G2 (SQLite); the others G4 | J2/J4 |
-| CockroachDB | ✓ | implemented, no contract job in CI ✗ B1 (found 2026-12-08) | G4 | J4 |
+| SQLite, MySQL, MariaDB, PostgreSQL | ✓ | ✓ | ✓ G2 (SQLite), ✓ G4 (the others) | J2/J4 |
+| CockroachDB | ✓ | ✓ (in CI's contract job since 2026-12-09) | ✓ G4 | J4 |
 | MongoDB | ✓ | n/a (ROADMAP out of scope) | n/a | n/a |
-| Rows as JSON in column order, ORM value formats (booleans, dates `toISOString`) | ✓ | ✓ | G2 | J2 |
-| `where`, `whereIn`, `whereNotIn`, `whereNull`, `whereNotNull`, operators | ✓ | ✓ | G2 | J2 |
-| `orderBy`, `latest`, `oldest`, `limit`, `offset`, `select` | ✓ | ✓ | G2 | J2 |
-| `get`, `first`, `find`, `findOrFail`, `all`, `count`, `exists`, `pluck` | ✓ | ✓ (`or_abort(404)` for findOrFail) | G2 | J2 |
-| `paginate` (meta shape) | ✓ | ✓ | G2 | J2 |
-| `create`, `update`, `delete`, `destroy`, fillable | ✓ | ✓ | G2 | J2 |
-| `firstOrCreate`, `updateOrCreate`, `updateWhere` | ✓ | ✗ B1 | G4 | J4 |
-| Soft deletes, `withTrashed`, restore, force delete | ✓ | ✓ | G4 | J4 |
-| `belongsTo`, `hasMany` | ✓ | ✓ | G4 | J4 |
-| Transactions, explicit (`transaction(fn)`: commit, rollback on throw) | ✓ | per-request only ✗ B1 | G4 | J4 |
+| Rows as JSON in column order, ORM value formats (booleans, dates `toISOString`) | ✓ | ✓ | ✓ G2 (SQLite), ✓ G4 (the others) | J2 |
+| `where`, `whereIn`, `whereNotIn`, `whereNull`, `whereNotNull`, operators | ✓ | ✓ | ✓ G2 | J2 |
+| `orderBy`, `latest`, `oldest`, `limit`, `offset`, `select` | ✓ | ✓ | ✓ G2 (`latest`, `oldest`, `select` with G4) | J2 |
+| `get`, `first`, `find`, `findOrFail`, `all`, `count`, `exists`, `pluck` | ✓ | ✓ (`or_abort(404)` for findOrFail) | ✓ G2 (`find`, `findOrFail`, `all` with G4) | J2 |
+| `paginate` (meta shape) | ✓ | ✓ | ✓ G4 | J2 |
+| `create`, `update`, `delete`, `destroy`, fillable | ✓ | ✓ | ✓ G2 (fillable with G4's models) | J2 |
+| `firstOrCreate`, `updateOrCreate`, `updateWhere` | ✓ | ✗ B1 | ✓ G4 | J4 |
+| Soft deletes, `withTrashed`, restore, force delete | ✓ | ✓ | ✓ G4 | J4 |
+| `belongsTo`, `hasMany` | ✓ | ✓ | ✓ G4 | J4 |
+| Transactions, explicit (`transaction(fn)`: commit, rollback on throw) | ✓ | per-request only ✗ B1 | ✓ G4 (`c.Transaction`, `db.Transaction`; a nested call joins the outer one) | J4 |
 | Nested transactions (savepoints) | ✗ | ✗ | ✗ | ✗ |
 | Observers (`observe`), traits | ✓ | n/a (writes from Rust don't fire Node observers; documented) | n/a | n/a |
-| Query instrumentation (slow-query log, query count) | ✓ | ✗ B1 | G4 | J4 |
+| Query instrumentation (slow-query log, query count) | ✓ | ✗ B1 | ✓ G4 (`SLOW_QUERY_MS`, `DB.OnQuery`) | J4 |
 | `ensureDatabaseExists` | ✓ (CLI) | via CLI | via CLI | via CLI |
 | Migrations, schema builder | ✓ (Node runs them for every backend) | same | same | same |
 | Models generated from the schema DSL | Phase 2 | S1 | S1 | S1 |
@@ -422,10 +425,10 @@ didn't.
 
 | Feature | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Roles and permissions tables, wildcards, inheritance, denies | ✓ | ✓ | G4 | J4 |
-| Teams, expiring grants | ✓ | implemented, no contract case ✗ B1 (found 2026-12-08) | G4 | J4 |
-| `can`, `canAny`, `canAll`, `hasRole`, `authorize` (403) | ✓ | ✓ | G4 | J4 |
-| Resource rules in code | ✓ `app/permissions` | ✓ `Permissions::rule` | G4 | J4 |
+| Roles and permissions tables, wildcards, inheritance, denies | ✓ | ✓ | ✓ G2 (read side), ✓ G4 (`auth.permissions`) | J4 |
+| Teams, expiring grants | ✓ | ✓ (`Ctx::can_in`; contract case `auth.permissions` since 2026-12-09) | ✓ G4 (`For(user).Team(t)`) | J4 |
+| `can`, `canAny`, `canAll`, `hasRole`, `authorize` (403) | ✓ | ✓ | ✓ G4 (`c.Can`, `c.CanAny`, `c.CanAll`, `c.HasRole`, `c.Authorize`) | J4 |
+| Resource rules in code | ✓ `app/permissions` | ✓ `Permissions::rule` | ✓ G4 (`App.PermissionRule`) | J4 |
 | `access` snapshot on `/api/me` | ✓ | ✓ | ✓ G2 | J2 |
 | Role commands in the CLI | ✓ | ✓ (shared tables) | ✓ | ✓ |
 | Client helpers (React, Vue, Svelte, Angular, `.tyx`) | ✓ | ✓ (read `access`) | ✓ | ✓ |
@@ -640,7 +643,7 @@ of its choices are already decided differently.
    the rest of B1 runs beside the Go steps. Go copies Node's bytes (the
    contract), so a missing Rust feature doesn't block the Go step that
    adds it.
-7. **G0 → G6** (with F2/F3, D2-D4, BR for Go); **REF** on Go. G0 done 2026-12-08: `go/` module, `auth` and `ordered` packages, CI job "Go backend". G1 done 2026-12-08 (contract/http 88/88 from disk and from a pack): `env`, `pages`, `tylix` packages, `cmd/tylix-pack`; open in G1: log files, `/metrics` and the debug payload, which follow Node's format together with Rust's (B1). G2 done 2026-12-09 (contract/auth on SQLite: go matches node on 82/82 steps, auth.mixed 33/33, next to Rust): `db` (SQLite), `store`, `ratelimit`, `mail`, `permissions`, `queue` (dispatch) packages and the auth routes in `tylix` (`App.Auth`, `RequireAuth`); forgot/reset and Google/GitHub sign-in came with it, ahead of G4. Open from G2: the ORM rows of §5.4 beyond what auth uses (`find`, `paginate`, `select`, `latest`), which come with G4's other databases. G3 done 2026-12-09 (`e2e/backend.mjs --backend go`: scaffold, dev, build, start): the Go driver, `create-tylix --backend go` (SQLite only until G4), the typed client from `describe` (`contract/describe` 3/3 with the new auth golden), and D1 for Go ahead of D2 (`documents` package over the stdio worker). Open from G3: `go vet` in `tylix check`, hosted frontends (F2), `doctor` and the generators (G6).
+7. **G0 → G6** (with F2/F3, D2-D4, BR for Go); **REF** on Go. G0 done 2026-12-08: `go/` module, `auth` and `ordered` packages, CI job "Go backend". G1 done 2026-12-08 (contract/http 88/88 from disk and from a pack): `env`, `pages`, `tylix` packages, `cmd/tylix-pack`; open in G1: log files, `/metrics` and the debug payload, which follow Node's format together with Rust's (B1). G2 done 2026-12-09 (contract/auth on SQLite: go matches node on 82/82 steps, auth.mixed 33/33, next to Rust): `db` (SQLite), `store`, `ratelimit`, `mail`, `permissions`, `queue` (dispatch) packages and the auth routes in `tylix` (`App.Auth`, `RequireAuth`); forgot/reset and Google/GitHub sign-in came with it, ahead of G4. Open from G2: the ORM rows of §5.4 beyond what auth uses (`find`, `paginate`, `select`, `latest`), which come with G4's other databases. G3 done 2026-12-09 (`e2e/backend.mjs --backend go`: scaffold, dev, build, start): the Go driver, `create-tylix --backend go` (SQLite only until G4, every SQL database since), the typed client from `describe` (`contract/describe` 3/3 with the new auth golden), and D1 for Go ahead of D2 (`documents` package over the stdio worker). Open from G3: `go vet` in `tylix check`, hosted frontends (F2), `doctor` and the generators (G6). G4 done 2026-12-09 (`contract/auth --db all`: Node, Rust and Go match on 93/93 steps and auth.mixed 33/33 on SQLite, MySQL, MariaDB, PostgreSQL and CockroachDB, with the new `auth.permissions` steps; `contract/http` 98/98 with nine `http.validation.*` cases): MySQL/MariaDB (`go-sql-driver/mysql`) and PostgreSQL/CockroachDB (`pgx`) read like Node's drivers, models (`db.Model`, soft deletes, relations, firstOrCreate/updateOrCreate/updateWhere, paginate), transactions, the slow-query log, `go/validate` (struct tags, `unique`, all 2 998 vectors), typed bodies answering 422, `.Permission()` and the `Ctx` checks with teams and rules, Discord/GitLab/Microsoft/custom sign-in, the auth hooks, and `create-tylix --backend go` on every SQL database. The Rust auth fixture moved its HTTP fixture to `crates/tylix/examples/http_conformance.rs` (for `Valid<T>`) and gained `Ctx::can_in` for team checks; CockroachDB now runs in both CI database jobs. Found on the way: Node's `Model.findOrFail` answers 500, not 404 (it throws a plain Error with a status, which `isHttpError` doesn't accept); and contract/auth never reset rate limits on MySQL/MariaDB (`key` is a reserved word there), fixed.
 8. **J0 → J6** starting when Go reaches G3 (with F2/F3, D2-D4, BR for Java); **REF** on Java; **J7** native image.
 9. **S1/S2** as soon as ROADMAP Phase 1-2 produce the IR.
 10. **D5** embedded document rendering, per backend, if the vectors pass.

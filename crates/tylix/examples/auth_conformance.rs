@@ -3,10 +3,25 @@
 //! .env as the Node server next to it.
 //!
 //!   auth_conformance --app <app dir>
+//!
+//! Its routes behind permissions are the fixture's
+//! app/routes/conformance.js.
 
 use std::path::PathBuf;
 
+use axum::response::{IntoResponse, Response};
 use tylix::core::{AppConfig, Env};
+use tylix::prelude::*;
+
+async fn done() -> Response {
+    Json(json!({ "ok": true })).into_response()
+}
+
+// In the team named in the path: its grants and the global ones.
+async fn team_users(ctx: Ctx, user: AuthUser, Path(team): Path<String>) -> Result<Response, Error> {
+    ctx.authorize_in(&user, &team, "users.view").await?;
+    Ok(done().await)
+}
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -22,5 +37,14 @@ fn main() {
     if let Some(config) = AppConfig::load(&app_dir) {
         env = env.with_config(config.unwrap_or_else(|err| panic!("{err}")));
     }
-    tylix::App::with_env(env, &app_dir).app_dir(&app_dir).auth().run();
+    tylix::App::with_env(env, &app_dir)
+        .app_dir(&app_dir)
+        .auth()
+        .routes(|r| {
+            r.post("/api/conformance/posts", done).permission("posts.create");
+            r.delete("/api/conformance/posts/:id", done).permission("posts.delete");
+            r.get("/api/conformance/users", done).permission("users.view");
+            r.get("/api/conformance/teams/:team/users", team_users).auth();
+        })
+        .run();
 }

@@ -1,0 +1,244 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+
+	"github.com/tylixjs/tylix/go/ordered"
+)
+
+// MySQL and MariaDB, with mysql2's values (the ORM's MysqlAdapter).
+
+func openMySQL(s Settings) (*DB, error) {
+	cfg := mysql.NewConfig()
+	cfg.Net = "tcp"
+	cfg.Addr = fmt.Sprintf("%s:%d", s.Host, s.Port)
+	cfg.User = s.User
+	cfg.Passwd = s.Password
+	cfg.DBName = s.Name
+	// mysql2's defaults: utf8mb4 (its UTF8MB4_UNICODE_CI, sent in the
+	// handshake), times as written (read as UTC here, as the Node backend
+	// writes them), affected rows counting the rows a WHERE matched
+	// (CLIENT_FOUND_ROWS).
+	cfg.Collation = "utf8mb4_unicode_ci"
+	cfg.ParseTime = false
+	cfg.Loc = time.UTC
+	cfg.ClientFoundRows = true
+	// A schema without parameters may hold several statements (Run).
+	cfg.MultiStatements = true
+	cfg.AllowNativePasswords = true
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, newError("%v", err)
+	}
+	pool := sql.OpenDB(connector)
+	size := 10
+	if s.PoolMax > 0 {
+		size = s.PoolMax
+	}
+	pool.SetMaxOpenConns(size)
+	pool.SetMaxIdleConns(size)
+	// Servers close idle connections (wait_timeout, 8 hours by default);
+	// renew them well before that.
+	pool.SetConnMaxIdleTime(5 * time.Minute)
+	return &DB{conn: &mysqlPool{pool: pool}, dialect: s.Dialect}, nil
+}
+
+// queryer is a pool, a connection or a transaction.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+type mysqlPool struct{ pool *sql.DB }
+
+func (p *mysqlPool) query(ctx context.Context, query string, params []any, limit int) ([]Row, error) {
+	return mysqlQuery(ctx, p.pool, query, params, limit)
+}
+
+func (p *mysqlPool) run(ctx context.Context, query string, params []any) (Result, error) {
+	return mysqlRun(ctx, p.pool, query, params)
+}
+
+func (p *mysqlPool) begin(ctx context.Context) (tx, error) {
+	t, err := p.pool.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, mysqlError(err, "BEGIN")
+	}
+	return &mysqlTx{tx: t}, nil
+}
+
+func (p *mysqlPool) close() error { return p.pool.Close() }
+
+type mysqlTx struct{ tx *sql.Tx }
+
+func (t *mysqlTx) query(ctx context.Context, query string, params []any, limit int) ([]Row, error) {
+	return mysqlQuery(ctx, t.tx, query, params, limit)
+}
+
+func (t *mysqlTx) run(ctx context.Context, query string, params []any) (Result, error) {
+	return mysqlRun(ctx, t.tx, query, params)
+}
+
+func (t *mysqlTx) commit(context.Context) error {
+	if err := t.tx.Commit(); err != nil {
+		return mysqlError(err, "COMMIT")
+	}
+	return nil
+}
+
+func (t *mysqlTx) rollback() error {
+	if err := t.tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		return mysqlError(err, "ROLLBACK")
+	}
+	return nil
+}
+
+func mysqlError(err error, query string) error {
+	var e *Error
+	if errors.As(err, &e) {
+		return err
+	}
+	return &Error{Message: err.Error(), SQL: query}
+}
+
+// mysqlParams: ISO UTC times as DATETIME text (toMysqlDateTime).
+func mysqlParams(params []any) []any {
+	out := make([]any, len(params))
+	for i, p := range params {
+		if s, ok := p.(string); ok {
+			out[i] = mysqlDateTime(s)
+		} else {
+			out[i] = p
+		}
+	}
+	return out
+}
+
+func mysqlQuery(ctx context.Context, q queryer, query string, params []any, limit int) ([]Row, error) {
+	rows, err := q.QueryContext(ctx, query, mysqlParams(params)...)
+	if err != nil {
+		return nil, mysqlError(err, query)
+	}
+	defer rows.Close()
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, mysqlError(err, query)
+	}
+	values := make([]any, len(types))
+	targets := make([]any, len(types))
+	for i := range values {
+		targets[i] = &values[i]
+	}
+	var out []Row
+	for (limit == 0 || len(out) < limit) && rows.Next() {
+		if err := rows.Scan(targets...); err != nil {
+			return nil, mysqlError(err, query)
+		}
+		row := &ordered.Object{}
+		for i, t := range types {
+			row.Set(t.Name(), mysqlValue(t.DatabaseTypeName(), values[i]))
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mysqlError(err, query)
+	}
+	return out, nil
+}
+
+func mysqlRun(ctx context.Context, q queryer, query string, params []any) (Result, error) {
+	res, err := q.ExecContext(ctx, query, mysqlParams(params)...)
+	if err != nil {
+		return Result{}, mysqlError(err, query)
+	}
+	var r Result
+	r.Changes, _ = res.RowsAffected()
+	r.LastInsertID, _ = res.LastInsertId()
+	return r, nil
+}
+
+// mysqlValue is mysql2's value for a column of type typ (DatabaseTypeName:
+// INT, UNSIGNED BIGINT, DATETIME, ...). The driver gives int64, uint64,
+// float32/float64 or []byte (text), whichever protocol ran the statement.
+func mysqlValue(typ string, v any) any {
+	if v == nil {
+		return nil
+	}
+	text := func() string {
+		switch t := v.(type) {
+		case []byte:
+			return string(t)
+		case string:
+			return t
+		case time.Time:
+			return t.UTC().Format("2006-01-02 15:04:05.000")
+		}
+		return fmt.Sprint(v)
+	}
+	base := strings.TrimPrefix(typ, "UNSIGNED ")
+	switch base {
+	// TINYINT(1) is a number in mysql2, not a boolean.
+	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "YEAR":
+		switch n := v.(type) {
+		case int64:
+			return n
+		case uint64:
+			if n <= math.MaxInt64 {
+				return int64(n)
+			}
+			return float64(n)
+		}
+		s := text()
+		if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return i
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return f
+		}
+		return s
+	case "FLOAT", "DOUBLE", "REAL":
+		switch n := v.(type) {
+		case float64:
+			return n
+		case float32:
+			return float64(n)
+		}
+		s := text()
+		bits := 64
+		if base == "FLOAT" {
+			bits = 32
+		}
+		if f, err := strconv.ParseFloat(s, bits); err == nil {
+			return f
+		}
+		return s
+	case "DECIMAL", "NEWDECIMAL":
+		// mysql2 returns DECIMAL as text (decimalNumbers: false).
+		return text()
+	case "DATETIME", "TIMESTAMP", "DATE":
+		// An invalid time (0000-00-00) is an Invalid Date in mysql2,
+		// which JSON writes as null.
+		if ms, ok := MsFromISO(text()); ok {
+			return ISOFromMs(ms)
+		}
+		return nil
+	case "JSON":
+		// mysql2 parses JSON columns.
+		s := text()
+		parsed, err := ordered.Decode([]byte(s))
+		if err != nil {
+			return s
+		}
+		return parsed
+	}
+	return strings.ToValidUTF8(text(), "�")
+}

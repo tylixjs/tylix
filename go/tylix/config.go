@@ -53,6 +53,9 @@ type ServerConfig struct {
 	AccessLog        AccessLog
 	// SlowRequestMS is SLOW_REQUEST_MS (default 1000, 0 turns it off).
 	SlowRequestMS int64
+	// SlowQueryMs is SLOW_QUERY_MS: statements slower than this are
+	// logged as "Slow query" (default 200, 0 turns it off).
+	SlowQueryMs int64
 	// Host is HOST (default: every interface).
 	Host string
 	// Port is PORT (default 3000).
@@ -114,6 +117,7 @@ func ConfigFromEnv(e *env.Env) ServerConfig {
 		CSP:              DefaultCSP,
 		CompressMinBytes: 1024,
 		SlowRequestMS:    1000,
+		SlowQueryMs:      200,
 		Host:             e.Get("HOST"),
 		Port:             3000,
 		AutoPort:         !production,
@@ -161,6 +165,9 @@ func ConfigFromEnv(e *env.Env) ServerConfig {
 	}
 	if n, err := strconv.ParseInt(strings.TrimSpace(e.Get("SLOW_REQUEST_MS")), 10, 64); err == nil && n >= 0 {
 		c.SlowRequestMS = n
+	}
+	if n, err := strconv.ParseInt(strings.TrimSpace(e.Get("SLOW_QUERY_MS")), 10, 64); err == nil && n >= 0 {
+		c.SlowQueryMs = n
 	}
 	if n, err := strconv.Atoi(strings.TrimSpace(e.Get("PORT"))); err == nil && n >= 0 && n <= 65535 {
 		c.Port = n

@@ -71,11 +71,12 @@ type services struct {
 	auth        *authState
 }
 
-// buildServices opens the database, store and mailer when a feature needs
-// them (Auth), and registers the auth routes. Errors stop the server from
-// starting, with the message.
+// buildServices opens the database, store and mailer (connections open on
+// first use; /ready checks the database, as in Node), and the auth state
+// when the app has Auth. Errors stop the server from starting, with the
+// message.
 func (a *App) buildServices(logger *slog.Logger) error {
-	if !a.auth || a.services != nil {
+	if a.services != nil {
 		return nil
 	}
 	e := a.env
@@ -102,7 +103,27 @@ func (a *App) buildServices(logger *slog.Logger) error {
 		if p, ok := config.Get("permissions"); ok {
 			obj, _ := p.(*ordered.Object)
 			svc.permissions = permissions.New(d, obj)
+			for _, r := range a.permissionRules {
+				svc.permissions.Rule(r.permission, r.rule)
+			}
 		}
+	}
+	a.services = svc
+	a.ReadinessCheck("database", d.Ping)
+	if a.config.SlowQueryMs > 0 {
+		slow := time.Duration(a.config.SlowQueryMs) * time.Millisecond
+		d.OnQuery(func(q db.QueryEvent) {
+			if q.Err == nil && q.Duration > slow {
+				sql := q.SQL
+				if len(sql) > 500 {
+					sql = sql[:500] + "…"
+				}
+				logger.Warn("Slow query", "driver", q.Driver, "ms", q.Duration.Milliseconds(), "sql", sql)
+			}
+		})
+	}
+	if !a.auth {
+		return nil
 	}
 	keyring, err := authKeyring(e, a.config.Production)
 	if err != nil {
@@ -141,9 +162,9 @@ func (a *App) buildServices(logger *slog.Logger) error {
 		appURLSet:             appURL != "",
 		checkBreached:         checkBreached,
 		production:            a.config.Production,
+		extraProviders:        a.oauthProviders,
+		hooks:                 a.hooks,
 	}
-	a.services = svc
-	a.ReadinessCheck("database", d.Ping)
 	return nil
 }
 
@@ -339,8 +360,10 @@ type authState struct {
 	// appURL is APP_URL, for the links in emails; appURLSet is whether it
 	// was set (the OAuth callback otherwise uses the request's host, as
 	// Node does).
-	appURL        string
-	appURLSet     bool
-	checkBreached bool
-	production    bool
+	appURL         string
+	appURLSet      bool
+	checkBreached  bool
+	production     bool
+	extraProviders []OAuthProvider
+	hooks          authHooks
 }

@@ -104,13 +104,12 @@ function parseCli(argv) {
     if (resolved.database === 'mongodb') fail('--backend rust supports SQLite, PostgreSQL, MySQL, MariaDB and CockroachDB, not MongoDB. Use another --database or drop --backend rust.')
     resolved.frontend = 'tylix'
   }
-  // The Go backend (rfcs/0002-go-and-java-backends.md): native .tyx pages,
-  // SQLite until step G4 brings the other databases.
+  // The Go backend (rfcs/0002-go-and-java-backends.md): native .tyx pages
+  // on the SQL databases (not MongoDB).
   if (resolved.backend === 'go') {
     if (resolved.frontend && resolved.frontend !== 'tylix') fail('--backend go works with the native .tyx frontend for now. Drop --frontend or use --frontend tylix.')
-    if (resolved.database && resolved.database !== 'sqlite') fail('--backend go supports SQLite for now. Drop --database or use --database sqlite.')
+    if (resolved.database === 'mongodb') fail('--backend go supports SQLite, PostgreSQL, MySQL, MariaDB and CockroachDB, not MongoDB. Use another --database or drop --backend go.')
     resolved.frontend = 'tylix'
-    resolved.database = 'sqlite'
   }
   if (resolved.frontend === 'angular' && resolved.language === 'javascript') {
     fail('Angular projects are TypeScript-only (components need decorators). Drop --language or use --language ts.')

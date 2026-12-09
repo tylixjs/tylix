@@ -1,5 +1,6 @@
 //! The HTTP conformance fixture (contract/http/fixture) served by Rust. It
 //! registers the same routes as the fixture's app/routes/conformance.js.
+//! (It lives in the tylix crate, not tylix-http, for `Valid<T>`.)
 //!
 //!   conformance --app <app dir>                         pages and public/ from disk
 //!   conformance --app <app dir> --pack <file>           pages and public/ from a pack
@@ -8,7 +9,9 @@
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tylix::{Valid, Validate};
 use tylix_core::Env;
 use tylix_http::prelude::*;
 
@@ -26,6 +29,27 @@ async fn boom() -> Result<(), Error> {
 
 async fn echo(JsonBody(body): JsonBody, RawBody(raw): RawBody) -> Json<Value> {
     Json(json!({ "body": body, "raw": String::from_utf8_lossy(&raw) }))
+}
+
+// The same rules as the Node fixture's signup schema.
+#[derive(Serialize, Deserialize, Validate)]
+struct Signup {
+    #[validate(max_length = 20, required_message = "Tell us your name.")]
+    name: String,
+    #[validate(email)]
+    email: String,
+    #[validate(min = 13, max = 120)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    age: Option<i64>,
+    #[validate(one_of("admin", "member"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+    #[validate(min_length = 8, confirmed)]
+    password: String,
+}
+
+async fn signup(Valid(body): Valid<Signup>) -> Json<Signup> {
+    Json(body)
 }
 
 async fn big() -> Json<Value> {
@@ -66,6 +90,7 @@ fn main() {
         r.get("/conformance/maintenance", maintenance);
         r.get("/conformance/boom", boom);
         r.post("/api/conformance/echo", echo);
+        r.post("/api/conformance/signup", signup);
         r.get("/api/conformance/big", big);
         r.get("/api/conformance/small", small);
     })
