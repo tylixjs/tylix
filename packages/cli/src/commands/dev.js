@@ -417,8 +417,10 @@ async function runServer({ port } = {}) {
   const app = await createApp(baseDir, { production: false, hotReloadCompiler })
 
   // Keep the typed API client in step with the routes (typedRoutes: false
-  // in tylix.config turns it off). Written only when it changed.
-  if (app.config.typedRoutes !== false) {
+  // in tylix.config turns it off). Written only when it changed. Not while
+  // a compiled backend's first build has failed: with no routes known, it
+  // would lose every backend type until the next good build.
+  if (app.config.typedRoutes !== false && (!app.backend || app.backend.state.status === 'ready')) {
     try {
       const { changed } = await writeRouteClient(baseDir, app)
       if (changed.length && !wasRestarted) console.log(`  Typed API client updated: ${changed.join(', ')}`)
@@ -449,7 +451,9 @@ async function runServer({ port } = {}) {
   hmr = createHmrChannel(app.router)
 
   // A compiled backend: after every rebuild of server/, the typed client
-  // follows the new routes and the open tabs reload.
+  // follows the new routes and the open tabs reload. A hosted frontend's
+  // pages listen on Vite's socket, not /__tylix/hmr; the backend
+  // compile-error page they get meanwhile listens on /__tylix/hmr. So both.
   app.backend?.onRestarted(async (state) => {
     if (state.status === 'ready' && app.config.typedRoutes !== false) {
       try {
@@ -459,6 +463,7 @@ async function runServer({ port } = {}) {
         console.warn(`⚠ Could not write the typed API client: ${err.message}`)
       }
     }
+    hostedFrontend?.reload()
     hmr.notify(['backend'])
   })
 

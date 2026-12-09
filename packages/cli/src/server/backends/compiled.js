@@ -22,6 +22,7 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { HttpError } from '@tylix/core'
 import { detectLanguage, loadConfig, loadEnv } from '@tylix/shared'
 import { readUserConfig, writeBackendConfig } from '../backendConfig.js'
 import { backendDriver } from './index.js'
@@ -196,6 +197,38 @@ function waitForHealth(driver, port, child, timeoutMs = 30000) {
 
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer'])
 
+// A browser loading a page, not a script calling the API.
+function isPageRequest(req) {
+  const accept = String(req.headers?.accept ?? '')
+  return (
+    req.method === 'GET' &&
+    (req.headers?.['sec-fetch-mode'] === 'navigate' ||
+      req.headers?.['sec-fetch-dest'] === 'document' ||
+      (!String(req.url).startsWith('/api/') && accept.includes('text/html')))
+  )
+}
+
+// Headers of the binary's error response that the dev server sets itself.
+const OWN_HEADERS = new Set(['content-type', 'content-length', 'content-encoding', 'date', 'cache-control', 'x-request-id'])
+
+// The binary's JSON error ({"error": ...}) as the HttpError abort() throws:
+// its status, its message (shown for 4xx, as the binary would), and
+// headers such as Retry-After.
+export function backendHttpError(response, buffer) {
+  let message
+  try {
+    const body = JSON.parse(buffer.toString('utf8'))
+    if (typeof body?.error === 'string') message = body.error
+  } catch {
+    // Not JSON: the status alone.
+  }
+  const headers = {}
+  for (const [name, value] of Object.entries(response.headers)) {
+    if (!HOP_BY_HOP.has(name) && !OWN_HEADERS.has(name)) headers[name] = value
+  }
+  return new HttpError(response.statusCode, message, { headers })
+}
+
 // Builds, runs and watches the backend for `tylix dev` and `tylix tinker`.
 //   const backend = createBackendSupervisor(driver, baseDir)
 //   await backend.start()          first build (resolves even when it fails)
@@ -317,10 +350,8 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
   }
 
   function sendProblem(req, res, error, renderStatusPage) {
-    const accept = String(req.headers?.accept ?? '')
-    const html = req.method === 'GET' && (req.headers?.['sec-fetch-mode'] === 'navigate' || req.headers?.['sec-fetch-dest'] === 'document' || (!String(req.url).startsWith('/api/') && accept.includes('text/html')))
     res.status(502)
-    if (html && renderStatusPage && typeof res.writeHead === 'function') {
+    if (isPageRequest(req) && renderStatusPage && typeof res.writeHead === 'function') {
       res.setHeader('Content-Type', 'text/html; charset=utf-8')
       res.setHeader('Cache-Control', 'no-store')
       res.end(renderStatusPage({ tone: 'error', code: '502', title: `The ${label} backend is not running`, message: error }))
@@ -336,6 +367,19 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
     if (found.error) return sendProblem(req, res, found.error, renderStatusPage)
     const headers = { ...req.headers }
     for (const name of Object.keys(headers)) if (HOP_BY_HOP.has(name.toLowerCase())) delete headers[name]
+    // A browser asking for one of the backend's pages (a route outside
+    // /api/): the binary answers it as JSON, and an error status is raised
+    // here as an HttpError, as abort() in a Node route would be. The dev
+    // server then renders the app's own error page (a hosted frontend's
+    // document with the error); the binary only has the app's pages in
+    // production. /api/ routes keep answering browsers themselves (the
+    // email verification page, OAuth redirects).
+    const page = isPageRequest(req) && typeof res.writeHead === 'function' && !String(req.url).startsWith('/api/')
+    if (page) {
+      // Sec-Fetch-Dest: document alone makes a binary answer with a page.
+      headers.accept = 'application/json'
+      for (const name of ['sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user']) delete headers[name]
+    }
     const requestId = res.getHeader?.('x-request-id')
     if (requestId) headers['x-request-id'] = String(requestId)
     let payload = null
@@ -344,7 +388,7 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
       delete headers['content-length']
       if (payload.length > 0 || !['GET', 'HEAD'].includes(req.method)) headers['content-length'] = String(payload.length)
     }
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const upstream = http.request(
         { host: '127.0.0.1', port: found.port, method: req.method, path: req.url, headers, agent: false },
         (response) => {
@@ -352,6 +396,10 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
           response.on('data', (c) => chunks.push(c))
           response.on('end', () => {
             const buffer = Buffer.concat(chunks)
+            if (page && response.statusCode >= 400) {
+              reject(backendHttpError(response, buffer))
+              return
+            }
             const real = typeof res.writeHead === 'function'
             res.status?.(response.statusCode)
             res.statusCode = response.statusCode

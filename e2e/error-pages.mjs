@@ -10,7 +10,8 @@
 // development shows the error, production does not. The server must not
 // answer the page with a broken document.
 // Every app: unknown URLs and server errors reach a browser as pages, and
-// API clients keep JSON. A route file (app/routes/e2e-errors.ts) calls
+// API clients keep JSON. A route file (app/routes/e2e-errors.ts, or with a
+// compiled backend server/'s routes/e2e_errors.go or .rs) calls
 // abort(403), abort(503) and throws; each status must reach the browser as
 // the app's own page from pages/errors/ (4xx / 5xx: .tyx for native pages,
 // the framework's components for hosted ones) with the real HTTP status.
@@ -65,8 +66,15 @@ function makeCrashPage() {
   fs.writeFileSync(file, source)
 }
 
-const ROUTE_FILE = path.join(appDir, 'app', 'routes', 'e2e-errors.ts')
-const ROUTES = `import { abort } from '@tylix/core'
+// The same three routes in the app's backend: a Node route file, or with
+// a compiled backend (server/) a Go or Rust file registered next to the
+// starter's posts routes.
+const SERVER = path.join(appDir, 'server')
+const backendLanguage = fs.existsSync(path.join(SERVER, 'go.mod')) ? 'go' : fs.existsSync(path.join(SERVER, 'Cargo.toml')) ? 'rust' : 'node'
+const ROUTE_SETUP = {
+  node: {
+    files: {
+      'app/routes/e2e-errors.ts': `import { abort } from '@tylix/core'
 import type { Router } from '@tylix/core'
 
 // Added by e2e/error-pages.mjs.
@@ -77,12 +85,96 @@ export async function routes(router: Router) {
     throw new Error('E2E_BOOM')
   })
 }
-`
+`,
+    },
+    edits: [],
+  },
+  go: {
+    files: {
+      'server/routes/e2e_errors.go': `package routes
+
+import (
+	"errors"
+
+	"github.com/tylixjs/tylix/go/tylix"
+)
+
+// Added by e2e/error-pages.mjs.
+func e2eErrorRoutes(r *tylix.Router) {
+	tylix.Get(r, "/e2e/forbidden", func(*tylix.Ctx) (any, error) {
+		return nil, tylix.Abort(403, "E2E_FORBIDDEN")
+	})
+	tylix.Get(r, "/e2e/maintenance", func(*tylix.Ctx) (any, error) {
+		return nil, tylix.NewHTTPError(503).Header("Retry-After", "120")
+	})
+	tylix.Get(r, "/e2e/boom", func(*tylix.Ctx) (any, error) {
+		return nil, errors.New("E2E_BOOM")
+	})
+}
+`,
+    },
+    edits: [['server/routes/routes.go', '\tpostRoutes(r)\n', '\tpostRoutes(r)\n\te2eErrorRoutes(r)\n']],
+  },
+  rust: {
+    files: {
+      'server/src/routes/e2e_errors.rs': `//! Added by e2e/error-pages.mjs.
+
+use tylix::prelude::*;
+
+pub fn routes(r: &mut Router) {
+    r.get("/e2e/forbidden", forbidden);
+    r.get("/e2e/maintenance", maintenance);
+    r.get("/e2e/boom", boom);
+}
+
+async fn forbidden() -> Result<(), Error> {
+    abort!(403, "E2E_FORBIDDEN");
+}
+
+async fn maintenance() -> Result<(), Error> {
+    Err(HttpError::new(503).header("Retry-After", "120").into())
+}
+
+async fn boom() -> Result<(), Error> {
+    Err(Error::internal("E2E_BOOM"))
+}
+`,
+    },
+    edits: [
+      ['server/src/routes/mod.rs', 'mod posts;\n', 'mod e2e_errors;\nmod posts;\n'],
+      ['server/src/routes/mod.rs', '    posts::routes(r);\n', '    posts::routes(r);\n    e2e_errors::routes(r);\n'],
+    ],
+  },
+}[backendLanguage]
+
+// Writes the routes (only what differs: an unchanged file kept by --reuse
+// would just restart the server in the middle of the next steps) and
+// returns how to take them out again.
+function addRoutes() {
+  const undo = []
+  for (const [rel, content] of Object.entries(ROUTE_SETUP.files)) {
+    const file = path.join(appDir, rel)
+    const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null
+    if (current !== content) fs.writeFileSync(file, content)
+    undo.push(() => fs.rmSync(file, { force: true }))
+  }
+  for (const [rel, from, to] of ROUTE_SETUP.edits) {
+    const file = path.join(appDir, rel)
+    const current = fs.readFileSync(file, 'utf8')
+    if (!current.includes(to)) {
+      if (!current.includes(from)) throw new Error(`${rel} has no "${from.trim()}" to register the routes after`)
+      fs.writeFileSync(file, current.replace(from, to))
+    }
+    undo.push(() => fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(to, from)))
+  }
+  return () => undo.reverse().forEach((fn) => fn())
+}
 
 const html = { headers: { Accept: 'text/html' } }
 const report = createReport(`Error pages against ${base} (${hosted ? 'hosted frontend' : 'native pages'}, ${production ? 'production' : 'dev'})`)
 const before = hosted ? snapshot(frontendDir) : null
 const browser = await launchBrowser()
+let removeRoutes = null
 
 try {
   await waitFor(() => fetch(`${base}/`, html).then((r) => r.status < 500), { timeout: 60000, what: 'the server' })
@@ -106,11 +198,10 @@ try {
     await report.step('a route file with abort() is picked up', async () => {
       // Rewriting an unchanged file (an app kept by --reuse) would only
       // restart the server in the middle of the next steps.
-      const current = fs.existsSync(ROUTE_FILE) ? fs.readFileSync(ROUTE_FILE, 'utf8') : null
-      if (current !== ROUTES) fs.writeFileSync(ROUTE_FILE, ROUTES)
-      // A backend file: the dev server restarts to load it.
+      removeRoutes = addRoutes()
+      // A backend file: the dev server restarts (or rebuilds server/) to load it.
       await waitFor(() => fetch(`${base}/e2e/forbidden`).then((r) => r.status === 403).catch(() => false), {
-        timeout: 60000,
+        timeout: backendLanguage === 'node' ? 60000 : 300000,
         what: '/e2e/forbidden to answer 403',
       })
     })
@@ -245,7 +336,7 @@ try {
   }
 } finally {
   if (hosted && !keep && !production) restoreSnapshot(frontendDir, before)
-  if (!keep && !production) fs.rmSync(ROUTE_FILE, { force: true })
+  if (!keep && !production) removeRoutes?.()
   await browser.close()
   report.print()
   process.exitCode = report.failed ? 1 : 0

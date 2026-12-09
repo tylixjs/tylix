@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { BACKENDS, backendDriver, compiledDrivers } from './index.js'
-import { describedRoutes, missingFromBackend, parseDescription } from './compiled.js'
+import { backendHttpError, describedRoutes, missingFromBackend, parseDescription } from './compiled.js'
 
 const DRIVER_KEYS = ['name', 'label', 'toolchainName', 'buildCommand', 'releaseBuildCommand', 'firstBuildNote', 'dir', 'manifest', 'present', 'toolchain', 'toolchainVersion', 'build', 'compileErrors', 'binary', 'testCommand', 'watches', 'hints']
 
@@ -41,4 +41,22 @@ test('Node API routes the binary lacks are reported; internal ones are not', () 
   ]
   const missing = missingFromBackend(node, [{ method: 'GET', pattern: '/api/posts' }])
   assert.deepEqual(missing.map((r) => `${r.method} ${r.pattern}`), ['POST /api/posts'])
+})
+
+test("a binary's JSON error on a page request becomes the HttpError abort() throws", () => {
+  const forbidden = backendHttpError({ statusCode: 403, headers: { 'content-type': 'application/json' } }, Buffer.from('{"error":"Not yours."}'))
+  assert.equal(forbidden.name, 'HttpError')
+  assert.equal(forbidden.status, 403)
+  assert.equal(forbidden.message, 'Not yours.')
+  assert.equal(forbidden.expose, true)
+  assert.deepEqual(forbidden.headers, {})
+
+  const down = backendHttpError(
+    { statusCode: 503, headers: { 'retry-after': '120', 'x-request-id': 'r1', connection: 'close', 'set-cookie': ['a=1'] } },
+    Buffer.from('not json'),
+  )
+  assert.equal(down.status, 503)
+  assert.equal(down.expose, false)
+  assert.equal(down.hasCustomMessage, false)
+  assert.deepEqual(down.headers, { 'retry-after': '120', 'set-cookie': ['a=1'] })
 })

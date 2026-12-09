@@ -265,6 +265,21 @@ the API to a Rust binary. With a hosted frontend on a non-Node backend:
 - A backend compile error shows in the same overlay `.tyx` pages use
   (already done for Rust in R5).
 
+> **As built (2026-12-09):** the frontend host's session and SSR `load`
+> still run in-process through Node's router, whose routes for the
+> backend forward to the binary over HTTP with the request's headers
+> (cookies included): the same calls the RFC describes, without a second
+> client. For a page request to a backend route outside `/api/` the
+> binary is asked for JSON and an error status is raised in Node as the
+> `HttpError` `abort()` throws, so Node renders the error document; `/api/`
+> routes keep answering browsers themselves (the email verification page,
+> OAuth redirects).
+> Routes added to `server/` after startup are matched against the latest
+> build's description. A rebuild reloads hosted tabs through Vite's
+> socket and the compile-error page through `/__tylix/hmr`. Proof:
+> `e2e/frontends.mjs --backend rust|go` runs the dev phase (parity,
+> hot reload with a compile error, error pages) as well as production.
+
 ### F5: scaffolding
 
 `create-tylix` offers every frontend with every backend

@@ -5,7 +5,9 @@
 //
 // Hosted frontends (app/views): a page edit reaches the open tab (Vite
 // HMR) and the next server render; a backend edit restarts the server and
-// the open tab reloads once it is back.
+// the open tab reloads once it is back. With a compiled backend (server/,
+// Rust or Go) the edit is to server/'s posts file, and a compile error
+// there must show in the open tab until it is fixed.
 // Native .tyx pages: page, component, app/loading.tyx and stylesheet edits
 // reload the tab; a new page is routed without a manual restart.
 //
@@ -71,18 +73,43 @@ try {
       await waitFor(async () => (await serverHtml('/')).includes(MARK), { what: 'the server-rendered page to change' })
     })
 
+    // A compiled backend (server/, Rust or Go) is rebuilt by tylix dev,
+    // which then reloads the tab; a Node API restarts the dev server.
+    const serverDir = path.join(appDir, 'server')
+    const compiled = fs.existsSync(serverDir)
+    const controller = compiled
+      ? findFile(serverDir, (name, full) => /^posts\.(go|rs)$/.test(name) && !full.includes(`${path.sep}target${path.sep}`))
+      : findFile(path.join(appDir, 'app', 'controllers'), (name) => /\.(ts|js)$/.test(name))
+
     await report.step('a saved backend file restarts the server and reloads the open tab', async () => {
       await page.evaluate(() => {
         window.__beforeRestart = true
       })
-      const controller = findFile(path.join(appDir, 'app', 'controllers'), (name) => /\.(ts|js)$/.test(name))
       edit(rel(controller), (s) => `${s}\n// hot reload check ${MARK}\n`)
       await waitFor(
         () => page.evaluate(() => window.__beforeRestart === undefined).catch(() => false),
-        { timeout: 30000, what: 'the tab to reload after the restart' },
+        { timeout: 180000, what: 'the tab to reload after the restart' },
       )
       await page.getByText(`${MARK} ready.`).waitFor({ timeout: 15000 })
     })
+
+    if (compiled) {
+      await report.step('a backend compile error shows in the open tab, and fixing it reloads the page', async () => {
+        const working = fs.readFileSync(controller, 'utf8')
+        const broken = controller.endsWith('.rs')
+          ? '\nfn e2e_broken() { not_a_function(); }\n'
+          : '\nfunc e2eBroken() { not_a_function() }\n'
+        edit(rel(controller), (s) => `${s}${broken}`)
+        await waitFor(async () => /not_a_function/.test(await page.content().catch(() => '')), {
+          timeout: 180000,
+          what: 'the compile error in the open tab',
+        })
+        const file = path.basename(controller)
+        if (!(await page.content()).includes(file)) throw new Error(`the error page does not name ${file}`)
+        fs.writeFileSync(controller, working)
+        await page.getByText(`${MARK} ready.`).waitFor({ timeout: 180000 })
+      })
+    }
   } else {
     // Native pages: the dev server reloads the tab over /__tylix/hmr.
     const reloaded = async (fn, what) => {

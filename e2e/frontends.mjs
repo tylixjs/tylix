@@ -6,9 +6,9 @@
 //   node e2e/frontends.mjs --reuse                 keep apps from an earlier run (skips scaffolding)
 //   node e2e/frontends.mjs --skip-production       dev checks only
 //   node e2e/frontends.mjs --no-ssr                frontend.ssr off (client rendering)
-//   node e2e/frontends.mjs --backend go            the API and the document served by the Rust
-//                                                  or Go binary (rfcs/0003 F2, F3 with SSR through
-//                                                  the render worker): production only
+//   node e2e/frontends.mjs --backend go            the API served by the Rust or Go binary: in dev
+//                                                  behind tylix dev (rfcs/0003 F4), in production
+//                                                  the binary alone (F2, F3)
 //
 // Per frontend (React, Vue, Svelte and Angular, each with SSR on, plus the
 // native .tyx pages):
@@ -21,15 +21,16 @@
 //               parity.mjs --ssr --existing (the account from the dev run)
 //               error-pages.mjs --production
 //
-// With --backend rust or go (hosted frontends only; SSR goes through the
-// binary's render worker, contract/frontend/render.md), the starter's API is replaced by the backend's server/ (create-
-// tylix's own step, until create-tylix offers the combination: F5) and only
-// production runs (tylix dev with a compiled backend is F4): tylix build
-// packs dist/client and .tylix/frontend into the binary, tylix start runs
-// it, and parity.mjs logs in with an account made through the API and
-// verified with a token signed with AUTH_SECRET. error-pages.mjs is left
-// out: its abort() checks are a Node route file, and contract/frontend's
-// frontend.errors cases cover error documents on every backend.
+// With --backend rust or go (hosted frontends only), the starter's API is
+// replaced by the backend's server/ (create-tylix's own step, until
+// create-tylix offers the combination: F5). In dev, tylix dev builds and
+// runs it behind the Node frontend host: hot-reload.mjs edits server/'s
+// posts file and breaks it to see the compile error in the open tab, and
+// error-pages.mjs writes its abort() routes in Go or Rust. In production
+// tylix build packs dist/client and .tylix/frontend into the binary,
+// tylix start runs it (SSR through its render worker,
+// contract/frontend/render.md), and parity.mjs logs in with an account
+// made through the API and verified with a token signed with AUTH_SECRET.
 //
 // Apps go in $TYLIX_E2E_DIR (default: <tmp>/tylix-e2e), linked to the
 // packages in this checkout. Exits non-zero if any check failed.
@@ -63,10 +64,6 @@ const COMPILED = ['rust', 'go']
 if (backend !== 'node') {
   if (!COMPILED.includes(backend)) {
     console.error(`Unknown backend "${backend}". Pick from: node, ${COMPILED.join(', ')}`)
-    process.exit(2)
-  }
-  if (skipProduction) {
-    console.error(`--backend ${backend} runs production only (tylix dev with a compiled backend is F4): drop --skip-production.`)
     process.exit(2)
   }
   if (frontends.includes('tylix')) {
@@ -133,7 +130,8 @@ async function serve(appDir, args, { port, env, log }) {
         const res = await fetch(`http://localhost:${port}/`, { headers: { Accept: 'text/html' } })
         return res.status < 500
       },
-      { timeout: 120000, interval: 500, what: `tylix ${args[0]} on port ${port}` },
+      // tylix dev builds a compiled backend first: a cold cargo build takes minutes.
+      { timeout: backend === 'node' ? 120000 : 900000, interval: 500, what: `tylix ${args[0]} on port ${port}` },
     )
   } catch (err) {
     await stop()
@@ -274,8 +272,7 @@ async function runFrontend(frontend, index) {
 
   // Dev ------------------------------------------------------------------
   let account = null
-  if (compiled) console.log(`  tylix dev: skipped (a hosted frontend on ${backend} in dev is rfcs/0003 F4)`)
-  const dev = compiled ? null : await serve(appDir, ['dev', '--port', String(devPort)], { port: devPort, env: { APP_DEBUG: 'true' }, log })
+  const dev = await serve(appDir, ['dev', '--port', String(devPort)], { port: devPort, env: { APP_DEBUG: 'true' }, log })
   if (dev) console.log(`  tylix dev on :${devPort}`)
   if (dev) try {
     if (hosted) {
@@ -295,6 +292,9 @@ async function runFrontend(frontend, index) {
 
   // Production -------------------------------------------------------------
   if (!skipProduction) {
+    // Dev's debug build is not needed any more, and a Rust app's debug and
+    // release targets together outgrow a small /tmp.
+    if (backend === 'rust') fs.rmSync(path.join(appDir, 'server', 'target', 'debug'), { recursive: true, force: true })
     console.log('  tylix build')
     const built = (await run(process.execPath, [path.join(appDir, 'node_modules', '@tylix', 'cli', 'src', 'index.js'), 'build'], { cwd: appDir, log })) === 0
     record('production build', built)
@@ -327,7 +327,7 @@ async function runFrontend(frontend, index) {
             if (account) record('production parity', (await check('parity.mjs', [base(prodPort), ...ssrArgs, '--existing', account], { log })).ok)
             else record(`production parity (no account from the ${compiled ? 'API' : 'dev run'})`, false)
           }
-          if (!compiled) record('production error pages', (await check('error-pages.mjs', [appDir, base(prodPort), '--production'], { log })).ok)
+          record('production error pages', (await check('error-pages.mjs', [appDir, base(prodPort), '--production'], { log })).ok)
         } finally {
           await prod.stop()
         }

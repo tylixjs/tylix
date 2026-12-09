@@ -66,7 +66,7 @@ All Tylix packages share one version number and are released together.
   codes, URIs and hashes as `@tylix/auth`. Checked both ways against
   `contract/auth/vectors.json`.
 
-### React, Vue, Svelte and Angular served by the Rust and Go backends (RFC 0003, steps F0-F3)
+### React, Vue, Svelte and Angular served by the Rust and Go backends (RFC 0003, steps F0-F4)
 - An app with a hosted frontend and `backend: "rust"` or `backend: "go"`
   now builds and runs: `tylix build` bundles the frontend, then the
   release binary, which carries `dist/client` and the page shell inside
@@ -94,8 +94,18 @@ All Tylix packages share one version number and are released together.
   `tylix.config`.
 - The typed client for a hosted frontend on Rust or Go goes to
   `app/views/api.generated.ts` (it went to `app/types/api.d.ts`).
-- Not yet: `tylix dev` and `create-tylix --backend rust|go` with a hosted
-  frontend.
+- `tylix dev` works with a hosted frontend and a Rust or Go backend. Vite
+  and the frontend host stay in Node; the session, SSR `load()` calls and
+  the API go to the binary with the browser's cookies. Saving a file in
+  `server/` rebuilds the binary and reloads the open tabs; a compile error
+  shows in the tab, with its file and line, until it is fixed. An error
+  status from a backend route outside `/api/` (`abort(403, ...)`,
+  `Retry-After` on a 503) shows the app's `pages/errors` component, as
+  with a Node API, and a route added to `server/` is served without
+  restarting `tylix dev`.
+- Fixed in `tylix dev` with any compiled backend: a backend that fails its
+  first build no longer empties the typed API client.
+- Not yet: `create-tylix --backend rust|go` with a hosted frontend.
 - Checked by `contract/frontend` (Node, Rust and Go on all four
   frameworks, client-rendered and server-rendered, and with no Node for
   the workers) and `node e2e/frontends.mjs --backend rust|go`.

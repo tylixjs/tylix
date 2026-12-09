@@ -861,6 +861,19 @@ export async function createApp(
     })
   }
 
+  // The backend's routes as of its latest build, for requests the router
+  // doesn't know: a route added to server/ after startup is served without
+  // restarting tylix dev. Rebuilt when a rebuild describes new routes.
+  let laterRoutes = { description: null, router: null }
+  const backendRouteAddedLater = (req) => {
+    if (laterRoutes.description !== backend.description) {
+      const latest = new Router()
+      for (const route of backend.routes) latest[route.method.toLowerCase()]?.(route.pattern, () => {})
+      laterRoutes = { description: backend.description, router: latest }
+    }
+    return Boolean(laterRoutes.router.match(req.method, String(req.url)))
+  }
+
   recorder.setSource('auth')
   const authEnabled = backend
     ? backend.routes.some((r) => r.method === 'GET' && r.pattern === '/api/me')
@@ -1031,9 +1044,13 @@ export async function createApp(
       await store.close()
     },
     notFoundHandler: async (req, res) => {
-      // Every API route the backend's binary has, including ones added
-      // since this process started.
-      if (backend && String(req.url).startsWith('/api/') && !String(req.url).startsWith('/api/_tylix/')) {
+      // Every API route the backend's binary has, and any other route
+      // added to server/ since this process started (the router above
+      // only has the first build's).
+      if (
+        backend &&
+        ((String(req.url).startsWith('/api/') && !String(req.url).startsWith('/api/_tylix/')) || backendRouteAddedLater(req))
+      ) {
         await backend.forward(req, res, { renderStatusPage })
         return true
       }
