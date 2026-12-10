@@ -33,6 +33,7 @@
     "jobs": { "type": "array", "items": { "type": "string" }, "description": "Job names this binary's queue:work runs" },
     "channels": { "type": "array", "items": { "type": "string" }, "description": "Channel names this binary's channels:work serves" },
     "seeders": { "type": "array", "items": { "type": "string" }, "description": "Seeder names, in the order db:seed runs them" },
-    "schedule": { "type": "array", "items": { "type": "string" }, "description": "One line per task: '<name> (every 5m)' or '<name> (daily 03:00)'" }
+    "schedule": { "type": "array", "items": { "type": "string" }, "description": "One line per task: '<name> (every 5m)' or '<name> (daily 03:00)'" },
+    "serverBuild": { "type": "string", "description": "Only with a server-rendered hosted frontend: the manifest's serverBuild this binary pins its render workers to (contract/frontend/render.md). tylix doctor compares it with dist/server." }
   }
 }

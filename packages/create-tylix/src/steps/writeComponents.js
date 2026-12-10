@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fillStack } from '../utils/stack.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PACKAGE_ROOT = path.resolve(__dirname, '..', '..')
@@ -34,7 +35,7 @@ const STARTER_ICONS = [
   // 'IconTrash',
 ]
 
-async function copyComponent(componentsDir, name) {
+async function copyComponent(componentsDir, name, config) {
   const content = await fs.readFile(
     path.join(
       PACKAGE_ROOT,
@@ -45,7 +46,7 @@ async function copyComponent(componentsDir, name) {
     ),
     'utf-8',
   )
-  await fs.writeFile(path.join(componentsDir, `${name}.tyx`), content)
+  await fs.writeFile(path.join(componentsDir, `${name}.tyx`), fillStack(content, config))
 }
 
 export async function writeComponents(config) {
@@ -72,15 +73,15 @@ export async function writeComponents(config) {
     ? LAYOUT_COMPONENTS_AUTH
     : LAYOUT_COMPONENTS_PUBLIC
   for (const name of layoutComponents) {
-    await copyComponent(componentsDir, name)
+    await copyComponent(componentsDir, name, config)
   }
 
   for (const name of HOME_COMPONENTS) {
-    await copyComponent(componentsDir, name)
+    await copyComponent(componentsDir, name, config)
   }
   if (config.authEnabled) {
     for (const name of HOME_COMPONENTS_AUTH) {
-      await copyComponent(componentsDir, name)
+      await copyComponent(componentsDir, name, config)
     }
   }
 }

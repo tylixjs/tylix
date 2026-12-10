@@ -43,6 +43,7 @@ import { injectAuth } from '@tylix/angular'
             }
           </div>
           <!-- @endif -->
+          <!-- tylix:stack -->
         </div>
         <div class="flex justify-center lg:justify-end">
           <div class="tx-console" aria-hidden="true">

@@ -84,6 +84,15 @@ const lockfile = {
   bun: 'bun.lockb',
 }
 
+// A hosted frontend with SSR on a compiled backend: the binary renders
+// pages through Node render workers (contract/frontend/render.md), which
+// is why the image keeps Node and node_modules. "tylix start" tells the
+// binary where they are.
+const ssrNote = (ctx) =>
+  compiledBackend(ctx) && ctx.config?.frontend?.ssr
+    ? '# Server rendering: the binary starts Node render workers from node_modules\n# (@tylix/cli) to render pages; "tylix doctor" checks them.\n'
+    : ''
+
 const usesSqlite = (ctx) => (ctx.config.database?.driver ?? 'sqlite') === 'sqlite'
 
 function dockerfile(ctx) {
@@ -98,7 +107,7 @@ COPY . .
 RUN ${run(ctx, 'build')}
 ${pruneBuild(ctx)}
 FROM node:${NODE_VERSION}-slim
-WORKDIR /app
+${ssrNote(ctx)}WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV LOG_STACK=console

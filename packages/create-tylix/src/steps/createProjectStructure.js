@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import crypto from 'node:crypto'
 import { getPackageManager } from '../utils/packageManager.js'
+import { copyStackLogos } from '../utils/stack.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PACKAGE_ROOT = path.resolve(__dirname, '..', '..')
@@ -926,6 +927,8 @@ export async function createProjectStructure(config) {
         path.join(targetDir, 'public', to),
       )
     }
+    // The frontend's and backend's logos, for the home page's "Built with" row.
+    await copyStackLogos(config, targetDir)
 
     return targetDir
   } catch (err) {

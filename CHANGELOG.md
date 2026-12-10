@@ -116,6 +116,46 @@ All Tylix packages share one version number and are released together.
   frameworks, client-rendered and server-rendered, and with no Node for
   the workers) and `node e2e/frontends.mjs --backend rust|go`.
 
+### Server rendering on Rust and Go, ready for production (RFC 0003, the rest of F3)
+- The binary pings its render workers every 10 s. A worker that stops
+  answering (a page stuck in a loop blocks its event loop) is killed and
+  replaced, and its open renders go out client-rendered. Before, a hung
+  worker was only noticed through the 2 s render timeout and never
+  restarted. A worker that exits after it was serving is replaced at
+  once; one that can't start (no Node, a broken build) is retried every
+  5 s.
+- Workers are recycled after `TYLIX_RENDER_MAX_RENDERS` renders (default
+  10 000) or above `TYLIX_RENDER_MAX_RSS` (such as `512M`; off by
+  default). A new worker takes over at once, and the old one finishes its
+  open renders first. This contains memory leaks in page code.
+- `/ready` has an `ssr` check. While no worker is up it answers 200 with
+  `"status": "degraded"`, because pages still work client-rendered, so a
+  load balancer keeps the app in rotation.
+- `/metrics` on Rust and Go (`METRICS=true`; loopback, or
+  `METRICS_TOKEN` as a bearer token, as on Node) has
+  `tylix_ssr_renders_total{result="ok|fallback|redirect"}`,
+  `tylix_ssr_render_duration_seconds`, `tylix_ssr_workers_ready` and
+  `tylix_ssr_workers_replaced_total{reason=...}`. A fallback no longer
+  shows up only in the logs.
+- `tylix doctor` checks SSR on a Rust or Go app: Node 22 or newer
+  (`TYLIX_NODE` or `node`), the manifest matching `dist/server`, a render
+  worker that starts and loads it, and a release binary pinned to the same
+  build. The binary's `TYLIX_DESCRIBE=1` output has `serverBuild` for
+  this (optional in `contract/describe`).
+- `deploy:init` images already run the binary through `tylix start` on
+  Node, so the render workers have Node there. The Dockerfile now says so
+  when SSR is on.
+- The render worker answers `{ ping }` with `{ pong, rss }` and says
+  `ping: true` in its hello (`contract/frontend/render.md`). A binary
+  doesn't ping an older worker.
+
+### The starter's home page shows what the app is built with
+- A "Built with" row under the hero: the Tylix logo, the frontend's
+  (React, Vue, Svelte, Angular) and the backend's (Rust, Go). A Tylix app
+  on Rust shows Tylix and Rust; React on Rust shows Tylix, React and Rust.
+  The logos go to `public/logos/`. Black marks are inverted on the dark
+  theme.
+
 ### Rust backend catches up with Go: documents, tests, generators, deploy (RFC 0002, step B1)
 - PDFs and workbooks from Rust: `tylix::documents` has builders that
   write the same descriptions as Node and Go (`Pdf::new().title(...)

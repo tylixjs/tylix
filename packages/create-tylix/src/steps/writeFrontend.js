@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fillStack } from '../utils/stack.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const TEMPLATES_ROOT = path.resolve(__dirname, '..', 'templates')
@@ -196,7 +197,7 @@ export async function writeFrontend(config) {
   }
   const appName = displayName(config.projectName)
   const fill = (text) =>
-    text
+    fillStack(text, config, { jsx: frontend.templateDir === 'react' })
       .replaceAll('__APP_NAME__', appName)
       .replaceAll('__ENTRY__', isTs ? frontend.entry.ts : frontend.entry.js)
       .replaceAll('<script__LANG__>', isTs ? '<script lang="ts">' : '<script>')

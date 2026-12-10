@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -748,10 +749,45 @@ func (s *server) ready(ctx context.Context) *response {
 		checks.Set(c.name, results[i])
 	}
 	status, word := 200, "ready"
+	// No render worker up: pages still work, client-rendered, so the app
+	// stays in rotation ("degraded", still 200).
+	if s.renderer != nil {
+		if workers, why := s.renderer.readiness(); why == "" {
+			checks.Set("ssr", ordered.New("ok", true, "ms", 0, "workers", workers))
+		} else {
+			checks.Set("ssr", ordered.New("ok", false, "ms", 0, "error", why))
+			word = "degraded"
+		}
+	}
 	if !ok {
 		status, word = 503, "unavailable"
 	}
 	res := jsonResponse(status, ordered.New("status", word, "checks", checks))
+	res.header.Set("Cache-Control", "no-store")
+	return res
+}
+
+// metrics is /metrics (METRICS=true): Prometheus text, for loopback
+// clients or with METRICS_TOKEN as a bearer token, as Node answers it.
+func (s *server) metrics(info *RequestInfo, r *http.Request) *response {
+	var allowed bool
+	if s.config.MetricsToken != "" {
+		allowed = r.Header.Get("Authorization") == "Bearer "+s.config.MetricsToken
+	} else if ip, err := netip.ParseAddr(info.IP); err == nil {
+		allowed = ip.Unmap().IsLoopback()
+	}
+	if !allowed {
+		msg := "Set METRICS_TOKEN to read metrics from another machine."
+		if s.config.MetricsToken != "" {
+			msg = "Send the METRICS_TOKEN as a bearer token."
+		}
+		return jsonResponse(403, ordered.New("error", msg))
+	}
+	body := ""
+	if s.renderer != nil {
+		body = s.renderer.metrics()
+	}
+	res := htmlResponse(200, "text/plain; version=0.0.4; charset=utf-8", []byte(body))
 	res.header.Set("Cache-Control", "no-store")
 	return res
 }
@@ -785,6 +821,10 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 			return res
 		case "/ready":
 			return s.ready(r.Context())
+		case "/metrics":
+			if s.config.Metrics {
+				return s.metrics(info, r)
+			}
 		}
 		if asset, ok := s.assets.Get(info.Path); ok {
 			res := htmlResponse(200, asset.ContentType, asset.Bytes)

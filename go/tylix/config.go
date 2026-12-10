@@ -65,6 +65,11 @@ type ServerConfig struct {
 	AutoPort bool
 	// PortAttempts is PORT_ATTEMPTS (default 10).
 	PortAttempts int
+	// Metrics is METRICS=true: serve /metrics.
+	Metrics bool
+	// MetricsToken is METRICS_TOKEN: the bearer token /metrics wants from
+	// clients that aren't on this machine (without it, loopback only).
+	MetricsToken string
 }
 
 // originOf is scheme://host[:port] of a URL, lowercased.
@@ -122,6 +127,8 @@ func ConfigFromEnv(e *env.Env) ServerConfig {
 		Port:             3000,
 		AutoPort:         !production,
 		PortAttempts:     10,
+		Metrics:          e.IsTrue("METRICS"),
+		MetricsToken:     e.Get("METRICS_TOKEN"),
 	}
 	if n, ok := positive("MAX_BODY_BYTES"); ok {
 		c.MaxBodyBytes = n

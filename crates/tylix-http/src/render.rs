@@ -8,14 +8,21 @@
 //! (no Node, a worker from another build, a crash, a timeout) is a
 //! [`RenderOutcome::Failed`], and the caller sends the client-rendered
 //! page instead.
+//!
+//! The pool pings its workers every few seconds and replaces one that
+//! doesn't answer (a render stuck in a loop blocks the worker's event
+//! loop), and restarts one that exited. A worker is recycled after
+//! `TYLIX_RENDER_MAX_RENDERS` renders or above `TYLIX_RENDER_MAX_RSS`: a
+//! new one takes its place at once, and the old one ends when its last
+//! render is done.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -23,7 +30,7 @@ use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, ChildStdout, Command};
-use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot, watch};
 
 /// The protocol version this server speaks.
 pub const RENDER_PROTOCOL_VERSION: u64 = 1;
@@ -32,6 +39,8 @@ pub const WORKER_PATH: &str = "@tylix/cli/src/frontend/renderWorker.js";
 const MAX_LOADS: usize = 32;
 const MAX_FRAME: usize = 256 * 1024 * 1024;
 const RETRY_AFTER: Duration = Duration::from_secs(5);
+/// Render-duration histogram buckets, in seconds (Node's defaults).
+const BUCKETS: [f64; 11] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0];
 const NOT_API: &[u8] = br#"{"error":"Server rendering can only load /api/ URLs."}"#;
 const TOO_MANY_LOADS: &[u8] = br#"{"error":"Too many loads in one server render."}"#;
 
@@ -55,6 +64,30 @@ pub struct RenderOptions {
     pub timeout: Duration,
     /// The workers' environment: no secrets (render.md, "Running workers").
     pub env: Vec<(String, String)>,
+    /// Renders before a worker is recycled (`TYLIX_RENDER_MAX_RENDERS`,
+    /// default 10 000; 0 never).
+    pub max_renders: u64,
+    /// Resident memory, in bytes, above which a worker is recycled
+    /// (`TYLIX_RENDER_MAX_RSS`, such as `512M`; default 0, never).
+    pub max_rss: u64,
+    /// How often each worker is pinged (10 s).
+    pub ping_every: Duration,
+    /// A worker that doesn't answer a ping this fast is replaced (5 s).
+    pub ping_timeout: Duration,
+}
+
+/// `TYLIX_RENDER_MAX_RSS`: bytes, or a number with K, M or G (powers of
+/// 1024, an optional trailing B). `None` for anything else.
+pub fn parse_size(value: &str) -> Option<u64> {
+    let v = value.trim().to_ascii_uppercase();
+    let v = v.strip_suffix('B').filter(|rest| rest.ends_with(['K', 'M', 'G'])).unwrap_or(&v);
+    let (digits, unit) = match v.chars().last()? {
+        'K' => (&v[..v.len() - 1], 1u64 << 10),
+        'M' => (&v[..v.len() - 1], 1 << 20),
+        'G' => (&v[..v.len() - 1], 1 << 30),
+        _ => (v, 1),
+    };
+    digits.trim().parse::<u64>().ok()?.checked_mul(unit)
 }
 
 impl RenderOptions {
@@ -79,6 +112,10 @@ impl RenderOptions {
             })
             .collect();
         env.push(("NODE_ENV".into(), get("NODE_ENV").unwrap_or_else(|| "production".into())));
+        let max_renders = get("TYLIX_RENDER_MAX_RENDERS")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(10_000);
+        let max_rss = get("TYLIX_RENDER_MAX_RSS").and_then(|v| parse_size(&v)).unwrap_or(0);
         Self {
             node: get("TYLIX_NODE").filter(|v| !v.is_empty()).unwrap_or_else(|| "node".into()),
             script: get("TYLIX_SSR_WORKER").filter(|v| !v.is_empty()).map(PathBuf::from),
@@ -88,6 +125,10 @@ impl RenderOptions {
             workers,
             timeout: Duration::from_millis(timeout),
             env,
+            max_renders,
+            max_rss,
+            ping_every: Duration::from_secs(10),
+            ping_timeout: Duration::from_secs(5),
         }
     }
 
@@ -132,14 +173,45 @@ enum State {
 }
 
 type Message = (Value, Vec<u8>);
-type Pending = Arc<Mutex<HashMap<u64, mpsc::UnboundedSender<Message>>>>;
 
-// The reader task holds `pending` and the child, never the Worker: when the
-// pool lets go of a Worker, its stdin closes and the process ends.
+// What the reader task and the Worker share. The reader task holds this and
+// the child, never the Worker: when the pool and the last render let go of
+// a Worker, its stdin closes and the process ends.
+#[derive(Default)]
+struct Control {
+    pending: Mutex<HashMap<u64, mpsc::UnboundedSender<Message>>>,
+    // The ping waiting for its pong: its number and where the RSS goes.
+    pong: Mutex<Option<(u64, oneshot::Sender<u64>)>>,
+    // The hello said `ping: true`.
+    answers_pings: AtomicBool,
+    // It got as far as ready (one that dies later is restarted at once).
+    was_ready: AtomicBool,
+    kill: Notify,
+    kill_reason: Mutex<Option<String>>,
+}
+
+impl Control {
+    fn pending(&self) -> std::sync::MutexGuard<'_, HashMap<u64, mpsc::UnboundedSender<Message>>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // Ends the worker: the reader task stops, kills the process, and every
+    // waiting render fails.
+    fn kill(&self, reason: String) {
+        *self.kill_reason.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
+        self.kill.notify_one();
+    }
+}
+
 struct Worker {
     stdin: AsyncMutex<ChildStdin>,
-    pending: Pending,
+    control: Arc<Control>,
     open: AtomicUsize,
+    // Renders sent to it, for TYLIX_RENDER_MAX_RENDERS.
+    renders: AtomicU64,
+    // Its resident memory at the last pong, for TYLIX_RENDER_MAX_RSS.
+    rss: AtomicU64,
+    next_ping: AtomicU64,
     state: watch::Receiver<State>,
 }
 
@@ -161,23 +233,35 @@ impl Worker {
         let stdin = child.stdin.take().ok_or("the render worker has no stdin")?;
         let stdout = child.stdout.take().ok_or("the render worker has no stdout")?;
         let (state_tx, state) = watch::channel(State::Starting);
-        let pending: Pending = Arc::default();
+        let control: Arc<Control> = Arc::default();
         let worker = Arc::new(Self {
             stdin: AsyncMutex::new(stdin),
-            pending: pending.clone(),
+            control: control.clone(),
             open: AtomicUsize::new(0),
+            renders: AtomicU64::new(0),
+            rss: AtomicU64::new(0),
+            next_ping: AtomicU64::new(1),
             state,
         });
         let build = opts.build.clone();
         tokio::spawn(async move {
-            let reason = read(stdout, &pending, &state_tx, build.as_deref()).await;
+            let reason = tokio::select! {
+                reason = read(stdout, &control, &state_tx, build.as_deref()) => reason,
+                () = control.kill.notified() => control
+                    .kill_reason
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .unwrap_or_else(|| "the render worker was stopped".into()),
+            };
             // A worker that stopped answering is ended for good.
             let _ = child.start_kill();
             let status = child.wait().await.ok().map(|s| s.to_string()).unwrap_or_default();
             let reason = if status.is_empty() { reason } else { format!("{reason} ({status})") };
             state_tx.send_replace(State::Dead(reason));
             // Every waiting render sees its channel close.
-            pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            control.pending().clear();
+            control.pong.lock().unwrap_or_else(|e| e.into_inner()).take();
         });
         Ok(worker)
     }
@@ -186,6 +270,30 @@ impl Worker {
         match &*self.state.borrow() {
             State::Dead(reason) => Some(reason.clone()),
             _ => None,
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        matches!(&*self.state.borrow(), State::Ready)
+    }
+
+    // Pings the worker: `Ok(Some(rss))` when it answered, `Ok(None)` for a
+    // worker that doesn't answer pings, `Err` when no answer came in time.
+    async fn ping(&self, timeout: Duration) -> Result<Option<u64>, String> {
+        if !self.control.answers_pings.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let seq = self.next_ping.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        *self.control.pong.lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, tx));
+        let sent = tokio::time::timeout(timeout, self.send(&json!({ "ping": seq }), &[])).await;
+        if !matches!(sent, Ok(Ok(()))) {
+            return Err("the render worker can't be written to".into());
+        }
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(rss)) => Ok(Some(rss)),
+            Ok(Err(_)) => Err("the render worker exited".into()),
+            Err(_) => Err(format!("the render worker stopped answering (no reply to a ping in {} ms)", timeout.as_millis())),
         }
     }
 
@@ -218,7 +326,7 @@ impl Worker {
 
 // Reads the hello, then routes each message to its render. Returns why it
 // stopped.
-async fn read(mut stdout: ChildStdout, pending: &Pending, state: &watch::Sender<State>, build: Option<&str>) -> String {
+async fn read(mut stdout: ChildStdout, control: &Control, state: &watch::Sender<State>, build: Option<&str>) -> String {
     let hello = match read_frame(&mut stdout).await {
         Ok(Some((header, _))) => header,
         Ok(None) => return "the render worker exited before it was ready".into(),
@@ -241,12 +349,23 @@ async fn read(mut stdout: ChildStdout, pending: &Pending, state: &watch::Sender<
     {
         return "the render worker loaded a different dist/server than this server's build: run `tylix build` again and deploy both".into();
     }
+    control.answers_pings.store(hello["ping"] == Value::Bool(true), Ordering::Relaxed);
+    control.was_ready.store(true, Ordering::Relaxed);
     state.send_replace(State::Ready);
     loop {
         match read_frame(&mut stdout).await {
             Ok(Some((header, body))) => {
+                if let Some(seq) = header["pong"].as_u64() {
+                    let mut pong = control.pong.lock().unwrap_or_else(|e| e.into_inner());
+                    if pong.as_ref().is_some_and(|(waiting, _)| *waiting == seq)
+                        && let Some((_, tx)) = pong.take()
+                    {
+                        let _ = tx.send(header["rss"].as_u64().unwrap_or(0));
+                    }
+                    continue;
+                }
                 let Some(id) = header["id"].as_u64() else { continue };
-                let sender = pending.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
+                let sender = control.pending().get(&id).cloned();
                 if let Some(sender) = sender {
                     let _ = sender.send((header, body));
                 }
@@ -288,11 +407,29 @@ struct Slot {
     last_error: Option<String>,
 }
 
+/// What the pool has done, for `/metrics`.
+#[derive(Default)]
+struct Stats {
+    ok: AtomicU64,
+    fallback: AtomicU64,
+    redirect: AtomicU64,
+    // Per bucket of BUCKETS (not cumulative), then the count and the sum.
+    buckets: [AtomicU64; BUCKETS.len()],
+    count: AtomicU64,
+    sum_micros: AtomicU64,
+    recycled_renders: AtomicU64,
+    recycled_rss: AtomicU64,
+    unresponsive: AtomicU64,
+}
+
 /// A pool of render workers.
 pub struct RenderPool {
     opts: RenderOptions,
     slots: Vec<Mutex<Slot>>,
     next_id: AtomicU64,
+    stats: Stats,
+    me: Weak<RenderPool>,
+    monitoring: AtomicBool,
 }
 
 // Removes a render from its worker when it ends, and tells the worker to
@@ -305,7 +442,7 @@ struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        self.worker.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+        self.worker.control.pending().remove(&self.id);
         self.worker.open.fetch_sub(1, Ordering::Relaxed);
         if !self.finished && self.worker.dead().is_none() {
             let worker = self.worker.clone();
@@ -320,37 +457,152 @@ impl Drop for Registration {
 }
 
 impl RenderPool {
-    pub fn new(opts: RenderOptions) -> Self {
+    pub fn new(opts: RenderOptions) -> Arc<Self> {
         let slots = (0..opts.workers.max(1)).map(|_| Mutex::new(Slot::default())).collect();
-        Self { opts, slots, next_id: AtomicU64::new(1) }
+        Arc::new_cyclic(|me| Self {
+            opts,
+            slots,
+            next_id: AtomicU64::new(1),
+            stats: Stats::default(),
+            me: me.clone(),
+            monitoring: AtomicBool::new(false),
+        })
     }
 
     pub fn options(&self) -> &RenderOptions {
         &self.opts
     }
 
-    /// Starts every worker that isn't running (call from inside a tokio
-    /// runtime, as the server starts).
+    /// Starts every worker that isn't running, and the health checks (call
+    /// from inside a tokio runtime, as the server starts; otherwise both
+    /// start with the first render).
     pub fn warm(&self) {
+        for slot in &self.slots {
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+            self.ensure(&mut slot);
+        }
+        self.monitor();
+    }
+
+    /// Workers ready to render now.
+    pub fn ready_workers(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|slot| {
+                let slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+                slot.worker.as_ref().is_some_and(|w| w.is_ready())
+            })
+            .count()
+    }
+
+    /// For `/ready`: `Ok(workers)` with a worker ready, else why none is.
+    pub fn readiness(&self) -> Result<usize, String> {
+        let ready = self.ready_workers();
+        if ready > 0 {
+            return Ok(ready);
+        }
+        let error = self.slots.iter().find_map(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).last_error.clone());
+        Err(match error {
+            Some(error) => format!("no render worker is up ({error}); pages are sent client-rendered"),
+            None => "no render worker is up yet; pages are sent client-rendered".into(),
+        })
+    }
+
+    // Pings every worker every `ping_every`, from a task that ends with the
+    // pool. A worker that doesn't answer is killed, and dead ones restart.
+    fn monitor(&self) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        if self.monitoring.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let pool = self.me.clone();
+        let every = self.opts.ping_every;
+        handle.spawn(async move {
+            let mut tick = tokio::time::interval(every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                let Some(pool) = pool.upgrade() else { return };
+                pool.check().await;
+            }
+        });
+    }
+
+    /// One round of health checks: restarts dead workers, pings the ready
+    /// ones (recording their memory), kills the ones that don't answer and
+    /// recycles the ones past their limits.
+    pub async fn check(&self) {
+        let workers: Vec<Arc<Worker>> = self
+            .slots
+            .iter()
+            .filter_map(|slot| {
+                let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+                self.ensure(&mut slot);
+                slot.worker.clone().filter(|w| w.is_ready())
+            })
+            .collect();
+        let timeout = self.opts.ping_timeout;
+        futures_util::future::join_all(workers.iter().map(|worker| async move {
+            match worker.ping(timeout).await {
+                Ok(Some(rss)) => worker.rss.store(rss, Ordering::Relaxed),
+                Ok(None) => {}
+                Err(reason) => {
+                    if worker.dead().is_none() {
+                        self.stats.unresponsive.fetch_add(1, Ordering::Relaxed);
+                        worker.control.kill(reason);
+                    }
+                }
+            }
+        }))
+        .await;
         for slot in &self.slots {
             let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
             self.ensure(&mut slot);
         }
     }
 
+    // Why a running worker should be replaced now, if it should.
+    fn worn_out(&self, worker: &Worker) -> Option<String> {
+        let renders = worker.renders.load(Ordering::Relaxed);
+        if self.opts.max_renders > 0 && renders >= self.opts.max_renders {
+            self.stats.recycled_renders.fetch_add(1, Ordering::Relaxed);
+            return Some(format!("after {renders} renders (TYLIX_RENDER_MAX_RENDERS)"));
+        }
+        let rss = worker.rss.load(Ordering::Relaxed);
+        if self.opts.max_rss > 0 && rss > self.opts.max_rss {
+            self.stats.recycled_rss.fetch_add(1, Ordering::Relaxed);
+            return Some(format!("at {} MB of memory (TYLIX_RENDER_MAX_RSS)", rss >> 20));
+        }
+        None
+    }
+
     // Starts the slot's worker when it has none (or a dead one), unless a
-    // start failed less than RETRY_AFTER ago. Logs each new failure once.
+    // start failed less than RETRY_AFTER ago, and replaces one past its
+    // limits (the old one ends when its renders are done: the pool drops
+    // it, and the renders' handles are the last to go). Logs each new
+    // failure once.
     fn ensure(&self, slot: &mut Slot) {
         if let Some(worker) = &slot.worker {
             match worker.dead() {
-                None => return,
+                None => match self.worn_out(worker) {
+                    None => return,
+                    Some(why) => {
+                        tracing::info!("Server rendering: recycling a render worker {why}.");
+                        slot.worker = None;
+                        slot.retry_after = None;
+                    }
+                },
                 Some(reason) => {
                     if slot.last_error.as_deref() != Some(&reason) {
                         tracing::error!("Server rendering: {reason}. Pages are sent client-rendered until a worker starts.");
                         slot.last_error = Some(reason);
                     }
+                    // One that was serving is replaced now; one that never
+                    // got ready waits, so a broken build can't spin.
+                    let was_ready = worker.control.was_ready.load(Ordering::Relaxed);
                     slot.worker = None;
-                    slot.retry_after = Some(Instant::now() + RETRY_AFTER);
+                    slot.retry_after = (!was_ready).then(|| Instant::now() + RETRY_AFTER);
                 }
             }
         }
@@ -381,7 +633,7 @@ impl RenderPool {
             self.ensure(&mut slot);
             match &slot.worker {
                 Some(worker) => {
-                    let ready = matches!(&*worker.state.borrow(), State::Ready);
+                    let ready = worker.is_ready();
                     let open = worker.open.load(Ordering::Relaxed);
                     let better = match &best {
                         None => true,
@@ -408,15 +660,69 @@ impl RenderPool {
         error: Option<Value>,
         load: &(dyn Fn(String) -> LoadFuture + Send + Sync),
     ) -> RenderOutcome {
+        self.monitor();
         let timeout = self.opts.timeout;
-        match tokio::time::timeout(timeout, self.exchange(url, session, error, load)).await {
+        let started = Instant::now();
+        let outcome = match tokio::time::timeout(timeout, self.exchange(url, session, error, load)).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => RenderOutcome::Failed { error, quiet: false },
             Err(_) => RenderOutcome::Failed {
                 error: format!("the render took longer than {} ms (TYLIX_RENDER_TIMEOUT_MS)", timeout.as_millis()),
                 quiet: false,
             },
+        };
+        self.record(&outcome, started.elapsed());
+        outcome
+    }
+
+    fn record(&self, outcome: &RenderOutcome, took: Duration) {
+        let s = &self.stats;
+        match outcome {
+            RenderOutcome::Page { .. } => &s.ok,
+            RenderOutcome::Redirect(_) => &s.redirect,
+            RenderOutcome::Failed { .. } => &s.fallback,
         }
+        .fetch_add(1, Ordering::Relaxed);
+        let seconds = took.as_secs_f64();
+        if let Some(i) = BUCKETS.iter().position(|le| seconds <= *le) {
+            s.buckets[i].fetch_add(1, Ordering::Relaxed);
+        }
+        s.count.fetch_add(1, Ordering::Relaxed);
+        s.sum_micros.fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    /// The pool's metrics in the Prometheus text format (for `/metrics`):
+    /// renders by result, render duration, ready workers and replaced
+    /// workers by reason.
+    pub fn metrics(&self) -> String {
+        let s = &self.stats;
+        let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        let mut out = String::new();
+        out.push_str("# HELP tylix_ssr_renders_total Server renders of hosted frontend pages, by result\n");
+        out.push_str("# TYPE tylix_ssr_renders_total counter\n");
+        for (result, counter) in [("ok", &s.ok), ("fallback", &s.fallback), ("redirect", &s.redirect)] {
+            out.push_str(&format!("tylix_ssr_renders_total{{result=\"{result}\"}} {}\n", n(counter)));
+        }
+        out.push_str("# HELP tylix_ssr_render_duration_seconds Server render time, from the request to the worker's result\n");
+        out.push_str("# TYPE tylix_ssr_render_duration_seconds histogram\n");
+        let mut cumulative = 0;
+        for (le, bucket) in BUCKETS.iter().zip(&s.buckets) {
+            cumulative += n(bucket);
+            out.push_str(&format!("tylix_ssr_render_duration_seconds_bucket{{le=\"{le}\"}} {cumulative}\n"));
+        }
+        let count = n(&s.count);
+        out.push_str(&format!("tylix_ssr_render_duration_seconds_bucket{{le=\"+Inf\"}} {count}\n"));
+        out.push_str(&format!("tylix_ssr_render_duration_seconds_sum {}\n", n(&s.sum_micros) as f64 / 1e6));
+        out.push_str(&format!("tylix_ssr_render_duration_seconds_count {count}\n"));
+        out.push_str("# HELP tylix_ssr_workers_ready Render workers ready to render\n");
+        out.push_str("# TYPE tylix_ssr_workers_ready gauge\n");
+        out.push_str(&format!("tylix_ssr_workers_ready {}\n", self.ready_workers()));
+        out.push_str("# HELP tylix_ssr_workers_replaced_total Render workers replaced while running, by reason\n");
+        out.push_str("# TYPE tylix_ssr_workers_replaced_total counter\n");
+        for (reason, counter) in [("max_renders", &s.recycled_renders), ("max_rss", &s.recycled_rss), ("unresponsive", &s.unresponsive)] {
+            out.push_str(&format!("tylix_ssr_workers_replaced_total{{reason=\"{reason}\"}} {}\n", n(counter)));
+        }
+        out
     }
 
     async fn exchange(
@@ -430,8 +736,9 @@ impl RenderPool {
         worker.ready().await?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        worker.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        worker.control.pending().insert(id, tx);
         worker.open.fetch_add(1, Ordering::Relaxed);
+        worker.renders.fetch_add(1, Ordering::Relaxed);
         let mut registration = Registration { worker: worker.clone(), id, finished: false };
 
         let request = json!({ "id": id, "render": { "url": url, "session": session, "error": error } });

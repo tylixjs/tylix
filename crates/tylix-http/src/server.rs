@@ -55,6 +55,8 @@ pub(crate) struct Inner {
     assets: Assets,
     checks: Vec<(String, Check)>,
     document: Option<DocumentFn>,
+    // SSR's render workers: an "ssr" readiness check and /metrics.
+    renderer: Option<Arc<RenderPool>>,
     started: Instant,
     maintenance: Maintenance,
 }
@@ -433,15 +435,61 @@ impl Inner {
         }))
         .await;
         let ok = results.iter().all(|(_, v)| v["ok"] == true);
-        let checks: Map<String, Value> = results.into_iter().collect();
+        let mut checks: Map<String, Value> = results.into_iter().collect();
+        // No render worker up: pages still work, client-rendered, so the
+        // app stays in rotation ("degraded", still 200).
+        let mut degraded = false;
+        if let Some(renderer) = &self.renderer {
+            let value = match renderer.readiness() {
+                Ok(workers) => json!({ "ok": true, "ms": 0, "workers": workers }),
+                Err(error) => {
+                    degraded = true;
+                    json!({ "ok": false, "ms": 0, "error": error })
+                }
+            };
+            checks.insert("ssr".into(), value);
+        }
+        let status = match (ok, degraded) {
+            (false, _) => "unavailable",
+            (true, true) => "degraded",
+            (true, false) => "ready",
+        };
         let mut res = json_response(
             if ok {
                 StatusCode::OK
             } else {
                 StatusCode::SERVICE_UNAVAILABLE
             },
-            json!({ "status": if ok { "ready" } else { "unavailable" }, "checks": checks }),
+            json!({ "status": status, "checks": checks }),
         );
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        res
+    }
+
+    // /metrics (METRICS=true): Prometheus text, for loopback clients or
+    // with METRICS_TOKEN as a bearer token, as Node answers it.
+    fn metrics(&self, info: &RequestInfo, headers: &HeaderMap) -> Response {
+        let allowed = match &self.config.metrics_token {
+            Some(token) => headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v == format!("Bearer {token}")),
+            None => info
+                .ip
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback() || ip.to_canonical().is_loopback()),
+        };
+        if !allowed {
+            let error = if self.config.metrics_token.is_some() {
+                "Send the METRICS_TOKEN as a bearer token."
+            } else {
+                "Set METRICS_TOKEN to read metrics from another machine."
+            };
+            return json_response(StatusCode::FORBIDDEN, json!({ "error": error }));
+        }
+        let body = self.renderer.as_ref().map(|r| r.metrics()).unwrap_or_default();
+        let mut res = html_response(StatusCode::OK, "text/plain; version=0.0.4; charset=utf-8", body.into_bytes());
         res.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         res
@@ -478,6 +526,9 @@ impl Inner {
             }
             if info.path == "/ready" {
                 return self.ready().await;
+            }
+            if info.path == "/metrics" && self.config.metrics {
+                return self.metrics(info, headers);
             }
             if let Some(asset) = self.assets.get(&info.path) {
                 let immutable = asset.immutable;
@@ -977,6 +1028,16 @@ impl App {
         self
     }
 
+    /// The `serverBuild` of the hosted frontend this app serves, when it
+    /// is server rendered: the digest its render workers must report
+    /// (contract/frontend/render.md; `tylix doctor` compares it).
+    pub fn server_build(&self) -> Option<&str> {
+        self.frontend
+            .as_ref()
+            .filter(|f| f.manifest.ssr)
+            .and_then(|f| f.manifest.server_build.as_deref())
+    }
+
     /// Adds routes. App routes are matched before pages and files.
     pub fn routes(mut self, f: impl FnOnce(&mut Router)) -> Self {
         f(&mut self.router);
@@ -1035,6 +1096,7 @@ impl App {
         // The router as handlers see it, for in-process requests (a hosted
         // frontend's /api/me and its pages' loads), set once it is built.
         let in_process: Arc<OnceLock<InProcess>> = Arc::new(OnceLock::new());
+        let mut pool = None;
         let document = match (self.document, self.frontend) {
             (Some(document), _) => Some(document),
             (None, Some(frontend)) => {
@@ -1042,8 +1104,9 @@ impl App {
                 // rendered too (contract/frontend/render.md).
                 let renderer = frontend.manifest.ssr.then(|| {
                     let env = &self.env;
-                    Arc::new(RenderPool::new(RenderOptions::new(&frontend.dir, frontend.manifest.server_build.clone(), |key| env.get(key))))
+                    RenderPool::new(RenderOptions::new(&frontend.dir, frontend.manifest.server_build.clone(), |key| env.get(key)))
                 });
+                pool.clone_from(&renderer);
                 if let Some(pool) = &renderer
                     && tokio::runtime::Handle::try_current().is_ok()
                 {
@@ -1065,6 +1128,7 @@ impl App {
             assets: self.assets,
             checks: self.checks,
             document,
+            renderer: pool,
             started: Instant::now(),
             maintenance: Maintenance::new(self.maintenance_file),
         }));

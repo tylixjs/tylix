@@ -2,6 +2,7 @@
 //! (contract/frontend/render.md). Skipped without Node.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -12,6 +13,8 @@ export async function render({ url, session, load, error }) {
   if (url === '/throw') throw new Error('boom')
   if (url === '/go') return { redirect: '/elsewhere' }
   if (url === '/slow') return new Promise(() => {})
+  if (url === '/pid') return { html: String(process.pid), data: {} }
+  if (url === '/hang') for (;;) {}
   if (error) return { html: 'error ' + error.status, data: {} }
   const [a, b] = await Promise.all([load('/api/a'), load('/api/b?x=1')])
   return { html: '<p>' + a.data.n + b.data.n + '</p>', head: '<title>t</title>', status: 201,
@@ -19,25 +22,30 @@ export async function render({ url, session, load, error }) {
 }
 "#;
 
-fn pool(build: Option<&str>, timeout: Duration) -> Option<(RenderPool, tempdir::Dir)> {
+fn pool(build: Option<&str>, timeout: Duration) -> Option<(Arc<RenderPool>, tempdir::Dir)> {
+    pool_with(build, |opts| opts.timeout = timeout)
+}
+
+fn worker_script() -> Option<String> {
     if std::process::Command::new("node").arg("--version").output().is_err() {
         eprintln!("no node on PATH: skipped");
         return None;
     }
     let worker = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/cli/src/frontend/renderWorker.js");
-    if !worker.is_file() {
-        return None;
-    }
+    worker.is_file().then(|| worker.to_string_lossy().to_string())
+}
+
+fn pool_with(build: Option<&str>, tweak: impl FnOnce(&mut RenderOptions)) -> Option<(Arc<RenderPool>, tempdir::Dir)> {
+    let worker = worker_script()?;
     let dir = tempdir::Dir::new();
     std::fs::create_dir_all(dir.0.join("dist/server")).unwrap();
     std::fs::write(dir.0.join("dist/server/entry-server.js"), ENTRY).unwrap();
-    let worker = worker.to_string_lossy().to_string();
     let mut opts = RenderOptions::new(&dir.0, build.map(String::from), |key| match key {
         "TYLIX_SSR_WORKER" => Some(worker.clone()),
         "TYLIX_RENDER_WORKERS" => Some("2".into()),
         _ => None,
     });
-    opts.timeout = timeout;
+    tweak(&mut opts);
     Some((RenderPool::new(opts), dir))
 }
 
@@ -117,6 +125,190 @@ async fn falls_back_on_a_timeout_and_another_build() {
     }
 }
 
-fn pool_with_timeout(timeout: Duration) -> Option<(RenderPool, tempdir::Dir)> {
+fn pool_with_timeout(timeout: Duration) -> Option<(Arc<RenderPool>, tempdir::Dir)> {
     pool(None, timeout)
+}
+
+async fn pid(pool: &RenderPool) -> String {
+    match pool.render("/pid", Value::Null, None, &load).await {
+        RenderOutcome::Page { html, .. } => html,
+        other => panic!("/pid: {other:?}"),
+    }
+}
+
+fn metric(text: &str, name: &str) -> u64 {
+    text.lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
+        .unwrap_or_else(|| panic!("no {name} in\n{text}"))
+}
+
+#[test]
+fn reads_memory_sizes() {
+    use tylix_http::render::parse_size;
+    assert_eq!(parse_size("1048576"), Some(1 << 20));
+    assert_eq!(parse_size("512M"), Some(512 << 20));
+    assert_eq!(parse_size("512mb"), Some(512 << 20));
+    assert_eq!(parse_size("2G"), Some(2 << 30));
+    assert_eq!(parse_size("64k"), Some(64 << 10));
+    assert_eq!(parse_size("lots"), None);
+    assert_eq!(parse_size(""), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recycles_a_worker_after_its_renders() {
+    let Some((pool, _dir)) = pool_with(None, |opts| {
+        opts.workers = 1;
+        opts.max_renders = 2;
+        opts.timeout = Duration::from_secs(10);
+    }) else {
+        return;
+    };
+    let first = pid(&pool).await;
+    assert_eq!(pid(&pool).await, first);
+    // The third render goes to a new worker; the old one is let go.
+    let second = pid(&pool).await;
+    assert_ne!(second, first);
+    assert_eq!(pid(&pool).await, second);
+    let text = pool.metrics();
+    assert_eq!(metric(&text, "tylix_ssr_workers_replaced_total{reason=\"max_renders\"}"), 1);
+    assert_eq!(metric(&text, "tylix_ssr_renders_total{result=\"ok\"}"), 4);
+    assert_eq!(metric(&text, "tylix_ssr_render_duration_seconds_count"), 4);
+    // The old worker exits once nothing holds it.
+    let old: u32 = first.parse().unwrap();
+    let mut gone = false;
+    for _ in 0..50 {
+        if !std::path::Path::new(&format!("/proc/{old}")).exists() || cfg!(not(target_os = "linux")) {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone, "worker {old} is still running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replaces_a_worker_that_stops_answering() {
+    let Some((pool, _dir)) = pool_with(None, |opts| {
+        opts.workers = 1;
+        opts.timeout = Duration::from_millis(400);
+        opts.ping_every = Duration::from_millis(150);
+        opts.ping_timeout = Duration::from_millis(300);
+    }) else {
+        return;
+    };
+    pool.warm();
+    let before = pid(&pool).await;
+    assert_eq!(pool.ready_workers(), 1);
+    // A render that blocks the event loop: the render times out, the next
+    // ping goes unanswered, and a new worker takes over.
+    assert!(matches!(pool.render("/hang", Value::Null, None, &load).await, RenderOutcome::Failed { .. }));
+    let mut after = None;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let RenderOutcome::Page { html, .. } = pool.render("/pid", Value::Null, None, &load).await
+            && html != before
+        {
+            after = Some(html);
+            break;
+        }
+    }
+    assert!(after.is_some(), "the hung worker was not replaced");
+    let text = pool.metrics();
+    assert_eq!(metric(&text, "tylix_ssr_workers_replaced_total{reason=\"unresponsive\"}"), 1);
+    assert!(metric(&text, "tylix_ssr_renders_total{result=\"fallback\"}") >= 1);
+    assert_eq!(metric(&text, "tylix_ssr_workers_ready"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recycles_a_worker_above_its_memory_limit() {
+    let Some((pool, _dir)) = pool_with(None, |opts| {
+        opts.workers = 1;
+        opts.timeout = Duration::from_secs(10);
+        opts.max_rss = 1; // any worker is above a byte
+        opts.ping_every = Duration::from_secs(3600);
+    }) else {
+        return;
+    };
+    let first = pid(&pool).await;
+    // A health check records the memory and recycles the worker.
+    pool.check().await;
+    assert_ne!(pid(&pool).await, first);
+    assert_eq!(metric(&pool.metrics(), "tylix_ssr_workers_replaced_total{reason=\"max_rss\"}"), 1);
+}
+
+// A hosted frontend with SSR, served by the real server: /ready is
+// "degraded" (still 200) with no worker, and /metrics counts the fallback.
+#[tokio::test(flavor = "multi_thread")]
+async fn ready_is_degraded_and_metrics_count_without_node() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let dir = tempdir::Dir::new();
+    let frontend = dir.0.join(".tylix/frontend");
+    std::fs::create_dir_all(&frontend).unwrap();
+    let shell = "<!DOCTYPE html>\n<html>\n<head>\n</head>\n<body>\n<div id=\"root\"><!--ssr-outlet--></div>\n</body>\n</html>\n";
+    std::fs::write(frontend.join("index.html"), shell).unwrap();
+    let at = |s: &str| shell.find(s).unwrap();
+    let manifest = json!({
+        "version": 1, "driver": "react", "shell": "index.html",
+        "head": at("<head>") + 6, "headEnd": at("</head>"), "body": at("<body>") + 6, "outlet": at("<!--ssr-outlet-->"),
+        "fallback": "", "ssr": true, "serverBuild": "x", "protected": [], "login": "/login",
+        "errors": false, "channelsPort": null, "loadingScreen": null, "extraHead": ""
+    });
+    std::fs::write(frontend.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let env: std::collections::HashMap<String, String> = [
+        ("TYLIX_NODE", "/nonexistent/node"),
+        ("TYLIX_SSR_WORKER", "/nonexistent/renderWorker.js"),
+        ("METRICS", "true"),
+        ("METRICS_TOKEN", "s3cret"),
+        ("NODE_ENV", "production"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let router = tylix_http::App::load(&dir.0, Some(env))
+        .app_dir(&dir.0)
+        .routes(|r| {
+            r.get("/api/hello", || async { "hi" });
+        })
+        .into_router()
+        .unwrap();
+    let get = |path: &str, auth: Option<&str>, html: bool| {
+        let mut req = Request::get(path);
+        if let Some(token) = auth {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        if html {
+            req = req.header("accept", "text/html");
+        }
+        let router = router.clone();
+        let req = req.body(Body::empty()).unwrap();
+        async move {
+            let res = router.oneshot(req).await.unwrap();
+            let status = res.status().as_u16();
+            let body = res.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8_lossy(&body).to_string())
+        }
+    };
+
+    let (status, body) = get("/ready", None, false).await;
+    assert_eq!(status, 200, "{body}");
+    let ready: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(ready["status"], "degraded", "{body}");
+    assert_eq!(ready["checks"]["ssr"]["ok"], false);
+    assert!(ready["checks"]["ssr"]["error"].as_str().unwrap().contains("client-rendered"), "{body}");
+
+    let (status, page) = get("/posts", None, true).await;
+    assert_eq!(status, 200);
+    assert!(page.contains("<div id=\"root\"></div>"), "{page}");
+
+    assert_eq!(get("/metrics", None, false).await.0, 403);
+    assert_eq!(get("/metrics", Some("wrong"), false).await.0, 403);
+    let (status, text) = get("/metrics", Some("s3cret"), false).await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(metric(&text, "tylix_ssr_renders_total{result=\"fallback\"}"), 1);
+    assert_eq!(metric(&text, "tylix_ssr_renders_total{result=\"ok\"}"), 0);
+    assert_eq!(metric(&text, "tylix_ssr_workers_ready"), 0);
 }

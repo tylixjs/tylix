@@ -45,6 +45,7 @@ template
           <a href="/posts" class="tx-btn tx-btn-outline">Browse posts</a>
 {{/if}}
         </div>
+        <!-- tylix:stack -->
       </div>
 
       <div class="flex justify-center lg:justify-end">

@@ -16,7 +16,9 @@
 // a u32 big-endian length and a JSON header, then a u32 big-endian length
 // and a body (empty except for `loaded`). stdout is the protocol, so
 // console output goes to stderr. A malformed frame ends the worker
-// (exit 1); closing stdin ends it (exit 0).
+// (exit 1); closing stdin ends it (exit 0). The app pings it now and then
+// ({ ping: n } -> { pong: n, rss }) to find a worker that hangs and one
+// whose memory grew past TYLIX_RENDER_MAX_RSS.
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -74,7 +76,8 @@ async function main() {
     process.stdout.write(frame({ ready: false, error: String(err?.stack ?? err) }), () => process.exit(1))
     return
   }
-  send({ ready: true, version: RENDER_PROTOCOL_VERSION, build })
+  // `ping: true`: this worker answers pings (older ones aren't pinged).
+  send({ ready: true, version: RENDER_PROTOCOL_VERSION, build, ping: true })
 
   // id -> { loads: Map<seq, resolve>, seq, cancelled }
   const renders = new Map()
@@ -104,6 +107,12 @@ async function main() {
   }
 
   function handle(header, body) {
+    // Answered from the event loop, so a render that blocks it (a loop that
+    // never ends) leaves the ping unanswered and the app replaces the worker.
+    if (header.ping !== undefined) {
+      send({ pong: header.ping, rss: process.memoryUsage.rss() })
+      return
+    }
     const { id } = header
     if (header.render) {
       start(id, header.render).catch((err) => send({ id, failed: { error: String(err?.stack ?? err), quiet: false } }))

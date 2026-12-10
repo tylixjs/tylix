@@ -44,6 +44,7 @@ export default function Home() {
             )}
           </div>
           {/* @endif */}
+          {/* tylix:stack */}
         </div>
         <div className="flex justify-center lg:justify-end">
           <div className="tx-console" aria-hidden="true">

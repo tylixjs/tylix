@@ -52,6 +52,11 @@ pub struct ServerConfig {
     pub auto_port: bool,
     /// `PORT_ATTEMPTS` (default 10).
     pub port_attempts: u16,
+    /// `METRICS=true`: serve `/metrics`.
+    pub metrics: bool,
+    /// `METRICS_TOKEN`: the bearer token `/metrics` wants from clients
+    /// that aren't on this machine (without it, loopback only).
+    pub metrics_token: Option<String>,
 }
 
 /// `scheme://host[:port]` of a URL, lowercased, or `None`.
@@ -132,6 +137,8 @@ impl ServerConfig {
                 None => !production,
             },
             port_attempts: number("PORT_ATTEMPTS").map_or(10, |n| n.min(1000) as u16),
+            metrics: env.is_true("METRICS"),
+            metrics_token: env.get_non_empty("METRICS_TOKEN"),
         }
     }
 }

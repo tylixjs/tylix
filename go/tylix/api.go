@@ -315,7 +315,7 @@ func (a *App) Describe() *ordered.Object {
 		))
 	}
 	jobs, chans, seeders, schedule := a.describeLists()
-	return ordered.New(
+	description := ordered.New(
 		"version", DescribeVersion,
 		"backend", "go",
 		"routes", routes,
@@ -325,6 +325,12 @@ func (a *App) Describe() *ordered.Object {
 		"seeders", seeders,
 		"schedule", schedule,
 	)
+	// A server-rendered hosted frontend: the build its render workers must
+	// report, for `tylix doctor`.
+	if f := a.frontend; f != nil && f.Manifest.SSR && f.Manifest.ServerBuild != nil {
+		description.Set("serverBuild", *f.Manifest.ServerBuild)
+	}
+	return description
 }
 
 var replyType = reflect.TypeFor[*Reply]()

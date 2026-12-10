@@ -76,6 +76,11 @@ subsystems fixture):
 - `jobs`, `channels`, `seeders`: names, plain strings shared with every
   other backend (a job dispatched by Node runs on whichever worker
   registers its name).
+- `serverBuild` (optional): present only when the binary serves a
+  server-rendered hosted frontend. It is the `serverBuild` from the
+  frontend manifest the binary embeds, the digest its render workers must
+  report (`contract/frontend/render.md`). `tylix doctor` compares it with
+  `dist/server`.
 
 `golden/subsystems.json` is the description of the subsystems fixture
 with the backend's own job names written as `<Label>Echo`, ... Every

@@ -194,6 +194,11 @@ impl App {
         description["channels"] = serde_json::json!(self.channels.names());
         description["seeders"] = serde_json::json!(self.seeders.names());
         description["schedule"] = serde_json::json!(self.schedule.describe());
+        // A server-rendered hosted frontend: the build its render workers
+        // must report, for `tylix doctor`.
+        if let Some(build) = self.http.server_build() {
+            description["serverBuild"] = serde_json::json!(build);
+        }
         description
     }
 

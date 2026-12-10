@@ -87,6 +87,83 @@ function createReporter() {
   return { check, counts }
 }
 
+// The render worker a binary starts, as it finds it: TYLIX_SSR_WORKER
+// (which `tylix start` sets to this CLI's), else @tylix/cli's under
+// node_modules from the app folder up.
+async function findRenderWorker(baseDir) {
+  if (process.env.TYLIX_SSR_WORKER) return process.env.TYLIX_SSR_WORKER
+  for (let dir = path.resolve(baseDir); ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, 'node_modules', '@tylix', 'cli', 'src', 'frontend', 'renderWorker.js')
+    if (await pathExists(candidate)) return candidate
+    if (path.dirname(dir) === dir) break
+  }
+  const { SSR_WORKER } = await import('../server/backends/compiled.js')
+  return SSR_WORKER
+}
+
+// Server rendering on a Rust or Go backend: Node for the workers, the
+// manifest matching dist/server, a worker that starts, and the release
+// binary pinned to the same build.
+export async function checkCompiledSsr({ check, baseDir, compiled, production = false, rel = (p) => p }) {
+  const { serverBuildHash } = await import('../frontend/serverRender.js')
+  const { readFrontendManifest } = await import('../frontend/manifest.js')
+  const { probeRenderWorker } = await import('../frontend/probeWorker.js')
+  const { describeBackend } = await import('../server/backends/compiled.js')
+  const serverDir = path.join(baseDir, 'dist', 'server')
+  const entry = path.join(serverDir, 'entry-server.js')
+  if (!(await pathExists(entry))) return
+  const node = process.env.TYLIX_NODE || 'node'
+  const fail = (message) => {
+    if (production) throw new Error(message)
+    return warn(message)
+  }
+
+  await check('SSR Node', async () => {
+    let version
+    try {
+      ;({ stdout: version } = await execFileAsync(node, ['--version']))
+    } catch {
+      throw new Error(`${node} can't be started: the ${compiled.label} binary renders pages with Node, so they are sent client-rendered. Install Node ${MIN_NODE_MAJOR} or newer on this server, or set TYLIX_NODE`)
+    }
+    version = version.trim().replace(/^v/, '')
+    if (Number(version.split('.')[0]) < MIN_NODE_MAJOR) throw new Error(`${node} is ${version}: render workers need Node ${MIN_NODE_MAJOR} or newer`)
+    return `${version}${process.env.TYLIX_NODE ? ' (TYLIX_NODE)' : ''}`
+  })
+
+  let expected = null
+  const built = serverBuildHash(serverDir)
+  const manifestOk = await check('SSR manifest', async () => {
+    const found = await readFrontendManifest(baseDir)
+    if (!found) return fail('.tylix/frontend/manifest.json is missing: run "tylix build"')
+    if (!found.manifest.ssr) throw new Error('the manifest was written without SSR but frontend.ssr is on: run "tylix build" again')
+    expected = found.manifest.serverBuild ?? null
+    if (expected !== built) throw new Error('dist/server changed since "tylix build" wrote the manifest: run "tylix build" again, then deploy dist/ and the binary together')
+    return `matches dist/server (${built.slice(0, 12)})`
+  })
+
+  await check('render worker', async () => {
+    const script = await findRenderWorker(baseDir)
+    if (!(await pathExists(script))) throw new Error(`${script} is missing: run "npm install"`)
+    const hello = await probeRenderWorker({ node, script, entry, cwd: baseDir })
+    if (!hello.ready) throw new Error(`it can't load dist/server/entry-server.js: ${String(hello.error ?? 'no reason given').split('\n')[0]}`)
+    if (hello.version !== 1) throw new Error(`it speaks protocol ${hello.version}, the binary 1: update @tylix/cli and the backend together`)
+    if (hello.build !== built) throw new Error('it reports another build than dist/server')
+    return `starts and loads dist/server (${rel(script)})`
+  })
+
+  if (manifestOk === null || expected === null) return
+  await check('binary SSR build', async () => {
+    const release = await compiled.binary(baseDir, { release: true })
+    if (!(await pathExists(release))) return fail('no release binary yet: "tylix build" makes it')
+    const description = await describeBackend(compiled, baseDir, { release: true })
+    if (!description.serverBuild) throw new Error('the release binary has no server-rendered frontend in it: run "tylix build" again')
+    if (description.serverBuild !== expected) {
+      throw new Error('the release binary was built from another dist/server, so it refuses the workers and pages go out client-rendered: run "tylix build" again, then deploy dist/ and the binary together')
+    }
+    return `the release binary is pinned to dist/server (${expected.slice(0, 12)})`
+  })
+}
+
 export async function doctor() {
   const baseDir = process.cwd()
   const startedAt = performance.now()
@@ -369,6 +446,10 @@ export async function doctor() {
       }
       return config.frontend.ssr ? 'dist/client and dist/server' : 'dist/client'
     })
+    // A compiled backend renders pages through Node render workers
+    // (contract/frontend/render.md). Without them pages still work,
+    // client-rendered, so a missing piece is easy to miss in production.
+    if (compiled && config.frontend.ssr) await checkCompiledSsr({ check, baseDir, compiled, production, rel })
   }
   console.log()
 

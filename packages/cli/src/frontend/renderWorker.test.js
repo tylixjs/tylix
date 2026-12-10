@@ -75,7 +75,7 @@ async function withWorker(entrySource, fn) {
 
 test('the render worker renders with loads answered by the app, and reports its build', async () => {
   await withWorker(ENTRY, async ({ next, send, serverDir }) => {
-    assert.deepEqual(await next(), { ready: true, version: 1, build: serverBuildHash(serverDir) })
+    assert.deepEqual(await next(), { ready: true, version: 1, build: serverBuildHash(serverDir), ping: true })
 
     const session = { user: { id: 1, name: '</script>&' } }
     send({ id: 1, render: { url: '/posts', session, error: null } })
@@ -117,6 +117,18 @@ test('redirects, failures, error renders and loads outside /api/', async () => {
     send({ id: 4, render: { url: '/outside', session: null } })
     const outside = await next()
     assert.deepEqual(JSON.parse(outside.done.html), { status: 400, data: { error: 'Server rendering can only load /api/ URLs.' } })
+  })
+})
+
+test('a ping is answered with the worker\'s memory, between renders', async () => {
+  await withWorker(ENTRY, async ({ next, send }) => {
+    await next()
+    send({ id: 1, render: { url: '/posts', session: null } })
+    assert.deepEqual(await next(), { id: 1, load: { seq: 1, url: '/api/posts' } })
+    send({ ping: 7 })
+    const pong = await next()
+    assert.equal(pong.pong, 7)
+    assert.ok(Number.isInteger(pong.rss) && pong.rss > 0, `rss ${pong.rss}`)
   })
 })
 

@@ -66,3 +66,19 @@ test('render, railway and pm2 with a Rust backend', () => {
   assert.match(BUILTIN_ADAPTERS.fly.files(ctx('rust')).Dockerfile, /rustup/)
   assert.match(BUILTIN_ADAPTERS.pm2.nextSteps(ctx('rust')).join('\n'), /needs Rust/)
 })
+
+test('docker: SSR on a compiled backend keeps Node in the image for the render workers', () => {
+  for (const backend of ['go', 'rust']) {
+    const c = ctx(backend)
+    c.config.frontend = { driver: 'react', ssr: true }
+    const { Dockerfile } = BUILTIN_ADAPTERS.docker.files(c)
+    const runtime = Dockerfile.slice(Dockerfile.lastIndexOf('FROM '))
+    assert.match(runtime, /^FROM node:22-slim\n# Server rendering: the binary starts Node render workers/)
+    assert.match(runtime, /COPY --from=build \/app \/app/)
+    assert.match(runtime, /npx tylix start/)
+  }
+  const plain = ctx('go')
+  plain.config.frontend = { driver: 'react', ssr: false }
+  assert.doesNotMatch(BUILTIN_ADAPTERS.docker.files(plain).Dockerfile, /render workers/)
+  assert.doesNotMatch(BUILTIN_ADAPTERS.docker.files(ctx('node')).Dockerfile, /render workers/)
+})

@@ -623,3 +623,31 @@ textarea.tx-input { resize: vertical; min-height: 6rem; }
 @media (prefers-reduced-motion: reduce) {
   .tx-btn, .tx-input, .tx-nav-link, .tx-oauth, .tx-icon-btn { transition: none; }
 }
+
+/* The "Built with" row on the starter's home page: Tylix, the frontend
+   framework and the backend. Black marks (Rust, Angular) are inverted on
+   the dark theme. */
+.tx-stack { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 2.25rem; }
+.tx-stack-label {
+  margin-right: 0.25rem;
+  font-family: var(--tx-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgb(var(--tx-muted));
+}
+.tx-stack-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid rgb(var(--tx-line));
+  border-radius: 999px;
+  background: rgb(var(--tx-panel));
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: rgb(var(--tx-ink));
+}
+.tx-stack-item img { width: auto; height: 1.125rem; }
+.dark .tx-stack-mono { filter: invert(1); }

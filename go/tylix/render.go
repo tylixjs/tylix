@@ -9,6 +9,13 @@ package tylix
 // in-process. Anything that goes wrong (no Node, a worker from another
 // build, a crash, a timeout) is a failed outcome, and the page is sent
 // client-rendered instead.
+//
+// The pool pings its workers every few seconds and replaces one that
+// doesn't answer (a render stuck in a loop blocks the worker's event loop),
+// and restarts one that exited. A worker is recycled after
+// TYLIX_RENDER_MAX_RENDERS renders or above TYLIX_RENDER_MAX_RSS: a new one
+// takes its place at once, and the old one ends when its last render is
+// done.
 
 import (
 	"bufio"
@@ -45,6 +52,10 @@ const (
 	renderRetry    = 5 * time.Second
 )
 
+// renderBuckets are the render-duration histogram's buckets, in seconds
+// (Node's defaults).
+var renderBuckets = [...]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+
 var (
 	notAPILoad   = []byte(`{"error":"Server rendering can only load /api/ URLs."}`)
 	tooManyLoads = []byte(`{"error":"Too many loads in one server render."}`)
@@ -60,6 +71,36 @@ type renderOptions struct {
 	workers int
 	timeout time.Duration
 	env     []string
+
+	maxRenders  int64         // TYLIX_RENDER_MAX_RENDERS (default 10 000; 0 never)
+	maxRSS      int64         // TYLIX_RENDER_MAX_RSS in bytes (default 0, never)
+	pingEvery   time.Duration // how often each worker is pinged (10 s)
+	pingTimeout time.Duration // a worker that doesn't answer this fast is replaced (5 s)
+}
+
+// parseSize reads TYLIX_RENDER_MAX_RSS: bytes, or a number with K, M or G
+// (powers of 1024, an optional trailing B).
+func parseSize(value string) (int64, bool) {
+	v := strings.ToUpper(strings.TrimSpace(value))
+	if rest, ok := strings.CutSuffix(v, "B"); ok && rest != "" && strings.ContainsAny(rest[len(rest)-1:], "KMG") {
+		v = rest
+	}
+	unit := int64(1)
+	if v != "" {
+		switch v[len(v)-1] {
+		case 'K':
+			unit, v = 1<<10, v[:len(v)-1]
+		case 'M':
+			unit, v = 1<<20, v[:len(v)-1]
+		case 'G':
+			unit, v = 1<<30, v[:len(v)-1]
+		}
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	if err != nil || n < 0 || n > (1<<62)/unit {
+		return 0, false
+	}
+	return n * unit, true
 }
 
 func newRenderOptions(dir, build string, get func(string) string) renderOptions {
@@ -93,10 +134,16 @@ func newRenderOptions(dir, build string, get func(string) string) renderOptions 
 		mode = "production"
 	}
 	env = append(env, "NODE_ENV="+mode)
+	maxRenders := int64(10000)
+	if n, err := strconv.ParseInt(strings.TrimSpace(get("TYLIX_RENDER_MAX_RENDERS")), 10, 64); err == nil && n >= 0 {
+		maxRenders = n
+	}
+	maxRSS, _ := parseSize(get("TYLIX_RENDER_MAX_RSS"))
 	return renderOptions{
 		node: node, script: get("TYLIX_SSR_WORKER"), dir: dir,
 		entry: filepath.Join(dir, "dist", "server", "entry-server.js"),
 		build: build, workers: workers, timeout: time.Duration(timeout) * time.Millisecond, env: env,
+		maxRenders: maxRenders, maxRSS: maxRSS, pingEvery: 10 * time.Second, pingTimeout: 5 * time.Second,
 	}
 }
 
@@ -135,11 +182,14 @@ type renderOutcome struct {
 
 // workerMessage is a header from the worker.
 type workerMessage struct {
-	Ready   *bool  `json:"ready"`
-	Version int    `json:"version"`
-	Build   string `json:"build"`
-	Error   string `json:"error"`
-	ID      uint64 `json:"id"`
+	Ready   *bool   `json:"ready"`
+	Version int     `json:"version"`
+	Build   string  `json:"build"`
+	Ping    bool    `json:"ping"` // in the hello: the worker answers pings
+	Error   string  `json:"error"`
+	ID      uint64  `json:"id"`
+	Pong    *uint64 `json:"pong"`
+	RSS     int64   `json:"rss"`
 	Load    *struct {
 		Seq json.RawMessage `json:"seq"`
 		URL string          `json:"url"`
@@ -158,18 +208,30 @@ type workerMessage struct {
 }
 
 type renderWorker struct {
-	stdin io.WriteCloser
-	wmu   sync.Mutex
+	stdin     io.WriteCloser
+	wmu       sync.Mutex
+	closeOnce sync.Once
+	cmd       *exec.Cmd
 
 	pmu     sync.Mutex
 	pending map[uint64]chan *workerMessage
+	// The ping waiting for its pong: its number and where the RSS goes.
+	pongSeq uint64
+	pongCh  chan int64
 
-	open atomic.Int64
+	open    atomic.Int64
+	renders atomic.Int64 // renders sent to it, for maxRenders
+	rss     atomic.Int64 // its memory at the last pong, for maxRSS
+	pingSeq atomic.Uint64
+	retired atomic.Bool // replaced: it ends when its last render is done
 
-	settled chan struct{} // closed once ready or dead
-	smu     sync.Mutex
-	ready   bool
-	dead    string
+	settled      chan struct{} // closed once ready or dead
+	smu          sync.Mutex
+	ready        bool
+	wasReady     bool // got as far as ready (one that dies later restarts at once)
+	answersPings bool
+	dead         string
+	killReason   string
 }
 
 func startRenderWorker(o *renderOptions) (*renderWorker, error) {
@@ -192,9 +254,14 @@ func startRenderWorker(o *renderOptions) (*renderWorker, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("server rendering needs Node (%q can't be started: %v): install Node 22 or newer, or set TYLIX_NODE", o.node, err)
 	}
-	w := &renderWorker{stdin: stdin, pending: map[uint64]chan *workerMessage{}, settled: make(chan struct{})}
+	w := &renderWorker{stdin: stdin, cmd: cmd, pending: map[uint64]chan *workerMessage{}, settled: make(chan struct{})}
 	go func() {
 		reason := w.read(bufio.NewReaderSize(stdout, 64<<10), o.build)
+		w.smu.Lock()
+		if w.killReason != "" {
+			reason = w.killReason
+		}
+		w.smu.Unlock()
 		_ = cmd.Process.Kill()
 		if err := cmd.Wait(); err != nil {
 			reason += " (" + err.Error() + ")"
@@ -207,9 +274,82 @@ func startRenderWorker(o *renderOptions) (*renderWorker, error) {
 			close(ch)
 			delete(w.pending, id)
 		}
+		if w.pongCh != nil {
+			close(w.pongCh)
+			w.pongCh = nil
+		}
 		w.pmu.Unlock()
 	}()
 	return w, nil
+}
+
+// kill ends a worker that stopped answering: its renders fail, and the
+// pool starts another.
+func (w *renderWorker) kill(reason string) {
+	w.smu.Lock()
+	if w.killReason == "" {
+		w.killReason = reason
+	}
+	w.smu.Unlock()
+	_ = w.cmd.Process.Kill()
+}
+
+func (w *renderWorker) closeStdin() {
+	w.closeOnce.Do(func() { _ = w.stdin.Close() })
+}
+
+// retire lets the worker go: closing its stdin ends it once its open
+// renders are done. Called with the pool's lock held, after the worker
+// left its slot, so no new render picks it.
+func (w *renderWorker) retire() {
+	w.retired.Store(true)
+	if w.open.Load() == 0 {
+		w.closeStdin()
+	}
+}
+
+// release ends a render's hold on the worker.
+func (w *renderWorker) release() {
+	if w.open.Add(-1) == 0 && w.retired.Load() {
+		w.closeStdin()
+	}
+}
+
+// ping asks the worker for its memory. ok is false when it doesn't answer
+// in time; answered is false for a worker that doesn't answer pings.
+func (w *renderWorker) ping(timeout time.Duration) (rss int64, answered bool, err error) {
+	w.smu.Lock()
+	pings := w.answersPings
+	w.smu.Unlock()
+	if !pings {
+		return 0, false, nil
+	}
+	seq := w.pingSeq.Add(1)
+	ch := make(chan int64, 1)
+	w.pmu.Lock()
+	w.pongSeq, w.pongCh = seq, ch
+	w.pmu.Unlock()
+	sent := make(chan error, 1)
+	go func() { sent <- w.send(ordered.New("ping", seq), nil) }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-sent:
+		if err != nil {
+			return 0, false, err
+		}
+	case <-timer.C:
+		return 0, false, errors.New("the render worker can't be written to")
+	}
+	select {
+	case rss, ok := <-ch:
+		if !ok {
+			return 0, false, errors.New("the render worker exited")
+		}
+		return rss, true, nil
+	case <-timer.C:
+		return 0, false, fmt.Errorf("the render worker stopped answering (no reply to a ping in %d ms)", timeout.Milliseconds())
+	}
 }
 
 func (w *renderWorker) settle(ready bool, dead string) {
@@ -220,6 +360,7 @@ func (w *renderWorker) settle(ready bool, dead string) {
 	}
 	if ready {
 		w.ready = true
+		w.wasReady = true
 	} else {
 		w.ready = false
 		w.dead = dead
@@ -259,6 +400,9 @@ func (w *renderWorker) read(r *bufio.Reader, build string) string {
 	case build != "" && hello.Build != build:
 		return "the render worker loaded a different dist/server than this server's build: run `tylix build` again and deploy both"
 	}
+	w.smu.Lock()
+	w.answersPings = hello.Ping
+	w.smu.Unlock()
 	w.settle(true, "")
 	for {
 		m, err := readWorkerFrame(r)
@@ -267,6 +411,15 @@ func (w *renderWorker) read(r *bufio.Reader, build string) string {
 				return "the render worker exited"
 			}
 			return err.Error()
+		}
+		if m.Pong != nil {
+			w.pmu.Lock()
+			if w.pongCh != nil && w.pongSeq == *m.Pong {
+				w.pongCh <- m.RSS
+				w.pongCh = nil
+			}
+			w.pmu.Unlock()
+			continue
 		}
 		w.pmu.Lock()
 		ch := w.pending[m.ID]
@@ -334,47 +487,184 @@ type renderSlot struct {
 	lastErr    string
 }
 
+// renderStats is what the pool has done, for /metrics.
+type renderStats struct {
+	ok, fallback, redirect atomic.Int64
+	buckets                [len(renderBuckets)]atomic.Int64 // per bucket, not cumulative
+	count, sumMicros       atomic.Int64
+	recycledRenders        atomic.Int64
+	recycledRSS            atomic.Int64
+	unresponsive           atomic.Int64
+}
+
 // renderPool is the server's render workers.
 type renderPool struct {
-	opts   renderOptions
-	log    *slog.Logger
-	mu     sync.Mutex
-	slots  []*renderSlot
-	nextID atomic.Uint64
+	opts    renderOptions
+	log     *slog.Logger
+	mu      sync.Mutex
+	slots   []*renderSlot
+	nextID  atomic.Uint64
+	stats   renderStats
+	monitor sync.Once
+	stop    chan struct{}
+	closed  bool
 }
 
 func newRenderPool(opts renderOptions, log *slog.Logger) *renderPool {
-	p := &renderPool{opts: opts, log: log}
+	p := &renderPool{opts: opts, log: log, stop: make(chan struct{})}
 	for range opts.workers {
 		p.slots = append(p.slots, &renderSlot{})
 	}
 	return p
 }
 
-// warm starts every worker that isn't running.
+// warm starts every worker that isn't running, and the health checks.
 func (p *renderPool) warm() {
 	p.mu.Lock()
+	for _, s := range p.slots {
+		p.ensure(s)
+	}
+	p.mu.Unlock()
+	p.startMonitor()
+}
+
+// startMonitor pings every worker every pingEvery until the pool closes.
+func (p *renderPool) startMonitor() {
+	p.monitor.Do(func() {
+		go func() {
+			tick := time.NewTicker(p.opts.pingEvery)
+			defer tick.Stop()
+			for {
+				select {
+				case <-p.stop:
+					return
+				case <-tick.C:
+					p.check()
+				}
+			}
+		}()
+	})
+}
+
+// check is one round of health checks: it restarts dead workers, pings
+// the ready ones (recording their memory), kills the ones that don't
+// answer and recycles the ones past their limits.
+func (p *renderPool) check() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	var workers []*renderWorker
+	for _, s := range p.slots {
+		p.ensure(s)
+		if s.worker != nil {
+			if ready, _ := s.worker.state(); ready {
+				workers = append(workers, s.worker)
+			}
+		}
+	}
+	p.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rss, answered, err := w.ping(p.opts.pingTimeout)
+			switch {
+			case err != nil:
+				if _, dead := w.state(); dead == "" {
+					p.stats.unresponsive.Add(1)
+					w.kill(err.Error())
+				}
+			case answered:
+				w.rss.Store(rss)
+			}
+		}()
+	}
+	wg.Wait()
+	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
 	for _, s := range p.slots {
 		p.ensure(s)
 	}
 }
 
+// readiness is for /ready: the workers ready now, or why none is.
+func (p *renderPool) readiness() (int, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ready, lastErr := 0, ""
+	for _, s := range p.slots {
+		if s.worker != nil {
+			if ok, _ := s.worker.state(); ok {
+				ready++
+			}
+		}
+		if lastErr == "" {
+			lastErr = s.lastErr
+		}
+	}
+	switch {
+	case ready > 0:
+		return ready, ""
+	case lastErr != "":
+		return 0, "no render worker is up (" + lastErr + "); pages are sent client-rendered"
+	}
+	return 0, "no render worker is up yet; pages are sent client-rendered"
+}
+
+// wornOut says why a running worker should be replaced now, if it should.
+func (p *renderPool) wornOut(w *renderWorker) string {
+	if renders := w.renders.Load(); p.opts.maxRenders > 0 && renders >= p.opts.maxRenders {
+		p.stats.recycledRenders.Add(1)
+		return fmt.Sprintf("after %d renders (TYLIX_RENDER_MAX_RENDERS)", renders)
+	}
+	if rss := w.rss.Load(); p.opts.maxRSS > 0 && rss > p.opts.maxRSS {
+		p.stats.recycledRSS.Add(1)
+		return fmt.Sprintf("at %d MB of memory (TYLIX_RENDER_MAX_RSS)", rss>>20)
+	}
+	return ""
+}
+
 // ensure starts the slot's worker when it has none (or a dead one), unless
-// a start failed less than renderRetry ago. Each new failure is logged
-// once. Called with p.mu held.
+// a start failed less than renderRetry ago, and replaces one past its
+// limits (the old one ends when its renders are done). Each new failure is
+// logged once. Called with p.mu held.
 func (p *renderPool) ensure(s *renderSlot) {
+	if p.closed {
+		return
+	}
 	if s.worker != nil {
 		_, dead := s.worker.state()
 		if dead == "" {
-			return
+			why := p.wornOut(s.worker)
+			if why == "" {
+				return
+			}
+			p.log.Info("Server rendering: recycling a render worker " + why + ".")
+			s.worker.retire()
+			s.worker = nil
+			s.retryAfter = time.Time{}
+		} else {
+			if dead != s.lastErr {
+				p.log.Error("Server rendering: " + dead + ". Pages are sent client-rendered until a worker starts.")
+				s.lastErr = dead
+			}
+			// One that was serving is replaced now; one that never got
+			// ready waits, so a broken build can't spin.
+			s.worker.smu.Lock()
+			wasReady := s.worker.wasReady
+			s.worker.smu.Unlock()
+			s.worker = nil
+			s.retryAfter = time.Time{}
+			if !wasReady {
+				s.retryAfter = time.Now().Add(renderRetry)
+			}
 		}
-		if dead != s.lastErr {
-			p.log.Error("Server rendering: " + dead + ". Pages are sent client-rendered until a worker starts.")
-			s.lastErr = dead
-		}
-		s.worker = nil
-		s.retryAfter = time.Now().Add(renderRetry)
 	}
 	if time.Now().Before(s.retryAfter) {
 		return
@@ -392,7 +682,8 @@ func (p *renderPool) ensure(s *renderSlot) {
 	s.retryAfter = time.Time{}
 }
 
-// pick is the worker with the fewest open renders, a ready one first.
+// pick is the worker with the fewest open renders, a ready one first. The
+// render is counted on it before the lock is let go (release ends it).
 func (p *renderPool) pick() (*renderWorker, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -417,19 +708,79 @@ func (p *renderPool) pick() (*renderWorker, error) {
 		}
 		return nil, errors.New(lastErr)
 	}
+	best.open.Add(1)
+	best.renders.Add(1)
 	return best, nil
 }
 
-// close ends every worker (closing stdin ends the process).
+// close ends every worker (closing stdin ends the process) and the health
+// checks.
 func (p *renderPool) close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if !p.closed {
+		p.closed = true
+		close(p.stop)
+	}
 	for _, s := range p.slots {
 		if s.worker != nil {
-			_ = s.worker.stdin.Close()
+			s.worker.closeStdin()
 			s.worker = nil
 		}
 	}
+}
+
+func (p *renderPool) record(out renderOutcome, took time.Duration) {
+	switch {
+	case out.page:
+		p.stats.ok.Add(1)
+	case out.redirect != "":
+		p.stats.redirect.Add(1)
+	default:
+		p.stats.fallback.Add(1)
+	}
+	seconds := took.Seconds()
+	for i, le := range renderBuckets {
+		if seconds <= le {
+			p.stats.buckets[i].Add(1)
+			break
+		}
+	}
+	p.stats.count.Add(1)
+	p.stats.sumMicros.Add(took.Microseconds())
+}
+
+// metrics is the pool's metrics in the Prometheus text format: renders by
+// result, render duration, ready workers and replaced workers by reason.
+func (p *renderPool) metrics() string {
+	var b strings.Builder
+	st := &p.stats
+	b.WriteString("# HELP tylix_ssr_renders_total Server renders of hosted frontend pages, by result\n")
+	b.WriteString("# TYPE tylix_ssr_renders_total counter\n")
+	fmt.Fprintf(&b, "tylix_ssr_renders_total{result=\"ok\"} %d\n", st.ok.Load())
+	fmt.Fprintf(&b, "tylix_ssr_renders_total{result=\"fallback\"} %d\n", st.fallback.Load())
+	fmt.Fprintf(&b, "tylix_ssr_renders_total{result=\"redirect\"} %d\n", st.redirect.Load())
+	b.WriteString("# HELP tylix_ssr_render_duration_seconds Server render time, from the request to the worker's result\n")
+	b.WriteString("# TYPE tylix_ssr_render_duration_seconds histogram\n")
+	cumulative := int64(0)
+	for i, le := range renderBuckets {
+		cumulative += st.buckets[i].Load()
+		fmt.Fprintf(&b, "tylix_ssr_render_duration_seconds_bucket{le=\"%s\"} %d\n", strconv.FormatFloat(le, 'f', -1, 64), cumulative)
+	}
+	count := st.count.Load()
+	fmt.Fprintf(&b, "tylix_ssr_render_duration_seconds_bucket{le=\"+Inf\"} %d\n", count)
+	fmt.Fprintf(&b, "tylix_ssr_render_duration_seconds_sum %s\n", strconv.FormatFloat(float64(st.sumMicros.Load())/1e6, 'f', -1, 64))
+	fmt.Fprintf(&b, "tylix_ssr_render_duration_seconds_count %d\n", count)
+	ready, _ := p.readiness()
+	b.WriteString("# HELP tylix_ssr_workers_ready Render workers ready to render\n")
+	b.WriteString("# TYPE tylix_ssr_workers_ready gauge\n")
+	fmt.Fprintf(&b, "tylix_ssr_workers_ready %d\n", ready)
+	b.WriteString("# HELP tylix_ssr_workers_replaced_total Render workers replaced while running, by reason\n")
+	b.WriteString("# TYPE tylix_ssr_workers_replaced_total counter\n")
+	fmt.Fprintf(&b, "tylix_ssr_workers_replaced_total{reason=\"max_renders\"} %d\n", st.recycledRenders.Load())
+	fmt.Fprintf(&b, "tylix_ssr_workers_replaced_total{reason=\"max_rss\"} %d\n", st.recycledRSS.Load())
+	fmt.Fprintf(&b, "tylix_ssr_workers_replaced_total{reason=\"unresponsive\"} %d\n", st.unresponsive.Load())
+	return b.String()
 }
 
 type loadAnswer struct {
@@ -440,7 +791,10 @@ type loadAnswer struct {
 
 // render renders url for session (the page's __TYLIX_SESSION__, or nil),
 // or the error document for errObj. load answers the page's API calls.
-func (p *renderPool) render(ctx context.Context, url string, session, errObj *ordered.Object, load func(url string) (int, []byte)) renderOutcome {
+func (p *renderPool) render(ctx context.Context, url string, session, errObj *ordered.Object, load func(url string) (int, []byte)) (out renderOutcome) {
+	p.startMonitor()
+	started := time.Now()
+	defer func() { p.record(out, time.Since(started)) }()
 	ctx, cancel := context.WithTimeout(ctx, p.opts.timeout)
 	defer cancel()
 	out, err := p.exchange(ctx, url, session, errObj, load)
@@ -458,6 +812,7 @@ func (p *renderPool) exchange(ctx context.Context, url string, session, errObj *
 	if err != nil {
 		return renderOutcome{}, err
 	}
+	defer w.release()
 	select {
 	case <-w.settled:
 	case <-ctx.Done():
@@ -472,13 +827,11 @@ func (p *renderPool) exchange(ctx context.Context, url string, session, errObj *
 	w.pmu.Lock()
 	w.pending[id] = ch
 	w.pmu.Unlock()
-	w.open.Add(1)
 	finished := false
 	defer func() {
 		w.pmu.Lock()
 		delete(w.pending, id)
 		w.pmu.Unlock()
-		w.open.Add(-1)
 		if _, dead := w.state(); !finished && dead == "" {
 			go func() { _ = w.send(ordered.New("id", id, "cancel", true), nil) }()
 		}

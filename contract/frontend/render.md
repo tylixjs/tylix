@@ -43,9 +43,13 @@ A malformed frame ends the worker (exit 1). Closing its stdin ends it
 The worker speaks first, before reading anything:
 
 ```jsonc
-{ "ready": true, "version": 1, "build": "<serverBuild>" }   // loaded
-{ "ready": false, "error": "..." }                           // then exit 1
+{ "ready": true, "version": 1, "build": "<serverBuild>", "ping": true }   // loaded
+{ "ready": false, "error": "..." }                                         // then exit 1
 ```
+
+`ping: true` says the worker answers pings (below). A backend doesn't
+ping a worker whose hello lacks it (an older `@tylix/cli`), and recycles
+it by render count only.
 
 `build` is the SHA-256 (hex) of every file under the entry's folder
 (`dist/server`): each file's path relative to it with `/` separators, a NUL
@@ -75,6 +79,12 @@ message about a render carries it.
 
 // backend → worker: stop waiting for this render (timeout); no answer follows
 { "id": 7, "cancel": true }
+
+// backend → worker: are you there? (no id; not about a render)
+{ "ping": 3 }
+
+// worker → backend: yes, with its resident memory in bytes
+{ "pong": 3, "rss": 73400320 }
 ```
 
 - `render.url` is the request target as sent (path and query).
@@ -128,8 +138,44 @@ Limits, per render: at most 32 `load` calls (the 33rd and later get
 | `TYLIX_SSR_WORKER` | `node_modules/@tylix/cli/src/frontend/renderWorker.js`, looked for from the app folder up | the worker script |
 | `TYLIX_RENDER_WORKERS` | half the CPUs, at least 1 | workers in the pool |
 | `TYLIX_RENDER_TIMEOUT_MS` | `2000` | per render |
+| `TYLIX_RENDER_MAX_RENDERS` | `10000` | renders before a worker is recycled (`0`: never) |
+| `TYLIX_RENDER_MAX_RSS` | none | memory above which a worker is recycled: bytes, or `512M`, `1G` |
 
 `tylix start` sets `TYLIX_NODE` and `TYLIX_SSR_WORKER` for the binary. A
-backend starts its workers when it starts serving (and again on first use
-after one exits), sends each render to the worker with the fewest open
-renders, and restarts a worker that exits.
+backend starts its workers when it starts serving and sends each render to
+the worker with the fewest open renders.
+
+**Health.** Every 10 s the backend pings each ready worker. The worker
+answers from its event loop, so a render that blocks it (a loop that never
+ends) leaves the ping unanswered. A worker that doesn't answer within 5 s
+is killed, and its open renders fall back. A worker that exits or is killed
+after it was ready is replaced at once. One that never got ready (no Node,
+a broken build) is retried every 5 s, and each new reason is logged once.
+
+**Recycling.** A worker that has had `TYLIX_RENDER_MAX_RENDERS` renders,
+or whose last pong reported more than `TYLIX_RENDER_MAX_RSS`, is replaced:
+a new worker takes its place at once and gets the new renders, and the old
+one finishes the renders it has open before its stdin is closed. This
+contains memory leaks in app render code.
+
+**Readiness.** `/ready` gets an `ssr` check. While no worker is ready it
+answers `200` with `"status": "degraded"` and
+`"ssr": { "ok": false, "error": "..." }`, because pages still work,
+client-rendered. A failing hard check (the database) still makes it
+`503 "unavailable"`.
+
+**Metrics.** With `METRICS=true`, `/metrics` (Prometheus text; loopback
+clients, or `Authorization: Bearer $METRICS_TOKEN`, as on Node) has:
+
+| Metric | Type | |
+| --- | --- | --- |
+| `tylix_ssr_renders_total{result="ok\|fallback\|redirect"}` | counter | renders by result (`fallback`: the client-rendered page went out) |
+| `tylix_ssr_render_duration_seconds` | histogram | from sending `render` to its result, Node's default buckets |
+| `tylix_ssr_workers_ready` | gauge | workers ready now |
+| `tylix_ssr_workers_replaced_total{reason="max_renders\|max_rss\|unresponsive"}` | counter | workers replaced while running |
+
+`tylix doctor` checks, for a Rust or Go app with SSR: that Node (`TYLIX_NODE`
+or `node`) is 22 or newer, that the manifest's `serverBuild` matches
+`dist/server`, that a worker starts and loads it, and that the release
+binary reports the same `serverBuild` (`TYLIX_DESCRIBE=1`,
+`contract/describe`).
