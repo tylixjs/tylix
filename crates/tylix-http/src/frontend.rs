@@ -96,7 +96,11 @@ impl Frontend {
                 manifest.shell
             ));
         }
-        Ok(Self { manifest, shell, dir: ".".into() })
+        Ok(Self {
+            manifest,
+            shell,
+            dir: ".".into(),
+        })
     }
 
     /// From `<app_dir>/.tylix/frontend`, when `tylix build` wrote it.
@@ -109,7 +113,10 @@ impl Frontend {
         };
         Some(shell_name(&manifest).and_then(|name| {
             let shell = std::fs::read(dir.join(&name)).map_err(|e| format!("{FRONTEND_DIR}/{name}: {e}"))?;
-            Ok(Self { dir: app_dir.to_path_buf(), ..Self::new(&manifest, shell)? })
+            Ok(Self {
+                dir: app_dir.to_path_buf(),
+                ..Self::new(&manifest, shell)?
+            })
         }))
     }
 
@@ -172,7 +179,11 @@ impl Frontend {
             out.push(b'\n');
         }
         out.extend_from_slice(&shell[m.head_end..m.body]);
-        if let Some(screen) = m.loading_screen.as_ref().filter(|s| rendered.is_none() && !s.is_empty()) {
+        if let Some(screen) = m
+            .loading_screen
+            .as_ref()
+            .filter(|s| rendered.is_none() && !s.is_empty())
+        {
             out.extend_from_slice(b"\n  ");
             out.extend_from_slice(screen.as_bytes());
         }
@@ -343,14 +354,20 @@ mod tests {
 
     #[test]
     fn refuses_a_manifest_that_does_not_fit() {
-        assert!(Frontend::new(&manifest(json!({ "version": 2 })), SHELL.as_bytes().to_vec()).unwrap_err().contains("version 2"));
+        assert!(
+            Frontend::new(&manifest(json!({ "version": 2 })), SHELL.as_bytes().to_vec())
+                .unwrap_err()
+                .contains("version 2")
+        );
         assert!(Frontend::new(&manifest(json!({ "outlet": 3 })), SHELL.as_bytes().to_vec()).is_err());
         assert!(Frontend::new(&manifest(json!({})), b"<html>".to_vec()).is_err());
     }
 
     #[test]
     fn protected_patterns() {
-        let p = |patterns: &[&str], path: &str| is_protected(&patterns.iter().map(|s| s.to_string()).collect::<Vec<_>>(), path);
+        let p = |patterns: &[&str], path: &str| {
+            is_protected(&patterns.iter().map(|s| s.to_string()).collect::<Vec<_>>(), path)
+        };
         assert!(p(&["/dashboard/**"], "/dashboard"));
         assert!(p(&["/dashboard/**"], "/dashboard/"));
         assert!(p(&["/dashboard/**"], "/dashboard/a/b"));
@@ -371,7 +388,10 @@ mod tests {
             serialize_for_script(&json!({ "user": { "name": "</script>&\u{2028}\u{2029}é" } })),
             "{\"user\":{\"name\":\"\\u003c/script\\u003e\\u0026\\u2028\\u2029é\"}}"
         );
-        assert_eq!(encode_uri_component("/dashboard/s/?tab=a&b=c%20d é"), "%2Fdashboard%2Fs%2F%3Ftab%3Da%26b%3Dc%2520d%20%C3%A9");
+        assert_eq!(
+            encode_uri_component("/dashboard/s/?tab=a&b=c%20d é"),
+            "%2Fdashboard%2Fs%2F%3Ftab%3Da%26b%3Dc%2520d%20%C3%A9"
+        );
         assert_eq!(encode_uri_component("-_.!~*'()"), "-_.!~*'()");
     }
 
@@ -379,10 +399,19 @@ mod tests {
     fn channels_port_follows_node() {
         let f = Frontend::new(&manifest(json!({})), SHELL.as_bytes().to_vec()).unwrap();
         assert_eq!(f.channels_port_script(None), "window.__TYLIX_CHANNELS_PORT__=6001");
-        assert_eq!(f.channels_port_script(Some(" 7003 ")), "window.__TYLIX_CHANNELS_PORT__=7003");
-        assert_eq!(f.channels_port_script(Some("abc")), "window.__TYLIX_CHANNELS_PORT__=6001");
+        assert_eq!(
+            f.channels_port_script(Some(" 7003 ")),
+            "window.__TYLIX_CHANNELS_PORT__=7003"
+        );
+        assert_eq!(
+            f.channels_port_script(Some("abc")),
+            "window.__TYLIX_CHANNELS_PORT__=6001"
+        );
         assert_eq!(f.channels_port_script(Some("0")), "window.__TYLIX_CHANNELS_PORT__=6001");
         let fixed = Frontend::new(&manifest(json!({ "channelsPort": 7100 })), SHELL.as_bytes().to_vec()).unwrap();
-        assert_eq!(fixed.channels_port_script(Some("7003")), "window.__TYLIX_CHANNELS_PORT__=7100");
+        assert_eq!(
+            fixed.channels_port_script(Some("7003")),
+            "window.__TYLIX_CHANNELS_PORT__=7100"
+        );
     }
 }

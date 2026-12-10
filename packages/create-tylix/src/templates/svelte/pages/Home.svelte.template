@@ -47,7 +47,7 @@
         <div class="tx-console-mosaic"></div>
         <div class="tx-console-screen">
           <span><span class="dim">$</span> npx create-tylix my-app</span>
-          <span><span class="ok">✓</span> Svelte pages, Tylix API</span>
+          <span><span class="ok">✓</span> Svelte pages, __API_NAME__</span>
           <span><span class="ok">✓</span> auth, database, mail</span>
           <span><span class="dim">➜</span> <span class="url">localhost:3000</span></span>
         </div>
@@ -64,8 +64,8 @@
       <p class="text-sm text-muted">Your Svelte code. Edits hot-reload without restarting the server.</p>
     </div>
     <div class="tx-panel p-6">
-      <h2 class="font-semibold mb-2">app/controllers, models</h2>
-      <p class="text-sm text-muted">The backend. Generate more with tylix make:feature.</p>
+      <h2 class="font-semibold mb-2">__API_DIR__</h2>
+      <p class="text-sm text-muted">__API_TEXT__</p>
     </div>
     <div class="tx-panel p-6">
       <h2 class="font-semibold mb-2">@tylix/svelte</h2>

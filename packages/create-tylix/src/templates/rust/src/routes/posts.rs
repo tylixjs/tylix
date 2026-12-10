@@ -180,7 +180,9 @@ async fn update(ctx: Ctx, user: AuthUser, Path(id): Path<i64>, body: Body<PostIn
         remove_cover(post.cover_image.as_deref());
     }
     let updated = db.table("posts").where_eq("id", post.id).first_as().await?;
-    updated.map(Json).ok_or_else(|| Error::json(404, json!({ "error": "Post not found." })))
+    updated
+        .map(Json)
+        .ok_or_else(|| Error::json(404, json!({ "error": "Post not found." })))
 }
 
 async fn destroy(ctx: Ctx, user: AuthUser, Path(id): Path<i64>) -> Result<StatusCode, Error> {

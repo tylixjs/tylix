@@ -23,8 +23,8 @@ use crate::compress::compress_json;
 use crate::config::{AccessLog, CspMode, ServerConfig, origin_of};
 use crate::error::{Failure, failure_response};
 use crate::frontend::{Frontend, serialize_for_script};
-use crate::render::{LoadFuture, RenderOptions, RenderOutcome, RenderPool};
 use crate::maintenance::{MAINTENANCE_FILE, Maintenance};
+use crate::render::{LoadFuture, RenderOptions, RenderOutcome, RenderPool};
 use crate::request::{RequestInfo, request_host, request_info};
 use crate::router::Router;
 use crate::status_page::{StatusPage, Tone};
@@ -489,7 +489,11 @@ impl Inner {
             return json_response(StatusCode::FORBIDDEN, json!({ "error": error }));
         }
         let body = self.renderer.as_ref().map(|r| r.metrics()).unwrap_or_default();
-        let mut res = html_response(StatusCode::OK, "text/plain; version=0.0.4; charset=utf-8", body.into_bytes());
+        let mut res = html_response(
+            StatusCode::OK,
+            "text/plain; version=0.0.4; charset=utf-8",
+            body.into_bytes(),
+        );
         res.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         res
@@ -709,7 +713,12 @@ struct InProcess {
 // logging or compression), as the visitor of `headers`: their Cookie and
 // Authorization, `Accept: application/json`. A failure is answered as an
 // API client gets it (JSON). Set-Cookie is never passed on.
-async fn in_process_get(cell: &OnceLock<InProcess>, info: &RequestInfo, headers: &HeaderMap, url: &str) -> Option<(StatusCode, Vec<u8>)> {
+async fn in_process_get(
+    cell: &OnceLock<InProcess>,
+    info: &RequestInfo,
+    headers: &HeaderMap,
+    url: &str,
+) -> Option<(StatusCode, Vec<u8>)> {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -790,7 +799,11 @@ fn hosted_document(
                 None
             };
             let signed_in = session.as_ref().is_some_and(|s| !s["user"].is_null());
-            if req.error.is_none() && !signed_in && req.info.path != manifest.login && frontend.is_protected(&req.info.path) {
+            if req.error.is_none()
+                && !signed_in
+                && req.info.path != manifest.login
+                && frontend.is_protected(&req.info.path)
+            {
                 let mut res = Response::new(Body::empty());
                 *res.status_mut() = StatusCode::FOUND;
                 if let Ok(location) = HeaderValue::from_str(&frontend.login_location(&req.info.url)) {
@@ -821,7 +834,10 @@ fn hosted_document(
                     }
                 };
                 let session_value = session.clone().unwrap_or(Value::Null);
-                match renderer.render(&req.info.url, session_value, req.error.clone(), &load).await {
+                match renderer
+                    .render(&req.info.url, session_value, req.error.clone(), &load)
+                    .await
+                {
                     RenderOutcome::Redirect(location) if req.error.is_none() => {
                         let mut res = Response::new(Body::empty());
                         *res.status_mut() = StatusCode::FOUND;
@@ -832,10 +848,19 @@ fn hosted_document(
                             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                         return Some(res);
                     }
-                    RenderOutcome::Page { status, html, head, data } => {
+                    RenderOutcome::Page {
+                        status,
+                        html,
+                        head,
+                        data,
+                    } => {
                         scripts.push(format!("window.__TYLIX_SSR__=true;window.__TYLIX_DATA__={data}"));
                         let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-                        let mut res = html_response(status, "text/html; charset=utf-8", frontend.rendered_document(&scripts, &html, &head));
+                        let mut res = html_response(
+                            status,
+                            "text/html; charset=utf-8",
+                            frontend.rendered_document(&scripts, &html, &head),
+                        );
                         res.headers_mut()
                             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                         return Some(res);
@@ -1104,7 +1129,11 @@ impl App {
                 // rendered too (contract/frontend/render.md).
                 let renderer = frontend.manifest.ssr.then(|| {
                     let env = &self.env;
-                    RenderPool::new(RenderOptions::new(&frontend.dir, frontend.manifest.server_build.clone(), |key| env.get(key)))
+                    RenderPool::new(RenderOptions::new(
+                        &frontend.dir,
+                        frontend.manifest.server_build.clone(),
+                        |key| env.get(key),
+                    ))
                 });
                 pool.clone_from(&renderer);
                 if let Some(pool) = &renderer
@@ -1155,7 +1184,10 @@ impl App {
         for layer in self.layers {
             router = layer(router);
         }
-        let _ = in_process.set(InProcess { router: router.clone(), shared: Arc::downgrade(&shared.0) });
+        let _ = in_process.set(InProcess {
+            router: router.clone(),
+            shared: Arc::downgrade(&shared.0),
+        });
         Ok(router.layer(from_fn_with_state(shared, pipeline)))
     }
 

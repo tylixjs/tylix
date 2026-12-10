@@ -59,7 +59,7 @@ watch([isAuthenticated, loading], () => {
       </ErrorBoundary>
     </main>
     <footer class="border-t border-line">
-      <div class="max-w-6xl mx-auto px-6 py-8 text-sm text-muted">Built with Tylix and Vue.</div>
+      <div class="max-w-6xl mx-auto px-6 py-8 text-sm text-muted">Built with __STACK_NAMES__.</div>
     </footer>
   </div>
 </template>

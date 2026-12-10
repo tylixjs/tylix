@@ -80,7 +80,10 @@ pub struct RenderOptions {
 /// 1024, an optional trailing B). `None` for anything else.
 pub fn parse_size(value: &str) -> Option<u64> {
     let v = value.trim().to_ascii_uppercase();
-    let v = v.strip_suffix('B').filter(|rest| rest.ends_with(['K', 'M', 'G'])).unwrap_or(&v);
+    let v = v
+        .strip_suffix('B')
+        .filter(|rest| rest.ends_with(['K', 'M', 'G']))
+        .unwrap_or(&v);
     let (digits, unit) = match v.chars().last()? {
         'K' => (&v[..v.len() - 1], 1u64 << 10),
         'M' => (&v[..v.len() - 1], 1 << 20),
@@ -105,19 +108,26 @@ impl RenderOptions {
             .unwrap_or(2000);
         let mut env: Vec<(String, String)> = std::env::vars()
             .filter(|(k, _)| {
-                matches!(k.as_str(), "PATH" | "HOME" | "TZ" | "LANG" | "SYSTEMROOT" | "TEMP" | "TMP" | "TMPDIR")
-                    || k.starts_with("LC_")
+                matches!(
+                    k.as_str(),
+                    "PATH" | "HOME" | "TZ" | "LANG" | "SYSTEMROOT" | "TEMP" | "TMP" | "TMPDIR"
+                ) || k.starts_with("LC_")
                     || k.starts_with("PUBLIC_")
                     || k.starts_with("VITE_")
             })
             .collect();
-        env.push(("NODE_ENV".into(), get("NODE_ENV").unwrap_or_else(|| "production".into())));
+        env.push((
+            "NODE_ENV".into(),
+            get("NODE_ENV").unwrap_or_else(|| "production".into()),
+        ));
         let max_renders = get("TYLIX_RENDER_MAX_RENDERS")
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(10_000);
         let max_rss = get("TYLIX_RENDER_MAX_RSS").and_then(|v| parse_size(&v)).unwrap_or(0);
         Self {
-            node: get("TYLIX_NODE").filter(|v| !v.is_empty()).unwrap_or_else(|| "node".into()),
+            node: get("TYLIX_NODE")
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "node".into()),
             script: get("TYLIX_SSR_WORKER").filter(|v| !v.is_empty()).map(PathBuf::from),
             dir: dir.to_path_buf(),
             entry: dir.join("dist").join("server").join("entry-server.js"),
@@ -157,7 +167,12 @@ pub enum RenderOutcome {
     Redirect(String),
     /// The page's markup: `html` at the outlet, `head` before `</head>`,
     /// `data` (JSON already escaped for a script) as `__TYLIX_DATA__`.
-    Page { status: u16, html: String, head: String, data: String },
+    Page {
+        status: u16,
+        html: String,
+        head: String,
+        data: String,
+    },
     /// Send the client-rendered page; log `error` unless `quiet`.
     Failed { error: String, quiet: bool },
 }
@@ -257,7 +272,11 @@ impl Worker {
             // A worker that stopped answering is ended for good.
             let _ = child.start_kill();
             let status = child.wait().await.ok().map(|s| s.to_string()).unwrap_or_default();
-            let reason = if status.is_empty() { reason } else { format!("{reason} ({status})") };
+            let reason = if status.is_empty() {
+                reason
+            } else {
+                format!("{reason} ({status})")
+            };
             state_tx.send_replace(State::Dead(reason));
             // Every waiting render sees its channel close.
             control.pending().clear();
@@ -293,7 +312,10 @@ impl Worker {
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(rss)) => Ok(Some(rss)),
             Ok(Err(_)) => Err("the render worker exited".into()),
-            Err(_) => Err(format!("the render worker stopped answering (no reply to a ping in {} ms)", timeout.as_millis())),
+            Err(_) => Err(format!(
+                "the render worker stopped answering (no reply to a ping in {} ms)",
+                timeout.as_millis()
+            )),
         }
     }
 
@@ -319,8 +341,14 @@ impl Worker {
         out.extend_from_slice(&(body.len() as u32).to_be_bytes());
         out.extend_from_slice(body);
         let mut stdin = self.stdin.lock().await;
-        stdin.write_all(&out).await.map_err(|e| format!("the render worker can't be written to: {e}"))?;
-        stdin.flush().await.map_err(|e| format!("the render worker can't be written to: {e}"))
+        stdin
+            .write_all(&out)
+            .await
+            .map_err(|e| format!("the render worker can't be written to: {e}"))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| format!("the render worker can't be written to: {e}"))
     }
 }
 
@@ -349,7 +377,9 @@ async fn read(mut stdout: ChildStdout, control: &Control, state: &watch::Sender<
     {
         return "the render worker loaded a different dist/server than this server's build: run `tylix build` again and deploy both".into();
     }
-    control.answers_pings.store(hello["ping"] == Value::Bool(true), Ordering::Relaxed);
+    control
+        .answers_pings
+        .store(hello["ping"] == Value::Bool(true), Ordering::Relaxed);
     control.was_ready.store(true, Ordering::Relaxed);
     state.send_replace(State::Ready);
     loop {
@@ -388,15 +418,25 @@ async fn read_frame(stdout: &mut ChildStdout) -> Result<Option<Message>, String>
         return Err("the render worker sent a malformed frame".into());
     }
     let mut header = vec![0u8; header_len];
-    stdout.read_exact(&mut header).await.map_err(|e| format!("reading from the render worker: {e}"))?;
-    stdout.read_exact(&mut len).await.map_err(|e| format!("reading from the render worker: {e}"))?;
+    stdout
+        .read_exact(&mut header)
+        .await
+        .map_err(|e| format!("reading from the render worker: {e}"))?;
+    stdout
+        .read_exact(&mut len)
+        .await
+        .map_err(|e| format!("reading from the render worker: {e}"))?;
     let body_len = u32::from_be_bytes(len) as usize;
     if body_len > MAX_FRAME {
         return Err("the render worker sent a malformed frame".into());
     }
     let mut body = vec![0u8; body_len];
-    stdout.read_exact(&mut body).await.map_err(|e| format!("reading from the render worker: {e}"))?;
-    let header = serde_json::from_slice(&header).map_err(|_| "the render worker sent a header that is not JSON".to_string())?;
+    stdout
+        .read_exact(&mut body)
+        .await
+        .map_err(|e| format!("reading from the render worker: {e}"))?;
+    let header =
+        serde_json::from_slice(&header).map_err(|_| "the render worker sent a header that is not JSON".to_string())?;
     Ok(Some((header, body)))
 }
 
@@ -501,7 +541,10 @@ impl RenderPool {
         if ready > 0 {
             return Ok(ready);
         }
-        let error = self.slots.iter().find_map(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).last_error.clone());
+        let error = self
+            .slots
+            .iter()
+            .find_map(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).last_error.clone());
         Err(match error {
             Some(error) => format!("no render worker is up ({error}); pages are sent client-rendered"),
             None => "no render worker is up yet; pages are sent client-rendered".into(),
@@ -511,7 +554,9 @@ impl RenderPool {
     // Pings every worker every `ping_every`, from a task that ends with the
     // pool. A worker that doesn't answer is killed, and dead ones restart.
     fn monitor(&self) {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
         if self.monitoring.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -595,7 +640,9 @@ impl RenderPool {
                 },
                 Some(reason) => {
                     if slot.last_error.as_deref() != Some(&reason) {
-                        tracing::error!("Server rendering: {reason}. Pages are sent client-rendered until a worker starts.");
+                        tracing::error!(
+                            "Server rendering: {reason}. Pages are sent client-rendered until a worker starts."
+                        );
                         slot.last_error = Some(reason);
                     }
                     // One that was serving is replaced now; one that never
@@ -637,7 +684,9 @@ impl RenderPool {
                     let open = worker.open.load(Ordering::Relaxed);
                     let better = match &best {
                         None => true,
-                        Some((best_ready, best_open, _)) => (ready && !best_ready) || (ready == *best_ready && open < *best_open),
+                        Some((best_ready, best_open, _)) => {
+                            (ready && !best_ready) || (ready == *best_ready && open < *best_open)
+                        }
                     };
                     if better {
                         best = Some((ready, open, worker.clone()));
@@ -667,7 +716,10 @@ impl RenderPool {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => RenderOutcome::Failed { error, quiet: false },
             Err(_) => RenderOutcome::Failed {
-                error: format!("the render took longer than {} ms (TYLIX_RENDER_TIMEOUT_MS)", timeout.as_millis()),
+                error: format!(
+                    "the render took longer than {} ms (TYLIX_RENDER_TIMEOUT_MS)",
+                    timeout.as_millis()
+                ),
                 quiet: false,
             },
         };
@@ -701,26 +753,45 @@ impl RenderPool {
         out.push_str("# HELP tylix_ssr_renders_total Server renders of hosted frontend pages, by result\n");
         out.push_str("# TYPE tylix_ssr_renders_total counter\n");
         for (result, counter) in [("ok", &s.ok), ("fallback", &s.fallback), ("redirect", &s.redirect)] {
-            out.push_str(&format!("tylix_ssr_renders_total{{result=\"{result}\"}} {}\n", n(counter)));
+            out.push_str(&format!(
+                "tylix_ssr_renders_total{{result=\"{result}\"}} {}\n",
+                n(counter)
+            ));
         }
-        out.push_str("# HELP tylix_ssr_render_duration_seconds Server render time, from the request to the worker's result\n");
+        out.push_str(
+            "# HELP tylix_ssr_render_duration_seconds Server render time, from the request to the worker's result\n",
+        );
         out.push_str("# TYPE tylix_ssr_render_duration_seconds histogram\n");
         let mut cumulative = 0;
         for (le, bucket) in BUCKETS.iter().zip(&s.buckets) {
             cumulative += n(bucket);
-            out.push_str(&format!("tylix_ssr_render_duration_seconds_bucket{{le=\"{le}\"}} {cumulative}\n"));
+            out.push_str(&format!(
+                "tylix_ssr_render_duration_seconds_bucket{{le=\"{le}\"}} {cumulative}\n"
+            ));
         }
         let count = n(&s.count);
-        out.push_str(&format!("tylix_ssr_render_duration_seconds_bucket{{le=\"+Inf\"}} {count}\n"));
-        out.push_str(&format!("tylix_ssr_render_duration_seconds_sum {}\n", n(&s.sum_micros) as f64 / 1e6));
+        out.push_str(&format!(
+            "tylix_ssr_render_duration_seconds_bucket{{le=\"+Inf\"}} {count}\n"
+        ));
+        out.push_str(&format!(
+            "tylix_ssr_render_duration_seconds_sum {}\n",
+            n(&s.sum_micros) as f64 / 1e6
+        ));
         out.push_str(&format!("tylix_ssr_render_duration_seconds_count {count}\n"));
         out.push_str("# HELP tylix_ssr_workers_ready Render workers ready to render\n");
         out.push_str("# TYPE tylix_ssr_workers_ready gauge\n");
         out.push_str(&format!("tylix_ssr_workers_ready {}\n", self.ready_workers()));
         out.push_str("# HELP tylix_ssr_workers_replaced_total Render workers replaced while running, by reason\n");
         out.push_str("# TYPE tylix_ssr_workers_replaced_total counter\n");
-        for (reason, counter) in [("max_renders", &s.recycled_renders), ("max_rss", &s.recycled_rss), ("unresponsive", &s.unresponsive)] {
-            out.push_str(&format!("tylix_ssr_workers_replaced_total{{reason=\"{reason}\"}} {}\n", n(counter)));
+        for (reason, counter) in [
+            ("max_renders", &s.recycled_renders),
+            ("max_rss", &s.recycled_rss),
+            ("unresponsive", &s.unresponsive),
+        ] {
+            out.push_str(&format!(
+                "tylix_ssr_workers_replaced_total{{reason=\"{reason}\"}} {}\n",
+                n(counter)
+            ));
         }
         out
     }
@@ -739,7 +810,11 @@ impl RenderPool {
         worker.control.pending().insert(id, tx);
         worker.open.fetch_add(1, Ordering::Relaxed);
         worker.renders.fetch_add(1, Ordering::Relaxed);
-        let mut registration = Registration { worker: worker.clone(), id, finished: false };
+        let mut registration = Registration {
+            worker: worker.clone(),
+            id,
+            finished: false,
+        };
 
         let request = json!({ "id": id, "render": { "url": url, "session": session, "error": error } });
         worker.send(&request, &[]).await?;

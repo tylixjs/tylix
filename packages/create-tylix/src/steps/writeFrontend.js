@@ -181,6 +181,28 @@ function displayName(projectName) {
     .join(' ')
 }
 
+const FRAMEWORK_NAMES = { react: 'React', vue: 'Vue', svelte: 'Svelte', angular: 'Angular' }
+
+// What the starter's home page and footer say about the API: on Node it is
+// app/controllers and models, on Rust or Go it is server/.
+export function apiWording(config, frontendLabel) {
+  const backend = { rust: 'Rust', go: 'Go' }[config.backend]
+  if (!backend) {
+    return {
+      name: 'Tylix API',
+      dir: 'app/controllers, models',
+      text: 'The backend. Generate more with tylix make:feature.',
+      stack: `Tylix and ${frontendLabel}`,
+    }
+  }
+  return {
+    name: `${backend} API`,
+    dir: 'server/',
+    text: `The API, in ${backend}. Generate more with tylix make:feature.`,
+    stack: `Tylix, ${frontendLabel} and ${backend}`,
+  }
+}
+
 export async function writeFrontend(config) {
   const frontend = FRONTENDS[config.frontend]
   if (!frontend) throw new Error(`No starter templates for frontend "${config.frontend}"`)
@@ -196,9 +218,14 @@ export async function writeFrontend(config) {
     ts: isTs,
   }
   const appName = displayName(config.projectName)
+  const api = apiWording(config, FRAMEWORK_NAMES[frontend.templateDir])
   const fill = (text) =>
     fillStack(text, config, { jsx: frontend.templateDir === 'react' })
       .replaceAll('__APP_NAME__', appName)
+      .replaceAll('__API_NAME__', api.name)
+      .replaceAll('__API_DIR__', api.dir)
+      .replaceAll('__API_TEXT__', api.text)
+      .replaceAll('__STACK_NAMES__', api.stack)
       .replaceAll('__ENTRY__', isTs ? frontend.entry.ts : frontend.entry.js)
       .replaceAll('<script__LANG__>', isTs ? '<script lang="ts">' : '<script>')
       .replaceAll('<script setup__LANG__>', isTs ? '<script setup lang="ts">' : '<script setup>')

@@ -74,13 +74,18 @@ mod tempdir {
         }
     }
     fn uuid_like() -> u128 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn renders_with_loads_redirects_and_failures() {
-    let Some((pool, _dir)) = pool(None, Duration::from_secs(10)) else { return };
+    let Some((pool, _dir)) = pool(None, Duration::from_secs(10)) else {
+        return;
+    };
     let session = json!({ "user": { "id": 1 } });
     let out = pool.render("/posts", session, None, &load).await;
     assert_eq!(
@@ -92,12 +97,18 @@ async fn renders_with_loads_redirects_and_failures() {
             data: r#"{"a":{"n":1},"user":{"id":1},"tag":"\u003c/script\u003e"}"#.into(),
         }
     );
-    assert_eq!(pool.render("/go", Value::Null, None, &load).await, RenderOutcome::Redirect("/elsewhere".into()));
+    assert_eq!(
+        pool.render("/go", Value::Null, None, &load).await,
+        RenderOutcome::Redirect("/elsewhere".into())
+    );
     match pool.render("/throw", Value::Null, None, &load).await {
         RenderOutcome::Failed { error, quiet: false } => assert!(error.contains("boom"), "{error}"),
         other => panic!("throw: {other:?}"),
     }
-    match pool.render("/x", Value::Null, Some(json!({ "status": 403 })), &load).await {
+    match pool
+        .render("/x", Value::Null, Some(json!({ "status": 403 })), &load)
+        .await
+    {
         RenderOutcome::Page { html, .. } => assert_eq!(html, "error 403"),
         other => panic!("error render: {other:?}"),
     }
@@ -105,9 +116,16 @@ async fn renders_with_loads_redirects_and_failures() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn falls_back_on_a_timeout_and_another_build() {
-    let Some((fresh, _dir)) = pool(None, Duration::from_secs(10)) else { return };
-    assert!(matches!(fresh.render("/posts", Value::Null, None, &load).await, RenderOutcome::Page { .. }));
-    let Some((slow, _dir2)) = pool_with_timeout(Duration::from_millis(300)) else { return };
+    let Some((fresh, _dir)) = pool(None, Duration::from_secs(10)) else {
+        return;
+    };
+    assert!(matches!(
+        fresh.render("/posts", Value::Null, None, &load).await,
+        RenderOutcome::Page { .. }
+    ));
+    let Some((slow, _dir2)) = pool_with_timeout(Duration::from_millis(300)) else {
+        return;
+    };
     // Ready first, so the timeout is the render's.
     let _ = slow.render("/posts", Value::Null, None, &load).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -116,9 +134,14 @@ async fn falls_back_on_a_timeout_and_another_build() {
         other => panic!("timeout: {other:?}"),
     }
     // The worker still answers the next render.
-    assert!(matches!(slow.render("/posts", Value::Null, None, &load).await, RenderOutcome::Page { .. }));
+    assert!(matches!(
+        slow.render("/posts", Value::Null, None, &load).await,
+        RenderOutcome::Page { .. }
+    ));
 
-    let Some((other, _dir3)) = pool(Some("not-this-build"), Duration::from_secs(10)) else { return };
+    let Some((other, _dir3)) = pool(Some("not-this-build"), Duration::from_secs(10)) else {
+        return;
+    };
     match other.render("/posts", Value::Null, None, &load).await {
         RenderOutcome::Failed { error, .. } => assert!(error.contains("different dist/server"), "{error}"),
         other => panic!("another build: {other:?}"),
@@ -170,7 +193,10 @@ async fn recycles_a_worker_after_its_renders() {
     assert_ne!(second, first);
     assert_eq!(pid(&pool).await, second);
     let text = pool.metrics();
-    assert_eq!(metric(&text, "tylix_ssr_workers_replaced_total{reason=\"max_renders\"}"), 1);
+    assert_eq!(
+        metric(&text, "tylix_ssr_workers_replaced_total{reason=\"max_renders\"}"),
+        1
+    );
     assert_eq!(metric(&text, "tylix_ssr_renders_total{result=\"ok\"}"), 4);
     assert_eq!(metric(&text, "tylix_ssr_render_duration_seconds_count"), 4);
     // The old worker exits once nothing holds it.
@@ -197,11 +223,22 @@ async fn replaces_a_worker_that_stops_answering() {
         return;
     };
     pool.warm();
+    // The 400 ms render timeout counts the worker's start too, which a
+    // busy machine can take longer than: wait until it is up.
+    for _ in 0..100 {
+        if pool.ready_workers() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let before = pid(&pool).await;
     assert_eq!(pool.ready_workers(), 1);
     // A render that blocks the event loop: the render times out, the next
     // ping goes unanswered, and a new worker takes over.
-    assert!(matches!(pool.render("/hang", Value::Null, None, &load).await, RenderOutcome::Failed { .. }));
+    assert!(matches!(
+        pool.render("/hang", Value::Null, None, &load).await,
+        RenderOutcome::Failed { .. }
+    ));
     let mut after = None;
     for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -214,7 +251,10 @@ async fn replaces_a_worker_that_stops_answering() {
     }
     assert!(after.is_some(), "the hung worker was not replaced");
     let text = pool.metrics();
-    assert_eq!(metric(&text, "tylix_ssr_workers_replaced_total{reason=\"unresponsive\"}"), 1);
+    assert_eq!(
+        metric(&text, "tylix_ssr_workers_replaced_total{reason=\"unresponsive\"}"),
+        1
+    );
     assert!(metric(&text, "tylix_ssr_renders_total{result=\"fallback\"}") >= 1);
     assert_eq!(metric(&text, "tylix_ssr_workers_ready"), 1);
 }
@@ -233,7 +273,10 @@ async fn recycles_a_worker_above_its_memory_limit() {
     // A health check records the memory and recycles the worker.
     pool.check().await;
     assert_ne!(pid(&pool).await, first);
-    assert_eq!(metric(&pool.metrics(), "tylix_ssr_workers_replaced_total{reason=\"max_rss\"}"), 1);
+    assert_eq!(
+        metric(&pool.metrics(), "tylix_ssr_workers_replaced_total{reason=\"max_rss\"}"),
+        1
+    );
 }
 
 // A hosted frontend with SSR, served by the real server: /ready is
@@ -298,7 +341,13 @@ async fn ready_is_degraded_and_metrics_count_without_node() {
     let ready: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(ready["status"], "degraded", "{body}");
     assert_eq!(ready["checks"]["ssr"]["ok"], false);
-    assert!(ready["checks"]["ssr"]["error"].as_str().unwrap().contains("client-rendered"), "{body}");
+    assert!(
+        ready["checks"]["ssr"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("client-rendered"),
+        "{body}"
+    );
 
     let (status, page) = get("/posts", None, true).await;
     assert_eq!(status, 200);

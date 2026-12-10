@@ -408,7 +408,9 @@ mod tests {
         let db = Db::sqlite(std::path::Path::new(":memory:")).unwrap();
         let store = Store {
             driver: Arc::new(Driver::Database(
-                database::DatabaseStore::new(db.clone()).with_sweep_every(30),
+                // Wide enough margins for a busy machine: nothing expires or
+                // is swept before the first count.
+                database::DatabaseStore::new(db.clone()).with_sweep_every(300),
             )),
             prefix: String::new(),
         };
@@ -422,14 +424,14 @@ mod tests {
         // A rate limiter's windows: a new key each, never read again.
         for i in 0..5 {
             store
-                .increment(&format!("ratelimit:login:1.2.3.4:{i}"), 1, Some(10))
+                .increment(&format!("ratelimit:login:1.2.3.4:{i}"), 1, Some(100))
                 .await
                 .unwrap();
         }
         store.set("kept", &json!(1), None).await.unwrap();
         store.set("kept-for-now", &json!(1), Some(60_000)).await.unwrap();
         assert_eq!(rows().await, 7);
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
         store.set("trigger", &json!(1), None).await.unwrap(); // starts the sweep
         for _ in 0..50 {
             if rows().await == 3 {

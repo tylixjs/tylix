@@ -51,7 +51,7 @@ export default function Home() {
             <div className="tx-console-mosaic"></div>
             <div className="tx-console-screen">
               <span><span className="dim">$</span> npx create-tylix my-app</span>
-              <span><span className="ok">✓</span> React pages, Tylix API</span>
+              <span><span className="ok">✓</span> React pages, __API_NAME__</span>
               <span><span className="ok">✓</span> auth, database, mail</span>
               <span><span className="dim">➜</span> <span className="url">localhost:3000</span></span>
             </div>
@@ -68,8 +68,8 @@ export default function Home() {
           <p className="text-sm text-muted">Your React code. Edits hot-reload without restarting the server.</p>
         </div>
         <div className="tx-panel p-6">
-          <h2 className="font-semibold mb-2">app/controllers, models</h2>
-          <p className="text-sm text-muted">The backend. Generate more with tylix make:feature.</p>
+          <h2 className="font-semibold mb-2">__API_DIR__</h2>
+          <p className="text-sm text-muted">__API_TEXT__</p>
         </div>
         <div className="tx-panel p-6">
           <h2 className="font-semibold mb-2">@tylix/react</h2>

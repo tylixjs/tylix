@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { renderTemplate, FRONTENDS } from './writeFrontend.js'
+import { renderTemplate, FRONTENDS, apiWording } from './writeFrontend.js'
 
 const TEMPLATES_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates')
 
@@ -55,3 +55,35 @@ for (const [name, frontend] of Object.entries(FRONTENDS)) {
     }
   })
 }
+
+test('the home page and footer name the API the app really has', () => {
+  assert.deepEqual(apiWording({ backend: 'node' }, 'React'), {
+    name: 'Tylix API',
+    dir: 'app/controllers, models',
+    text: 'The backend. Generate more with tylix make:feature.',
+    stack: 'Tylix and React',
+  })
+  assert.deepEqual(apiWording({ backend: 'go' }, 'Vue'), {
+    name: 'Go API',
+    dir: 'server/',
+    text: 'The API, in Go. Generate more with tylix make:feature.',
+    stack: 'Tylix, Vue and Go',
+  })
+  assert.equal(apiWording({ backend: 'rust' }, 'Svelte').stack, 'Tylix, Svelte and Rust')
+})
+
+test('every API placeholder in a starter is one writeFrontend fills', async () => {
+  const known = ['__API_NAME__', '__API_DIR__', '__API_TEXT__', '__STACK_NAMES__']
+  let seen = 0
+  for (const frontend of Object.values(FRONTENDS)) {
+    const dir = path.join(TEMPLATES_ROOT, frontend.templateDir)
+    for (const file of [...frontend.base, ...frontend.auth, ...frontend.posts]) {
+      const text = await fs.readFile(path.join(dir, file + '.template'), 'utf8')
+      for (const m of text.matchAll(/__(?:API_[A-Z]+|STACK_[A-Z]+)__/g)) {
+        assert.ok(known.includes(m[0]), `${frontend.templateDir}/${file}: unknown placeholder ${m[0]}`)
+        seen++
+      }
+    }
+  }
+  assert.equal(seen, 16, 'home page (3) and footer (1) in each of the four starters')
+})
