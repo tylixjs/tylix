@@ -2,7 +2,7 @@
 
 All Tylix packages share one version number and are released together.
 
-## Unreleased
+## 2.5.0
 
 ### Fix: `isDate` accepted days that don't exist
 - `isDate` (`@tylix/shared/validation`) passed `2026-02-30` and
@@ -155,6 +155,14 @@ All Tylix packages share one version number and are released together.
   on Rust shows Tylix and Rust; React on Rust shows Tylix, React and Rust.
   The logos go to `public/logos/`. Black marks are inverted on the dark
   theme.
+- Fix: the React, Vue, Svelte and Angular starters on Rust and Go said
+  their API was in `app/controllers` and called it "Tylix API", and the
+  footer said "Built with Tylix and React". They now point at `server/`,
+  name the backend ("Go API", "Rust API") and list it in the footer
+  ("Built with Tylix, Vue and Go").
+- Tests: two timing-sensitive Rust tests (a render worker that stops
+  answering, the database store's sweep) no longer fail on a busy
+  machine.
 
 ### Rust backend catches up with Go: documents, tests, generators, deploy (RFC 0002, step B1)
 - PDFs and workbooks from Rust: `tylix::documents` has builders that

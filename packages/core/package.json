@@ -1,6 +1,6 @@
 {
   "name": "@tylix/core",
-  "version": "2.4.3",
+  "version": "2.5.0",
   "description": "The Tylix server core: HTTP server and router, Laravel-style log channels, metrics and health checks, a shared store (memory, database, Redis), cache, rate limiting, a queue with retries and backoff, scheduler, channels and plugins.",
   "license": "MIT",
   "author": "Mbiyrukzz",
@@ -50,9 +50,9 @@
     "test": "node --test 'src/**/*.test.js'"
   },
   "dependencies": {
-    "@tylix/auth": "^2.4.3",
-    "@tylix/orm": "^2.4.3",
-    "@tylix/shared": "^2.4.3",
+    "@tylix/auth": "^2.5.0",
+    "@tylix/orm": "^2.5.0",
+    "@tylix/shared": "^2.5.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
