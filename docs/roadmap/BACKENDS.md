@@ -41,8 +41,9 @@ gaps that check found are marked "(found 2026-12-08)".
 
 ## 1. Branding: "Tylix Rust", "Tylix Go", "Tylix Java"
 
-Today every scaffold says "Full-stack JavaScript framework" (the
-`Hero` eyebrow and headline), even when `backend: 'rust'`. Navbar and
+Every scaffold shares one backend-neutral `Hero` ("Full-stack
+framework", "Full-stack apps, without the virtual DOM"; the JavaScript
+wording was dropped 2026-12-10), whatever the backend. Navbar and
 footer show only the Tylix mark (`public/logo-mark.svg`). Only the
 `tylix dev` banner knows the backend ("Backend: Rust (server/)").
 
@@ -50,7 +51,7 @@ footer show only the Tylix mark (`public/logo-mark.svg`). Only the
 
 | `backend` | Product name | Short tag | Headline in the scaffold |
 |---|---|---|---|
-| `node` | Tylix | Tylix JS (only where several are listed together) | Full-stack JavaScript, without the virtual DOM (unchanged) |
+| `node` | Tylix | Tylix JS (only where several are listed together) | Full-stack apps, without the virtual DOM (unchanged) |
 | `rust` | Tylix Rust | Rust | `.tyx` pages, a Rust API, one binary |
 | `go` | Tylix Go | Go | `.tyx` pages, a Go API, one binary |
 | `java` | Tylix Java | Java | `.tyx` pages, a Java API on the JVM |

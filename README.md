@@ -1,11 +1,11 @@
 # Tylix
 
-> **Build full-stack JavaScript applications**
+> **Build full-stack applications**
 
-Tylix is a batteries-included full-stack JavaScript framework: its own
+Tylix is a batteries-included full-stack framework: its own
 reactive `.tyx` pages, or React, Vue, Svelte or Angular on the front; a
-server with authentication, an ORM, queues, channels and observability
-built in; and a generator-first CLI that ties it together.
+Node, Rust or Go server with authentication, an ORM, queues, channels and
+observability built in; and a generator-first CLI that ties it together.
 
 ---
 

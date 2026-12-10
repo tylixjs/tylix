@@ -50,7 +50,7 @@ export function printLogo({ version } = {}) {
   // Too narrow for the drawing: a one-line version instead.
   if (columns < BANNER_WIDTH) {
     console.log(`\n${hex(BRAND.blue, 'blue')('▰▰▰')} ${bold('Tylix')}${v}`)
-    console.log(dim('Build full-stack JavaScript applications\n'))
+    console.log(dim('Build full-stack applications\n'))
     return
   }
 
@@ -61,7 +61,7 @@ export function printLogo({ version } = {}) {
   }
   console.log()
   console.log(`  ${leds()}  ${bold('Tylix Framework')}${v}`)
-  console.log(`         ${dim('Build full-stack JavaScript applications')}`)
+  console.log(`         ${dim('Build full-stack applications')}`)
   console.log()
 }
 

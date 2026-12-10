@@ -50,7 +50,7 @@ template
           <span class="text-[17px] font-bold tracking-tight">Tylix</span>
         </a>
         <p class="text-sm text-muted leading-relaxed max-w-xs">
-          Full-stack JavaScript with a reactive compiler, a generator-first CLI and one ORM.
+          Full-stack apps with a reactive compiler, a generator-first CLI and one ORM.
         </p>
       </div>
 

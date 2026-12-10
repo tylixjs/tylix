@@ -11,10 +11,10 @@ template
   <section class="border-b border-line">
     <div class="max-w-6xl mx-auto px-6 pt-20 pb-20 grid grid-cols-1 lg:grid-cols-2 gap-14 items-center">
       <div>
-        <p class="tx-eyebrow mb-6">Full-stack JavaScript framework</p>
+        <p class="tx-eyebrow mb-6">Full-stack framework</p>
 
         <h1 class="text-5xl md:text-6xl font-semibold tracking-tight leading-[1.05] mb-6">
-          Full-stack JavaScript,
+          Full-stack apps,
           <br />
           <span class="tx-gradient-text">without the virtual DOM</span>
         </h1>
