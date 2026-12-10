@@ -1,26 +1,68 @@
 {
   "hidesExplorerArrows": false,
   "iconDefinitions": {
+    "tyx": {
+      "iconPath": "./theme/tyx.svg"
+    },
+    "tyx-light": {
+      "iconPath": "./theme/tyx-light.svg"
+    },
+    "folder-tylix": {
+      "iconPath": "./theme/folder-tylix.svg"
+    },
+    "folder-tylix-light": {
+      "iconPath": "./theme/folder-tylix-light.svg"
+    },
+    "folder-tylix-open": {
+      "iconPath": "./theme/folder-tylix-open.svg"
+    },
+    "folder-tylix-open-light": {
+      "iconPath": "./theme/folder-tylix-open-light.svg"
+    },
     "folder": {
       "iconPath": "./theme/folder.svg"
     },
     "folder-open": {
       "iconPath": "./theme/folder-open.svg"
     },
-    "folder-tylix": {
-      "iconPath": "./theme/folder-tylix.svg"
+    "folder-node": {
+      "iconPath": "./theme/folder-node.svg"
     },
-    "folder-tylix-open": {
-      "iconPath": "./theme/folder-tylix-open.svg"
+    "folder-node-open": {
+      "iconPath": "./theme/folder-node-open.svg"
     },
-    "tyx": {
-      "iconPath": "./theme/tyx.svg"
+    "folder-git": {
+      "iconPath": "./theme/folder-git.svg"
+    },
+    "folder-git-open": {
+      "iconPath": "./theme/folder-git-open.svg"
+    },
+    "folder-src": {
+      "iconPath": "./theme/folder-src.svg"
+    },
+    "folder-src-open": {
+      "iconPath": "./theme/folder-src-open.svg"
+    },
+    "folder-tests": {
+      "iconPath": "./theme/folder-tests.svg"
+    },
+    "folder-tests-open": {
+      "iconPath": "./theme/folder-tests-open.svg"
+    },
+    "folder-github": {
+      "iconPath": "./theme/folder-github.svg"
+    },
+    "folder-github-open": {
+      "iconPath": "./theme/folder-github-open.svg"
     },
     "file": {
       "iconPath": "./theme/file.svg"
     },
     "tylix-config": {
       "iconPath": "./theme/tylix-config.svg"
+    },
+    "tylix-config-light": {
+      "iconPath": "./theme/tylix-config-light.svg"
     },
     "js": {
       "iconPath": "./theme/js.svg"
@@ -55,35 +97,35 @@
     "git": {
       "iconPath": "./theme/git.svg"
     },
-    "folder-node": {
-      "iconPath": "./theme/folder-node.svg"
+    "react": {
+      "iconPath": "./theme/react.svg"
     },
-    "folder-node-open": {
-      "iconPath": "./theme/folder-node-open.svg"
+    "vue": {
+      "iconPath": "./theme/vue.svg"
     },
-    "folder-git": {
-      "iconPath": "./theme/folder-git.svg"
+    "svelte": {
+      "iconPath": "./theme/svelte.svg"
     },
-    "folder-git-open": {
-      "iconPath": "./theme/folder-git-open.svg"
+    "angular": {
+      "iconPath": "./theme/angular.svg"
     },
-    "folder-src": {
-      "iconPath": "./theme/folder-src.svg"
+    "angular-light": {
+      "iconPath": "./theme/angular-light.svg"
     },
-    "folder-src-open": {
-      "iconPath": "./theme/folder-src-open.svg"
+    "go": {
+      "iconPath": "./theme/go.svg"
     },
-    "folder-tests": {
-      "iconPath": "./theme/folder-tests.svg"
+    "rust": {
+      "iconPath": "./theme/rust.svg"
     },
-    "folder-tests-open": {
-      "iconPath": "./theme/folder-tests-open.svg"
+    "rust-light": {
+      "iconPath": "./theme/rust-light.svg"
     },
-    "folder-github": {
-      "iconPath": "./theme/folder-github.svg"
+    "node": {
+      "iconPath": "./theme/node.svg"
     },
-    "folder-github-open": {
-      "iconPath": "./theme/folder-github-open.svg"
+    "docker": {
+      "iconPath": "./theme/docker.svg"
     }
   },
   "file": "file",
@@ -119,6 +161,11 @@
     "public": "folder-tylix",
     "config": "folder-tylix",
     "dashboard": "folder-tylix",
+    "server": "folder-tylix",
+    "seeders": "folder-tylix",
+    "errors": "folder-tylix",
+    "layouts": "folder-tylix",
+    ".tylix": "folder-tylix",
     "node_modules": "folder-node",
     ".git": "folder-git",
     "src": "folder-src",
@@ -157,6 +204,11 @@
     "public": "folder-tylix-open",
     "config": "folder-tylix-open",
     "dashboard": "folder-tylix-open",
+    "server": "folder-tylix-open",
+    "seeders": "folder-tylix-open",
+    "errors": "folder-tylix-open",
+    "layouts": "folder-tylix-open",
+    ".tylix": "folder-tylix-open",
     "node_modules": "folder-node-open",
     ".git": "folder-git-open",
     "src": "folder-src-open",
@@ -172,11 +224,17 @@
     "js": "js",
     "mjs": "js",
     "cjs": "js",
-    "jsx": "js",
     "ts": "ts",
     "mts": "ts",
     "cts": "ts",
-    "tsx": "ts",
+    "jsx": "react",
+    "tsx": "react",
+    "vue": "vue",
+    "svelte": "svelte",
+    "component.ts": "angular",
+    "component.html": "angular",
+    "go": "go",
+    "rs": "rust",
     "json": "json",
     "jsonc": "json",
     "css": "css",
@@ -204,11 +262,114 @@
     ".env": "env",
     ".env.example": "env",
     ".env.local": "env",
+    "package.json": "node",
+    ".nvmrc": "node",
+    ".node-version": "node",
     "package-lock.json": "lock",
+    "angular.json": "angular",
+    "go.mod": "go",
+    "go.sum": "go",
+    "go.work": "go",
+    "Cargo.toml": "rust",
+    "Cargo.lock": "rust",
+    "Dockerfile": "docker",
+    "Containerfile": "docker",
+    ".dockerignore": "docker",
+    "docker-compose.yml": "docker",
+    "docker-compose.yaml": "docker",
+    "compose.yml": "docker",
+    "compose.yaml": "docker",
     ".gitignore": "git",
     ".gitattributes": "git"
   },
   "languageIds": {
     "tyx": "tyx"
+  },
+  "light": {
+    "folderNames": {
+      "app": "folder-tylix-light",
+      "pages": "folder-tylix-light",
+      "components": "folder-tylix-light",
+      "capabilities": "folder-tylix-light",
+      "controllers": "folder-tylix-light",
+      "models": "folder-tylix-light",
+      "migrations": "folder-tylix-light",
+      "validators": "folder-tylix-light",
+      "routes": "folder-tylix-light",
+      "jobs": "folder-tylix-light",
+      "observers": "folder-tylix-light",
+      "traits": "folder-tylix-light",
+      "channels": "folder-tylix-light",
+      "mail": "folder-tylix-light",
+      "services": "folder-tylix-light",
+      "useApi": "folder-tylix-light",
+      "middleware": "folder-tylix-light",
+      "features": "folder-tylix-light",
+      "frontend": "folder-tylix-light",
+      "views": "folder-tylix-light",
+      "logs": "folder-tylix-light",
+      "plugins": "folder-tylix-light",
+      "database": "folder-tylix-light",
+      "resources": "folder-tylix-light",
+      "public": "folder-tylix-light",
+      "config": "folder-tylix-light",
+      "dashboard": "folder-tylix-light",
+      "server": "folder-tylix-light",
+      "seeders": "folder-tylix-light",
+      "errors": "folder-tylix-light",
+      "layouts": "folder-tylix-light",
+      ".tylix": "folder-tylix-light"
+    },
+    "folderNamesExpanded": {
+      "app": "folder-tylix-open-light",
+      "pages": "folder-tylix-open-light",
+      "components": "folder-tylix-open-light",
+      "capabilities": "folder-tylix-open-light",
+      "controllers": "folder-tylix-open-light",
+      "models": "folder-tylix-open-light",
+      "migrations": "folder-tylix-open-light",
+      "validators": "folder-tylix-open-light",
+      "routes": "folder-tylix-open-light",
+      "jobs": "folder-tylix-open-light",
+      "observers": "folder-tylix-open-light",
+      "traits": "folder-tylix-open-light",
+      "channels": "folder-tylix-open-light",
+      "mail": "folder-tylix-open-light",
+      "services": "folder-tylix-open-light",
+      "useApi": "folder-tylix-open-light",
+      "middleware": "folder-tylix-open-light",
+      "features": "folder-tylix-open-light",
+      "frontend": "folder-tylix-open-light",
+      "views": "folder-tylix-open-light",
+      "logs": "folder-tylix-open-light",
+      "plugins": "folder-tylix-open-light",
+      "database": "folder-tylix-open-light",
+      "resources": "folder-tylix-open-light",
+      "public": "folder-tylix-open-light",
+      "config": "folder-tylix-open-light",
+      "dashboard": "folder-tylix-open-light",
+      "server": "folder-tylix-open-light",
+      "seeders": "folder-tylix-open-light",
+      "errors": "folder-tylix-open-light",
+      "layouts": "folder-tylix-open-light",
+      ".tylix": "folder-tylix-open-light"
+    },
+    "fileExtensions": {
+      "tyx": "tyx-light",
+      "component.ts": "angular-light",
+      "component.html": "angular-light",
+      "rs": "rust-light"
+    },
+    "fileNames": {
+      "tylix.config.js": "tylix-config-light",
+      "tylix.config.ts": "tylix-config-light",
+      "tylix.config.mjs": "tylix-config-light",
+      "angular.json": "angular-light",
+      "Cargo.toml": "rust-light",
+      "Cargo.lock": "rust-light"
+    },
+    "languageIds": {
+      "tyx": "tyx-light"
+    }
   }
 }

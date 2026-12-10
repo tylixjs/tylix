@@ -13,8 +13,9 @@ Language support for Tylix `.tyx` pages, components and capabilities.
 - **Outline** of each file's props, state, computed values and actions.
 - **Snippets**: `page`, `component`, `capability`, `act`, `aact`, `comp`, `onMount`, `useApi`, `#if`, `#ife`, `#each`, `#eachi`, `imp`.
 
-- **Color themes**: Tylix Dark and Tylix Light (*Preferences: Color Theme*).
-- **Icons**: `.tyx` files get the Tylix mark in any icon theme. The optional **Tylix Icons** theme also gives Tylix app folders (`app`, `pages`, `views`, `components`, `capabilities`, `controllers`, `models`, `migrations`, `plugins`, `logs`, …) and `tylix.config.*` their own icons. Turn it on with *Preferences: File Icon Theme* → **Tylix Icons**.
+- **Color themes**: Tylix Dark and Tylix Light (*Preferences: Color Theme*), in tylix.dev's colours: code reads exactly like the code blocks in the docs (same highlighting, same background), with the Tylix blue as the accent. Brackets keep the punctuation colour instead of VS Code's rainbow.
+- **Code spacing**: `.tyx` files open with two-space indents and the docs' line spacing (`editor.lineHeight` 1.7). Change either under `[tyx]` in your settings.
+- **Icons**: `.tyx` files get the blue Tylix mark in any icon theme. The optional **Tylix Icons** theme also gives Tylix app folders (`app`, `pages`, `views`, `components`, `server`, `controllers`, `models`, `migrations`, `plugins`, `logs`, …) and `tylix.config.*` their own icons, and shows the logos of the stacks Tylix runs on: React (`.jsx`, `.tsx`), Vue, Svelte, Angular (`.component.ts`, `angular.json`), Go (`.go`, `go.mod`), Rust (`.rs`, `Cargo.toml`), Node.js (`package.json`) and Docker (`Dockerfile`, `compose.yml`). Black logos and the Tylix blue are lightened on dark themes. Turn it on with *Preferences: File Icon Theme* → **Tylix Icons**.
 
 Only files that start with `page`, `component` or `capability` get Tylix features. Other `.tyx` files (such as code-generator templates) are highlighted as JavaScript and never get errors.
 

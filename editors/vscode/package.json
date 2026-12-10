@@ -1,8 +1,8 @@
 {
   "name": "tyx-language",
   "displayName": "Tylix (.tyx) — Language, Themes & Icons",
-  "description": "Tylix .tyx support: highlighting, live errors and type checking, completion, hover, go to definition, snippets, Tylix Dark/Light themes and Tylix file and folder icons.",
-  "version": "2.1.0",
+  "description": "Tylix .tyx support: highlighting, live errors and type checking, completion, hover, go to definition, snippets, Tylix Dark/Light themes in tylix.dev's colours, and file icons with the Tylix, React, Vue, Svelte, Angular, Go, Rust, Node.js and Docker logos.",
+  "version": "2.5.0",
   "private": true,
   "publisher": "tylix",
   "license": "MIT",
@@ -29,7 +29,14 @@
     "tyx",
     "language server",
     "icons",
-    "full-stack"
+    "themes",
+    "full-stack",
+    "react",
+    "vue",
+    "svelte",
+    "angular",
+    "go",
+    "rust"
   ],
   "main": "./dist/extension.cjs",
   "activationEvents": [
@@ -55,7 +62,7 @@
         ],
         "configuration": "./language-configuration.json",
         "icon": {
-          "light": "./icons/tyx.svg",
+          "light": "./icons/tyx-light.svg",
           "dark": "./icons/tyx.svg"
         }
       }
@@ -108,6 +115,13 @@
         }
       }
     },
+    "configurationDefaults": {
+      "[tyx]": {
+        "editor.tabSize": 2,
+        "editor.insertSpaces": true,
+        "editor.lineHeight": 1.7
+      }
+    },
     "commands": [
       {
         "command": "tylix.restartServer",
@@ -157,7 +171,7 @@
   },
   "icon": "icon.png",
   "galleryBanner": {
-    "color": "#17121F",
+    "color": "#090B0F",
     "theme": "dark"
   },
   "homepage": "https://github.com/tylixjs/tylix/tree/main/editors/vscode#readme",

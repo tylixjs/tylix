@@ -1,14 +1,21 @@
-// Generates every icon the extension ships from one vector of the Tylix
-// mark (traced from packages/create-tylix/assets/logo-mark.png):
+// Generates every icon the extension ships from the Tylix mark
+// (packages/create-tylix/assets/logo-mark.svg) and the stack logos in
+// icons/logos/:
 //
 //   icons/tylix-mark.svg       the mark itself
-//   icons/tyx.svg              .tyx file icon (also the language icon,
-//                              shown by any icon theme without its own)
+//   icons/tyx.svg              .tyx file icon on dark themes (also the
+//   icons/tyx-light.svg        language icon, shown by any icon theme
+//                              without its own) and on light themes
 //   icons/theme/*.svg          the "Tylix Icons" file icon theme
 //   icons/tylix-icon-theme.json
 //
-// The PNGs (extension icon, DevTools extension icons) are rendered from
-// icons/tylix-mark.svg with ImageMagick: `node scripts/icons.mjs --png`.
+// The mark is the brand blue (#0034CA) on light themes and a lighter blue
+// on dark ones, as on tylix.dev, so it stays readable on a dark sidebar.
+// Black logos (Rust, Angular) turn light on dark themes for the same reason.
+//
+// The extension icon (icon.png) is rendered with ImageMagick:
+// `node scripts/icons.mjs --png`. `--devtools` also renders the DevTools
+// extension's icons from the same mark.
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -16,29 +23,54 @@ import { fileURLToPath } from 'node:url'
 
 const EXT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const ICONS = path.join(EXT, 'icons')
+const LOGOS = path.join(ICONS, 'logos')
 const THEME = path.join(ICONS, 'theme')
+fs.rmSync(THEME, { recursive: true, force: true })
 fs.mkdirSync(THEME, { recursive: true })
 
-const PURPLE = '#923FFF'
+const BLUE = '#0034CA' // the brand blue, for light themes
+const BLUE_DARK = '#4D7CFF' // tylix.dev's brand blue on its dark theme
+const MONO_LIGHT = '#0F0F11'
+const MONO_DARK = '#E6E8EC'
+const GREY = '#8A94A6'
 
-// The mark in a 122 x 102 box.
+// The mark in a 552 x 366 box.
+const MARK_W = 552
+const MARK_H = 366
 const MARK_PATHS = [
-  'M0 0H122L104 20H18Z', // top bar
-  'M40 20H49V84L77 52L80 50V72L54 102L40 88Z', // stem and point
-  'M69 20H96L64 54H60V32Z', // upper stroke
+  'M0 96 74 22Q96 0 120 0H552L482 77Q462 96 436 96Z', // top bar
+  'M34 366 148 151Q160 127 190 127H290L163 366Z', // stem
+  'M218 339 294 192Q304 171 334 171H442L378 264Q368 277 353 283Z', // stroke
 ]
-const mark = (x, y, w, fill = PURPLE) => {
-  const s = w / 122
-  return `<g transform="translate(${x} ${y}) scale(${s.toFixed(4)})" fill="${fill}">${MARK_PATHS.map((d) => `<path d="${d}"/>`).join('')}</g>`
+// The mark w wide, centred on (cx, cy).
+const mark = (cx, cy, w, fill) => {
+  const s = w / MARK_W
+  const x = cx - w / 2
+  const y = cy - (MARK_H * s) / 2
+  return `<g transform="translate(${x.toFixed(3)} ${y.toFixed(3)}) scale(${s.toFixed(5)})" fill="${fill}">${MARK_PATHS.map((d) => `<path d="${d}"/>`).join('')}</g>`
 }
 const svg = (body, size = 16) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${body}</svg>\n`
 
 const write = (file, text) => fs.writeFileSync(file, text)
 
+// Icons with a light-theme twin: name -> { dark, light }. The rest are the
+// same on both.
+const twins = {}
+const icons = {}
+const icon = (name, text) => (icons[name] = text)
+const twin = (name, dark, light) => {
+  icons[name] = dark
+  icons[`${name}-light`] = light
+  twins[name] = true
+}
+
 // ------------------------------------------------------------ the mark
-write(path.join(ICONS, 'tylix-mark.svg'), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 122 102">${mark(0, 0, 122)}</svg>\n`)
-write(path.join(ICONS, 'tyx.svg'), svg(mark(1, 2.6, 14)))
+write(path.join(ICONS, 'tylix-mark.svg'), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${MARK_W} ${MARK_H}"><g fill="${BLUE}">${MARK_PATHS.map((d) => `<path d="${d}"/>`).join('')}</g></svg>\n`)
+const tyx = (fill) => svg(mark(8, 8, 15, fill))
+write(path.join(ICONS, 'tyx.svg'), tyx(BLUE_DARK))
+write(path.join(ICONS, 'tyx-light.svg'), tyx(BLUE))
+twin('tyx', tyx(BLUE_DARK), tyx(BLUE))
 
 // ------------------------------------------------------- folder shapes
 const folder = (color, open = false) =>
@@ -46,18 +78,18 @@ const folder = (color, open = false) =>
     ? `<path d="M1.5 3.5A1 1 0 0 1 2.5 2.5H6l1.5 1.5h6a1 1 0 0 1 1 1V6H4.2a1 1 0 0 0-.95.68L1.5 12Z" fill="${color}" opacity=".75"/><path d="M3.3 6.7A1 1 0 0 1 4.25 6H15a.6.6 0 0 1 .57.8l-1.8 6a1 1 0 0 1-.96.7H2a.5.5 0 0 1-.48-.65Z" fill="${color}"/>`
     : `<path d="M1.5 3.5a1 1 0 0 1 1-1H6l1.5 1.5h6a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1Z" fill="${color}"/>`
 
-// A Tylix folder: purple folder with a white mark.
-const tylixFolder = (open) => svg(folder(PURPLE, open) + mark(open ? 6.2 : 5, open ? 8 : 6.6, 7, '#fff'))
-write(path.join(THEME, 'folder-tylix.svg'), tylixFolder(false))
-write(path.join(THEME, 'folder-tylix-open.svg'), tylixFolder(true))
-write(path.join(THEME, 'folder.svg'), svg(folder('#8A94A6')))
-// Well-known folders the earlier tylix.tyx-language icon theme covered.
+// A Tylix folder: a blue folder with a white mark.
+const tylixFolder = (color, open) => svg(folder(color, open) + (open ? mark(9.4, 9.9, 7, '#fff') : mark(8, 8.6, 7.5, '#fff')))
+twin('folder-tylix', tylixFolder(BLUE_DARK, false), tylixFolder(BLUE, false))
+twin('folder-tylix-open', tylixFolder(BLUE_DARK, true), tylixFolder(BLUE, true))
+icon('folder', svg(folder(GREY)))
+icon('folder-open', svg(folder(GREY, true)))
+// Well-known folders.
 const COLORED_FOLDERS = { node: '#689F63', git: '#E8673C', src: '#4C8DD8', tests: '#D9A93B', github: '#6E7681' }
 for (const [name, color] of Object.entries(COLORED_FOLDERS)) {
-  write(path.join(THEME, `folder-${name}.svg`), svg(folder(color)))
-  write(path.join(THEME, `folder-${name}-open.svg`), svg(folder(color, true)))
+  icon(`folder-${name}`, svg(folder(color)))
+  icon(`folder-${name}-open`, svg(folder(color, true)))
 }
-write(path.join(THEME, 'folder-open.svg'), svg(folder('#8A94A6', true)))
 
 // ---------------------------------------------------------- file icons
 // A labelled badge: short text on a coloured rounded square.
@@ -69,23 +101,40 @@ const badge = (label, color, fg = '#fff') =>
 const doc = (color) =>
   svg(`<path d="M3.5 1.5h6l3 3v10h-9Z" fill="none" stroke="${color}" stroke-width="1.2" stroke-linejoin="round"/><path d="M9.5 1.5v3h3" fill="none" stroke="${color}" stroke-width="1.2"/>`)
 
-const FILES = {
-  file: doc('#8A94A6'),
-  'tylix-config': svg(`<circle cx="8" cy="8" r="7" fill="${PURPLE}"/>` + mark(4, 4.9, 8, '#fff')),
-  js: badge('JS', '#F0DB4F', '#323330'),
-  ts: badge('TS', '#3178C6'),
-  json: badge('{ }', '#CBA200'),
-  css: badge('#', '#2965F1'),
-  html: badge('<>', '#E44D26'),
-  md: badge('M↓', '#4C6EF5'),
-  env: badge('ENV', '#5B8C3A'),
-  image: svg('<rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="#26A69A" stroke-width="1.2"/><circle cx="5.5" cy="6" r="1.3" fill="#26A69A"/><path d="M2.5 12.5 6.5 8.5l2.5 2.5 2-2 3 3" fill="none" stroke="#26A69A" stroke-width="1.2" stroke-linejoin="round"/>'),
-  db: svg('<ellipse cx="8" cy="4" rx="5.5" ry="2" fill="#9C6ADE"/><path d="M2.5 4v8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V4c0 1.1-2.5 2-5.5 2S2.5 5.1 2.5 4Z" fill="#7B4FC4"/>'),
-  lock: svg('<rect x="3" y="7" width="10" height="7.5" rx="1.5" fill="#8A94A6"/><path d="M5 7V5a3 3 0 0 1 6 0v2" fill="none" stroke="#8A94A6" stroke-width="1.4"/>'),
-  git: svg('<path d="m8 1 7 7-7 7-7-7Z" fill="#F05033"/><circle cx="8" cy="8" r="1.6" fill="#fff"/>'),
+icon('file', doc(GREY))
+const config = (color) => svg(`<rect x="1" y="1" width="14" height="14" rx="3.5" fill="${color}"/>` + mark(8, 8.2, 10, '#fff'))
+twin('tylix-config', config(BLUE_DARK), config(BLUE))
+icon('js', badge('JS', '#F0DB4F', '#323330'))
+icon('ts', badge('TS', '#3178C6'))
+icon('json', badge('{ }', '#CBA200'))
+icon('css', badge('#', '#2965F1'))
+icon('html', badge('<>', '#E44D26'))
+icon('md', badge('M↓', '#4C6EF5'))
+icon('env', badge('ENV', '#5B8C3A'))
+icon('image', svg('<rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="#26A69A" stroke-width="1.2"/><circle cx="5.5" cy="6" r="1.3" fill="#26A69A"/><path d="M2.5 12.5 6.5 8.5l2.5 2.5 2-2 3 3" fill="none" stroke="#26A69A" stroke-width="1.2" stroke-linejoin="round"/>'))
+icon('db', svg('<ellipse cx="8" cy="4" rx="5.5" ry="2" fill="#9C6ADE"/><path d="M2.5 4v8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V4c0 1.1-2.5 2-5.5 2S2.5 5.1 2.5 4Z" fill="#7B4FC4"/>'))
+icon('lock', svg(`<rect x="3" y="7" width="10" height="7.5" rx="1.5" fill="${GREY}"/><path d="M5 7V5a3 3 0 0 1 6 0v2" fill="none" stroke="${GREY}" stroke-width="1.4"/>`))
+icon('git', svg('<path d="m8 1 7 7-7 7-7-7Z" fill="#F05033"/><circle cx="8" cy="8" r="1.6" fill="#fff"/>'))
+
+// ------------------------------------------------------- stack logos
+// The frontends and backends Tylix runs on, from icons/logos/ (24 x 24
+// Simple Icons paths). Black ones get a light twin for dark themes.
+const LOGO_FILES = { react: 'react', vue: 'vue', svelte: 'svelte', angular: 'angular', go: 'go', rust: 'rust', node: 'nodejs', docker: 'docker' }
+const MONO = new Set(['angular', 'rust'])
+for (const [name, file] of Object.entries(LOGO_FILES)) {
+  const source = fs.readFileSync(path.join(LOGOS, `${file}.svg`), 'utf8')
+  const inner = source.replace(/^[\s\S]*?<svg[^>]*>/, '').replace(/<\/svg>\s*$/, '')
+  // A little padding, so a logo sits in its 16 px cell like the badges.
+  const logo = (body) => `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="-1.5 -1.5 27 27">${body}</svg>\n`
+  if (MONO.has(name)) {
+    const recolor = (color) => inner.replace(/fill="#(?:000000|000|0F0F11)"/gi, `fill="${color}"`)
+    twin(name, logo(recolor(MONO_DARK)), logo(recolor(MONO_LIGHT)))
+  } else {
+    icon(name, logo(inner))
+  }
 }
-for (const [name, text] of Object.entries(FILES)) write(path.join(THEME, `${name}.svg`), text)
-fs.copyFileSync(path.join(ICONS, 'tyx.svg'), path.join(THEME, 'tyx.svg'))
+
+for (const [name, text] of Object.entries(icons)) write(path.join(THEME, `${name}.svg`), text)
 
 // ---------------------------------------------------------- the theme
 // Folders a Tylix app has (see create-tylix and the generators).
@@ -94,15 +143,11 @@ const TYLIX_FOLDERS = [
   'migrations', 'validators', 'routes', 'jobs', 'observers', 'traits',
   'channels', 'mail', 'services', 'useApi', 'middleware', 'features',
   'frontend', 'views', 'logs', 'plugins', 'database', 'resources', 'public', 'config', 'dashboard',
+  'server', 'seeders', 'errors', 'layouts', '.tylix',
 ]
 
 const defs = {}
-const def = (id, file) => (defs[id] = { iconPath: `./theme/${file}.svg` })
-for (const f of ['folder', 'folder-open', 'folder-tylix', 'folder-tylix-open', 'tyx', ...Object.keys(FILES)]) def(f, f)
-for (const name of Object.keys(COLORED_FOLDERS)) {
-  def(`folder-${name}`, `folder-${name}`)
-  def(`folder-${name}-open`, `folder-${name}-open`)
-}
+for (const name of Object.keys(icons)) defs[name] = { iconPath: `./theme/${name}.svg` }
 
 const folderNames = {}
 const folderNamesExpanded = {}
@@ -119,6 +164,55 @@ for (const [f, icon] of Object.entries(OTHER_FOLDERS)) {
   folderNamesExpanded[f] = `folder-${icon}-open`
 }
 
+const fileExtensions = {
+  tyx: 'tyx',
+  js: 'js', mjs: 'js', cjs: 'js',
+  ts: 'ts', mts: 'ts', cts: 'ts',
+  jsx: 'react', tsx: 'react',
+  vue: 'vue',
+  svelte: 'svelte',
+  'component.ts': 'angular', 'component.html': 'angular',
+  go: 'go',
+  rs: 'rust',
+  json: 'json', jsonc: 'json',
+  css: 'css', scss: 'css',
+  html: 'html', htm: 'html',
+  md: 'md', markdown: 'md',
+  env: 'env',
+  png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image', ico: 'image',
+  sqlite: 'db', db: 'db', sql: 'db',
+}
+const fileNames = {
+  'tylix.config.js': 'tylix-config',
+  'tylix.config.ts': 'tylix-config',
+  'tylix.config.mjs': 'tylix-config',
+  '.env': 'env',
+  '.env.example': 'env',
+  '.env.local': 'env',
+  'package.json': 'node',
+  '.nvmrc': 'node',
+  '.node-version': 'node',
+  'package-lock.json': 'lock',
+  'angular.json': 'angular',
+  'go.mod': 'go',
+  'go.sum': 'go',
+  'go.work': 'go',
+  'Cargo.toml': 'rust',
+  'Cargo.lock': 'rust',
+  Dockerfile: 'docker',
+  Containerfile: 'docker',
+  '.dockerignore': 'docker',
+  'docker-compose.yml': 'docker',
+  'docker-compose.yaml': 'docker',
+  'compose.yml': 'docker',
+  'compose.yaml': 'docker',
+  '.gitignore': 'git',
+  '.gitattributes': 'git',
+}
+
+// Light themes: every association whose icon has a light twin.
+const lighten = (map) => Object.fromEntries(Object.entries(map).filter(([, id]) => twins[id]).map(([k, id]) => [k, `${id}-light`]))
+
 const theme = {
   hidesExplorerArrows: false,
   iconDefinitions: defs,
@@ -129,47 +223,36 @@ const theme = {
   rootFolderExpanded: 'folder-open',
   folderNames,
   folderNamesExpanded,
-  fileExtensions: {
-    tyx: 'tyx',
-    js: 'js', mjs: 'js', cjs: 'js', jsx: 'js',
-    ts: 'ts', mts: 'ts', cts: 'ts', tsx: 'ts',
-    json: 'json', jsonc: 'json',
-    css: 'css', scss: 'css',
-    html: 'html', htm: 'html',
-    md: 'md', markdown: 'md',
-    env: 'env',
-    png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image', ico: 'image',
-    sqlite: 'db', db: 'db', sql: 'db',
-  },
-  fileNames: {
-    'tylix.config.js': 'tylix-config',
-    'tylix.config.ts': 'tylix-config',
-    'tylix.config.mjs': 'tylix-config',
-    '.env': 'env',
-    '.env.example': 'env',
-    '.env.local': 'env',
-    'package-lock.json': 'lock',
-    '.gitignore': 'git',
-    '.gitattributes': 'git',
-  },
+  fileExtensions,
+  fileNames,
   languageIds: { tyx: 'tyx' },
-  light: undefined,
+  light: {
+    folderNames: lighten(folderNames),
+    folderNamesExpanded: lighten(folderNamesExpanded),
+    fileExtensions: lighten(fileExtensions),
+    fileNames: lighten(fileNames),
+    languageIds: { tyx: 'tyx-light' },
+  },
 }
-delete theme.light
 write(path.join(ICONS, 'tylix-icon-theme.json'), `${JSON.stringify(theme, null, 2)}\n`)
-console.log(`wrote ${Object.keys(defs).length} icons, ${TYLIX_FOLDERS.length} Tylix folders`)
+console.log(`wrote ${Object.keys(defs).length} icons (${Object.keys(twins).length} with a light twin), ${TYLIX_FOLDERS.length} Tylix folders`)
 
 // --------------------------------------------------------------- PNGs
-if (process.argv.includes('--png')) {
+if (process.argv.includes('--png') || process.argv.includes('--devtools')) {
   const tmp = path.join(ICONS, '.icon-src.svg')
-  // Extension icon: the mark on a dark rounded tile, legible on both
-  // the Marketplace's light and dark backgrounds.
-  write(tmp, `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><rect width="256" height="256" rx="56" fill="#17121F"/>${mark(50, 66, 156)}</svg>`)
-  execFileSync('magick', ['-background', 'none', '-density', '300', tmp, '-resize', '256x256', path.join(EXT, 'icon.png')])
-  const devtools = path.resolve(EXT, '..', '..', 'devtools', 'extension', 'icons')
-  for (const size of [16, 32, 48, 128]) {
-    execFileSync('magick', ['-background', 'none', '-density', '600', tmp, '-resize', `${size}x${size}`, path.join(devtools, `icon-${size}.png`)])
+  // The blue mark on a white rounded tile, like the tylix.dev app icon,
+  // with a hairline so the tile shows on the Marketplace's light pages.
+  write(tmp, `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><rect x="1" y="1" width="254" height="254" rx="56" fill="#fff" stroke="#E6E8EC" stroke-width="2"/>${mark(128, 128, 176, BLUE)}</svg>`)
+  if (process.argv.includes('--png')) {
+    execFileSync('magick', ['-background', 'none', '-density', '300', tmp, '-resize', '256x256', path.join(EXT, 'icon.png')])
+    console.log('wrote icon.png')
+  }
+  if (process.argv.includes('--devtools')) {
+    const devtools = path.resolve(EXT, '..', '..', 'devtools', 'extension', 'icons')
+    for (const size of [16, 32, 48, 128]) {
+      execFileSync('magick', ['-background', 'none', '-density', '600', tmp, '-resize', `${size}x${size}`, path.join(devtools, `icon-${size}.png`)])
+    }
+    console.log('wrote devtools/extension/icons/*.png')
   }
   fs.rmSync(tmp)
-  console.log('wrote icon.png and devtools/extension/icons/*.png')
 }
