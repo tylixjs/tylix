@@ -32,6 +32,11 @@ const __tylixNav = {
 }
 
 export function __tylixPage(def) {
+  // Rendering on the server (ssr/environment.js).
+  if (typeof window !== 'undefined' && window.__TYLIX_SERVER_CAPTURE__) {
+    window.__TYLIX_SERVER_CAPTURE__(def)
+    return
+  }
   if (__tylixCapture) {
     __tylixCapture(def)
     return
@@ -48,10 +53,10 @@ export function __tylixPage(def) {
 // updates the title and styles right before the DOM changes, and
 // { shown() }, called once the page is in the DOM, before its onMount.
 async function __tylixShowPage(def, nav) {
+  const ssr = nav ? null : __tylixTakeSsr(def)
+  if (ssr) return __tylixShowServerPage(def, ssr)
   const instance = def.create()
-  const components = {}
-  if (typeof __tylixSharedComponents === 'function') __tylixSharedComponents(components)
-  def.components(components)
+  const components = __tylixComponents(def)
   if (!nav && def.loading) def.loading(document)
 
   // If __ready() rejects (a failed needs/prefetch call), log it and keep
@@ -143,6 +148,13 @@ function __tylixCanTransition() {
   return !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
 }
 
+function __tylixComponents(def) {
+  const components = {}
+  if (typeof __tylixSharedComponents === 'function') __tylixSharedComponents(components)
+  def.components(components)
+  return components
+}
+
 async function __tylixMountLayout(layoutDef, components) {
   const instance = layoutDef.create()
   if (typeof instance.__ready === 'function') {
@@ -152,15 +164,19 @@ async function __tylixMountLayout(layoutDef, components) {
       console.error('layout ready failed:', err)
     }
   }
+  return __tylixRenderLayout(layoutDef, instance, components)
+}
+
+function __tylixRenderLayout(layoutDef, instance, components) {
   let dispose = null
   const node = createRoot((d) => {
     dispose = d
     return layoutDef.render(document, instance, components)
   })
-  const slot = node.querySelector('[data-tylix-slot]')
+  const slot = __tylixFindSlot(node)
   if (!slot) throw new Error('_layout.tyx is missing a data-tylix-slot element')
   // A fragment empties when it is inserted; keep its first element.
-  const root = node.nodeType === 11 ? Array.from(node.childNodes) : node
+  const root = __tylixRootNodes(node)
   return {
     key: layoutDef.key,
     instance,
@@ -172,6 +188,97 @@ async function __tylixMountLayout(layoutDef, components) {
       if (Array.isArray(root)) root.forEach((n) => n.remove())
     },
   }
+}
+
+// The page and its layout, rendered in one synchronous step, the same way
+// on the server (its second pass) and in the browser adopting the
+// server's nodes, so both create the same nodes in the same order.
+function __tylixBuild(def, instance, components) {
+  let disposePage = null
+  const pageRoot = createRoot((dispose) => {
+    disposePage = dispose
+    return def.render(document, instance, components)
+  })
+  const layout = def.layout ? __tylixRenderLayout(def.layout, def.layout.create(), components) : null
+  return { instance, pageRoot, disposePage, layout }
+}
+
+function __tylixPlace(app, built) {
+  if (built.layout) built.layout.slot.appendChild(built.pageRoot)
+  app.appendChild(built.layout ? built.layout.node : built.pageRoot)
+}
+
+function __tylixDiscard(built) {
+  try {
+    built.disposePage()
+    destroyInstance(built.instance)
+    if (built.layout) built.layout.dispose()
+  } catch (err) {
+    console.error('Tylix: discarding a render failed:', err)
+  }
+}
+
+// A page the server rendered: restore what it loaded, adopt its nodes
+// (runtime/hydrate.js), then go on as after any first render: init, needs,
+// onMount.
+async function __tylixShowServerPage(def, ssr) {
+  const states = {}
+  for (const name of Object.keys(ssr.states || {})) states[name] = __tylixDecode(ssr.states[name])
+  __tylixRestoreCapabilities(states)
+  __tylixServeLoads(ssr.loads)
+  const components = __tylixComponents(def)
+  const app = document.getElementById('app')
+
+  let built = null
+  let instance = def.create()
+  const problem = __tylixHydrate(app, ssr.order, () => {
+    built = __tylixBuild(def, instance, components)
+    __tylixPlace(app, built)
+  })
+  if (problem) {
+    if (ssr.warn) console.warn('Tylix: the page was rendered again in the browser: ' + problem + '.')
+    if (built) __tylixDiscard(built)
+    else destroyInstance(instance)
+    instance = def.create()
+    built = __tylixBuild(def, instance, components)
+    if (built.layout) built.layout.slot.appendChild(built.pageRoot)
+    app.replaceChildren(built.layout ? built.layout.node : built.pageRoot)
+  }
+  __tylixReport({ type: 'hydrate', url: location.href, page: def.name, adopted: !problem, reason: problem || undefined })
+  __tylixCurrent = { instance, disposePage: built.disposePage, layout: built.layout }
+  __tylixStartDeferredInits()
+
+  const layout = built.layout
+  if (typeof instance.__ready === 'function') {
+    try {
+      await instance.__ready()
+    } catch (err) {
+      console.error('ready failed:', err)
+    }
+  }
+  if (layout && typeof layout.instance.__ready === 'function') {
+    try {
+      await layout.instance.__ready()
+    } catch (err) {
+      console.error('layout ready failed:', err)
+    }
+  }
+  if (layout && typeof layout.instance.__onMount === 'function') {
+    try {
+      keepMountCleanup(layout.instance, await layout.instance.__onMount())
+    } catch (err) {
+      console.error('layout onMount failed:', err)
+    }
+  }
+  if (def.navigation) __tylixInstallNavigation()
+  if (typeof instance.__onMount === 'function') {
+    try {
+      keepMountCleanup(instance, await instance.__onMount())
+    } catch (err) {
+      console.error('onMount failed:', err)
+    }
+  }
+  return true
 }
 
 // The page goes away: its effects stop, its components and the page
@@ -254,7 +361,9 @@ function __tylixLinkTarget(target, event) {
 function __tylixFetchPage(href) {
   return fetch(href, {
     credentials: 'same-origin',
-    headers: { Accept: 'text/html' },
+    // The server then skips rendering the page itself (ssr): this page
+    // renders here.
+    headers: { Accept: 'text/html', 'X-Tylix-Navigation': '1' },
   }).then(async (res) => {
     // A 404 or an error answered as JSON (servers send pages only to
     // navigations) is not text/html: the caller then loads it normally.

@@ -276,6 +276,9 @@ type server struct {
 	frontendAuth    bool
 	channelsPortEnv string
 	renderer        *renderPool // SSR: the render workers
+	// Native .tyx pages rendered on the server too (the bundle's ssr): the
+	// same pool as renderer.
+	pageRenderer *renderPool
 }
 
 // Handler is the finished server as an http.Handler. Serve it with a
@@ -304,6 +307,14 @@ func (a *App) Handler() (http.Handler, error) {
 		renderer.warm()
 		a.renderer = renderer
 	}
+	var pageRenderer *renderPool
+	if renderer == nil && a.pages != nil && a.pages.Manifest().SSR {
+		// Native .tyx pages: page render workers (contract/pages/render.md).
+		pageRenderer = newRenderPool(newPageRenderOptions(a.baseDir, a.pages.Manifest().BuiltWith.Compiler, a.env.Get), logger)
+		pageRenderer.warm()
+		renderer = pageRenderer
+		a.renderer = renderer
+	}
 	return &server{
 		services:        a.services,
 		documents:       a.Documents(),
@@ -319,6 +330,7 @@ func (a *App) Handler() (http.Handler, error) {
 		frontendAuth:    me != nil && me.Pattern == "/api/me",
 		channelsPortEnv: a.env.Get("CHANNELS_PORT"),
 		renderer:        renderer,
+		pageRenderer:    pageRenderer,
 	}, nil
 }
 
@@ -671,6 +683,47 @@ func (s *server) renderFailure(info *RequestInfo, r *http.Request, f *failure) *
 	return jsonResponse(500, ordered.New("error", shown))
 }
 
+// serverRenderPage is a page with ssr: its document, with the page
+// rendered into it by a page render worker, for a browser loading it (or a
+// crawler). Client navigation's fetch gets the plain document, as does any
+// request when the render fails. Never cached by a shared cache: it can
+// hold the visitor's own data.
+func (s *server) serverRenderPage(html []byte, info *RequestInfo, r *http.Request) *response {
+	mode := r.Header.Get("Sec-Fetch-Mode")
+	navigationFetch := r.Header.Get("X-Tylix-Navigation") != "" || (mode != "" && mode != "navigate")
+	body := html
+	if !navigationFetch && r.Method == http.MethodGet {
+		load := func(url string) (int, []byte) {
+			if strings.HasPrefix(url, assetsPath) {
+				data, _, err := s.pages.Asset(url, "")
+				if err != nil || data == nil {
+					return 404, nil
+				}
+				return 200, data
+			}
+			return s.inProcessGet(r, info, url, pageVisitorHeaders)
+		}
+		scheme := "http"
+		if s.config.TrustProxy && r.Header.Get("X-Forwarded-Proto") == "https" {
+			scheme = "https"
+		}
+		origin := "http://localhost"
+		if r.Host != "" {
+			origin = scheme + "://" + r.Host
+		}
+		out := s.pageRenderer.renderPage(r.Context(), info.URL, origin, r.UserAgent(), r.Header.Get("Accept-Language"), html, load)
+		switch {
+		case out.page:
+			body = []byte(out.html)
+		case out.err != "" && !out.quiet:
+			s.log.Error("Server rendering of "+info.Path+" failed; the page renders in the browser instead: "+out.err, "requestId", info.ID)
+		}
+	}
+	res := htmlResponse(200, "text/html", body)
+	res.header.Set("Cache-Control", "private, no-cache")
+	return res
+}
+
 // bundleAsset is a shared script file of a format 2 bundle
 // (/_tylix/assets/...), compressed as the build did when the request
 // accepts it. Its name carries a hash of its contents: cached for good.
@@ -833,6 +886,9 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 				html := s.renderPage(page.File, page.Props, info)
 				if html == nil {
 					return failureResponse(&failure{internal: "page " + page.File + " failed to render"})
+				}
+				if s.pageRenderer != nil {
+					return s.serverRenderPage(html, info, r)
 				}
 				return htmlResponse(200, "text/html", html)
 			}

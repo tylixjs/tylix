@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { checkCompiledSsr } from './doctor.js'
+import { checkCompiledPageSsr, checkCompiledSsr } from './doctor.js'
 import { serverBuildHash } from '../frontend/serverRender.js'
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'frontend', 'renderWorker.js')
@@ -111,4 +111,49 @@ test('doctor says when Node for the render workers is missing', { skip: !posix }
       assert.match(results['render worker'].fail, /can't start \/nonexistent\/node/)
     }),
   ),
+)
+
+const PAGE_WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server', 'pageRenderWorker.js')
+
+// .tyx pages with ssr: true on a compiled backend: the page bundle and the
+// page render worker, which must run the compiler the bundle was built with.
+async function pageCheck(manifest) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-doctor-page-ssr-'))
+  try {
+    if (manifest) {
+      await fs.mkdir(path.join(dir, '.tylix', 'pages'), { recursive: true })
+      await fs.writeFile(path.join(dir, '.tylix', 'pages', 'manifest.json'), JSON.stringify(manifest))
+    }
+    const results = {}
+    const check = async (label, run) => {
+      try {
+        const out = await run()
+        results[label] = out?.constructor?.name === 'Warning' ? { warn: out.message } : { ok: out }
+        return out
+      } catch (err) {
+        results[label] = { fail: err.message }
+        return null
+      }
+    }
+    await checkCompiledPageSsr({ check, baseDir: dir, compiled: { label: 'Go' }, production: true })
+    return results
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+}
+
+test('doctor checks the page render worker of a .tyx app with ssr', { skip: !posix }, () =>
+  withEnv({ TYLIX_PAGE_SSR_WORKER: PAGE_WORKER, TYLIX_NODE: process.execPath }, async () => {
+    const { version } = JSON.parse(await fs.readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'compiler', 'package.json'), 'utf8'))
+    let results = await pageCheck({ version: 2, ssr: true, builtWith: { compiler: version } })
+    assert.match(results['SSR page bundle'].ok, new RegExp(`built with @tylix/compiler ${version}`))
+    assert.match(results['page render worker'].ok, new RegExp(`starts with @tylix/compiler ${version}`), JSON.stringify(results))
+    results = await pageCheck({ version: 2, ssr: true, builtWith: { compiler: '0.0.1' } })
+    assert.match(results['page render worker'].fail, /runs @tylix\/compiler .*built with 0\.0\.1/)
+    results = await pageCheck({ version: 2, builtWith: { compiler: version } })
+    assert.match(results['SSR page bundle'].fail, /built without ssr/)
+    assert.equal(results['page render worker'], undefined)
+    results = await pageCheck(null)
+    assert.match(results['SSR page bundle'].fail, /missing: run "tylix build"/)
+  }),
 )

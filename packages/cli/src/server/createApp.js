@@ -50,6 +50,7 @@ import {
   pickNotFound,
 } from './pageSources.js'
 import { ASSETS_PATH, compressAsset, loadPageBundle, pageRenderSettings, sharedComponents } from './pageBundle.js'
+import { createPageSsr } from './pageSsr.js'
 
 export { errorPageCandidates, isErrorPageFile } from './pageSources.js'
 import {
@@ -349,7 +350,7 @@ function sendAsset(req, res, versions) {
 // pageBundle.js): the routes, not-found pages and error pages
 // registerPageRoutes() would serve, already compiled, so a request only
 // puts its props into the page.
-export function registerBundleRoutes(router, bundle) {
+export function registerBundleRoutes(router, bundle, { ssr = null, compiler = null } = {}) {
   const sendHtml = (res, status, html) => {
     res.status(status)
     res.setHeader('Content-Type', 'text/html')
@@ -358,9 +359,18 @@ export function registerBundleRoutes(router, bundle) {
 
   router.get(`${ASSETS_PATH}:file`, (req, res) => sendAsset(req, res, bundle.asset(`${ASSETS_PATH}${req.params.file}`)))
 
+  const readAsset = (src) => bundle.asset(src)?.identity?.toString('utf8') ?? null
   const routes = []
   for (const page of bundle.pages) {
-    router.get(page.route, async (req, res) => sendHtml(res, 200, await bundle.render(page.file, req.params)))
+    router.get(page.route, async (req, res) => {
+      let html = await bundle.render(page.file, req.params)
+      if (ssr && compiler) {
+        html = await ssr(req, html, { renderPageOnServer: compiler.renderPageOnServer, readAsset })
+        // A rendered page can hold the visitor's own data.
+        res.setHeader('Cache-Control', 'private, no-cache')
+      }
+      sendHtml(res, 200, html)
+    })
     // Home.tyx at "/" is the second route of the same page.
     if (!(page.route === '/' && page.file === 'Home.html')) routes.push(page.route)
   }
@@ -390,7 +400,7 @@ export function registerBundleRoutes(router, bundle) {
 export async function registerPageRoutes(
   router,
   baseDir,
-  { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, navigation = false, viewTransitions = false, events, backend = null },
+  { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, navigation = false, viewTransitions = false, events, backend = null, ssr = null },
 ) {
   const pagesDir = path.join(baseDir, 'app', 'pages')
   if (!(await pathExists(pagesDir))) {
@@ -444,10 +454,15 @@ export async function registerPageRoutes(
   // source, layout, components, API helpers, stylesheets. `ctx.source`
   // is set as soon as it's known so a failure later still gets a code
   // frame in the dev error page.
+  // The compiler the newest page was prepared with: its server render
+  // matches the runtime in that page.
+  let latestCompiler = staticCompiler
+
   async function preparePage(filePath, ctx) {
     const compiler = hotReloadCompiler
       ? await import(`${compilerEntryUrl}?t=${Date.now()}`)
       : staticCompiler
+    latestCompiler = compiler
     const {
       renderPageDocument,
       diagnoseTyx,
@@ -709,8 +724,16 @@ export async function registerPageRoutes(
   for (const { filePath, routePath } of discovered.pages) {
     router.get(routePath, async (req, res) => {
       res.setHeader('Content-Type', 'text/html')
-      const { html, ok } = await renderFileSafely(filePath, req.params, { requestId: req.id, path: req.url })
+      let { html, ok } = await renderFileSafely(filePath, req.params, { requestId: req.id, path: req.url })
       if (!ok) res.status(500)
+      else if (ssr && latestCompiler) {
+        html = await ssr(req, html, {
+          renderPageOnServer: latestCompiler.renderPageOnServer,
+          readAsset: (src) => servedAssets.get(src)?.identity?.toString('utf8') ?? null,
+        })
+        // A rendered page can hold the visitor's own data.
+        res.setHeader('Cache-Control', 'private, no-cache')
+      }
       res.end(html)
     })
     if (routePath !== '/' || filePath !== discovered.homeFile) registered.push(routePath)
@@ -1003,9 +1026,11 @@ export async function createApp(
         )
       }
     }
+    const ssr = settings.ssr ? createPageSsr(router, { production }) : null
     pages = bundle
-      ? registerBundleRoutes(router, bundle)
+      ? registerBundleRoutes(router, bundle, { ssr, compiler: ssr ? await import('@tylix/compiler') : null })
       : await registerPageRoutes(router, baseDir, {
+          ssr,
           hotReloadCompiler,
           production,
           compilerOptions: settings.language,

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -57,6 +58,13 @@ pub(crate) struct Inner {
     document: Option<DocumentFn>,
     // SSR's render workers: an "ssr" readiness check and /metrics.
     renderer: Option<Arc<RenderPool>>,
+    // Native .tyx pages rendered on the server too (the bundle's `ssr`):
+    // the same pool as `renderer`.
+    page_renderer: Option<Arc<RenderPool>>,
+    // The shared script files, for page render workers that ask for them.
+    page_assets: Arc<HashMap<String, Arc<[u8]>>>,
+    // The router as handlers see it, for a page render's API calls.
+    in_process: Arc<OnceLock<InProcess>>,
     started: Instant,
     maintenance: Maintenance,
 }
@@ -105,6 +113,8 @@ pub struct App {
     layers: Vec<Layer>,
     errors: Vec<String>,
     maintenance_file: PathBuf,
+    // The app folder (App::app_dir): where page render workers run.
+    app_root: Option<PathBuf>,
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -213,6 +223,59 @@ impl Inner {
                 None
             }
         }
+    }
+
+    // A page with `ssr`: its document, with the page rendered into it by a
+    // page render worker, for a browser loading it (or a crawler). Client
+    // navigation's fetch gets the plain document, as does any request when
+    // the render fails. Never cached by a shared cache: it can hold the
+    // visitor's own data.
+    async fn server_render_page(
+        &self,
+        renderer: &Arc<RenderPool>,
+        html: Vec<u8>,
+        info: &RequestInfo,
+        headers: &HeaderMap,
+    ) -> Response {
+        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+        let navigation_fetch = header("x-tylix-navigation").is_some()
+            || header("sec-fetch-mode").is_some_and(|mode| mode != "navigate");
+        let mut body = html;
+        if !navigation_fetch && info.method == Method::GET {
+            let load = {
+                let (in_process, info, headers) = (self.in_process.clone(), info.clone(), headers.clone());
+                let assets = self.page_assets.clone();
+                move |url: String| -> LoadFuture {
+                    let (in_process, info, headers, assets) = (in_process.clone(), info.clone(), headers.clone(), assets.clone());
+                    Box::pin(async move {
+                        if url.starts_with("/_tylix/assets/") {
+                            return match assets.get(&url) {
+                                Some(bytes) => (200, bytes.to_vec()),
+                                None => (404, Vec::new()),
+                            };
+                        }
+                        match in_process_get(&in_process, &info, &headers, &url, &PAGE_VISITOR).await {
+                            Some((status, body)) => (status.as_u16(), body),
+                            None => (500, br#"{"error":"Server error"}"#.to_vec()),
+                        }
+                    })
+                }
+            };
+            let scheme = if self.config.trust_proxy && header("x-forwarded-proto") == Some("https") { "https" } else { "http" };
+            let origin = header("host").map(|host| format!("{scheme}://{host}")).unwrap_or_else(|| "http://localhost".into());
+            let visitor = (header("user-agent").unwrap_or(""), header("accept-language").unwrap_or(""));
+            match renderer.render_page(&info.url, &origin, visitor, &body, &load).await {
+                RenderOutcome::Page { html, .. } => body = html.into_bytes(),
+                RenderOutcome::Failed { error, quiet: false } => {
+                    tracing::error!(request_id = %info.id, "Server rendering of {} failed; the page renders in the browser instead: {error}", info.path);
+                }
+                _ => {}
+            }
+        }
+        let mut res = html_response(StatusCode::OK, "text/html", body);
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+        res
     }
 
     // The app's errors/<status> page with the six error props, or None.
@@ -542,7 +605,10 @@ impl Inner {
                     Err(_) => return failure_response(Failure::BadRequest),
                     Ok(Some(page)) => {
                         return match self.render_page(&page.file, &page.props, info) {
-                            Some(html) => html_response(StatusCode::OK, "text/html", html),
+                            Some(html) => match &self.page_renderer {
+                                Some(renderer) => self.server_render_page(renderer, html, info, headers).await,
+                                None => html_response(StatusCode::OK, "text/html", html),
+                            },
                             None => failure_response(Failure::Internal(format!("page {} failed to render", page.file))),
                         };
                     }
@@ -743,11 +809,19 @@ struct InProcess {
 // logging or compression), as the visitor of `headers`: their Cookie and
 // Authorization, `Accept: application/json`. A failure is answered as an
 // API client gets it (JSON). Set-Cookie is never passed on.
+// The visitor's headers an in-process GET gets: a hosted frontend's load()
+// (contract/frontend/render.md), and a .tyx page's fetch, which a browser
+// would also send with its language and user agent (contract/pages).
+const VISITOR: [header::HeaderName; 2] = [header::COOKIE, header::AUTHORIZATION];
+const PAGE_VISITOR: [header::HeaderName; 4] =
+    [header::COOKIE, header::AUTHORIZATION, header::ACCEPT_LANGUAGE, header::USER_AGENT];
+
 async fn in_process_get(
     cell: &OnceLock<InProcess>,
     info: &RequestInfo,
     headers: &HeaderMap,
     url: &str,
+    forward: &[header::HeaderName],
 ) -> Option<(StatusCode, Vec<u8>)> {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
@@ -757,9 +831,9 @@ async fn in_process_get(
         .method(Method::GET)
         .uri(url)
         .header(header::ACCEPT, "application/json");
-    for name in [header::COOKIE, header::AUTHORIZATION] {
-        for value in headers.get_all(&name) {
-            builder = builder.header(&name, value.clone());
+    for name in forward {
+        for value in headers.get_all(name) {
+            builder = builder.header(name, value.clone());
         }
     }
     let Ok(mut req) = builder.body(Body::empty()) else {
@@ -785,7 +859,7 @@ async fn in_process_get(
 // The app's own GET /api/me, in-process with the page request's
 // credentials: its body when it answers 200 with an object.
 async fn session_user(cell: &OnceLock<InProcess>, info: &RequestInfo, headers: &HeaderMap) -> Option<Value> {
-    let (status, body) = in_process_get(cell, info, headers, "/api/me").await?;
+    let (status, body) = in_process_get(cell, info, headers, "/api/me", &VISITOR).await?;
     if status != StatusCode::OK {
         return None;
     }
@@ -856,7 +930,7 @@ fn hosted_document(
                     move |url: String| -> LoadFuture {
                         let (in_process, info, headers) = (in_process.clone(), info.clone(), headers.clone());
                         Box::pin(async move {
-                            match in_process_get(&in_process, &info, &headers, &url).await {
+                            match in_process_get(&in_process, &info, &headers, &url, &VISITOR).await {
                                 Some((status, body)) => (status.as_u16(), body),
                                 None => (500, br#"{"error":"Server error"}"#.to_vec()),
                             }
@@ -995,6 +1069,7 @@ impl App {
             layers: Vec::new(),
             errors: Vec::new(),
             maintenance_file: PathBuf::from(MAINTENANCE_FILE),
+            app_root: None,
         }
     }
 
@@ -1067,6 +1142,7 @@ impl App {
     pub fn app_dir(mut self, dir: impl AsRef<Path>) -> Self {
         let dir = dir.as_ref();
         self.maintenance_file = dir.join(MAINTENANCE_FILE);
+        self.app_root = Some(dir.to_path_buf());
         let pages = dir.join(".tylix").join("pages");
         if pages.join("manifest.json").exists() {
             match Bundle::from_dir(&pages) {
@@ -1181,6 +1257,39 @@ impl App {
             }
             (None, None) => None,
         };
+        // Native .tyx pages with `ssr`: page render workers
+        // (contract/pages/render.md).
+        let page_renderer = match (&self.pages, &pool) {
+            (Some(pages), None) if pages.manifest().ssr => {
+                let env = &self.env;
+                let dir = self
+                    .app_root
+                    .clone()
+                    .or_else(|| std::env::current_dir().ok())
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let renderer = RenderPool::new(RenderOptions::for_pages(
+                    &dir,
+                    pages.manifest().built_with.compiler.clone(),
+                    |key| env.get(key),
+                ));
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    renderer.warm();
+                }
+                Some(renderer)
+            }
+            _ => None,
+        };
+        let mut page_assets = HashMap::new();
+        if page_renderer.is_some() {
+            pool.clone_from(&page_renderer);
+            if let Some(pages) = &self.pages {
+                for url in pages.manifest().assets.keys() {
+                    if let Ok(Some((bytes, _))) = pages.asset(url, "") {
+                        page_assets.insert(url.clone(), Arc::<[u8]>::from(bytes));
+                    }
+                }
+            }
+        }
         let shared = Shared(Arc::new(Inner {
             config: self.config,
             pages: self.pages,
@@ -1188,6 +1297,9 @@ impl App {
             checks: self.checks,
             document,
             renderer: pool,
+            page_renderer,
+            page_assets: Arc::new(page_assets),
+            in_process: in_process.clone(),
             started: Instant::now(),
             maintenance: Maintenance::new(self.maintenance_file),
         }));

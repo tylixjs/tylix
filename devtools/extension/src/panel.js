@@ -125,20 +125,22 @@
 
   // Client navigations (navigation: "client"), newest first: what was
   // prefetched, how long a page change took, and why a link loaded the
-  // whole document instead.
+  // whole document instead. With ssr: true, a 'hydrate' event says whether
+  // the browser kept the server's HTML or had to render the page again.
   const NAV_LABELS = { navigate: 'swap', prefetch: 'prefetch', reload: 'full load', cancelled: 'cancelled' }
+  const kindOf = (e) => (e.type === 'hydrate' ? (e.adopted ? 'server HTML kept' : 'rendered again') : NAV_LABELS[e.type] ?? e.type)
   function renderNavigations() {
     els.navigations.replaceChildren()
     const events = (snapshot.navigations ?? []).slice().reverse()
     for (const e of events) {
       const li = document.createElement('li')
-      li.className = `nav nav-${e.type}`
+      li.className = `nav nav-${e.type}${e.type === 'hydrate' && !e.adopted ? ' nav-mismatch' : ''}`
       const kind = document.createElement('span')
       kind.className = 'kind'
-      kind.textContent = NAV_LABELS[e.type] ?? e.type
+      kind.textContent = kindOf(e)
       const where = document.createElement('span')
       where.className = 'name'
-      where.textContent = pathOf(e.url)
+      where.textContent = e.url ? pathOf(e.url) : e.page ?? ''
       li.append(kind, where)
       const note = e.type === 'navigate' ? `${e.ms} ms${e.prefetched ? ', prefetched' : ''}` : e.reason
       if (note) {
@@ -150,7 +152,7 @@
       li.title = `${new Date(e.at).toLocaleTimeString()}${e.trigger ? ` · ${e.trigger}` : ''}`
       els.navigations.append(li)
     }
-    if (!events.length) els.navigations.append(noneRow('None yet. With navigation: "client", page changes show here.'))
+    if (!events.length) els.navigations.append(noneRow('None yet. With navigation: "client" or ssr: true, page changes show here.'))
   }
 
   function pathOf(url) {

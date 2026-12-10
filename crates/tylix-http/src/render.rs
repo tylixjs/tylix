@@ -36,6 +36,9 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot, watch};
 pub const RENDER_PROTOCOL_VERSION: u64 = 1;
 /// Where `@tylix/cli` keeps the worker, under `node_modules`.
 pub const WORKER_PATH: &str = "@tylix/cli/src/frontend/renderWorker.js";
+/// The worker for native .tyx pages (`contract/pages/render.md`).
+pub const PAGE_WORKER_PATH: &str = "@tylix/cli/src/server/pageRenderWorker.js";
+const ASSETS_PATH: &str = "/_tylix/assets/";
 const MAX_LOADS: usize = 32;
 const MAX_FRAME: usize = 256 * 1024 * 1024;
 const RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -58,6 +61,12 @@ pub struct RenderOptions {
     pub entry: PathBuf,
     /// The manifest's `serverBuild`: a worker reporting another is refused.
     pub build: Option<String>,
+    /// The worker script under `node_modules` ([`WORKER_PATH`] or
+    /// [`PAGE_WORKER_PATH`]).
+    pub worker_path: &'static str,
+    /// What `build` identifies, for the message when a worker reports
+    /// another (`dist/server`, or the compiler for .tyx pages).
+    pub build_label: &'static str,
     /// Workers in the pool (`TYLIX_RENDER_WORKERS`, default half the CPUs).
     pub workers: usize,
     /// Per render, from the request to the result (`TYLIX_RENDER_TIMEOUT_MS`).
@@ -132,6 +141,8 @@ impl RenderOptions {
             dir: dir.to_path_buf(),
             entry: dir.join("dist").join("server").join("entry-server.js"),
             build,
+            worker_path: WORKER_PATH,
+            build_label: "a different dist/server than this server's build: run `tylix build` again and deploy both",
             workers,
             timeout: Duration::from_millis(timeout),
             env,
@@ -142,20 +153,35 @@ impl RenderOptions {
         }
     }
 
+    /// The settings for an app's native .tyx pages: the page render worker
+    /// (`TYLIX_PAGE_SSR_WORKER`, else found under `node_modules`), which
+    /// must run the `compiler` the bundle was built with.
+    pub fn for_pages(dir: &Path, compiler: Option<String>, get: impl Fn(&str) -> Option<String>) -> Self {
+        let mut opts = Self::new(dir, compiler, &get);
+        opts.script = get("TYLIX_PAGE_SSR_WORKER").filter(|v| !v.is_empty()).map(PathBuf::from);
+        opts.entry = dir.join(".tylix").join("pages");
+        opts.worker_path = PAGE_WORKER_PATH;
+        opts.build_label =
+            "another @tylix/compiler than the one that built .tylix/pages: install the same version, or run `tylix build` again";
+        opts
+    }
+
     fn script(&self) -> Result<PathBuf, String> {
         if let Some(script) = &self.script {
             return Ok(script.clone());
         }
         let start = std::path::absolute(&self.dir).unwrap_or_else(|_| self.dir.clone());
         for dir in start.ancestors() {
-            let candidate = dir.join("node_modules").join(WORKER_PATH);
+            let candidate = dir.join("node_modules").join(self.worker_path);
             if candidate.is_file() {
                 return Ok(candidate);
             }
         }
         Err(format!(
-            "server rendering needs @tylix/cli's render worker (node_modules/{WORKER_PATH}), not found from {}: run npm install in the app, or set TYLIX_SSR_WORKER",
-            start.display()
+            "server rendering needs @tylix/cli's render worker (node_modules/{}), not found from {}: run npm install in the app, or set {}",
+            self.worker_path,
+            start.display(),
+            if self.worker_path == PAGE_WORKER_PATH { "TYLIX_PAGE_SSR_WORKER" } else { "TYLIX_SSR_WORKER" }
         ))
     }
 }
@@ -259,9 +285,10 @@ impl Worker {
             state,
         });
         let build = opts.build.clone();
+        let build_label = opts.build_label;
         tokio::spawn(async move {
             let reason = tokio::select! {
-                reason = read(stdout, &control, &state_tx, build.as_deref()) => reason,
+                reason = read(stdout, &control, &state_tx, build.as_deref(), build_label) => reason,
                 () = control.kill.notified() => control
                     .kill_reason
                     .lock()
@@ -354,7 +381,13 @@ impl Worker {
 
 // Reads the hello, then routes each message to its render. Returns why it
 // stopped.
-async fn read(mut stdout: ChildStdout, control: &Control, state: &watch::Sender<State>, build: Option<&str>) -> String {
+async fn read(
+    mut stdout: ChildStdout,
+    control: &Control,
+    state: &watch::Sender<State>,
+    build: Option<&str>,
+    build_label: &str,
+) -> String {
     let hello = match read_frame(&mut stdout).await {
         Ok(Some((header, _))) => header,
         Ok(None) => return "the render worker exited before it was ready".into(),
@@ -375,7 +408,7 @@ async fn read(mut stdout: ChildStdout, control: &Control, state: &watch::Sender<
     if let Some(expected) = build
         && hello["build"].as_str() != Some(expected)
     {
-        return "the render worker loaded a different dist/server than this server's build: run `tylix build` again and deploy both".into();
+        return format!("the render worker loaded {build_label}");
     }
     control
         .answers_pings
@@ -712,7 +745,40 @@ impl RenderPool {
         self.monitor();
         let timeout = self.opts.timeout;
         let started = Instant::now();
-        let outcome = match tokio::time::timeout(timeout, self.exchange(url, session, error, load)).await {
+        let request = json!({ "render": { "url": url, "session": session, "error": error } });
+        let outcome = match tokio::time::timeout(timeout, self.exchange(request, &[], false, load)).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(error)) => RenderOutcome::Failed { error, quiet: false },
+            Err(_) => RenderOutcome::Failed {
+                error: format!(
+                    "the render took longer than {} ms (TYLIX_RENDER_TIMEOUT_MS)",
+                    timeout.as_millis()
+                ),
+                quiet: false,
+            },
+        };
+        self.record(&outcome, started.elapsed());
+        outcome
+    }
+
+    /// Renders a native .tyx page from its finished `document`
+    /// (`contract/pages/render.md`). `load` answers the page's API calls
+    /// and the worker's requests for the shared script files
+    /// (`/_tylix/assets/...`). A `Page` outcome's `html` is the whole
+    /// document.
+    pub async fn render_page(
+        &self,
+        url: &str,
+        origin: &str,
+        (user_agent, language): (&str, &str),
+        document: &[u8],
+        load: &(dyn Fn(String) -> LoadFuture + Send + Sync),
+    ) -> RenderOutcome {
+        self.monitor();
+        let timeout = self.opts.timeout;
+        let started = Instant::now();
+        let request = json!({ "render": { "url": url, "origin": origin, "userAgent": user_agent, "language": language } });
+        let outcome = match tokio::time::timeout(timeout, self.exchange(request, document, true, load)).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => RenderOutcome::Failed { error, quiet: false },
             Err(_) => RenderOutcome::Failed {
@@ -796,11 +862,14 @@ impl RenderPool {
         out
     }
 
+    // Sends `request` (its `render` part; the id is added here) with
+    // `body`, answers its loads, and returns the result. `assets`: the
+    // worker may also ask for /_tylix/assets/ files.
     async fn exchange(
         &self,
-        url: &str,
-        session: Value,
-        error: Option<Value>,
+        mut request: Value,
+        body: &[u8],
+        assets: bool,
         load: &(dyn Fn(String) -> LoadFuture + Send + Sync),
     ) -> Result<RenderOutcome, String> {
         let worker = self.pick()?;
@@ -816,8 +885,8 @@ impl RenderPool {
             finished: false,
         };
 
-        let request = json!({ "id": id, "render": { "url": url, "session": session, "error": error } });
-        worker.send(&request, &[]).await?;
+        request["id"] = json!(id);
+        worker.send(&request, body).await?;
         let mut loads = 0usize;
         let mut answering = FuturesUnordered::new();
         loop {
@@ -829,8 +898,13 @@ impl RenderPool {
                     if let Some(request) = header.get("load") {
                         let seq = request["seq"].clone();
                         let target = request["url"].as_str().unwrap_or_default().to_string();
-                        loads += 1;
-                        let answer: LoadFuture = if loads > MAX_LOADS {
+                        let asset = assets && target.starts_with(ASSETS_PATH);
+                        if !asset {
+                            loads += 1;
+                        }
+                        let answer: LoadFuture = if asset {
+                            load(target)
+                        } else if loads > MAX_LOADS {
                             Box::pin(async { (429, TOO_MANY_LOADS.to_vec()) })
                         } else if !target.starts_with("/api/") {
                             Box::pin(async { (400, NOT_API.to_vec()) })

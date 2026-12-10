@@ -46,6 +46,12 @@ const RenderProtocolVersion = 1
 // node_modules.
 const RenderWorkerPath = "@tylix/cli/src/frontend/renderWorker.js"
 
+// PageRenderWorkerPath is the worker for native .tyx pages
+// (contract/pages/render.md), under node_modules.
+const PageRenderWorkerPath = "@tylix/cli/src/server/pageRenderWorker.js"
+
+const assetsPath = "/_tylix/assets/"
+
 const (
 	maxRenderLoads = 32
 	maxRenderFrame = 256 << 20
@@ -68,7 +74,12 @@ type renderOptions struct {
 	dir     string
 	entry   string
 	build   string // the manifest's serverBuild; "" checks nothing
-	workers int
+	// The worker under node_modules, the variable that overrides it, and
+	// what a mismatched build means (for the log).
+	workerPath string
+	scriptEnv  string
+	buildLabel string
+	workers    int
 	timeout time.Duration
 	env     []string
 
@@ -141,10 +152,24 @@ func newRenderOptions(dir, build string, get func(string) string) renderOptions 
 	maxRSS, _ := parseSize(get("TYLIX_RENDER_MAX_RSS"))
 	return renderOptions{
 		node: node, script: get("TYLIX_SSR_WORKER"), dir: dir,
-		entry: filepath.Join(dir, "dist", "server", "entry-server.js"),
-		build: build, workers: workers, timeout: time.Duration(timeout) * time.Millisecond, env: env,
+		entry:      filepath.Join(dir, "dist", "server", "entry-server.js"),
+		workerPath: RenderWorkerPath, scriptEnv: "TYLIX_SSR_WORKER",
+		buildLabel: "a different dist/server than this server's build: run `tylix build` again and deploy both",
+		build:      build, workers: workers, timeout: time.Duration(timeout) * time.Millisecond, env: env,
 		maxRenders: maxRenders, maxRSS: maxRSS, pingEvery: 10 * time.Second, pingTimeout: 5 * time.Second,
 	}
+}
+
+// newPageRenderOptions is the settings for an app's native .tyx pages: the
+// page render worker (TYLIX_PAGE_SSR_WORKER, else found under
+// node_modules), which must run the compiler the bundle was built with.
+func newPageRenderOptions(dir, compiler string, get func(string) string) renderOptions {
+	o := newRenderOptions(dir, compiler, get)
+	o.script = get("TYLIX_PAGE_SSR_WORKER")
+	o.entry = filepath.Join(dir, ".tylix", "pages")
+	o.workerPath, o.scriptEnv = PageRenderWorkerPath, "TYLIX_PAGE_SSR_WORKER"
+	o.buildLabel = "another @tylix/compiler than the one that built .tylix/pages: install the same version, or run `tylix build` again"
+	return o
 }
 
 func (o *renderOptions) findScript() (string, error) {
@@ -156,7 +181,7 @@ func (o *renderOptions) findScript() (string, error) {
 		start = o.dir
 	}
 	for d := start; ; d = filepath.Dir(d) {
-		candidate := filepath.Join(d, "node_modules", filepath.FromSlash(RenderWorkerPath))
+		candidate := filepath.Join(d, "node_modules", filepath.FromSlash(o.workerPath))
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			return candidate, nil
 		}
@@ -164,7 +189,7 @@ func (o *renderOptions) findScript() (string, error) {
 			break
 		}
 	}
-	return "", fmt.Errorf("server rendering needs @tylix/cli's render worker (node_modules/%s), not found from %s: run npm install in the app, or set TYLIX_SSR_WORKER", RenderWorkerPath, start)
+	return "", fmt.Errorf("server rendering needs @tylix/cli's render worker (node_modules/%s), not found from %s: run npm install in the app, or set %s", o.workerPath, start, o.scriptEnv)
 }
 
 // renderOutcome is what a render gave: a redirect, the page's markup, or a
@@ -256,7 +281,7 @@ func startRenderWorker(o *renderOptions) (*renderWorker, error) {
 	}
 	w := &renderWorker{stdin: stdin, cmd: cmd, pending: map[uint64]chan *workerMessage{}, settled: make(chan struct{})}
 	go func() {
-		reason := w.read(bufio.NewReaderSize(stdout, 64<<10), o.build)
+		reason := w.read(bufio.NewReaderSize(stdout, 64<<10), o.build, o.buildLabel)
 		w.smu.Lock()
 		if w.killReason != "" {
 			reason = w.killReason
@@ -380,7 +405,7 @@ func (w *renderWorker) state() (ready bool, dead string) {
 
 // read checks the hello, then routes each message to its render. It
 // returns why it stopped.
-func (w *renderWorker) read(r *bufio.Reader, build string) string {
+func (w *renderWorker) read(r *bufio.Reader, build, buildLabel string) string {
 	hello, err := readWorkerFrame(r)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
@@ -398,7 +423,7 @@ func (w *renderWorker) read(r *bufio.Reader, build string) string {
 	case hello.Version != RenderProtocolVersion:
 		return fmt.Sprintf("the render worker speaks protocol %d, this server %d: update @tylix/cli and the app's tylix module together", hello.Version, RenderProtocolVersion)
 	case build != "" && hello.Build != build:
-		return "the render worker loaded a different dist/server than this server's build: run `tylix build` again and deploy both"
+		return "the render worker loaded " + buildLabel
 	}
 	w.smu.Lock()
 	w.answersPings = hello.Ping
@@ -797,7 +822,15 @@ func (p *renderPool) render(ctx context.Context, url string, session, errObj *or
 	defer func() { p.record(out, time.Since(started)) }()
 	ctx, cancel := context.WithTimeout(ctx, p.opts.timeout)
 	defer cancel()
-	out, err := p.exchange(ctx, url, session, errObj, load)
+	var sessionValue, errValue any
+	if session != nil {
+		sessionValue = session
+	}
+	if errObj != nil {
+		errValue = errObj
+	}
+	request := ordered.New("url", url, "session", sessionValue, "error", errValue)
+	out, err := p.exchange(ctx, request, nil, false, load)
 	if err != nil {
 		if ctx.Err() != nil {
 			return renderOutcome{err: fmt.Sprintf("the render took longer than %d ms (TYLIX_RENDER_TIMEOUT_MS)", p.opts.timeout.Milliseconds())}
@@ -807,7 +840,30 @@ func (p *renderPool) render(ctx context.Context, url string, session, errObj *or
 	return out
 }
 
-func (p *renderPool) exchange(ctx context.Context, url string, session, errObj *ordered.Object, load func(string) (int, []byte)) (renderOutcome, error) {
+// renderPage renders a native .tyx page from its finished document
+// (contract/pages/render.md). load answers the page's API calls and the
+// worker's requests for the shared script files (/_tylix/assets/...). The
+// outcome's html is the whole document.
+func (p *renderPool) renderPage(ctx context.Context, url, origin, userAgent, language string, document []byte, load func(url string) (int, []byte)) (out renderOutcome) {
+	p.startMonitor()
+	started := time.Now()
+	defer func() { p.record(out, time.Since(started)) }()
+	ctx, cancel := context.WithTimeout(ctx, p.opts.timeout)
+	defer cancel()
+	out, err := p.exchange(ctx, ordered.New("url", url, "origin", origin, "userAgent", userAgent, "language", language), document, true, load)
+	if err != nil {
+		if ctx.Err() != nil {
+			return renderOutcome{err: fmt.Sprintf("the render took longer than %d ms (TYLIX_RENDER_TIMEOUT_MS)", p.opts.timeout.Milliseconds())}
+		}
+		return renderOutcome{err: err.Error()}
+	}
+	return out
+}
+
+// exchange sends request (the render part) with body, answers its loads
+// (and, with assets, its requests for /_tylix/assets/ files) and returns
+// the result.
+func (p *renderPool) exchange(ctx context.Context, request *ordered.Object, body []byte, assets bool, load func(string) (int, []byte)) (renderOutcome, error) {
 	w, err := p.pick()
 	if err != nil {
 		return renderOutcome{}, err
@@ -823,7 +879,7 @@ func (p *renderPool) exchange(ctx context.Context, url string, session, errObj *
 	}
 
 	id := p.nextID.Add(1)
-	ch := make(chan *workerMessage, maxRenderLoads+4)
+	ch := make(chan *workerMessage, maxRenderLoads+16)
 	w.pmu.Lock()
 	w.pending[id] = ch
 	w.pmu.Unlock()
@@ -837,17 +893,10 @@ func (p *renderPool) exchange(ctx context.Context, url string, session, errObj *
 		}
 	}()
 
-	var sessionValue, errValue any
-	if session != nil {
-		sessionValue = session
-	}
-	if errObj != nil {
-		errValue = errObj
-	}
-	if err := w.send(ordered.New("id", id, "render", ordered.New("url", url, "session", sessionValue, "error", errValue)), nil); err != nil {
+	if err := w.send(ordered.New("id", id, "render", request), body); err != nil {
 		return renderOutcome{}, err
 	}
-	answers := make(chan loadAnswer, maxRenderLoads+1)
+	answers := make(chan loadAnswer, maxRenderLoads+16)
 	loads := 0
 	for {
 		select {
@@ -868,9 +917,20 @@ func (p *renderPool) exchange(ctx context.Context, url string, session, errObj *
 			}
 			switch {
 			case m.Load != nil:
-				loads++
 				seq, target := m.Load.Seq, m.Load.URL
+				asset := assets && strings.HasPrefix(target, assetsPath)
+				if !asset {
+					loads++
+				}
 				switch {
+				case asset:
+					go func() {
+						status, body := load(target)
+						select {
+						case answers <- loadAnswer{seq, status, body}:
+						case <-ctx.Done():
+						}
+					}()
 				case loads > maxRenderLoads:
 					answers <- loadAnswer{seq, 429, tooManyLoads}
 				case !strings.HasPrefix(target, "/api/"):

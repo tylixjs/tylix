@@ -799,6 +799,72 @@ function assetCases(dir) {
 
 // ---- Main ----------------------------------------------------------------
 
+// ---- server rendering (ssr: true) ----
+// A copy of the fixture with `ssr` on, a capability that loads two of its
+// API routes and a page that needs it (contract/pages/render.md). Rust and
+// Go render through the page render worker; their documents must be
+// Node's, byte for byte.
+const SSR_FILES = {
+  'tylix.config.js': "export default { pwa: { name: 'Conformance', themeColor: '#0034CA' }, ssr: true }\n",
+  'app/capabilities/Conformance.tyx':
+    'capability Conformance\n\nstate\n  small: null\n  count: 0\n\ninit\n  async {\n    const a = await useApi("/api/conformance/small")\n    const b = await useApi("/api/conformance/big")\n    this.small = a.data\n    this.count = b.ok ? b.data.items.length : -1\n  }\n',
+  'app/pages/Rendered.tyx':
+    'page Rendered\n\ntitle "Rendered"\n\nneeds Conformance\n\ntemplate\n  <main id="rendered"><p>{{ Conformance.small && Conformance.small.ok ? "small ok" : "no" }}</p><p>{{ Conformance.count }} items</p></main>\n',
+  'app/pages/Visitor.tyx': 'page Visitor\n\ntitle "Visitor"\n\ntemplate\n  <p id="visitor">{{ navigator.language }} {{ navigator.userAgent }}</p>\n',
+}
+
+function prepareSsr(dir) {
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.cpSync(fixture, dir, { recursive: true })
+  for (const [file, content] of Object.entries(SSR_FILES)) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+    fs.writeFileSync(path.join(dir, file), content)
+  }
+  fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir')
+  fs.mkdirSync(path.join(dir, 'storage'), { recursive: true })
+  fs.writeFileSync(path.join(dir, '.env'), Object.entries(ENV).map(([k, v]) => `${k}=${v}`).join('\n') + '\n')
+  run(process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'build'], {
+    cwd: dir,
+    env: { ...process.env, NODE_ENV: 'production' },
+  })
+}
+
+const SSR_CASES = [
+  {
+    id: 'ssr.page-rendered',
+    req: { path: '/rendered', headers: NAV },
+    expect(r) {
+      page(r, { contains: ['<div id="app"><main id="rendered"><p>small ok</p><p>200<!--$s--> items</p></main></div>', 'window.__TYLIX_PAGE_SSR__={"page":"Rendered"'] })
+      eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
+      check(!r.body.includes('tylix-loading-screen'), 'the loading screen is left out')
+    },
+  },
+  {
+    // The render sees the visitor's language and user agent, as the page
+    // would in their browser.
+    id: 'ssr.visitor',
+    req: { path: '/visitor', headers: { ...NAV, 'accept-language': 'fr-CA,fr;q=0.8', 'user-agent': 'Conformance/1.0' } },
+    expect(r) {
+      page(r, { contains: ['<p id="visitor">fr-CA<!--$s--> <!--$s-->Conformance/1.0</p>'] })
+    },
+  },
+  {
+    id: 'ssr.navigation-fetch-plain',
+    req: { path: '/rendered', headers: { accept: 'text/html', 'x-tylix-navigation': '1' } },
+    expect(r) {
+      page(r, { contains: ['<div id="app"></div>'] })
+      check(!r.body.includes('__TYLIX_PAGE_SSR__'), 'no server render for client navigation')
+    },
+  },
+  {
+    id: 'ssr.fetch-mode-cors-plain',
+    req: { path: '/rendered', headers: { accept: 'text/html', 'sec-fetch-mode': 'cors' } },
+    expect(r) {
+      check(!r.body.includes('__TYLIX_PAGE_SSR__'), 'no server render for a fetch')
+    },
+  },
+]
+
 async function runCases(target, cases = CASES) {
   // Request ids restart for every backend, so their responses compare.
   counter = 0
@@ -887,6 +953,50 @@ try {
       }
     }
     console.log(`${differ === 0 ? '✔' : '✘'} ${r.target.label} matches node on ${all.length - differ}/${all.length} cases`)
+    if (differ > 0) exitCode = 1
+  }
+
+  // Server rendering, on its own build of the fixture.
+  for (const t of targets) t.child.kill('SIGTERM')
+  targets.length = 0
+  const ssrDir = path.join(dir, 'ssr')
+  console.log('Server rendering (ssr: true)')
+  prepareSsr(ssrDir)
+  targets.push(startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: ssrDir, port: await freePort() }))
+  for (const backend of backends) {
+    const fromDisk = wanted(only, backend.name)
+    const fromPack = wanted(only, `${backend.name}-pack`)
+    if (!fromDisk && !fromPack) continue
+    const bin = backend.fixture('http')
+    if (fromDisk) targets.push(startServer(backend.name, bin, ['--app', ssrDir], { cwd: ssrDir, port: await freePort() }))
+    if (fromPack) {
+      const pack = path.join(ssrDir, `${backend.name}.pack`)
+      backend.pack(ssrDir, pack)
+      targets.push(startServer(`${backend.name}-pack`, bin, ['--app', ssrDir, '--pack', pack], { cwd: ssrDir, port: await freePort() }))
+    }
+  }
+  for (const t of targets) await waitUntilUp(t.base, t.child, t.label)
+  const ssrRuns = []
+  for (const t of targets) {
+    // The workers start with the server: the first render may still wait.
+    await new Promise((r) => setTimeout(r, t.label === 'node' ? 0 : 1500))
+    ssrRuns.push({ target: t, ...(await runCases(t, SSR_CASES)) })
+  }
+  const ssrNode = ssrRuns.find((r) => r.target.label === 'node')
+  for (const r of ssrRuns) {
+    if (r.failed > 0) exitCode = 1
+    if (r === ssrNode) continue
+    let differ = 0
+    for (const c of SSR_CASES) {
+      const a = ssrNode.results.get(c.id)
+      const b = r.results.get(c.id)
+      const found = a && b ? differences(a, b, 'full') : []
+      if (found.length > 0) {
+        differ++
+        console.log(`  ✘ ${c.id} (${r.target.label} vs node):\n      ${found.join('\n      ')}`)
+      }
+    }
+    console.log(`${differ === 0 ? '✔' : '✘'} ${r.target.label} renders the same documents as node`)
     if (differ > 0) exitCode = 1
   }
 } catch (err) {

@@ -96,14 +96,14 @@ history entry instead of adding a duplicate; a reload keeps the browser's
 own scroll restoration; the new page scrolls into place before its
 `onMount` finishes.
 
-## T3: server rendering ✗
+## T3: server rendering (partly done)
 
 | Item | Size | Notes |
 |---|---|---|
-| SSR of `.tyx` pages | XL | Render the HTML on the server (the compiler already has a `client`/`server` target switch), so the first paint does not wait for JavaScript and an API round trip. Good for LCP and for search engines. |
-| Hydration | XL | Attach effects to the server's DOM instead of building it again. Needs a stable node order between server and client output, and markers for blocks. |
-| Streaming `needs` | L | Stream data the page `needs` into the document as it arrives; pairs with `{{#await}}`. |
-| Islands / lazy components | L | `<Chart lazy>` or `client:visible`: load or hydrate a component only when it is seen. |
+| SSR of `.tyx` pages ✓ | XL | Done 2026-12-10. `ssr: true`. The finished page document runs in a fresh `vm` context with a small server DOM (`packages/compiler/src/ssr/`), through its first paint (`needs`, `prefetch`, capability `init`); the HTML and a payload (node order, capability states, the API answers) go into the document. Rust and Go render through a Node page worker (`contract/pages/render.md`); `contract/http` checks byte-for-byte parity. |
+| Hydration ✓ | XL | Done 2026-12-10 (`runtime/hydrate.js`). The browser runs the same build code and claims the server's nodes by creation order instead of making new ones, then checks every node was claimed and placed; on a mismatch it renders again and replaces the HTML. No compiler change was needed. |
+| Streaming `needs` | L | Stream data the page `needs` into the document as it arrives; pairs with `{{#await}}`. First step: flush the document up to `<div id="app">` (stylesheets, shared scripts) before the render settles, so the browser downloads them while the server waits for the API; needs the status decided up front and the loading screen kept out of the flushed part. On Rust and Go the worker would send the head as a first `part` message. |
+| Islands / lazy components | L | `<Chart lazy>` or `client:visible`: load or hydrate a component only when it is seen. Needs the app file split per lazy component (the bundle's `assets` can list more files), and hydration to leave a lazy component's server nodes unclaimed until its code arrives. |
 
 ## T4: compiler output ✗
 

@@ -203,9 +203,7 @@ function emitRangeOpen(lines, startVar, endVar, containerVar, label) {
   lines.push(`${containerVar}.appendChild(${startVar});`)
   lines.push(`${containerVar}.appendChild(${endVar});`)
   lines.push(`effect(() => {`)
-  lines.push(
-    `  while (${startVar}.nextSibling && ${startVar}.nextSibling !== ${endVar}) ${startVar}.nextSibling.remove();`,
-  )
+  lines.push(`  clearRange(${startVar}, ${endVar});`)
   lines.push(`  const __frag = document.createDocumentFragment();`)
 }
 

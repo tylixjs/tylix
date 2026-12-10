@@ -29,6 +29,9 @@ let __tylixFallbackBar = null
 
 function __tylixGetFallbackBar() {
   if (window.__TYLIX_CUSTOM_LOADING__) return null
+  // Not on the server, and not while the browser adopts the server's
+  // nodes: both count the nodes they create, and this one isn't the page's.
+  if ((typeof __tylixServer !== "undefined" && __tylixServer) || (typeof __tylixHydration !== "undefined" && __tylixHydration)) return null
   if (!__tylixFallbackBar) {
     if (!document.body) return null
     const bar = document.createElement('div')

@@ -10,6 +10,7 @@
 //     Home.html, posts/Index.html, posts/[id].html, ...
 //     _not-found.html, docs/_not-found.html
 //     errors/404.html, errors/5xx.html, ...
+import { ssrSettings } from './pageSsr.js'
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -48,6 +49,10 @@ export async function pageRenderSettings(baseDir, config, { extraHead = '' } = {
     // reload (the layout stays mounted). The object form adds options:
     // { mode: 'client', viewTransitions: true }.
     ...navigationSettings(config.navigation),
+    // `ssr: true`: pages are rendered on the server and adopted by the
+    // browser (pageSsr.js). Recorded in the bundle for the Rust and Go
+    // backends.
+    ...ssrSettings(config.ssr),
     channelsPort: config.channels?.port ?? 6001,
     permissionsEnforced: await hasAppPermissions(baseDir),
     extraHead,
@@ -327,6 +332,8 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
       builtWith: versions,
       fingerprint: fingerprintOf({ builtWith: versions, settings, stylesheets, inputs }),
       slot: PROPS_SLOT,
+      // Pages are rendered on the server too (ssr in tylix.config).
+      ssr: settings.ssr === true,
       stylesheets,
       pages: found.pages.map(({ filePath, routePath }) => ({
         route: routePath,

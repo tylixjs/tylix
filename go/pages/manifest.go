@@ -27,6 +27,18 @@ type Manifest struct {
 	Assets map[string]AssetEntry `json:"assets"`
 	// PWA is the installable-app files, when the app has them.
 	PWA *PWAFiles `json:"pwa"`
+	// SSR: pages are rendered on the server too (ssr in tylix.config), by
+	// page render workers (contract/pages/render.md).
+	SSR bool `json:"ssr"`
+	// BuiltWith is the package versions that built the bundle: a page
+	// render worker must run the same compiler.
+	BuiltWith BuiltWith `json:"builtWith"`
+}
+
+// BuiltWith is the manifest's builtWith.
+type BuiltWith struct {
+	Compiler string `json:"compiler"`
+	CLI      string `json:"cli"`
 }
 
 // PageEntry is a page route, in priority order.

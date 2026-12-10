@@ -35,10 +35,21 @@ export const DOCUMENT_WORKER = fileURLToPath(new URL('../../../renderer/worker.m
 // F3): a binary server-renders a hosted frontend's pages through it.
 export const SSR_WORKER = fileURLToPath(new URL('../../frontend/renderWorker.js', import.meta.url))
 
+// The page render worker (contract/pages/render.md): a binary server-renders
+// native .tyx pages (`ssr: true`) through it.
+export const PAGE_SSR_WORKER = fileURLToPath(new URL('../pageRenderWorker.js', import.meta.url))
+
 // The environment a backend binary runs with: the caller's, plus where the
 // document and render workers and Node are (unless already set), plus `extra`.
 export function binaryEnv(extra = {}) {
-  return { TYLIX_RENDERER: DOCUMENT_WORKER, TYLIX_SSR_WORKER: SSR_WORKER, TYLIX_NODE: process.execPath, ...process.env, ...extra }
+  return {
+    TYLIX_RENDERER: DOCUMENT_WORKER,
+    TYLIX_SSR_WORKER: SSR_WORKER,
+    TYLIX_PAGE_SSR_WORKER: PAGE_SSR_WORKER,
+    TYLIX_NODE: process.execPath,
+    ...process.env,
+    ...extra,
+  }
 }
 
 // Writes .tylix/config.json (tylix.config for the binary; see

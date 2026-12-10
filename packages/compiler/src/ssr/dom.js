@@ -1,0 +1,993 @@
+// A small DOM for rendering .tyx pages on the server.
+//
+// The compiled render code only creates nodes, appends them, sets
+// attributes, properties (value, checked), classes and styles, and adds
+// listeners. This implements that much, plus what a page's code commonly
+// reads (querySelector with simple selectors, textContent, innerHTML).
+//
+// Every node a document creates gets the next number (`__i`), in creation
+// order. The browser runs the same render code against the server's HTML
+// and claims the nodes back by those numbers (runtime/hydrate.js), so the
+// numbers go out with the HTML (serializeChildren's `order`).
+
+export const SVG_NS = 'http://www.w3.org/2000/svg'
+export const HTML_NS = 'http://www.w3.org/1999/xhtml'
+const MATHML_NS = 'http://www.w3.org/1998/Math/MathML'
+
+const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'])
+const RAW_TEXT = new Set(['script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext'])
+// A newline right after these start tags is dropped by the HTML parser.
+const LEADING_NEWLINE = new Set(['pre', 'textarea', 'listing'])
+
+// Markers the serializer writes and the browser removes before it claims
+// nodes (runtime/hydrate.js): an empty text node, the boundary between two
+// text nodes (the parser would merge them), and the two ends of markup
+// that came from innerHTML ({{@html}}), which the browser renders itself.
+export const MARK_EMPTY = '$e'
+export const MARK_SPLIT = '$s'
+export const MARK_RAW = '$r'
+export const MARK_RAW_END = '$/r'
+// In `order`: a node the DOM made itself (textContent, append("text")).
+// The render makes it again its own way, so the browser claims nothing
+// for it; it only checks the server's copy is gone afterwards.
+export const FREE = -2147483648
+const numberOf = (n) => (n.__i === -1 ? FREE : n.__i)
+
+// Nodes the DOM makes for itself (a <template>'s content, the text node
+// textContent writes) have no number: the browser makes those without
+// calling document.create*, so it can't count them either.
+let uncounted = 0
+function quietly(make) {
+  uncounted++
+  try {
+    return make()
+  } finally {
+    uncounted--
+  }
+}
+
+export class Node {
+  constructor(document, type) {
+    this.ownerDocument = document
+    this.nodeType = type
+    this.parentNode = null
+    this.firstChild = null
+    this.lastChild = null
+    this.previousSibling = null
+    this.nextSibling = null
+    this.__i = document && !uncounted ? document.__count++ : -1
+  }
+
+  get childNodes() {
+    const list = []
+    for (let n = this.firstChild; n; n = n.nextSibling) list.push(n)
+    return list
+  }
+
+  get children() {
+    return this.childNodes.filter((n) => n.nodeType === 1)
+  }
+
+  get firstElementChild() {
+    for (let n = this.firstChild; n; n = n.nextSibling) if (n.nodeType === 1) return n
+    return null
+  }
+
+  get parentElement() {
+    return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null
+  }
+
+  get isConnected() {
+    let n = this
+    while (n.parentNode) n = n.parentNode
+    return n.nodeType === 9
+  }
+
+  hasChildNodes() {
+    return this.firstChild !== null
+  }
+
+  contains(other) {
+    for (let n = other; n; n = n.parentNode) if (n === this) return true
+    return false
+  }
+
+  appendChild(child) {
+    return this.insertBefore(child, null)
+  }
+
+  insertBefore(child, ref) {
+    if (child === ref) return child
+    if (ref && ref.parentNode !== this) throw new Error('insertBefore: the reference node is not a child of this node')
+    if (child.nodeType === 11) {
+      // A fragment moves its children and is left empty.
+      for (let n = child.firstChild; n; ) {
+        const next = n.nextSibling
+        this.insertBefore(n, ref)
+        n = next
+      }
+      return child
+    }
+    if (child.parentNode) child.parentNode.removeChild(child)
+    child.parentNode = this
+    if (ref) {
+      child.nextSibling = ref
+      child.previousSibling = ref.previousSibling
+      if (ref.previousSibling) ref.previousSibling.nextSibling = child
+      else this.firstChild = child
+      ref.previousSibling = child
+    } else {
+      child.previousSibling = this.lastChild
+      child.nextSibling = null
+      if (this.lastChild) this.lastChild.nextSibling = child
+      else this.firstChild = child
+      this.lastChild = child
+    }
+    return child
+  }
+
+  removeChild(child) {
+    if (child.parentNode !== this) throw new Error('removeChild: not a child of this node')
+    if (child.previousSibling) child.previousSibling.nextSibling = child.nextSibling
+    else this.firstChild = child.nextSibling
+    if (child.nextSibling) child.nextSibling.previousSibling = child.previousSibling
+    else this.lastChild = child.previousSibling
+    child.parentNode = null
+    child.previousSibling = null
+    child.nextSibling = null
+    return child
+  }
+
+  replaceChild(child, old) {
+    this.insertBefore(child, old)
+    this.removeChild(old)
+    return old
+  }
+
+  remove() {
+    if (this.parentNode) this.parentNode.removeChild(this)
+  }
+
+  replaceChildren(...nodes) {
+    while (this.firstChild) this.removeChild(this.firstChild)
+    this.append(...nodes)
+  }
+
+  append(...nodes) {
+    for (const n of nodes) this.appendChild(this.nodeFor(n))
+  }
+
+  prepend(...nodes) {
+    const first = this.firstChild
+    for (const n of nodes) this.insertBefore(this.nodeFor(n), first)
+  }
+
+  before(...nodes) {
+    if (!this.parentNode) return
+    for (const n of nodes) this.parentNode.insertBefore(this.nodeFor(n), this)
+  }
+
+  after(...nodes) {
+    if (!this.parentNode) return
+    const next = this.nextSibling
+    for (const n of nodes) this.parentNode.insertBefore(this.nodeFor(n), next)
+  }
+
+  nodeFor(value) {
+    return typeof value === 'string' ? quietly(() => new Text(this.ownerDocument ?? this, value)) : value
+  }
+
+  get textContent() {
+    if (this.nodeType === 3 || this.nodeType === 8) return this.data
+    let text = ''
+    for (let n = this.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === 1 || n.nodeType === 11) text += n.textContent
+      else if (n.nodeType === 3) text += n.data
+    }
+    return text
+  }
+
+  set textContent(value) {
+    if (this.nodeType === 3 || this.nodeType === 8) {
+      this.data = value == null ? '' : String(value)
+      return
+    }
+    while (this.firstChild) this.removeChild(this.firstChild)
+    const text = value == null ? '' : String(value)
+    if (text) this.appendChild(this.nodeFor(text))
+  }
+
+  // Events never fire on the server.
+  addEventListener() {}
+  removeEventListener() {}
+  dispatchEvent() {
+    return true
+  }
+
+  querySelector(selector) {
+    const match = compileSelector(selector)
+    let found = null
+    walkElements(this, (el) => {
+      if (match(el)) {
+        found = el
+        return true
+      }
+      return false
+    })
+    return found
+  }
+
+  querySelectorAll(selector) {
+    const match = compileSelector(selector)
+    const found = []
+    walkElements(this, (el) => {
+      if (match(el)) found.push(el)
+      return false
+    })
+    return found
+  }
+
+  getElementById(id) {
+    return this.querySelector(`#${id}`)
+  }
+
+  getElementsByTagName(tag) {
+    return this.querySelectorAll(tag)
+  }
+
+  getElementsByClassName(name) {
+    return this.querySelectorAll(String(name).trim().split(/\s+/).map((c) => `.${c}`).join(''))
+  }
+}
+
+function walkElements(root, visit) {
+  for (let n = root.firstChild; n; n = n.nextSibling) {
+    if (n.nodeType === 1) {
+      if (visit(n)) return true
+      if (walkElements(n, visit)) return true
+    } else if (n.nodeType === 11 && walkElements(n, visit)) return true
+  }
+  return false
+}
+
+// Simple selectors only: tag, #id, .class, [attr], [attr=value], combined
+// (div.card[data-x]), and lists separated by commas. Anything else matches
+// nothing rather than failing the render.
+function compileSelector(selector) {
+  const alternatives = String(selector)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((part) => {
+      if (/[\s>+~:]/.test(part.replace(/\[[^\]]*\]/g, ''))) return () => false
+      const checks = []
+      const re = /([#.]?)([\w-]+|\*)|\[\s*([\w:-]+)\s*(?:([~^$*|]?=)\s*("([^"]*)"|'([^']*)'|[^\]\s]+))?\s*\]/g
+      let m
+      while ((m = re.exec(part))) {
+        if (m[3]) {
+          const name = m[3]
+          const op = m[4]
+          const value = m[6] ?? m[7] ?? m[5]
+          checks.push((el) => {
+            if (!el.hasAttribute(name)) return false
+            if (!op) return true
+            const actual = el.getAttribute(name)
+            if (op === '=') return actual === value
+            if (op === '~=') return actual.split(/\s+/).includes(value)
+            if (op === '^=') return actual.startsWith(value)
+            if (op === '$=') return actual.endsWith(value)
+            if (op === '*=') return actual.includes(value)
+            if (op === '|=') return actual === value || actual.startsWith(value + '-')
+            return false
+          })
+        } else if (m[1] === '#') {
+          const id = m[2]
+          checks.push((el) => el.getAttribute('id') === id)
+        } else if (m[1] === '.') {
+          const cls = m[2]
+          checks.push((el) => el.classList.contains(cls))
+        } else if (m[2] !== '*') {
+          const tag = m[2].toLowerCase()
+          checks.push((el) => el.localName.toLowerCase() === tag)
+        }
+      }
+      return (el) => checks.every((check) => check(el))
+    })
+  return (el) => alternatives.some((match) => match(el))
+}
+
+export class CharacterData extends Node {
+  constructor(document, type, data) {
+    super(document, type)
+    this.data = data == null ? '' : String(data)
+  }
+
+  get nodeValue() {
+    return this.data
+  }
+
+  set nodeValue(value) {
+    this.data = value == null ? '' : String(value)
+  }
+
+  get length() {
+    return this.data.length
+  }
+}
+
+export class Text extends CharacterData {
+  constructor(document, data) {
+    super(document, 3, data)
+  }
+
+  get nodeName() {
+    return '#text'
+  }
+}
+
+export class Comment extends CharacterData {
+  constructor(document, data) {
+    super(document, 8, data)
+  }
+
+  get nodeName() {
+    return '#comment'
+  }
+}
+
+export class DocumentFragment extends Node {
+  constructor(document) {
+    super(document, 11)
+  }
+
+  get nodeName() {
+    return '#document-fragment'
+  }
+
+  get innerHTML() {
+    return serializeChildren(this).html
+  }
+}
+
+// Markup from innerHTML, kept as text: the server never needs its nodes,
+// and the browser parses it again.
+class RawHtml {
+  constructor(html) {
+    this.nodeType = -1
+    this.html = html
+    this.parentNode = null
+    this.previousSibling = null
+    this.nextSibling = null
+    this.firstChild = null
+    this.lastChild = null
+    this.__i = -1
+  }
+
+  remove() {
+    if (this.parentNode) this.parentNode.removeChild(this)
+  }
+
+  get textContent() {
+    return this.html.replace(/<[^>]*>/g, '')
+  }
+}
+
+class ClassList {
+  constructor(el) {
+    this.el = el
+  }
+
+  get list() {
+    const value = this.el.getAttribute('class')
+    return value ? value.split(/\s+/).filter(Boolean) : []
+  }
+
+  write(list) {
+    this.el.setAttribute('class', list.join(' '))
+  }
+
+  get length() {
+    return this.list.length
+  }
+
+  get value() {
+    return this.el.getAttribute('class') ?? ''
+  }
+
+  contains(name) {
+    return this.list.includes(name)
+  }
+
+  add(...names) {
+    const list = this.list
+    for (const n of names) if (!list.includes(n)) list.push(n)
+    this.write(list)
+  }
+
+  remove(...names) {
+    if (!this.el.hasAttribute('class')) return
+    this.write(this.list.filter((c) => !names.includes(c)))
+  }
+
+  toggle(name, force) {
+    const has = this.contains(name)
+    const want = force === undefined ? !has : !!force
+    if (want && !has) this.add(name)
+    else if (!want && has) this.remove(name)
+    return want
+  }
+
+  replace(from, to) {
+    if (!this.contains(from)) return false
+    this.write(this.list.map((c) => (c === from ? to : c)))
+    return true
+  }
+
+  item(i) {
+    return this.list[i] ?? null
+  }
+
+  toString() {
+    return this.value
+  }
+
+  [Symbol.iterator]() {
+    return this.list[Symbol.iterator]()
+  }
+}
+
+function parseStyle(text) {
+  const map = new Map()
+  for (const part of String(text ?? '').split(';')) {
+    const at = part.indexOf(':')
+    if (at === -1) continue
+    const name = part.slice(0, at).trim()
+    let value = part.slice(at + 1).trim()
+    if (!name) continue
+    let priority = ''
+    if (/!important$/i.test(value)) {
+      priority = 'important'
+      value = value.replace(/\s*!important$/i, '')
+    }
+    map.set(name.startsWith('--') ? name : name.toLowerCase(), { value, priority })
+  }
+  return map
+}
+
+function styleText(map) {
+  return [...map].map(([name, { value, priority }]) => `${name}: ${value}${priority ? ' !important' : ''};`).join(' ')
+}
+
+const kebab = (name) => (name.startsWith('--') ? name : name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`))
+
+// el.style: setProperty/removeProperty/getPropertyValue/cssText, and
+// camelCase properties (style.marginTop = "4px"), all kept in the style
+// attribute.
+function createStyle(el) {
+  const read = () => parseStyle(el.getAttribute('style'))
+  const write = (map) => {
+    if (map.size === 0) el.removeAttribute('style')
+    else el.setAttribute('style', styleText(map))
+  }
+  const api = {
+    setProperty(name, value, priority = '') {
+      const map = read()
+      if (value == null || value === '') map.delete(kebab(name))
+      else map.set(kebab(name), { value: String(value), priority: priority ? 'important' : '' })
+      write(map)
+    },
+    removeProperty(name) {
+      const map = read()
+      const old = map.get(kebab(name))
+      map.delete(kebab(name))
+      write(map)
+      return old ? old.value : ''
+    },
+    getPropertyValue(name) {
+      return read().get(kebab(name))?.value ?? ''
+    },
+    getPropertyPriority(name) {
+      return read().get(kebab(name))?.priority ?? ''
+    },
+    get cssText() {
+      return el.getAttribute('style') ?? ''
+    },
+    set cssText(value) {
+      write(parseStyle(value))
+    },
+    get length() {
+      return read().size
+    },
+  }
+  return new Proxy(api, {
+    get(target, key) {
+      if (typeof key !== 'string' || key in target) return Reflect.get(target, key)
+      return target.getPropertyValue(key)
+    },
+    set(target, key, value) {
+      if (typeof key !== 'string' || key in target) return Reflect.set(target, key, value)
+      target.setProperty(key, value)
+      return true
+    },
+  })
+}
+
+function createDataset(el) {
+  const attr = (key) => 'data-' + String(key).replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)
+  return new Proxy(
+    {},
+    {
+      get: (_, key) => (typeof key === 'string' ? el.getAttribute(attr(key)) ?? undefined : undefined),
+      set: (_, key, value) => {
+        el.setAttribute(attr(key), String(value))
+        return true
+      },
+      deleteProperty: (_, key) => {
+        el.removeAttribute(attr(key))
+        return true
+      },
+      has: (_, key) => el.hasAttribute(attr(key)),
+      ownKeys: () =>
+        el
+          .getAttributeNames()
+          .filter((n) => n.startsWith('data-'))
+          .map((n) => n.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())),
+      getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }),
+    },
+  )
+}
+
+export class Element extends Node {
+  constructor(document, localName, namespaceURI = HTML_NS) {
+    super(document, 1)
+    this.localName = localName
+    this.namespaceURI = namespaceURI
+    this.attrs = new Map()
+    this._classList = null
+    this._style = null
+    this._dataset = null
+    this._content = null
+    // Live properties the render code sets instead of attributes.
+    this._value = undefined
+    this._checked = undefined
+    this._selected = undefined
+  }
+
+  get tagName() {
+    return this.namespaceURI === HTML_NS ? this.localName.toUpperCase() : this.localName
+  }
+
+  get nodeName() {
+    return this.tagName
+  }
+
+  getAttribute(name) {
+    const v = this.attrs.get(this.attrName(name))
+    return v === undefined ? null : v
+  }
+
+  setAttribute(name, value) {
+    this.attrs.set(this.attrName(name), String(value))
+  }
+
+  removeAttribute(name) {
+    this.attrs.delete(this.attrName(name))
+  }
+
+  hasAttribute(name) {
+    return this.attrs.has(this.attrName(name))
+  }
+
+  toggleAttribute(name, force) {
+    const has = this.hasAttribute(name)
+    const want = force === undefined ? !has : !!force
+    if (want && !has) this.setAttribute(name, '')
+    else if (!want && has) this.removeAttribute(name)
+    return want
+  }
+
+  getAttributeNames() {
+    return [...this.attrs.keys()]
+  }
+
+  attrName(name) {
+    return this.namespaceURI === HTML_NS ? String(name).toLowerCase() : String(name)
+  }
+
+  get attributes() {
+    return [...this.attrs].map(([name, value]) => ({ name, value }))
+  }
+
+  get id() {
+    return this.getAttribute('id') ?? ''
+  }
+
+  set id(value) {
+    this.setAttribute('id', value)
+  }
+
+  get className() {
+    return this.getAttribute('class') ?? ''
+  }
+
+  set className(value) {
+    this.setAttribute('class', value)
+  }
+
+  get classList() {
+    return (this._classList ??= new ClassList(this))
+  }
+
+  get style() {
+    return (this._style ??= createStyle(this))
+  }
+
+  get dataset() {
+    return (this._dataset ??= createDataset(this))
+  }
+
+  // <template>: its markup lives in .content.
+  get content() {
+    if (this.localName !== 'template') return undefined
+    return (this._content ??= quietly(() => new DocumentFragment(this.ownerDocument)))
+  }
+
+  get innerHTML() {
+    return serializeChildren(this.localName === 'template' ? this.content : this).html
+  }
+
+  set innerHTML(html) {
+    const target = this.localName === 'template' ? this.content : this
+    while (target.firstChild) target.removeChild(target.firstChild)
+    const text = html == null ? '' : String(html)
+    if (text) target.insertBefore(new RawHtml(text), null)
+  }
+
+  get outerHTML() {
+    const out = { html: '', order: null }
+    writeNode(this, out)
+    return out.html
+  }
+
+  get innerText() {
+    return this.textContent
+  }
+
+  set innerText(value) {
+    this.textContent = value
+  }
+
+  // input / textarea / select / option values.
+  get value() {
+    if (this._value !== undefined) return this._value
+    if (this.localName === 'textarea') return this.textContent
+    if (this.localName === 'select') {
+      const options = this.options
+      const chosen = options.find((o) => o.selected) ?? options[0]
+      return chosen ? chosen.value : ''
+    }
+    if (this.localName === 'option') return this.getAttribute('value') ?? this.textContent.trim()
+    return this.getAttribute('value') ?? ''
+  }
+
+  set value(v) {
+    const text = v == null ? '' : String(v)
+    if (this.localName === 'select') {
+      for (const o of this.options) o._selected = o.value === text
+      return
+    }
+    this._value = text
+  }
+
+  get defaultValue() {
+    return this.getAttribute('value') ?? ''
+  }
+
+  get checked() {
+    return this._checked !== undefined ? this._checked : this.hasAttribute('checked')
+  }
+
+  set checked(v) {
+    this._checked = !!v
+  }
+
+  get selected() {
+    return this._selected !== undefined ? this._selected : this.hasAttribute('selected')
+  }
+
+  set selected(v) {
+    this._selected = !!v
+  }
+
+  get options() {
+    return this.querySelectorAll('option')
+  }
+
+  get selectedOptions() {
+    return this.options.filter((o) => o.selected)
+  }
+
+  get disabled() {
+    return this.hasAttribute('disabled')
+  }
+
+  set disabled(v) {
+    this.toggleAttribute('disabled', !!v)
+  }
+
+  get hidden() {
+    return this.hasAttribute('hidden')
+  }
+
+  set hidden(v) {
+    this.toggleAttribute('hidden', !!v)
+  }
+
+  get href() {
+    return this.getAttribute('href') ?? ''
+  }
+
+  set href(v) {
+    this.setAttribute('href', v)
+  }
+
+  get src() {
+    return this.getAttribute('src') ?? ''
+  }
+
+  set src(v) {
+    this.setAttribute('src', v)
+  }
+
+  matches(selector) {
+    return compileSelector(selector)(this)
+  }
+
+  closest(selector) {
+    const match = compileSelector(selector)
+    for (let n = this; n && n.nodeType === 1; n = n.parentNode) if (match(n)) return n
+    return null
+  }
+
+  // Layout and focus don't exist on the server.
+  focus() {}
+  blur() {}
+  click() {}
+  scrollIntoView() {}
+  getBoundingClientRect() {
+    return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }
+  }
+  getClientRects() {
+    return []
+  }
+  get offsetWidth() {
+    return 0
+  }
+  get offsetHeight() {
+    return 0
+  }
+  get clientWidth() {
+    return 0
+  }
+  get clientHeight() {
+    return 0
+  }
+  get scrollTop() {
+    return 0
+  }
+  set scrollTop(_) {}
+  get scrollLeft() {
+    return 0
+  }
+  set scrollLeft(_) {}
+  get scrollHeight() {
+    return 0
+  }
+  get scrollWidth() {
+    return 0
+  }
+  scrollTo() {}
+  animate() {
+    return { finished: Promise.resolve(), cancel() {}, finish() {}, play() {}, pause() {}, addEventListener() {} }
+  }
+}
+
+export class Document extends Node {
+  constructor() {
+    super(null, 9)
+    this.__count = 0
+    this.ownerDocument = null
+    this.documentElement = quietly(() => new Element(this, 'html'))
+    this.head = quietly(() => new Element(this, 'head'))
+    this.body = quietly(() => new Element(this, 'body'))
+    this.documentElement.appendChild(this.head)
+    this.documentElement.appendChild(this.body)
+    this.appendChild(this.documentElement)
+    this.title = ''
+    this.cookie = ''
+    this.readyState = 'complete'
+    this.visibilityState = 'visible'
+    this.hidden = false
+    this.referrer = ''
+    this.defaultView = null
+    // Numbering starts with the page's own nodes.
+    this.__count = 0
+  }
+
+  get nodeName() {
+    return '#document'
+  }
+
+  get activeElement() {
+    return this.body
+  }
+
+  createElement(tag) {
+    return new Element(this, String(tag).toLowerCase())
+  }
+
+  createElementNS(ns, tag) {
+    return new Element(this, String(tag), ns ?? HTML_NS)
+  }
+
+  createTextNode(data) {
+    return new Text(this, data)
+  }
+
+  createComment(data) {
+    return new Comment(this, data)
+  }
+
+  createDocumentFragment() {
+    return new DocumentFragment(this)
+  }
+
+  createEvent() {
+    return { initEvent() {}, initCustomEvent() {} }
+  }
+
+  hasFocus() {
+    return false
+  }
+
+  execCommand() {
+    return false
+  }
+
+  // No transitions on the server: run the update at once.
+  startViewTransition(update) {
+    const done = Promise.resolve().then(() => update && update())
+    return { updateCallbackDone: done, finished: done, ready: done, skipTransition() {} }
+  }
+}
+
+// ---- serializing ----
+
+const escapeText = (s) => s.replace(/[&<>\u00a0]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&nbsp;'))
+const escapeAttr = (s) => s.replace(/[&"\u00a0]/g, (c) => (c === '&' ? '&amp;' : c === '"' ? '&quot;' : '&nbsp;'))
+// "--" can't appear inside a comment and ">" can't start one.
+const commentData = (s) => s.replace(/--/g, '- -').replace(/^>/, ' >').replace(/^->/, ' ->')
+
+// The HTML of a node's children, and `order`: for each node the browser
+// will parse from it (in document order, markers excluded), the creation
+// number of the server node behind it. A negative number (-1 - n) marks an
+// element whose own children are not the render's (a <textarea> showing
+// its value), so the browser leaves them be.
+export function serializeChildren(parent) {
+  const out = { html: '', order: [] }
+  writeChildren(parent, out, null)
+  return out
+}
+
+function writeChildren(parent, out, parentEl) {
+  const raw = parentEl && parentEl.namespaceURI === HTML_NS && RAW_TEXT.has(parentEl.localName)
+  let previousWasText = false
+  let first = true
+  for (let n = parent.firstChild; n; n = n.nextSibling) {
+    if (n.nodeType === 3) {
+      if (raw) {
+        out.html += n.data
+        if (out.order) out.order.push(numberOf(n))
+        previousWasText = true
+        continue
+      }
+      if (n.data === '') {
+        out.html += `<!--${MARK_EMPTY}-->`
+        if (out.order) out.order.push(numberOf(n))
+        previousWasText = false
+        first = false
+        continue
+      }
+      if (previousWasText) out.html += `<!--${MARK_SPLIT}-->`
+      let data = n.data
+      if (first && parentEl && LEADING_NEWLINE.has(parentEl.localName) && data.startsWith('\n')) data = '\n' + data
+      out.html += escapeText(data)
+      if (out.order) out.order.push(numberOf(n))
+      previousWasText = true
+    } else {
+      writeNode(n, out)
+      previousWasText = false
+    }
+    first = false
+  }
+}
+
+function writeNode(n, out) {
+  if (n.nodeType === -1) {
+    out.html += `<!--${MARK_RAW}-->${n.html}<!--${MARK_RAW_END}-->`
+    return
+  }
+  if (n.nodeType === 8) {
+    out.html += `<!--${commentData(n.data)}-->`
+    if (out.order) out.order.push(numberOf(n))
+    return
+  }
+  if (n.nodeType === 3) {
+    out.html += n.data === '' ? `<!--${MARK_EMPTY}-->` : escapeText(n.data)
+    if (out.order) out.order.push(numberOf(n))
+    return
+  }
+  if (n.nodeType === 11) {
+    writeChildren(n, out, null)
+    return
+  }
+  if (n.nodeType !== 1) return
+
+  const el = n
+  const tag = el.localName
+  const html = el.namespaceURI === HTML_NS
+  const attrs = new Map(el.attrs)
+  if (html && tag === 'input') {
+    if (el._value !== undefined) attrs.set('value', el._value)
+    if (el._checked !== undefined) {
+      if (el._checked) attrs.set('checked', '')
+      else attrs.delete('checked')
+    }
+  }
+  if (html && tag === 'option' && el._selected !== undefined) {
+    if (el._selected) attrs.set('selected', '')
+    else attrs.delete('selected')
+  }
+  out.html += `<${tag}`
+  for (const [name, value] of attrs) out.html += value === '' ? ` ${name}` : ` ${name}="${escapeAttr(value)}"`
+  out.html += '>'
+
+  // A <textarea> shows its value as its text; the nodes the render gave it
+  // (if any) are replaced, so the browser must not claim its children.
+  const showsValue = html && tag === 'textarea' && el._value !== undefined
+  if (out.order) out.order.push(showsValue ? -1 - el.__i : numberOf(el))
+  if (html && VOID.has(tag)) return
+
+  if (showsValue) {
+    const text = el._value
+    out.html += escapeText(text.startsWith('\n') ? '\n' + text : text)
+  } else if (html && tag === 'template') {
+    // Template content isn't part of the document; the browser parses it
+    // into .content, where nothing claims it.
+    const inner = { html: '', order: null }
+    writeChildren(el.content, inner, null)
+    out.html += inner.html
+  } else {
+    writeChildren(el, out, el)
+  }
+  if (!html && !el.firstChild && el.namespaceURI !== MATHML_NS) {
+    // Foreign elements may close themselves; an explicit end tag works too.
+    out.html += `</${tag}>`
+    return
+  }
+  out.html += `</${tag}>`
+}
+
+// The order list, shortened: runs of consecutive numbers become [start,
+// length] pairs. [3, 4, 5, 9, -8] -> [3, 3, 9, 1, -8, 1].
+export function packOrder(order) {
+  const packed = []
+  for (let i = 0; i < order.length; ) {
+    const start = order[i]
+    let len = 1
+    if (start >= 0) while (i + len < order.length && order[i + len] === start + len) len++
+    packed.push(start, len)
+    i += len
+  }
+  return packed
+}

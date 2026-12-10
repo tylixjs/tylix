@@ -48,6 +48,10 @@ const NOT_FOUND_SOURCE = fs
   .readFileSync(path.join(__dirname, 'runtime', 'notFound.js'), 'utf-8')
   .replace(/export\s+/g, '')
 
+const HYDRATE_SOURCE = fs
+  .readFileSync(path.join(__dirname, 'runtime', 'hydrate.js'), 'utf-8')
+  .replace(/export\s+/g, '')
+
 const PAGE_SOURCE = fs
   .readFileSync(path.join(__dirname, 'runtime', 'page.js'), 'utf-8')
   .replace(/export\s+/g, '')
@@ -94,6 +98,7 @@ const RUNTIME_CODE = [
   RUNTIME_SOURCE,
   EXPOSE_HELPERS_SOURCE,
   CAPABILITY_SOURCE,
+  HYDRATE_SOURCE,
   LOADING_INDICATOR_SOURCE,
   USE_API_SOURCE,
   NOT_FOUND_SOURCE,
@@ -811,7 +816,7 @@ ${childCode}
       Promise.resolve()
         .then(() => (!instance.__destroyed && typeof instance.__ready === "function" ? instance.__ready() : null))
         .catch((err) => console.error("component ready failed (" + ${label} + "):", err))
-        .then(() => (!instance.__destroyed && typeof instance.__onMount === "function" ? instance.__onMount() : null))
+        .then(() => (!instance.__destroyed && !__tylixServer && typeof instance.__onMount === "function" ? instance.__onMount() : null))
         .then((cleanup) => keepMountCleanup(instance, cleanup))
         .catch((err) => console.error("component onMount failed (" + ${label} + "):", err));
       return { node, instance };

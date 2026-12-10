@@ -351,12 +351,19 @@ func hasCredentials(r *http.Request) bool {
 	return false
 }
 
+// The visitor's headers an in-process GET gets: a hosted frontend's load()
+// (contract/frontend/render.md), and a .tyx page's fetch, which a browser
+// would also send with its language and user agent (contract/pages).
+var (
+	visitorHeaders     = []string{"Cookie", "Authorization"}
+	pageVisitorHeaders = []string{"Cookie", "Authorization", "Accept-Language", "User-Agent"}
+)
+
 // inProcessGet runs GET url through the app's own routes (no logging,
-// maintenance or compression), as the visitor of r: their Cookie and
-// Authorization headers, Accept: application/json. A failure is answered
-// as an API client gets it (JSON); no route is a JSON 404. Set-Cookie is
-// never passed on.
-func (s *server) inProcessGet(r *http.Request, info *RequestInfo, url string) (int, []byte) {
+// maintenance or compression), as the visitor of r: the forward headers,
+// Accept: application/json. A failure is answered as an API client gets it
+// (JSON); no route is a JSON 404. Set-Cookie is never passed on.
+func (s *server) inProcessGet(r *http.Request, info *RequestInfo, url string, forward []string) (int, []byte) {
 	path, _, _ := strings.Cut(url, "?")
 	call := *info
 	call.Method, call.Path, call.URL, call.WantsHTML = http.MethodGet, path, url, false
@@ -366,7 +373,7 @@ func (s *server) inProcessGet(r *http.Request, info *RequestInfo, url string) (i
 	}
 	req.RemoteAddr, req.TLS, req.Host = r.RemoteAddr, r.TLS, r.Host
 	req.Header.Set("Accept", "application/json")
-	for _, name := range []string{"Cookie", "Authorization"} {
+	for _, name := range forward {
 		for _, v := range r.Header.Values(name) {
 			req.Header.Add(name, v)
 		}
@@ -394,7 +401,7 @@ func (s *server) inProcessGet(r *http.Request, info *RequestInfo, url string) (i
 // sessionUser runs the app's own GET /api/me in-process with the page
 // request's credentials: its body when it answers 200 with an object.
 func (s *server) sessionUser(r *http.Request, info *RequestInfo) any {
-	status, body := s.inProcessGet(r, info, "/api/me")
+	status, body := s.inProcessGet(r, info, "/api/me", visitorHeaders)
 	if status != http.StatusOK {
 		return nil
 	}
@@ -455,7 +462,7 @@ func (s *server) hostedDocument(r *http.Request, info *RequestInfo, errObj *orde
 		scripts = append(scripts, "window.__TYLIX_ERROR__="+SerializeForScript(errObj))
 	}
 	if s.renderer != nil {
-		load := func(url string) (int, []byte) { return s.inProcessGet(r, info, url) }
+		load := func(url string) (int, []byte) { return s.inProcessGet(r, info, url, visitorHeaders) }
 		out := s.renderer.render(r.Context(), info.URL, session, errObj, load)
 		switch {
 		case out.redirect != "" && errObj == nil:

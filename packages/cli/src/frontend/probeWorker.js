@@ -10,7 +10,7 @@ export function probeRenderWorker({ node = 'node', script, entry, cwd, timeoutMs
   return new Promise((resolve, reject) => {
     let child
     try {
-      child = spawn(node, [script, entry], { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NODE_ENV: 'production' } })
+      child = spawn(node, entry ? [script, entry] : [script], { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NODE_ENV: 'production' } })
     } catch (err) {
       reject(new Error(`can't start ${node}: ${err.message}`))
       return

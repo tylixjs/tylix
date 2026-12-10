@@ -31,6 +31,35 @@ All Tylix packages share one version number and are released together.
   6 ms and appending 1,000 rows from 120 ms to 77 ms; see
   `docs/roadmap/TYX.md` for the rest and what comes next.
 
+### Native `.tyx` pages: server rendering (`ssr: true`)
+- `ssr: true` in `tylix.config` renders each page's HTML on the server.
+  The page shows before its scripts run and without waiting for its API
+  calls, and search engines and link previews see the content. The browser
+  then takes over the HTML it got (same elements, so focus, scroll and
+  typed text survive) instead of building the page again, and doesn't
+  repeat the API calls the server already made.
+- What the server renders is the page's first paint: data from `needs`,
+  `prefetch` and capability `init`, and `{{#await}}` blocks whose data
+  arrives in time. `onMount` runs only in the browser, so data loaded there
+  shows after the scripts run, as before.
+- Each render runs in its own isolated context, so one visitor's data
+  can't reach another's page. Its `fetch` reaches only the app's own
+  `GET /api/...` routes, answered in-process as the visitor. A render that
+  fails or takes longer than `TYLIX_RENDER_TIMEOUT_MS` (default 2000) sends
+  the plain page.
+- Client navigation (`navigation: "client"`) is unchanged: page changes
+  get the plain page and render in the browser.
+- If the browser renders a page differently from the server (it read the
+  clock or `Math.random()`), it replaces the server's HTML; outside
+  production the console says why. Tylix DevTools shows, for each page,
+  whether the server's HTML was kept.
+- The Rust and Go backends render through a Node page render worker
+  (`contract/pages/render.md`), with the same pool settings as hosted
+  frontends, and send the same documents as Node, byte for byte
+  (`contract/http`). The worker must run the compiler the bundle was built
+  with.
+- tylix-docs pages render on the server in 35 to 70 ms.
+
 ### Native `.tyx` pages: shared script files and client navigation
 - Pages load the runtime and the app's components from two shared files,
   `/_tylix/assets/runtime.<hash>.js` and `app.<hash>.js`, instead of

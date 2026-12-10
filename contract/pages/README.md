@@ -52,6 +52,7 @@ every platform.
   "builtWith": { "compiler": "2.1.2", "cli": "2.1.2" },
   "fingerprint": "9f2c...",
   "slot": "/*__TYLIX_PROPS__*/{}",
+  "ssr": false,
   "stylesheets": ["/tailwind.css?v=3f9a1c2b7e"],
   "pages": [
     { "route": "/home", "file": "Home.html", "params": [] },
@@ -89,6 +90,7 @@ every platform.
 | `errors` | Error pages by status (`"404"`) or family (`"4xx"`, `"5xx"`). |
 | `files` | Every HTML file once, with the **byte offset** of its slot and the source it was compiled from. One file can serve several routes (`Home.html` serves `/home` and `/`). |
 | `assets` | The shared script files, by the URL path they are served at (below): the `file`, and optional `br` and `gzip` copies of it. |
+| `ssr` | `true` with `ssr: true` in `tylix.config`: pages are rendered on the server (below). Absent or `false` otherwise. |
 | `builtWith`, `fingerprint`, `inputs`, `extraInputs`, `stylesheets` | Freshness, for servers that run next to the sources (below). |
 
 ## The props slot

@@ -101,6 +101,65 @@ async function findRenderWorker(baseDir) {
   return SSR_WORKER
 }
 
+// The page render worker a binary starts for .tyx pages
+// (contract/pages/render.md): TYLIX_PAGE_SSR_WORKER, else @tylix/cli's
+// under node_modules from the app folder up.
+async function findPageRenderWorker(baseDir) {
+  if (process.env.TYLIX_PAGE_SSR_WORKER) return process.env.TYLIX_PAGE_SSR_WORKER
+  for (let dir = path.resolve(baseDir); ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, 'node_modules', '@tylix', 'cli', 'src', 'server', 'pageRenderWorker.js')
+    if (await pathExists(candidate)) return candidate
+    if (path.dirname(dir) === dir) break
+  }
+  const { PAGE_SSR_WORKER } = await import('../server/backends/compiled.js')
+  return PAGE_SSR_WORKER
+}
+
+// Server rendering of .tyx pages (ssr: true) on a Rust or Go backend: Node
+// for the workers, a bundle built with ssr, and a worker that starts and
+// runs the compiler the bundle was built with. Without them pages still
+// work, rendered in the browser.
+export async function checkCompiledPageSsr({ check, baseDir, compiled, production = false, rel = (p) => p }) {
+  const { probeRenderWorker } = await import('../frontend/probeWorker.js')
+  const node = process.env.TYLIX_NODE || 'node'
+  const fail = (message) => {
+    if (production) throw new Error(message)
+    return warn(message)
+  }
+  await check('SSR Node', async () => {
+    let version
+    try {
+      ;({ stdout: version } = await execFileAsync(node, ['--version']))
+    } catch {
+      throw new Error(`${node} can't be started: the ${compiled.label} binary renders pages with Node, so they are rendered in the browser instead. Install Node ${MIN_NODE_MAJOR} or newer on this server, or set TYLIX_NODE`)
+    }
+    version = version.trim().replace(/^v/, '')
+    if (Number(version.split('.')[0]) < MIN_NODE_MAJOR) throw new Error(`${node} is ${version}: render workers need Node ${MIN_NODE_MAJOR} or newer`)
+    return `${version}${process.env.TYLIX_NODE ? ' (TYLIX_NODE)' : ''}`
+  })
+  let compiler = null
+  const manifestOk = await check('SSR page bundle', async () => {
+    const text = await fs.readFile(path.join(baseDir, '.tylix', 'pages', 'manifest.json'), 'utf-8').catch(() => null)
+    if (text === null) return fail('.tylix/pages/manifest.json is missing: run "tylix build"')
+    const manifest = JSON.parse(text)
+    if (manifest.ssr !== true) throw new Error('the page bundle was built without ssr but ssr is on: run "tylix build" again')
+    compiler = manifest.builtWith?.compiler ?? null
+    return `built with @tylix/compiler ${compiler}`
+  })
+  if (manifestOk === null) return
+  await check('page render worker', async () => {
+    const script = await findPageRenderWorker(baseDir)
+    if (!(await pathExists(script))) throw new Error(`${script} is missing: run "npm install"`)
+    const hello = await probeRenderWorker({ node, script, cwd: baseDir })
+    if (!hello.ready) throw new Error(`it can't start: ${String(hello.error ?? 'no reason given').split('\n')[0]}`)
+    if (hello.version !== 1) throw new Error(`it speaks protocol ${hello.version}, the binary 1: update @tylix/cli and the backend together`)
+    if (compiler && hello.build !== compiler) {
+      throw new Error(`it runs @tylix/compiler ${hello.build}, the pages were built with ${compiler}: install the same version or run "tylix build" again`)
+    }
+    return `starts with @tylix/compiler ${hello.build} (${rel(script)})`
+  })
+}
+
 // Server rendering on a Rust or Go backend: Node for the workers, the
 // manifest matching dist/server, a worker that starts, and the release
 // binary pinned to the same build.
@@ -450,6 +509,13 @@ export async function doctor() {
     // (contract/frontend/render.md). Without them pages still work,
     // client-rendered, so a missing piece is easy to miss in production.
     if (compiled && config.frontend.ssr) await checkCompiledSsr({ check, baseDir, compiled, production, rel })
+  }
+  // .tyx pages rendered on the server by a compiled backend
+  // (contract/pages/render.md).
+  if (compiled && config?.ssr === true) {
+    console.log()
+    console.log('Server rendering')
+    await checkCompiledPageSsr({ check, baseDir, compiled, production, rel })
   }
   console.log()
 

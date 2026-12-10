@@ -65,7 +65,7 @@
     },
 
     // Called by the page runtime (runtime/page.js): { type: 'prefetch' |
-    // 'navigate' | 'reload' | 'cancelled', url, at, ... }.
+    // 'navigate' | 'reload' | 'cancelled' | 'hydrate', url, at, ... }.
     navigation: function (event) {
       navigations.push(event)
       if (navigations.length > 50) navigations.shift()

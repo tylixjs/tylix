@@ -34,6 +34,23 @@ pub struct Manifest {
     /// The PWA files (`pwa` in tylix.config), when the app has them.
     #[serde(default)]
     pub pwa: Option<PwaFiles>,
+    /// Pages are rendered on the server too (`ssr` in tylix.config), by
+    /// render workers (`contract/pages/render.md`).
+    #[serde(default)]
+    pub ssr: bool,
+    /// The versions the bundle was built with: a page render worker must
+    /// run the same `compiler`.
+    #[serde(default)]
+    pub built_with: BuiltWith,
+}
+
+/// `builtWith`: the package versions that built the bundle.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BuiltWith {
+    #[serde(default)]
+    pub compiler: Option<String>,
+    #[serde(default)]
+    pub cli: Option<String>,
 }
 
 /// A page route, in priority order.

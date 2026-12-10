@@ -729,9 +729,14 @@ export function keepMountCleanup(instance, result) {
 // block sits: inside an {{#each}} row whose item can change it is the
 // row's own, which also follows the row.
 
+// Set while the browser adopts server-rendered nodes (runtime/hydrate.js):
+// a block's first render then finds its content already on screen, and
+// must not clear it.
+export let __tylixHydration = null
+
 function removeBetween(start, end) {
   const parent = start.parentNode
-  if (!parent || start.nextSibling === end) return
+  if (__tylixHydration || !parent || start.nextSibling === end) return
   // The block fills its parent (a list in its own <tbody> or <ul>, the
   // usual case): emptying the parent at once is far cheaper than removing
   // a thousand rows one by one.
@@ -747,6 +752,12 @@ function removeBetween(start, end) {
     parent.removeChild(node)
     node = next
   }
+}
+
+// Empties a {{#await}} or {{@html}} range before it renders again.
+export function clearRange(start, end) {
+  if (__tylixHydration) return
+  while (start.nextSibling && start.nextSibling !== end) start.nextSibling.remove()
 }
 
 // {{#if}} / {{#else if}} / {{#else}}: choose() returns which branch shows

@@ -204,6 +204,13 @@ export interface UserConfig {
      * API (style it with ::view-transition-* CSS).
      */
     navigation?: "client" | "document" | { mode: "client" | "document"; viewTransitions?: boolean };
+    /**
+     * .tyx pages: render each page's HTML on the server, so it shows before
+     * the scripts run and crawlers see it; the browser then takes over that
+     * HTML. Data reaches it through `needs`, `prefetch` and capability
+     * `init`, not `onMount`. Rust and Go render through a Node worker.
+     */
+    ssr?: boolean;
     store?: Partial<StoreConfig>;
     database?: Partial<DatabaseConfig>;
     auth?: Partial<AuthConfig> & Record<string, unknown>;
