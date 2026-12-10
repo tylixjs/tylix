@@ -140,7 +140,7 @@ export function featureSource(blueprint, { migration }) {
 import (
 	"strconv"
 
-${fields.some((f) => f.type === 'boolean') ? '\t"github.com/tylixjs/tylix/go/db"\n' : ''}\t"github.com/tylixjs/tylix/go/tylix"
+${fields.some((f) => f.type === 'boolean') ? '\t"go.tylix.dev/db"\n' : ''}\t"go.tylix.dev/tylix"
 )
 
 func ${local}Routes(r *tylix.Router) {
@@ -265,7 +265,7 @@ export function apiSource({ name, method, route, isPublic, params }) {
 
 // ${method.toUpperCase()} ${route} (written by \`tylix make:api\`). ${isPublic ? 'Open to everyone.' : 'Login required.'}
 
-import "github.com/tylixjs/tylix/go/tylix"
+import "go.tylix.dev/tylix"
 
 func ${local}Routes(r *tylix.Router) {
 	${register}${isPublic ? '' : '.Auth()'}
@@ -314,7 +314,7 @@ func New${type}() *${type} {
 export function jobSource(name) {
   return `package jobs
 
-import "github.com/tylixjs/tylix/go/tylix"
+import "go.tylix.dev/tylix"
 
 // ${name} (written by \`tylix make:job\`) runs in the background, outside
 // any request, under \`tylix queue:work\`. Queue it from a route:
@@ -342,7 +342,7 @@ export const JOBS_FILE = `// Package jobs holds the app's background jobs: work 
 // \`tylix make:job SendInvoice\` adds one here.
 package jobs
 
-import "github.com/tylixjs/tylix/go/tylix"
+import "go.tylix.dev/tylix"
 
 // All registers every job.
 func All(q *tylix.Jobs) {
@@ -356,7 +356,7 @@ export const CHANNELS_FILE = `// Package channels holds the app's WebSocket chan
 // here.
 package channels
 
-import "github.com/tylixjs/tylix/go/channels"
+import "go.tylix.dev/channels"
 
 // All registers every channel.
 func All(c *channels.Channels) {
@@ -379,7 +379,7 @@ export function pdfSource(name) {
   return `// Package pdfs holds the app's PDF documents.
 package pdfs
 
-import "github.com/tylixjs/tylix/go/documents"
+import "go.tylix.dev/documents"
 
 // ${fn}Item is one line of the table.
 type ${fn}Item struct {
@@ -411,7 +411,7 @@ export function exportSource(name) {
   return `// Package exports holds the app's Excel exports.
 package exports
 
-import "github.com/tylixjs/tylix/go/documents"
+import "go.tylix.dev/documents"
 
 // ${fn} (written by \`tylix make:export\`) is the workbook @tylix/excel
 // renders, from rows such as c.DB().Table("${snakeCase(name)}").Get(...)
@@ -434,7 +434,7 @@ export function mailSource(name, view) {
   return `// Package mails holds the app's emails.
 package mails
 
-import "github.com/tylixjs/tylix/go/mail"
+import "go.tylix.dev/mail"
 
 // ${fn} (written by \`tylix make:mail\`) is the email with the view
 // resources/mail/${view}.html (and ${view}.txt for the text part when there

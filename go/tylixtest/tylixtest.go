@@ -42,10 +42,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tylixjs/tylix/go/clock"
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/mail"
-	"github.com/tylixjs/tylix/go/tylix"
+	"go.tylix.dev/clock"
+	"go.tylix.dev/db"
+	"go.tylix.dev/mail"
+	"go.tylix.dev/tylix"
 )
 
 // Client sends requests to the app under test.

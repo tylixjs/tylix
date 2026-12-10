@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/store"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/store"
 )
 
 func start(t *testing.T, ctx context.Context, s *store.Store) int {

@@ -87,7 +87,7 @@ my-app/
   app/pages/...            unchanged (.tyx)
   database/migrations/...  unchanged (run by `tylix migrate`)
   server/
-    go.mod                 requires github.com/tylixjs/tylix/go
+    go.mod                 requires go.tylix.dev
     main.go                tylix.New().Routes(routes.All).Run()
     routes/posts.go
     models/post.go
@@ -106,7 +106,7 @@ package routes
 import (
     "net/http"
 
-    "github.com/tylixjs/tylix/go/tylix"
+    "go.tylix.dev/tylix"
     "my-app/server/models"
 )
 

@@ -9,7 +9,7 @@ import (
 
 	"github.com/ncruces/go-sqlite3"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 // OpenSQLite opens a SQLite database file, created when missing, as Node

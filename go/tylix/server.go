@@ -19,16 +19,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tylixjs/tylix/go/channels"
-	"github.com/tylixjs/tylix/go/documents"
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/pages"
+	"go.tylix.dev/channels"
+	"go.tylix.dev/documents"
+	"go.tylix.dev/env"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/pages"
 )
 
 // DefaultMode is the mode (NODE_ENV) when neither the shell nor .env sets
 // one. `tylix build` builds release binaries with
-// -ldflags "-X github.com/tylixjs/tylix/go/tylix.DefaultMode=production".
+// -ldflags "-X go.tylix.dev/tylix.DefaultMode=production".
 var DefaultMode = "development"
 
 // response is a whole response, built before anything is written, so the

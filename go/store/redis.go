@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 // incrementScript is Node's: INCRBY, and set the expiry only when the key

@@ -11,8 +11,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/tylixjs/tylix/go/auth"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/auth"
+	"go.tylix.dev/ordered"
 )
 
 // The same fixed secrets as contract/auth/vectors.json.

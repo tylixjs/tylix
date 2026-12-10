@@ -24,8 +24,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tylixjs/tylix/go/internal/jsstr"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/internal/jsstr"
+	"go.tylix.dev/ordered"
 )
 
 // Getter reads a setting (env.Env does).

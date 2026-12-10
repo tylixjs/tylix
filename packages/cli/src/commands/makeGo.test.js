@@ -39,7 +39,7 @@ import (
 
 	"app/routes"
 
-	"github.com/tylixjs/tylix/go/tylix"
+	"go.tylix.dev/tylix"
 )
 
 func main() {
@@ -111,9 +111,9 @@ test('registerMain adds the import and the App call', () => {
   assert.match(out, /\t"app\/jobs"\n\t"app\/routes"\n/)
   assert.match(out, /\t\tRoutes\(routes\.All\)\.\n\t\tJobs\(jobs\.All\)\.\n\t\tRun\(\)\n/)
   assert.equal(registerMain(out, 'app', 'jobs', 'Jobs'), out)
-  const inline = registerMain('package main\n\nimport (\n\t"github.com/tylixjs/tylix/go/tylix"\n)\n\nfunc main() { tylix.New().Run() }\n', 'app', 'channels', 'Channels')
+  const inline = registerMain('package main\n\nimport (\n\t"go.tylix.dev/tylix"\n)\n\nfunc main() { tylix.New().Run() }\n', 'app', 'channels', 'Channels')
   assert.match(inline, /tylix\.New\(\)\.Channels\(channels\.All\)\.Run\(\)/)
-  assert.match(inline, /import \(\n\t"app\/channels"\n\n\t"github.com/)
+  assert.match(inline, /import \(\n\t"app\/channels"\n\n\t"go\.tylix\.dev\/tylix"/)
   assert.equal(registerMain('package main\n\nfunc main() {}\n', 'app', 'jobs', 'Jobs'), null)
 })
 
@@ -123,7 +123,7 @@ test('registerMain: at the end of the chain newApp returns', () => {
 import (
 \t"app/routes"
 
-\t"github.com/tylixjs/tylix/go/tylix"
+\t"go.tylix.dev/tylix"
 )
 
 func main() {
@@ -226,7 +226,7 @@ test('generated Go compiles in the starter app', { skip: go ? false : 'Go is not
       await write(server, { [file]: text.replaceAll('__MODULE__', 'app') })
     }
     await write(server, {
-      'go.mod': `module app\n\ngo 1.26\n\nrequire github.com/tylixjs/tylix/go v0.0.0\n\nreplace github.com/tylixjs/tylix/go => ${JSON.stringify(MONOREPO_GO)}\n`,
+      'go.mod': `module app\n\ngo 1.26\n\nrequire go.tylix.dev v0.0.0\n\nreplace go.tylix.dev => ${JSON.stringify(MONOREPO_GO)}\n`,
       'go.sum': await fs.readFile(path.join(MONOREPO_GO, 'go.sum'), 'utf8'),
     })
     await fs.writeFile(path.join(server, 'tylix.pack'), emptyPack())

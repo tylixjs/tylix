@@ -25,7 +25,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 type kind int

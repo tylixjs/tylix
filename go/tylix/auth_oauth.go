@@ -10,10 +10,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/tylixjs/tylix/go/auth"
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/internal/jsstr"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/auth"
+	"go.tylix.dev/db"
+	"go.tylix.dev/internal/jsstr"
+	"go.tylix.dev/ordered"
 )
 
 // Social sign-in ("Continue with Google / GitHub"), as the generated

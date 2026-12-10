@@ -4,8 +4,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/tylixjs/tylix/go/internal/jsstr"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/internal/jsstr"
+	"go.tylix.dev/ordered"
 )
 
 // ErrBadParam is returned when a route matched but one of its params has a

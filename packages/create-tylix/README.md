@@ -57,7 +57,7 @@ npx create-tylix@latest my-app --backend go --frontend react
 ```
 
 Serves the API from Rust or Go instead of Node: writes `server/` (a Cargo
-crate on the `tylix` crate, or a Go module on `github.com/tylixjs/tylix/go`)
+crate on the `tylix` crate, or a Go module on `go.tylix.dev`)
 and sets `backend: "rust"` or `backend: "go"` in `tylix.config`. The API
 lives only in `server/`: there is no `app/routes`, controllers, models or
 jobs in `app/`. Pages, migrations, auth and the CLI stay the same, and

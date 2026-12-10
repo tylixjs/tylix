@@ -49,8 +49,8 @@ test('what tylix dev rebuilds for, and what tylix test runs', () => {
 
 test('a build embeds a pack, reports errors, and a release build packs the pages', { skip: !hasGo }, async () => {
   const dir = await app({
-    'server/go.mod': `module example.com/demo\n\ngo 1.26\n\nrequire github.com/tylixjs/tylix/go v0.0.0\n\nreplace github.com/tylixjs/tylix/go => ${JSON.stringify(repoGo)}\n`,
-    'server/main.go': 'package main\n\nimport (\n\t_ "embed"\n\n\t"github.com/tylixjs/tylix/go/tylix"\n)\n\n//go:embed tylix.pack\nvar pack []byte\n\nfunc main() { tylix.New().Pack(pack).Run() }\n',
+    'server/go.mod': `module example.com/demo\n\ngo 1.26\n\nrequire go.tylix.dev v0.0.0\n\nreplace go.tylix.dev => ${JSON.stringify(repoGo)}\n`,
+    'server/main.go': 'package main\n\nimport (\n\t_ "embed"\n\n\t"go.tylix.dev/tylix"\n)\n\n//go:embed tylix.pack\nvar pack []byte\n\nfunc main() { tylix.New().Pack(pack).Run() }\n',
     'public/robots.txt': 'User-agent: *\n',
   })
   // The replaced module's own dependencies, as create-tylix writes them.
@@ -60,7 +60,7 @@ test('a build embeds a pack, reports errors, and a release build packs the pages
   assert.ok(dev.ok, dev.output)
   // The empty pack is byte for byte what tylix-pack --empty writes.
   assert.deepEqual(await fs.readFile(path.join(dir, 'server', 'tylix.pack')), emptyPack())
-  const packer = spawnSync('go', ['run', `${'github.com/tylixjs/tylix/go'}/cmd/tylix-pack`, dir, path.join(dir, 'empty.pack'), '--empty'], { cwd: path.join(dir, 'server'), encoding: 'utf8' })
+  const packer = spawnSync('go', ['run', `${'go.tylix.dev'}/cmd/tylix-pack`, dir, path.join(dir, 'empty.pack'), '--empty'], { cwd: path.join(dir, 'server'), encoding: 'utf8' })
   assert.equal(packer.status, 0, packer.stderr)
   assert.deepEqual(await fs.readFile(path.join(dir, 'empty.pack')), emptyPack())
   const bin = await go.binary(dir)

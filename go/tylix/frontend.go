@@ -25,8 +25,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/pages"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/pages"
 )
 
 // FrontendDir is where `tylix build` writes the manifest and shell, in the

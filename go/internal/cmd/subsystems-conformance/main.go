@@ -16,12 +16,12 @@ import (
 	"os"
 	"time"
 
-	"github.com/tylixjs/tylix/go/channels"
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/mail"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/queue"
-	"github.com/tylixjs/tylix/go/tylix"
+	"go.tylix.dev/channels"
+	"go.tylix.dev/env"
+	"go.tylix.dev/mail"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/queue"
+	"go.tylix.dev/tylix"
 )
 
 func main() {

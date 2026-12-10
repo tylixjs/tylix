@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tylixjs/tylix/go/clock"
+	"go.tylix.dev/clock"
 )
 
 // Two-factor authentication with authenticator apps (TOTP, RFC 6238), as

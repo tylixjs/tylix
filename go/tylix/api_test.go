@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/env"
+	"go.tylix.dev/ordered"
 )
 
 type Base struct {

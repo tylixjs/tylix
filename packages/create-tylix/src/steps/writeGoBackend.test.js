@@ -44,8 +44,8 @@ test('writes server/ with the tylix module from this checkout, an empty pack, an
   inProject(async (server) => {
     const manifest = await fs.readFile(path.join(server, 'go.mod'), 'utf8')
     assert.match(manifest, /^module app1$/m)
-    assert.match(manifest, /^require github\.com\/tylixjs\/tylix\/go v0\.0\.0$/m)
-    assert.match(manifest, /^replace github\.com\/tylixjs\/tylix\/go => ".*\/go"$/m)
+    assert.match(manifest, /^require go\.tylix\.dev v0\.0\.0$/m)
+    assert.match(manifest, /^replace go\.tylix\.dev => ".*\/go"$/m)
     for (const file of ['main.go', 'routes/routes.go', 'routes/posts.go', 'routes/uploads.go']) {
       assert.doesNotMatch(await fs.readFile(path.join(server, file), 'utf8'), /__MODULE__/, file)
     }

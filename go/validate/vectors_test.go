@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 // contract/validation/vectors.json: every schema and input there must give

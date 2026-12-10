@@ -8,7 +8,7 @@
 //
 // The app's main package embeds server/tylix.pack (//go:embed): a release
 // build packs the page bundle and public/ into it first (tylix-pack, from
-// the app's own github.com/tylixjs/tylix/go dependency); a development
+// the app's own go.tylix.dev dependency); a development
 // build writes an empty one when there is none (`tylix dev` serves the
 // pages from Node).
 
@@ -19,7 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 export const GO_DIR = 'server'
-export const GO_MODULE = 'github.com/tylixjs/tylix/go'
+export const GO_MODULE = 'go.tylix.dev'
 // Built here (ignored by git): bin/debug/<name>, bin/release/<name>, bin/tylix-pack.
 export const GO_BIN_DIR = 'bin'
 export const PACK_FILE = 'tylix.pack'

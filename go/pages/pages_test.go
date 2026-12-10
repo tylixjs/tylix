@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 func page(route, file string) PageEntry {

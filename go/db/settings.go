@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tylixjs/tylix/go/env"
+	"go.tylix.dev/env"
 )
 
 // Settings say where the app's database is, as loadConfig (@tylix/shared)

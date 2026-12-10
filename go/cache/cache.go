@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/store"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/store"
 )
 
 // Cache is the app's cache. Safe for concurrent use.

@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 
-	"github.com/tylixjs/tylix/go/clock"
+	"go.tylix.dev/clock"
 )
 
 // ErrInvalidBase64URL is returned for text that isn't canonical,

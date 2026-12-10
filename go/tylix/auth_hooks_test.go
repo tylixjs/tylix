@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/validate"
+	"go.tylix.dev/db"
+	"go.tylix.dev/env"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/validate"
 )
 
 // authSchema is what `tylix make:auth` and `tylix migrate` make on SQLite,

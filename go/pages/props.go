@@ -3,7 +3,7 @@ package pages
 import (
 	"strings"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 // PropsSlot is the text at each page's props slot (Manifest.Slot).

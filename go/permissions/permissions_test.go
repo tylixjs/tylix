@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/db"
+	"go.tylix.dev/ordered"
 )
 
 func TestWildcardsLikeJS(t *testing.T) {

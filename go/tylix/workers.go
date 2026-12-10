@@ -12,11 +12,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tylixjs/tylix/go/cache"
-	"github.com/tylixjs/tylix/go/channels"
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/queue"
-	"github.com/tylixjs/tylix/go/store"
+	"go.tylix.dev/cache"
+	"go.tylix.dev/channels"
+	"go.tylix.dev/db"
+	"go.tylix.dev/queue"
+	"go.tylix.dev/store"
 )
 
 // Job is one attempt of a queued job, as its handler gets it: the job

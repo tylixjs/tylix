@@ -3,9 +3,9 @@ package tylix
 import (
 	"errors"
 
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/validate"
+	"go.tylix.dev/db"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/validate"
 )
 
 // Customizing the auth routes, what editing the generated AuthController

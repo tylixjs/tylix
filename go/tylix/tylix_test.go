@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/env"
+	"go.tylix.dev/ordered"
 )
 
 // A server whose /api/echo answers with the raw target and body it saw.

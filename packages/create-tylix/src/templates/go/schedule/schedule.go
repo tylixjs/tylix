@@ -3,7 +3,7 @@
 // others keep running.
 package schedule
 
-import "github.com/tylixjs/tylix/go/tylix"
+import "go.tylix.dev/tylix"
 
 // All registers every task.
 func All(s *tylix.Schedule) {

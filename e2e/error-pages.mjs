@@ -96,7 +96,7 @@ export async function routes(router: Router) {
 import (
 	"errors"
 
-	"github.com/tylixjs/tylix/go/tylix"
+	"go.tylix.dev/tylix"
 )
 
 // Added by e2e/error-pages.mjs.

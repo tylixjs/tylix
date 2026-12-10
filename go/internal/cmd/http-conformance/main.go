@@ -15,9 +15,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/tylix"
+	"go.tylix.dev/env"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/tylix"
 )
 
 func main() {

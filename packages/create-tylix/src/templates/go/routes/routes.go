@@ -4,7 +4,7 @@
 // knows what comes back.
 package routes
 
-import "github.com/tylixjs/tylix/go/tylix"
+import "go.tylix.dev/tylix"
 
 // All registers every route.
 func All(r *tylix.Router) {

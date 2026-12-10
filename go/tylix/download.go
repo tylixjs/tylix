@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tylixjs/tylix/go/documents"
-	"github.com/tylixjs/tylix/go/internal/jsstr"
-	"github.com/tylixjs/tylix/go/mail"
+	"go.tylix.dev/documents"
+	"go.tylix.dev/internal/jsstr"
+	"go.tylix.dev/mail"
 )
 
 // The content types res.download() picks from the filename.

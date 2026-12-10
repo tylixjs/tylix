@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/tylixjs/tylix/go/tylix"
+	"go.tylix.dev/tylix"
 )
 
 const maxUploadBytes = 2 << 20

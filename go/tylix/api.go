@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/permissions"
-	"github.com/tylixjs/tylix/go/validate"
+	"go.tylix.dev/db"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/permissions"
+	"go.tylix.dev/validate"
 )
 
 // End-to-end types: what each route takes and returns, in TypeScript, for

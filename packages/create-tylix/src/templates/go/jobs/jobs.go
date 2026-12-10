@@ -7,7 +7,7 @@
 // `tylix make:job SendInvoice` adds one here.
 package jobs
 
-import "github.com/tylixjs/tylix/go/tylix"
+import "go.tylix.dev/tylix"
 
 // All registers every job.
 func All(q *tylix.Jobs) {

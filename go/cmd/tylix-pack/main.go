@@ -3,7 +3,7 @@
 // tylix.App.Pack. The format is tylix-pages', so a Rust binary reads it
 // too.
 //
-//	go run github.com/tylixjs/tylix/go/cmd/tylix-pack <app dir> <out file> [--empty]
+//	go run go.tylix.dev/cmd/tylix-pack <app dir> <out file> [--empty]
 //
 // --empty writes a pack with nothing in it, for development builds
 // (`tylix dev` serves the pages from Node).
@@ -14,7 +14,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/tylixjs/tylix/go/pages"
+	"go.tylix.dev/pages"
 )
 
 func main() {

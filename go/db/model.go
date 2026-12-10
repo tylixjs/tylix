@@ -10,7 +10,7 @@ import (
 	"sync"
 	"unicode"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 // Model marks a struct as a table, the way @tylix/orm's Model is a table

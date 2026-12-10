@@ -8,15 +8,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tylixjs/tylix/go/auth"
-	"github.com/tylixjs/tylix/go/cache"
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/mail"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/permissions"
-	"github.com/tylixjs/tylix/go/ratelimit"
-	"github.com/tylixjs/tylix/go/store"
+	"go.tylix.dev/auth"
+	"go.tylix.dev/cache"
+	"go.tylix.dev/db"
+	"go.tylix.dev/env"
+	"go.tylix.dev/mail"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/permissions"
+	"go.tylix.dev/ratelimit"
+	"go.tylix.dev/store"
 )
 
 // DevAuthSecret is the default secret of a new app. It is public, so

@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/tylixjs/tylix/go/pages"
+	"go.tylix.dev/pages"
 )
 
 // Router holds an app's routes, written as in Node: /posts/:id. When

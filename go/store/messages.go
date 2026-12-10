@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/db"
+	"go.tylix.dev/ordered"
 )
 
 // Subscription is the messages published on one channel from the moment

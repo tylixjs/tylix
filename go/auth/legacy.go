@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 // The original Tylix token format, "<base64url payload>.<HMAC-SHA256>",

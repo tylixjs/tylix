@@ -14,10 +14,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/tylixjs/tylix/go/clock"
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/internal/jsstr"
-	"github.com/tylixjs/tylix/go/store"
+	"go.tylix.dev/clock"
+	"go.tylix.dev/db"
+	"go.tylix.dev/internal/jsstr"
+	"go.tylix.dev/store"
 )
 
 // Verdict is the answer of a limit check.

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/permissions"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/permissions"
 )
 
 // The titles and messages error pages show, as STATUS_TEXT and

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 const testShell = "<!DOCTYPE html>\n<html>\n<head lang=\"x\">\n  <title>Café</title>\n</head>\n<body class=\"a\">\n  <div id=\"root\"><!--ssr-outlet--></div>\n</body>\n</html>\n"

@@ -4,11 +4,11 @@ import (
 	"errors"
 	"time"
 
-	"github.com/tylixjs/tylix/go/auth"
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/mail"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/store"
+	"go.tylix.dev/auth"
+	"go.tylix.dev/db"
+	"go.tylix.dev/mail"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/store"
 )
 
 // The app's services outside a request, for tests (tylixtest) and tools.

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/tylixjs/tylix/go/documents"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/pages"
+	"go.tylix.dev/documents"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/pages"
 )
 
 // Ctx is one request, as a handler sees it.

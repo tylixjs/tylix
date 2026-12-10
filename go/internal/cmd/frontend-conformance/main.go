@@ -11,8 +11,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/tylix"
+	"go.tylix.dev/env"
+	"go.tylix.dev/tylix"
 )
 
 func main() {

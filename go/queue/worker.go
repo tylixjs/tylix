@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tylixjs/tylix/go/clock"
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/clock"
+	"go.tylix.dev/db"
+	"go.tylix.dev/env"
+	"go.tylix.dev/ordered"
 )
 
 // The queue's housekeeping, as @tylix/core's queue/maintenance.js: a

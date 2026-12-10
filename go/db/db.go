@@ -36,8 +36,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tylixjs/tylix/go/clock"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/clock"
+	"go.tylix.dev/ordered"
 )
 
 // Row is one row: column -> value, in the table's column order.

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const TEMPLATES = path.resolve(__dirname, '..', 'templates', 'go')
 const MONOREPO_GO = path.resolve(__dirname, '..', '..', '..', '..', 'go')
-export const TYLIX_GO = 'github.com/tylixjs/tylix/go'
+export const TYLIX_GO = 'go.tylix.dev'
 
 const FILES = ['main.go', 'main_test.go', 'routes/routes.go', 'routes/posts.go', 'routes/uploads.go', 'jobs/jobs.go', 'jobs/send_welcome_email.go', 'seeders/seeders.go', 'schedule/schedule.go']
 

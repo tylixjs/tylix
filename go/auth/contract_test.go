@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tylixjs/tylix/go/auth"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/auth"
+	"go.tylix.dev/ordered"
 )
 
 type vectors struct {

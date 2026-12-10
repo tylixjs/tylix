@@ -11,13 +11,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tylixjs/tylix/go/auth"
-	"github.com/tylixjs/tylix/go/clock"
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/internal/jsstr"
-	"github.com/tylixjs/tylix/go/mail"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/queue"
+	"go.tylix.dev/auth"
+	"go.tylix.dev/clock"
+	"go.tylix.dev/db"
+	"go.tylix.dev/internal/jsstr"
+	"go.tylix.dev/mail"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/queue"
 )
 
 // The handlers, one per AuthController method, with its statuses,

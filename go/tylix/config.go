@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tylixjs/tylix/go/env"
+	"go.tylix.dev/env"
 )
 
 // DefaultCSP is the default Content-Security-Policy, as in @tylix/core's

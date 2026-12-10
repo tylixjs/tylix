@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 var vectorDate = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

@@ -46,7 +46,7 @@ All Tylix packages share one version number and are released together.
   pins what `TYLIX_DESCRIBE=1` prints and the binary's command line.
 
 ### Go backend: step G0 (RFC 0002)
-- `go/`, the Go module `github.com/tylixjs/tylix/go`. Its `auth` package
+- `go/`, the Go module `go.tylix.dev`. Its `auth` package
   is Tylix auth for any Go program: scrypt password hashes, the
   `AUTH_SECRET` keyring, typed HS256 tokens, refresh hashes, sealed
   values, legacy tokens, TOTP and recovery codes, all byte-compatible with
@@ -197,7 +197,7 @@ All Tylix packages share one version number and are released together.
   error pages, `/health`, `/ready`, maintenance mode (`tylix off`) and
   graceful shutdown.
 - Package `pages`: the page bundle, `public/`, the PWA files, and packs to
-  embed in the binary (`go run github.com/tylixjs/tylix/go/cmd/tylix-pack`).
+  embed in the binary (`go run go.tylix.dev/cmd/tylix-pack`).
   Go and Rust read each other's packs.
 - Package `env`: `.env` files and `.tylix/config.json`, read as Node reads
   them.

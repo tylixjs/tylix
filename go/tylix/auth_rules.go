@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/tylixjs/tylix/go/internal/jsstr"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/internal/jsstr"
+	"go.tylix.dev/ordered"
 )
 
 // The auth forms' rules (the generated app/validators/AuthValidator) and

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 // Sealer is authenticated encryption for small values handed to the

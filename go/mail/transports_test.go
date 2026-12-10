@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 // The signature @tylix/mail's signAwsRequest (and the Rust crate) compute

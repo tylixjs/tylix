@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 // Builders for the descriptions renderPdf and renderXlsx take (step D2 of

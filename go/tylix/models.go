@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/tylixjs/tylix/go/db"
+	"go.tylix.dev/db"
 )
 
 // Model marks a struct as a table (db.Model): embed it with the table's

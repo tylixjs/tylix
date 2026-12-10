@@ -7,9 +7,9 @@ package main
 import (
 	"testing"
 
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/tylix"
-	"github.com/tylixjs/tylix/go/tylixtest"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/tylix"
+	"go.tylix.dev/tylixtest"
 )
 
 func TestHello(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 // cacheBytes is how much page HTML a bundle keeps in memory (as `tylix

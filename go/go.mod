@@ -1,4 +1,4 @@
-module github.com/tylixjs/tylix/go
+module go.tylix.dev
 
 go 1.26.0
 

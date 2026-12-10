@@ -32,8 +32,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/store"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/store"
 )
 
 // Topic is the store topic channel messages travel on (CHANNEL_TOPIC).

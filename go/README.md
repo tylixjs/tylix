@@ -1,4 +1,4 @@
-# Tylix Go backend (`github.com/tylixjs/tylix/go`)
+# Tylix Go backend (`go.tylix.dev`)
 
 The Go side of `backend: 'go'` (see `rfcs/0002-go-and-java-backends.md`).
 Like the Rust backend, it serves an app's API, and in production its
@@ -47,11 +47,11 @@ package main
 import (
 	_ "embed"
 
-	"github.com/tylixjs/tylix/go/tylix"
+	"go.tylix.dev/tylix"
 )
 
 //go:embed tylix.pack
-var pack []byte // go run github.com/tylixjs/tylix/go/cmd/tylix-pack .. tylix.pack
+var pack []byte // go run go.tylix.dev/cmd/tylix-pack .. tylix.pack
 
 func main() {
 	tylix.New().Pack(pack).Routes(posts).Run()
@@ -321,7 +321,7 @@ passes `go vet` and is gofmt'd (`makeGo.test.js`, run by CI's Go job).
 ## `auth` in any Go program
 
 ```go
-import "github.com/tylixjs/tylix/go/auth"
+import "go.tylix.dev/auth"
 
 keys, err := auth.KeyringFromEnv() // AUTH_SECRET, comma-separated during rotation
 

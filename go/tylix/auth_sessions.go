@@ -11,11 +11,11 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/tylixjs/tylix/go/auth"
-	"github.com/tylixjs/tylix/go/clock"
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/pages"
+	"go.tylix.dev/auth"
+	"go.tylix.dev/clock"
+	"go.tylix.dev/db"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/pages"
 )
 
 // Server-side sessions, as createAuth() + modelAdapter(AuthSession) in

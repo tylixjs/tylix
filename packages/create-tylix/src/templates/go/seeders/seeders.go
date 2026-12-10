@@ -2,7 +2,7 @@
 // seeders in order; `tylix db:seed --class DatabaseSeeder` runs one.
 package seeders
 
-import "github.com/tylixjs/tylix/go/tylix"
+import "go.tylix.dev/tylix"
 
 // All registers every seeder.
 func All(s *tylix.Seeders) {

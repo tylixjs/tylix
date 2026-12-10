@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/db"
+	"go.tylix.dev/env"
+	"go.tylix.dev/ordered"
 )
 
 func TestBackoffLikeRetryJS(t *testing.T) {

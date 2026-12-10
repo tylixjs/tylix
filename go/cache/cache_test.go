@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/store"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/store"
 )
 
 func TestRemembersOnceWithNodesKeys(t *testing.T) {

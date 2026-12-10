@@ -3,7 +3,7 @@ package jobs
 import (
 	"fmt"
 
-	"github.com/tylixjs/tylix/go/tylix"
+	"go.tylix.dev/tylix"
 )
 
 // SendWelcomeEmail is queued with {"userId": ...} when someone signs up

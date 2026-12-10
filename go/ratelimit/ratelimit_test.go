@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tylixjs/tylix/go/store"
+	"go.tylix.dev/store"
 )
 
 func TestThrottleBlocksAfterFiveFailures(t *testing.T) {

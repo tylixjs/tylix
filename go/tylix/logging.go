@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/tylixjs/tylix/go/env"
+	"go.tylix.dev/env"
 )
 
 // Logging is the logger the server uses unless App.Logger sets another, as

@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/tylixjs/tylix/go/clock"
-	"github.com/tylixjs/tylix/go/internal/jsstr"
+	"go.tylix.dev/clock"
+	"go.tylix.dev/internal/jsstr"
 )
 
 // Attachment is a file sent with a message.

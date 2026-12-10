@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 func data(t *testing.T, s string) any {

@@ -144,7 +144,7 @@ passes all of them (`go/auth/contract_test.go`) and the other direction
 2026-12-08), and `emit_vectors` sends its TOTP codes, URIs and recovery
 codes back through `--verify-rust`.
 
-The Go package is `github.com/tylixjs/tylix/go/auth`, usable on its own
+The Go package is `go.tylix.dev/auth`, usable on its own
 in any Go program (as `@tylix/auth` is in any JS framework). The owner
 requires auth, PDF and Excel on Go and Java (2026-12-08); PDF and Excel
 are §3.
@@ -534,7 +534,7 @@ are any. Rust and Go starters have `tylix test` as `package.json`'s
 
 | Item | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Registry | npm | crates.io (today: git dependency) ✗ P7 | Go modules: `github.com/tylixjs/tylix/go`, tags `go/vX.Y.Z` | Maven Central `dev.tylix:*` (needs the `tylix.dev` domain verified with Sonatype) |
+| Registry | npm | crates.io (today: git dependency) ✗ P7 | Go modules: `go.tylix.dev`, tags `go/vX.Y.Z` | Maven Central `dev.tylix:*` (needs the `tylix.dev` domain verified with Sonatype) |
 | Lockstep version with the CLI | ✓ | ✗ P7 (git dependency) | G6 | J6 |
 | Audit in CI | `npm audit` | `cargo audit`, `cargo deny`: not in CI yet ✗ B1 (found 2026-12-08) | `govulncheck` | OWASP dependency-check |
 | Lint / format | eslint, prettier | clippy, rustfmt | `go vet`, staticcheck, gofmt | Error Prone, google-java-format |

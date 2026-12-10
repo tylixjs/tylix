@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/ordered"
 )
 
 // TokenError is why a token was refused. Its text is the same text

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tylixjs/tylix/go/env"
+	"go.tylix.dev/env"
 )
 
 type note struct {

@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/env"
+	"go.tylix.dev/ordered"
 )
 
 var ctx = context.Background()

@@ -14,7 +14,7 @@ import (
 	"__MODULE__/schedule"
 	"__MODULE__/seeders"
 
-	"github.com/tylixjs/tylix/go/tylix"
+	"go.tylix.dev/tylix"
 )
 
 // The pages and public/ files `tylix build` packed (empty in development

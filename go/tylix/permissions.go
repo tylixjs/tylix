@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/permissions"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/permissions"
 )
 
 // Roles and permissions (@tylix/permissions), over the tables `tylix

@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tylixjs/tylix/go/auth"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/auth"
+	"go.tylix.dev/ordered"
 )
 
 // Maintenance mode, as @tylix/core's http/maintenance.js does it: while

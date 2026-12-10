@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tylixjs/tylix/go/db"
-	"github.com/tylixjs/tylix/go/mail"
-	"github.com/tylixjs/tylix/go/ordered"
-	"github.com/tylixjs/tylix/go/tylix"
-	"github.com/tylixjs/tylix/go/tylixtest"
+	"go.tylix.dev/db"
+	"go.tylix.dev/mail"
+	"go.tylix.dev/ordered"
+	"go.tylix.dev/tylix"
+	"go.tylix.dev/tylixtest"
 )
 
 type NoteInput struct {

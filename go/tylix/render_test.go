@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tylixjs/tylix/go/env"
-	"github.com/tylixjs/tylix/go/ordered"
+	"go.tylix.dev/env"
+	"go.tylix.dev/ordered"
 )
 
 // A server entry with one page per kind of result.
