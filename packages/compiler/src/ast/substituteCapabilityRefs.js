@@ -282,5 +282,11 @@ export function substituteCapabilityRefs(pageNode) {
           body: rewriteList(pageNode.onMount.body, capabilityNames),
         }
       : null,
+    onDestroy: pageNode.onDestroy
+      ? {
+          ...pageNode.onDestroy,
+          body: rewriteList(pageNode.onDestroy.body, capabilityNames),
+        }
+      : null,
   }
 }

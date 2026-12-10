@@ -46,7 +46,7 @@ type BundleError struct {
 func (e *BundleError) Error() string {
 	switch e.Kind {
 	case VersionError:
-		return fmt.Sprintf("the page bundle is format version %d, this server reads %d", e.Version, BundleVersion)
+		return fmt.Sprintf("the page bundle is format version %d, this server reads versions %d to %d", e.Version, MinBundleVersion, BundleVersion)
 	case SlotError:
 		return fmt.Sprintf(".tylix/pages/%s has no props slot at byte %d. Run `tylix build` again.", e.File, e.Offset)
 	case MissingError:
@@ -119,6 +119,17 @@ func FromDir(dir string) (*Bundle, error) {
 			return nil, &BundleError{Kind: SlotError, File: name, Offset: fe.Slot}
 		}
 	}
+	for _, asset := range m.Assets {
+		for _, name := range asset.Files() {
+			rel, ok := safeName(name)
+			if !ok {
+				return nil, &BundleError{Kind: ManifestError, Detail: "bad file name " + strconv.Quote(name)}
+			}
+			if info, err := os.Stat(filepath.Join(dir, rel)); err != nil || !info.Mode().IsRegular() {
+				return nil, &BundleError{Kind: MissingError, File: name}
+			}
+		}
+	}
 	return newBundle(m, dir, nil), nil
 }
 
@@ -135,6 +146,13 @@ func FromPack(p *Pack) (*Bundle, error) {
 	for name := range m.Files {
 		if !p.Contains("pages/" + name) {
 			return nil, &BundleError{Kind: MissingError, File: name}
+		}
+	}
+	for _, asset := range m.Assets {
+		for _, name := range asset.Files() {
+			if !p.Contains("pages/" + name) {
+				return nil, &BundleError{Kind: MissingError, File: name}
+			}
 		}
 	}
 	return newBundle(m, "", p), nil
@@ -195,6 +213,46 @@ func (b *Bundle) ReadFile(name string) ([]byte, error) {
 		return nil, nil
 	}
 	return data, err
+}
+
+// Asset is a shared script file by its URL path (/_tylix/assets/...), with
+// the encoding it is in: brotli when acceptEncoding names br and the build
+// made that copy, else gzip likewise, else as it is (""). nil, "", nil when
+// the bundle has no such file.
+func (b *Bundle) Asset(urlPath, acceptEncoding string) ([]byte, string, error) {
+	entry, ok := b.manifest.Assets[urlPath]
+	if !ok {
+		return nil, "", nil
+	}
+	name, encoding := entry.File, ""
+	switch {
+	case entry.Br != "" && AcceptsEncoding(acceptEncoding, "br"):
+		name, encoding = entry.Br, "br"
+	case entry.Gzip != "" && AcceptsEncoding(acceptEncoding, "gzip"):
+		name, encoding = entry.Gzip, "gzip"
+	}
+	data, err := b.ReadFile(name)
+	return data, encoding, err
+}
+
+// AcceptsEncoding is /\bname\b/ on an Accept-Encoding header, the rule
+// @tylix/core uses.
+func AcceptsEncoding(acceptEncoding, name string) bool {
+	word := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+	}
+	for from := 0; ; {
+		at := strings.Index(acceptEncoding[from:], name)
+		if at < 0 {
+			return false
+		}
+		at += from
+		end := at + len(name)
+		if (at == 0 || !word(acceptEncoding[at-1])) && (end == len(acceptEncoding) || !word(acceptEncoding[end])) {
+			return true
+		}
+		from = at + 1
+	}
 }
 
 func (b *Bundle) pageHTML(name string) ([]byte, error) {

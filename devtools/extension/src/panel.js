@@ -15,6 +15,7 @@
     refresh: $('refresh'),
     instances: $('instances'),
     capabilities: $('capabilities'),
+    navigations: $('navigations'),
     details: $('details'),
     nohook: $('nohook'),
   }
@@ -119,6 +120,46 @@
       els.capabilities.append(treeRow(cap.id, cap.name, null, 0))
     }
     if (!els.capabilities.children.length) els.capabilities.append(noneRow('None used on this page'))
+    renderNavigations()
+  }
+
+  // Client navigations (navigation: "client"), newest first: what was
+  // prefetched, how long a page change took, and why a link loaded the
+  // whole document instead.
+  const NAV_LABELS = { navigate: 'swap', prefetch: 'prefetch', reload: 'full load', cancelled: 'cancelled' }
+  function renderNavigations() {
+    els.navigations.replaceChildren()
+    const events = (snapshot.navigations ?? []).slice().reverse()
+    for (const e of events) {
+      const li = document.createElement('li')
+      li.className = `nav nav-${e.type}`
+      const kind = document.createElement('span')
+      kind.className = 'kind'
+      kind.textContent = NAV_LABELS[e.type] ?? e.type
+      const where = document.createElement('span')
+      where.className = 'name'
+      where.textContent = pathOf(e.url)
+      li.append(kind, where)
+      const note = e.type === 'navigate' ? `${e.ms} ms${e.prefetched ? ', prefetched' : ''}` : e.reason
+      if (note) {
+        const detail = document.createElement('span')
+        detail.className = 'detail'
+        detail.textContent = note
+        li.append(detail)
+      }
+      li.title = `${new Date(e.at).toLocaleTimeString()}${e.trigger ? ` · ${e.trigger}` : ''}`
+      els.navigations.append(li)
+    }
+    if (!events.length) els.navigations.append(noneRow('None yet. With navigation: "client", page changes show here.'))
+  }
+
+  function pathOf(url) {
+    try {
+      const u = new URL(url)
+      return u.pathname + u.search + u.hash
+    } catch {
+      return String(url)
+    }
   }
 
   function treeRow(id, name, kind, depth) {

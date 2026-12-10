@@ -5,7 +5,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::manifest::{BUNDLE_VERSION, Manifest};
+use crate::manifest::{BUNDLE_VERSION, MIN_BUNDLE_VERSION, Manifest, supports_version};
 use crate::pack::Pack;
 use crate::props::{Props, serialize_props};
 use crate::routes::{
@@ -40,7 +40,7 @@ impl fmt::Display for BundleError {
             BundleError::Manifest(e) => write!(f, ".tylix/pages/manifest.json: {e}. Run `tylix build` again."),
             BundleError::Version(v) => write!(
                 f,
-                "the page bundle is format version {v}, this server reads {BUNDLE_VERSION}"
+                "the page bundle is format version {v}, this server reads versions {MIN_BUNDLE_VERSION} to {BUNDLE_VERSION}"
             ),
             BundleError::Slot { file, offset } => {
                 write!(
@@ -121,6 +121,12 @@ impl Bundle {
                 });
             }
         }
+        for name in manifest.assets.values().flat_map(|a| a.files()) {
+            let path = safe_name(name).ok_or_else(|| BundleError::Manifest(format!("bad file name {name:?}")))?;
+            if !dir.join(path).is_file() {
+                return Err(BundleError::Missing(name.clone()));
+            }
+        }
         Ok(Self::new(manifest, Source::Dir(dir)))
     }
 
@@ -130,7 +136,7 @@ impl Bundle {
             return Ok(None);
         };
         let manifest = parse_manifest(&text)?;
-        for name in manifest.files.keys() {
+        for name in manifest.files.keys().chain(manifest.assets.values().flat_map(|a| a.files())) {
             if !pack.contains(&format!("pages/{name}")) {
                 return Err(BundleError::Missing(name.clone()));
             }
@@ -189,6 +195,26 @@ impl Bundle {
         }
     }
 
+    /// A shared script file by its URL path (`/_tylix/assets/...`), with
+    /// the encoding it is in: brotli when `accept_encoding` names `br` and
+    /// the build made that copy, else gzip likewise, else as it is (`None`).
+    /// `Ok(None)` when the bundle has no such file.
+    pub fn asset(
+        &self,
+        url_path: &str,
+        accept_encoding: &str,
+    ) -> Result<Option<(Vec<u8>, Option<&'static str>)>, BundleError> {
+        let Some(entry) = self.manifest.assets.get(url_path) else {
+            return Ok(None);
+        };
+        let (name, encoding) = match (&entry.br, &entry.gzip) {
+            (Some(br), _) if accepts_encoding(accept_encoding, "br") => (br, Some("br")),
+            (_, Some(gz)) if accepts_encoding(accept_encoding, "gzip") => (gz, Some("gzip")),
+            _ => (&entry.file, None),
+        };
+        Ok(self.read_file(name)?.map(|bytes| (bytes, encoding)))
+    }
+
     fn page_html(&self, name: &str) -> Result<Arc<Vec<u8>>, BundleError> {
         if let Ok(mut cache) = self.cache.lock()
             && let Some(html) = cache.pages.get(name).cloned()
@@ -245,13 +271,21 @@ impl Bundle {
     }
 }
 
+/// `/\bname\b/` on an Accept-Encoding header, the rule `@tylix/core` uses.
+pub fn accepts_encoding(accept_encoding: &str, name: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    accept_encoding.match_indices(name).any(|(at, _)| {
+        !word(accept_encoding[..at].chars().next_back()) && !word(accept_encoding[at + name.len()..].chars().next())
+    })
+}
+
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, BundleError> {
     #[derive(serde::Deserialize)]
     struct Version {
         version: u64,
     }
     let version: Version = serde_json::from_slice(bytes).map_err(|e| BundleError::Manifest(e.to_string()))?;
-    if version.version != BUNDLE_VERSION {
+    if !supports_version(version.version) {
         return Err(BundleError::Version(version.version));
     }
     serde_json::from_slice(bytes).map_err(|e| BundleError::Manifest(e.to_string()))

@@ -43,6 +43,8 @@ export const JS_GLOBALS = new Set([
   'deleteApi',
   'useChannel',
   'notFound',
+  'navigateTo',
+  'nextTick',
 
   // dialogs
   'alert',

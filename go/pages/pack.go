@@ -316,7 +316,9 @@ func BuildPack(appDir string, options PackOptions) ([]byte, PackSummary, error) 
 					}
 					jobs = append(jobs, job{"pages/" + name, raw, "dict"})
 				} else {
-					jobs = append(jobs, job{"pages/" + name, raw, "zstd"})
+					// The compressed copies of the shared scripts are
+					// stored as they are.
+					jobs = append(jobs, job{"pages/" + name, raw, codecFor(name)})
 				}
 			}
 			for name := range manifest.Files {

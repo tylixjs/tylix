@@ -755,6 +755,48 @@ function startServer(label, cmd, cmdArgs, { cwd, port }) {
   return { label, base: `http://127.0.0.1:${port}`, child }
 }
 
+// The shared script files of the built bundle (format 2): their names
+// carry a hash, so the cases are made once the fixture is built.
+function assetCases(dir) {
+  const pagesDir = path.join(dir, '.tylix', 'pages')
+  const manifest = JSON.parse(fs.readFileSync(path.join(pagesDir, 'manifest.json'), 'utf-8'))
+  // Brotli when accepted, else gzip, else as it is; the body checked once
+  // decoded.
+  const encodings = [
+    ['', undefined, undefined],
+    ['-br', 'gzip, deflate, br', 'br'],
+    ['-gzip', 'gzip, deflate', 'gzip'],
+  ]
+  const cases = Object.entries(manifest.assets ?? {}).flatMap(([url, entry]) =>
+    encodings.map(([suffix, accept, encoding]) => ({
+      id: `http.pages.asset-${path.basename(entry.file).split('.')[0]}${suffix}`,
+      req: { path: url, headers: accept ? { 'accept-encoding': accept } : {} },
+      expect: (r) => {
+        eq(r.status, 200, 'status')
+        eq(r.headers['content-type'], 'text/javascript; charset=utf-8', 'content-type')
+        eq(r.headers['cache-control'], 'public, max-age=31536000, immutable', 'cache-control')
+        eq(r.headers['content-encoding'], encoding, 'content-encoding')
+        eq(r.headers.vary, 'Accept-Encoding', 'vary')
+        check(r.body.equals(fs.readFileSync(path.join(pagesDir, entry.file))), 'asset bytes differ from the bundle')
+        secured(r)
+      },
+    })),
+  )
+  cases.push({
+    id: 'http.pages.asset-page-loads-it',
+    req: { path: '/about', headers: HTML },
+    expect: (r) => {
+      for (const url of Object.keys(manifest.assets ?? {})) check(r.text.includes(`<script src="${url}"`), `page does not load ${url}`)
+    },
+  })
+  cases.push({
+    id: 'http.pages.asset-unknown',
+    req: { path: '/_tylix/assets/app.000000000000.js' },
+    expect: (r) => json(r, 404, { error: 'Not found' }),
+  })
+  return cases
+}
+
 // ---- Main ----------------------------------------------------------------
 
 async function runCases(target, cases = CASES) {
@@ -792,6 +834,7 @@ let exitCode = 0
 try {
   console.log(`HTTP conformance (contract/http), fixture built in ${dir}`)
   prepare(dir)
+  CASES.push(...assetCases(dir))
   targets.push(startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: dir, port: await freePort() }))
   // Every other backend twice: serving the built app from disk, and from
   // the pack a release build embeds (<name>-pack).

@@ -56,6 +56,10 @@ function fakeRes() {
     end(body) {
       this.body = String(body)
     },
+    json(data) {
+      this.setHeader('Content-Type', 'application/json')
+      this.end(JSON.stringify(data))
+    },
   }
 }
 
@@ -101,6 +105,26 @@ test('the bundle lists pages in the order the server registers them', async () =
       assert.equal(html.subarray(slot, slot + PROPS_SLOT.length).toString(), PROPS_SLOT, name)
     }
     assert.equal(await fs.readFile(path.join(dir, '.tylix', '.gitignore'), 'utf-8'), '*\n')
+
+    // The runtime and the shared components are two files every page loads.
+    const assets = Object.entries(manifest.assets)
+    const H = (s) => s.replace(/[0-9a-f]{12}/, 'H')
+    assert.deepEqual(
+      assets.map(([url, entry]) => [H(url), H(entry.file), H(entry.br), H(entry.gzip)]),
+      [
+        ['/_tylix/assets/runtime.H.js', '_assets/runtime.H.js', '_assets/runtime.H.js.br', '_assets/runtime.H.js.gz'],
+        ['/_tylix/assets/app.H.js', '_assets/app.H.js', '_assets/app.H.js.br', '_assets/app.H.js.gz'],
+      ],
+    )
+    const app = await fs.readFile(path.join(dir, BUNDLE_DIR, assets[1][1].file), 'utf-8')
+    // The compressed copies hold the same file.
+    const zlib = await import('node:zlib')
+    assert.equal(zlib.brotliDecompressSync(await fs.readFile(path.join(dir, BUNDLE_DIR, assets[1][1].br))).toString(), app)
+    assert.equal(zlib.gunzipSync(await fs.readFile(path.join(dir, BUNDLE_DIR, assets[1][1].gzip))).toString(), app)
+    assert.match(app, /__S0_Badge/)
+    const home = await fs.readFile(path.join(dir, BUNDLE_DIR, 'Home.html'), 'utf-8')
+    for (const [url] of assets) assert.ok(home.includes(`<script src="${url}"`), url)
+    assert.ok(!home.includes('__S0_Badge'))
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }
@@ -133,6 +157,34 @@ test('serving from the bundle gives the same responses as compiling each page', 
       assert.deepEqual(b, a, url)
     }
     assert.match((await get(bundleRouter, bundled, '/docs/missing')).body, /DocsNotFound/)
+
+    // Both serve the same script files, cached for good.
+    const assetUrls = [...(await get(bundleRouter, bundled, '/')).body.matchAll(/<script src="([^"]+)" data-tylix-asset/g)].map((m) => m[1])
+    assert.equal(assetUrls.length, 2)
+    for (const url of assetUrls) {
+      const res = fakeRes()
+      await bundleRouter.match('GET', url).handler({ params: bundleRouter.match('GET', url).params }, res)
+      assert.equal(res.statusCode, 200)
+      assert.equal(res.headers['Content-Type'], 'text/javascript; charset=utf-8')
+      assert.equal(res.headers['Cache-Control'], 'public, max-age=31536000, immutable')
+      assert.deepEqual(await get(compiledRouter, compiled, url), { status: 200, body: res.body })
+
+      // Brotli, else gzip, when the browser accepts it.
+      for (const [accept, encoding] of [['gzip, deflate, br', 'br'], ['gzip', 'gzip'], ['identity', undefined]]) {
+        const compressed = fakeRes()
+        compressed.end = function (body) {
+          this.raw = body
+        }
+        const m = bundleRouter.match('GET', url)
+        await m.handler({ params: m.params, headers: { 'accept-encoding': accept } }, compressed)
+        assert.equal(compressed.headers['Content-Encoding'], encoding, accept)
+        assert.equal(compressed.headers.Vary, 'Accept-Encoding')
+        const zlib = await import('node:zlib')
+        const decoded = encoding === 'br' ? zlib.brotliDecompressSync(compressed.raw) : encoding === 'gzip' ? zlib.gunzipSync(compressed.raw) : compressed.raw
+        assert.equal(decoded.toString(), res.body)
+      }
+    }
+    assert.equal((await get(bundleRouter, bundled, '/_tylix/assets/app.000000000000.js')).status, 404)
     assert.equal((await get(bundleRouter, bundled, '/nope')).status, 404)
 
     const req = { url: '/admin?x=1', id: 'req-9' }

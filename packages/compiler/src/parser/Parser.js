@@ -311,6 +311,7 @@ export class Parser {
       uses: [],
       helpers: [],
       onMount: null,
+      onDestroy: null,
     }
 
     while (!this.check(TokenType.EOF)) {
@@ -328,6 +329,10 @@ export class Parser {
         const startLine = this.peek().line
         this.advance()
         page.onMount = { ...this.parseOnMountBody(), line: startLine }
+      } else if (this.check(TokenType.ONDESTROY)) {
+        const startLine = this.peek().line
+        this.advance()
+        page.onDestroy = { ...this.parseOnMountBody('onDestroy'), line: startLine }
       } else if (this.match(TokenType.TITLE)) {
         page.title = this.expect(
           TokenType.STRING,
@@ -364,15 +369,15 @@ export class Parser {
     return PageNode(page)
   }
 
-  parseOnMountBody() {
+  parseOnMountBody(section = 'onMount') {
     const isAsync = this.match(TokenType.ASYNC)
     if (this.check(TokenType.LBRACE)) {
-      this.expect(TokenType.LBRACE, "Expected '{' to start onMount body")
+      this.expect(TokenType.LBRACE, `Expected '{' to start ${section} body`)
       const body = []
       while (!this.check(TokenType.RBRACE)) {
         body.push(this.parseStatement())
       }
-      this.expect(TokenType.RBRACE, "Expected '}' to close onMount body")
+      this.expect(TokenType.RBRACE, `Expected '}' to close ${section} body`)
       return { body, isAsync }
     }
     const body = []
@@ -425,7 +430,8 @@ export class Parser {
       type === TokenType.PREFETCH ||
       type === TokenType.BACKGROUND ||
       type === TokenType.PERMISSIONS ||
-      type === TokenType.META
+      type === TokenType.META ||
+      type === TokenType.ONDESTROY
     )
   }
 

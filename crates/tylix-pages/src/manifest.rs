@@ -2,8 +2,15 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-/// The bundle format version this crate reads.
-pub const BUNDLE_VERSION: u64 = 1;
+/// The newest bundle format version this crate reads.
+pub const BUNDLE_VERSION: u64 = 2;
+/// The oldest one it still reads. Version 2 added `assets`.
+pub const MIN_BUNDLE_VERSION: u64 = 1;
+
+/// Whether this crate reads bundles of format `version`.
+pub fn supports_version(version: u64) -> bool {
+    (MIN_BUNDLE_VERSION..=BUNDLE_VERSION).contains(&version)
+}
 
 /// `.tylix/pages/manifest.json` (`contract/pages/README.md`). Fields only a
 /// server next to the sources needs (`fingerprint`, `inputs`) are ignored.
@@ -20,6 +27,10 @@ pub struct Manifest {
     #[serde(default)]
     pub errors: BTreeMap<String, String>,
     pub files: BTreeMap<String, FileEntry>,
+    /// The shared script files every page loads (format 2), by the URL
+    /// path they are served at (`/_tylix/assets/runtime.<hash>.js`).
+    #[serde(default)]
+    pub assets: BTreeMap<String, AssetEntry>,
     /// The PWA files (`pwa` in tylix.config), when the app has them.
     #[serde(default)]
     pub pwa: Option<PwaFiles>,
@@ -47,6 +58,24 @@ pub struct FileEntry {
     pub slot: usize,
     #[serde(default)]
     pub source: Option<String>,
+}
+
+/// A shared script file: the bundle file, and copies compressed with
+/// brotli and gzip when the build made them.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AssetEntry {
+    pub file: String,
+    #[serde(default)]
+    pub br: Option<String>,
+    #[serde(default)]
+    pub gzip: Option<String>,
+}
+
+impl AssetEntry {
+    /// Every bundle file of this asset.
+    pub fn files(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.file).chain(self.br.iter()).chain(self.gzip.iter())
+    }
 }
 
 /// The installable-app files `tylix build` wrote next to the pages.

@@ -10,10 +10,10 @@
 export const SECTION_KEYWORDS = {
   page: [
     'title', 'layout', 'props', 'state', 'computed', 'action', 'onMount',
-    'uses', 'needs', 'prefetch', 'background', 'permissions', 'meta',
+    'onDestroy', 'uses', 'needs', 'prefetch', 'background', 'permissions', 'meta',
     'template', 'style',
   ],
-  component: ['props', 'state', 'computed', 'action', 'onMount', 'template', 'style'],
+  component: ['props', 'state', 'computed', 'action', 'onMount', 'onDestroy', 'template', 'style'],
   capability: ['state', 'action', 'init'],
 }
 
@@ -40,21 +40,22 @@ export const KEYWORD_DOCS = {
   repeat: '`repeat n { ... }` — run the block n times.',
   from: '`for i from 1 to 10 { ... }` — counting loop, both ends included.',
   to: '`for i from 1 to 10 { ... }` — counting loop, both ends included.',
-  page: '`page Name` — a routed page. Sections: props, state, computed, action, onMount, uses, needs, template, style…',
-  component: '`component Name` — a reusable component. Sections: props, state, computed, action, onMount, template, style.',
+  page: '`page Name` — a routed page. Sections: props, state, computed, action, onMount, onDestroy, uses, needs, template, style…',
+  component: '`component Name` — a reusable component. Sections: props, state, computed, action, onMount, onDestroy, template, style.',
   capability: '`capability Name` — shared app state and actions, used from any page as `Name.member`. Sections: state, action, init.',
   props: 'Inputs passed by the parent: `name: Type` or `name?: Type`. Read them as `this.name`.',
   state: 'Reactive fields: `name: value` or `name(Type): value`. Assigning `this.name = …` re-renders.',
   computed: 'Derived values, recomputed when the state they read changes: `name() { return … }`.',
   action: 'Methods, callable from the template (`onclick="{{ save() }}"`) and from other actions as `this.save()`.',
-  onMount: 'Runs in the browser after the page mounts: `onMount async { … }`.',
+  onMount: 'Runs in the browser after the page mounts: `onMount async { … }`. A function it returns runs when the component is removed.',
+  onDestroy: 'Runs when the {{#if}} or {{#each}} that rendered this component removes it: stop timers, listeners and subscriptions here.',
   init: 'Runs once when the capability is first used: `init async { … }`.',
   uses: 'Capabilities this page uses.',
   needs: 'Capabilities that must be ready (their `init` finished) before the page renders.',
   bind: '`bind:value="{{ field }}"` keeps an input and a state field in sync (also `bind:checked`, and `bind:group` for radios and checkbox lists).',
   slot: '`<slot />` in a component renders the children the parent passed (`<Card>…</Card>`); `<slot name="footer">` takes children marked `slot="footer"`. Content inside `<slot>` is the fallback.',
   await: '`{{#await promise}}pending{{#then value}}…{{#catch error}}…{{/await}}`, or `{{#await promise then value}}…{{/await}}`.',
-  template: 'The markup. `{{ expr }}` inserts a value; `{{#if}}…{{#else}}…{{/if}}` and `{{#each item in items}}…{{/each}}` control it.',
+  template: 'The markup. `{{ expr }}` inserts a value; `{{#if}}…{{#else}}…{{/if}}` and `{{#each item in items key item.id}}…{{/each}}` control it.',
   style: 'CSS for this file.',
 }
 

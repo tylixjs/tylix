@@ -74,6 +74,11 @@ function nextVar(prefix) {
   return `${prefix}${nodeCounter++}`
 }
 
+// The {{#each}} rows being compiled whose bindings can change in place (a
+// `key` expression or an index variable): component props read inside
+// them must also follow the row (see compileEach).
+let followedRows = []
+
 // Wraps a render-time expression so a throw (for example
 // `post.createdAt.toLocaleDateString()` while `post` is still null)
 // is logged with its template line and replaced by `fallback`, instead
@@ -96,6 +101,7 @@ function guard(exprSrc, fallback, what, line) {
  */
 export function generateTemplate(nodes) {
   nodeCounter = 0
+  followedRows = []
   const lines = []
   const rootVars = nodes.map((node) =>
     compileNode(node, lines, new Set(), false),
@@ -183,12 +189,13 @@ function emitBranch(lines, children, scope, inSvg, indent) {
   )
 }
 
-// Every {{#if}} / {{#each}} block owns the DOM range BETWEEN two
-// comment markers (start, end). On every run the whole range is
-// cleared and the new content is inserted before the end marker.
-// Because nested blocks live inside the parent's range, a parent
-// re-run also removes whatever its children inserted later -- the old
-// "remember the nodes from the first run" approach leaked those.
+// Every block owns the DOM range BETWEEN two comment markers (start,
+// end). {{#await}} and {{@html}} use this simple form: on every run the
+// whole range is cleared and the new content is inserted before the end
+// marker. Because nested blocks live inside the parent's range, a parent
+// re-run also removes whatever its children inserted later. {{#if}} and
+// {{#each}} use ifBlock / eachBlock in the runtime instead, which keep
+// what did not change.
 function emitRangeOpen(lines, startVar, endVar, containerVar, label) {
   lines.push(`const ${startVar} = document.createComment(${JSON.stringify(label)});`)
   lines.push(`const ${endVar} = document.createComment(${JSON.stringify('/' + label)});`)
@@ -200,6 +207,15 @@ function emitRangeOpen(lines, startVar, endVar, containerVar, label) {
     `  while (${startVar}.nextSibling && ${startVar}.nextSibling !== ${endVar}) ${startVar}.nextSibling.remove();`,
   )
   lines.push(`  const __frag = document.createDocumentFragment();`)
+}
+
+// The start and end markers of a block, in a fragment the caller inserts.
+function emitMarkers(lines, startVar, endVar, containerVar, label) {
+  lines.push(`const ${startVar} = document.createComment(${JSON.stringify(label)});`)
+  lines.push(`const ${endVar} = document.createComment(${JSON.stringify('/' + label)});`)
+  lines.push(`const ${containerVar} = document.createDocumentFragment();`)
+  lines.push(`${containerVar}.appendChild(${startVar});`)
+  lines.push(`${containerVar}.appendChild(${endVar});`)
 }
 
 function emitRangeClose(lines, endVar) {
@@ -241,17 +257,24 @@ function compileIf(node, lines, scope, inSvg = false) {
     break
   }
 
-  emitRangeOpen(lines, startVar, endVar, containerVar, 'if')
+  // One effect picks the branch (ifBlock); the branch is rebuilt only
+  // when a different one is picked.
+  emitMarkers(lines, startVar, endVar, containerVar, 'if')
+  const choices = branches.map((b, i) => `${b.cond} ? ${i}`)
+  const otherwise = finalElse ? branches.length : -1
+  lines.push(`ifBlock(effect, ${startVar}, ${endVar}, () => (${[...choices, otherwise].join(' : ')}), (__i) => {`)
+  lines.push(`  const __frag = document.createDocumentFragment();`)
   branches.forEach((b, i) => {
-    lines.push(i === 0 ? `  if (${b.cond}) {` : `  } else if (${b.cond}) {`)
+    lines.push(i === 0 ? `  if (__i === ${i}) {` : `  } else if (__i === ${i}) {`)
     emitBranch(lines, b.children, scope, inSvg, '    ')
   })
   if (finalElse) {
-    lines.push(`  } else {`)
+    lines.push(`  } else if (__i === ${otherwise}) {`)
     emitBranch(lines, finalElse, scope, inSvg, '    ')
   }
   lines.push(`  }`)
-  emitRangeClose(lines, endVar)
+  lines.push(`  return __frag;`)
+  lines.push(`});`)
 
   return containerVar
 }
@@ -312,39 +335,62 @@ function compileAwait(node, lines, scope, inSvg = false) {
 }
 
 // {{#each item in items}}, {{#each item, i in items}},
-// {{#each [k, v] in Object.entries(o)}}, {{#each { id } in rows}}.
+// {{#each [k, v] in Object.entries(o)}}, {{#each { id } in rows}},
+// {{#each post in posts key post.id}}.
 // `{{#else}}` renders when the list is empty. A null/undefined list
 // (or one whose expression throws) renders as empty.
+//
+// Rows are matched to items by key (eachBlock in the runtime): the item
+// itself, or the `key` expression. A row is a function of its row object;
+// with a `key` (the item behind a key can be a new object) or an index
+// variable (it shifts) the row's bindings can change in place, so its
+// variables are `let`, row.sync() re-reads them, and `effect` inside the
+// row is the row's own, which re-runs when they change.
 function compileEach(node, lines, scope, inSvg = false) {
   const startVar = nextVar('eachStart')
   const endVar = nextVar('eachEnd')
   const containerVar = nextVar('eachContainer')
-  const listVar = nextVar('eachList')
-  const indexVar = nextVar('eachIndex')
+  const rowVar = nextVar('row')
   const iterableExpr = generateTemplateExpression(node.iterable, scope)
   const innerScope = new Set([
     ...scope,
     ...paramNames([node.itemName]),
     ...(node.indexName ? [node.indexName] : []),
   ])
+  const follow = Boolean(node.key || node.indexName)
 
-  emitRangeOpen(lines, startVar, endVar, containerVar, 'each')
-  lines.push(
-    `  const ${listVar} = Array.from(${guard(iterableExpr, '[]', '{{#each}} list', node.line)} ?? []);`,
-  )
-  if (node.indexName) lines.push(`  let ${indexVar} = 0;`)
-  lines.push(`  for (const ${node.itemName} of ${listVar}) {`)
-  if (node.indexName) {
-    lines.push(`    const ${node.indexName} = ${indexVar}++;`)
+  let keyFn = 'null'
+  if (node.key) {
+    const keyExpr = guard(generateTemplateExpression(node.key, innerScope), 'undefined', '{{#each}} key', node.line)
+    keyFn = `(${node.itemName}, ${node.indexName ?? '__index'}) => ${keyExpr}`
   }
-  emitBranch(lines, node.children, innerScope, inSvg, '    ')
-  lines.push(`  }`)
+
+  emitMarkers(lines, startVar, endVar, containerVar, 'each')
+  lines.push(`eachBlock(effect, ${startVar}, ${endVar}, () => ${guard(iterableExpr, '[]', '{{#each}} list', node.line)}, ${keyFn}, (${rowVar}) => {`)
+  lines.push(`  let ${node.itemName} = ${rowVar}.item;`)
+  if (node.indexName) lines.push(`  let ${node.indexName} = ${rowVar}.index;`)
+  if (follow) {
+    const resync = node.indexName ? ` ${node.indexName} = ${rowVar}.index;` : ''
+    lines.push(`  ${rowVar}.sync = () => { (${node.itemName} = ${rowVar}.item);${resync} };`)
+    lines.push(`  const effect = ${rowVar}.effect;`)
+    followedRows.push(rowVar)
+  }
+  lines.push(`  const __frag = document.createDocumentFragment();`)
+  try {
+    emitBranch(lines, node.children, innerScope, inSvg, '  ')
+  } finally {
+    if (follow) followedRows.pop()
+  }
+  lines.push(`  return __frag;`)
   if (node.elseChildren) {
-    lines.push(`  if (${listVar}.length === 0) {`)
-    emitBranch(lines, node.elseChildren, scope, inSvg, '    ')
-    lines.push(`  }`)
+    lines.push(`}, { track: ${follow}, renderElse: () => {`)
+    lines.push(`  const __frag = document.createDocumentFragment();`)
+    emitBranch(lines, node.elseChildren, scope, inSvg, '  ')
+    lines.push(`  return __frag;`)
+    lines.push(`} });`)
+  } else {
+    lines.push(`}, { track: ${follow} });`)
   }
-  emitRangeClose(lines, endVar)
 
   return containerVar
 }
@@ -382,7 +428,8 @@ function compileElement(node, lines, scope, inSvg = false) {
       // Everything else is a lazy getter: the child reads it inside its
       // own effects, so `<Child value="{{ count }}">` stays live instead
       // of being a snapshot taken at mount().
-      return `get ${key}() { return ${guard(expr, 'undefined', `<${node.tag}> prop "${attr.name}"`, attr.line)}; }`
+      const follow = followedRows.map((row) => `${row}.track(); `).join('')
+      return `get ${key}() { ${follow}return ${guard(expr, 'undefined', `<${node.tag}> prop "${attr.name}"`, attr.line)}; }`
     })
     // Children become render functions the component calls from its
     // <slot> elements. They are compiled HERE, in the parent's scope,
@@ -500,16 +547,17 @@ function compileAttribute(elVar, tag, attr, lines, scope) {
     if (FUNCTION_VALUED.has(attr.value.type)) {
       // Function value: call it with the event.
       lines.push(
-        `${elVar}.addEventListener(${JSON.stringify(eventName)}, ($event) => { const event = $event; ${guards}${expr}($event); }${opts});`,
+        `${elVar}.addEventListener(${JSON.stringify(eventName)}, ($event) => { const event = $event; ${guards}return batch(() => ${expr}($event)); }${opts});`,
       )
       return
     }
 
     // Statement: run it when the event fires. Handlers that contain
-    // `await` become async arrows.
+    // `await` become async arrows. Either way the handler is one batch:
+    // the DOM catches up once, when it returns (or reaches an await).
     const asyncPrefix = /\bawait\b/.test(expr) ? 'async ' : ''
     lines.push(
-      `${elVar}.addEventListener(${JSON.stringify(eventName)}, ${asyncPrefix}($event) => { const event = $event; ${guards}${expr}; }${opts});`,
+      `${elVar}.addEventListener(${JSON.stringify(eventName)}, ($event) => { const event = $event; ${guards}return batch(${asyncPrefix}() => { ${expr}; }); }${opts});`,
     )
     return
   }

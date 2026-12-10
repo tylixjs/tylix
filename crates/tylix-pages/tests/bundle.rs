@@ -48,8 +48,12 @@ fn write_app(name: &str) -> App {
     }
     fs::create_dir_all(pages.join("_pwa")).unwrap();
     fs::write(pages.join("_pwa/sw.js"), "self.addEventListener('fetch', () => {})").unwrap();
+    fs::create_dir_all(pages.join("_assets")).unwrap();
+    fs::write(pages.join("_assets/runtime.abc.js"), "function runtime(){}").unwrap();
+    fs::write(pages.join("_assets/runtime.abc.js.br"), "BR").unwrap();
+    fs::write(pages.join("_assets/runtime.abc.js.gz"), "GZ").unwrap();
     let manifest = json!({
-        "version": 1,
+        "version": 2,
         "slot": PROPS_SLOT,
         "stylesheets": ["/tailwind.css?v=1"],
         "pages": [
@@ -61,6 +65,11 @@ fn write_app(name: &str) -> App {
         "notFound": [{ "prefix": "/docs", "file": "docs/_not-found.html" }],
         "errors": { "404": "errors/404.html", "5xx": "errors/5xx.html" },
         "files": files,
+        "assets": { "/_tylix/assets/runtime.abc.js": {
+            "file": "_assets/runtime.abc.js",
+            "br": "_assets/runtime.abc.js.br",
+            "gzip": "_assets/runtime.abc.js.gz"
+        } },
     });
     fs::write(
         pages.join("manifest.json"),
@@ -106,6 +115,14 @@ fn check_bundle(bundle: &Bundle, dir: &Path) {
     assert_eq!(bundle.error_page_for(503), Some("errors/5xx.html"));
     assert_eq!(bundle.error_page_for(403), None);
     assert!(bundle.read_file("_pwa/sw.js").unwrap().is_some());
+    let asset = |accept: &str| bundle.asset("/_tylix/assets/runtime.abc.js", accept).unwrap().unwrap();
+    assert_eq!(asset(""), (b"function runtime(){}".to_vec(), None));
+    assert_eq!(asset("gzip, deflate, br"), (b"BR".to_vec(), Some("br")));
+    assert_eq!(asset("gzip"), (b"GZ".to_vec(), Some("gzip")));
+    assert_eq!(asset("brotli"), (b"function runtime(){}".to_vec(), None));
+    assert!(bundle.asset("/_tylix/assets/app.abc.js", "").unwrap().is_none());
+    // Only through the manifest, never by file name.
+    assert!(bundle.asset("_assets/runtime.abc.js", "").unwrap().is_none());
 }
 
 #[test]
@@ -168,10 +185,33 @@ fn broken_bundles_fail_at_startup() {
     let manifest = fs::read_to_string(pages.join("manifest.json")).unwrap();
     fs::write(
         pages.join("manifest.json"),
-        manifest.replace("\"version\": 1", "\"version\": 2"),
+        manifest.replace("\"version\": 2", "\"version\": 3"),
     )
     .unwrap();
-    assert!(matches!(Bundle::from_dir(&pages), Err(BundleError::Version(2))));
+    assert!(matches!(Bundle::from_dir(&pages), Err(BundleError::Version(3))));
+}
+
+#[test]
+fn a_missing_asset_fails_at_startup() {
+    let app = write_app("noasset");
+    let pages = app.0.join(".tylix/pages");
+    fs::remove_file(pages.join("_assets/runtime.abc.js.br")).unwrap();
+    assert!(matches!(Bundle::from_dir(&pages), Err(BundleError::Missing(_))));
+}
+
+#[test]
+fn format_1_bundles_still_read() {
+    let app = write_app("v1");
+    let pages = app.0.join(".tylix/pages");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(pages.join("manifest.json")).unwrap()).unwrap();
+    manifest["version"] = json!(1);
+    manifest.as_object_mut().unwrap().remove("assets");
+    fs::write(pages.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let bundle = Bundle::from_dir(&pages).unwrap();
+    assert!(bundle.manifest().assets.is_empty());
+    assert!(bundle.render("Home.html", &Props::new()).is_ok());
+    assert!(pack_app(&app.0, &PackOptions::default()).is_ok());
 }
 
 #[test]

@@ -671,6 +671,27 @@ func (s *server) renderFailure(info *RequestInfo, r *http.Request, f *failure) *
 	return jsonResponse(500, ordered.New("error", shown))
 }
 
+// bundleAsset is a shared script file of a format 2 bundle
+// (/_tylix/assets/...), compressed as the build did when the request
+// accepts it. Its name carries a hash of its contents: cached for good.
+func (s *server) bundleAsset(path string, h http.Header) *response {
+	if s.pages == nil || !strings.HasPrefix(path, "/_tylix/assets/") {
+		return nil
+	}
+	data, encoding, err := s.pages.Asset(path, h.Get("Accept-Encoding"))
+	if err != nil || data == nil {
+		return nil
+	}
+	res := htmlResponse(200, "text/javascript; charset=utf-8", data)
+	res.header.Set("Cache-Control", "public, max-age=31536000, immutable")
+	res.header.Set("Vary", "Accept-Encoding")
+	if encoding != "" {
+		res.header.Set("Content-Encoding", encoding)
+	}
+	res.header.Set("Content-Length", strconv.Itoa(len(data)))
+	return res
+}
+
 func (s *server) pwaFile(path string) *response {
 	if s.pages == nil || s.pages.Manifest().PWA == nil {
 		return nil
@@ -797,6 +818,9 @@ func (s *server) metrics(info *RequestInfo, r *http.Request) *response {
 // app's 404 page or the built-in one for browsers; JSON for the rest).
 func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if res := s.bundleAsset(info.Path, r.Header); res != nil {
+			return res
+		}
 		if res := s.pwaFile(info.Path); res != nil {
 			return res
 		}

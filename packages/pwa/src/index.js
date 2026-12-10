@@ -176,6 +176,7 @@ export function offlinePage(input) {
 //   precached files    cache first, refreshed on every new version
 //   page navigations   network only (default) or network first; the offline page when offline
 //   static assets      stale-while-revalidate (fingerprinted /assets/ are cache first)
+//   .tyx page scripts  cache first (/_tylix/assets/: named by their contents)
 //   excluded paths     never touched (the API, dev tools, the worker itself)
 export function serviceWorker(input) {
   const o = resolveOptions(input)
@@ -198,6 +199,7 @@ const WORKER_BODY = String.raw`
 const STATIC = 'tylix-static-' + CONFIG.version;
 const RUNTIME = 'tylix-runtime';
 const PAGES = 'tylix-pages';
+const PAGE_ASSETS = 'tylix-page-assets';
 const EXCLUDE = CONFIG.exclude.map((p) => new RegExp(p));
 const RULES = CONFIG.runtime.map((r) => ({ ...r, re: new RegExp(r.match) }));
 const ASSET = /\.(?:js|mjs|css|woff2?|ttf|otf|png|jpe?g|gif|svg|webp|avif|ico)$/i;
@@ -315,6 +317,13 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   const sameOrigin = url.origin === self.location.origin;
   const path = sameOrigin ? url.pathname : url.href;
+  // The runtime and app files .tyx pages load: their names change with
+  // their contents, so a cached copy is always right. The last few
+  // versions are kept, so a cached page still finds its own files.
+  if (sameOrigin && url.pathname.startsWith('/_tylix/assets/')) {
+    event.respondWith(cacheFirst(request, PAGE_ASSETS, { maxEntries: 8 }));
+    return;
+  }
   if (sameOrigin && EXCLUDE.some((re) => re.test(url.pathname))) return;
 
   const rule = RULES.find((r) => r.re.test(path));

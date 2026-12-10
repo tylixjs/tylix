@@ -111,6 +111,15 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null) {
     sink.pushLine(`  }`, null)
   }
 
+  if (pageNode.onDestroy && pageNode.onDestroy.body.length > 0) {
+    sink.pushLine(``, null)
+    sink.pushLine(`  async __onDestroy(): Promise<any> {`, pageNode.onDestroy.line)
+    for (const stmt of pageNode.onDestroy.body) {
+      emitStatementLines(stmt, sink, '    ')
+    }
+    sink.pushLine(`  }`, null)
+  }
+
   if (templateNodes) {
     const checks = []
     collectTemplateChecks(templateNodes, new Set(), checks)

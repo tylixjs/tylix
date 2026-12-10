@@ -34,7 +34,7 @@
   ],
   "wordPattern": "(-?\\d*\\.\\d\\w*)|([^\\`\\~\\!\\@\\#\\%\\^\\&\\*\\(\\)\\-\\=\\+\\[\\{\\]\\}\\\\\\|\\;\\:\\'\\\"\\,\\.\\<\\>\\/\\?\\s]+)",
   "indentationRules": {
-    "increaseIndentPattern": "^((props|state|computed|actions?|onMount|init|uses|needs|prefetch|background|permissions|meta|template|style)\\s*$|.*\\{[^}\"'`]*$|.*\\{\\{#(if|each|else)[^}]*\\}\\}\\s*$|\\s*<(?!(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)\\b)[a-zA-Z][\\w-]*(?:\\s[^>]*)?(?<!/)>\\s*$)",
+    "increaseIndentPattern": "^((props|state|computed|actions?|onMount|onDestroy|init|uses|needs|prefetch|background|permissions|meta|template|style)\\s*$|.*\\{[^}\"'`]*$|.*\\{\\{#(if|each|else)[^}]*\\}\\}\\s*$|\\s*<(?!(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)\\b)[a-zA-Z][\\w-]*(?:\\s[^>]*)?(?<!/)>\\s*$)",
     "decreaseIndentPattern": "^\\s*(\\}|\\{\\{(/if|/each|#else)[^}]*\\}\\}|</[a-zA-Z])"
   },
   "folding": {

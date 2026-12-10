@@ -384,6 +384,33 @@ impl Inner {
         }
     }
 
+    // A shared script file of a format 2 bundle (`/_tylix/assets/...`),
+    // compressed as the build did when the request accepts it. Its name
+    // carries a hash of its contents: cached for good.
+    fn bundle_asset(&self, path: &str, headers: &HeaderMap) -> Option<Response> {
+        if !path.starts_with("/_tylix/assets/") {
+            return None;
+        }
+        let accepted = headers
+            .get(header::ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        let (bytes, encoding) = self.pages.as_ref()?.asset(path, accepted).ok().flatten()?;
+        let length = bytes.len();
+        let mut res = html_response(StatusCode::OK, "text/javascript; charset=utf-8", bytes);
+        let h = res.headers_mut();
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+        h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        if let Some(encoding) = encoding {
+            h.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+        }
+        h.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        Some(res)
+    }
+
     fn pwa_file(&self, path: &str) -> Option<Response> {
         let pages = self.pages.as_ref()?;
         let pwa = pages.manifest().pwa.as_ref()?;
@@ -504,6 +531,9 @@ impl Inner {
     // 404 page or the built-in one for browsers; JSON for the rest).
     async fn fallback(&self, info: &RequestInfo, headers: &HeaderMap) -> Response {
         if matches!(info.method, Method::GET | Method::HEAD) {
+            if let Some(res) = self.bundle_asset(&info.path, headers) {
+                return res;
+            }
             if let Some(res) = self.pwa_file(&info.path) {
                 return res;
             }

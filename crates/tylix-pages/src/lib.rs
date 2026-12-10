@@ -6,10 +6,11 @@
 //!   the pages themselves with their props written into the slot.
 //! - [`Assets`]: `public/` and the package folders under `/_tylix/`.
 //! - [`pack`]: one file holding both, compressed, for a release binary to
-//!   embed (`include_bytes!`). Pages are nearly identical (each carries the
-//!   runtime and every component), so each is compressed against the
-//!   largest one as a zstd dictionary: a 285 MB bundle packs into ~0.8 MB
-//!   and a page is still read on its own.
+//!   embed (`include_bytes!`). Pages are much alike (a format 1 page
+//!   carries the runtime and every component; a format 2 page loads them
+//!   from `_assets/`), so each is compressed against the largest one as a
+//!   zstd dictionary: a 285 MB format 1 bundle packs into ~0.8 MB and a
+//!   page is still read on its own.
 //!
 //! A bundle is read from a folder ([`Bundle::from_dir`]) or from a pack
 //! ([`Bundle::from_pack`]); both give the same bytes.
@@ -23,8 +24,8 @@ mod routes;
 mod uri;
 
 pub use assets::{Asset, Assets, content_type_for};
-pub use bundle::{Bundle, BundleError};
-pub use manifest::{BUNDLE_VERSION, Manifest, NotFoundEntry, PageEntry, PwaFiles};
+pub use bundle::{Bundle, BundleError, accepts_encoding};
+pub use manifest::{AssetEntry, BUNDLE_VERSION, MIN_BUNDLE_VERSION, Manifest, NotFoundEntry, PageEntry, PwaFiles, supports_version};
 pub use pack::Pack;
 pub use props::{PROPS_SLOT, Props, serialize_props};
 pub use routes::{PageMatch, RouteError};

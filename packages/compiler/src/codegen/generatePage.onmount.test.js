@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePage } from "./generatePage.js";
-import { reactive } from "../runtime/reactive.js";
+import { reactive, computedOf } from "../runtime/reactive.js";
 import { Parser } from "../parser/Parser.js";
 import { Lexer } from "../lexer/Lexer.js";
 
 function buildPageClass(source) {
   const page = new Parser(new Lexer(source).tokenize()).parse();
   const classSource = generatePage(page, "Page");
-  return new Function("reactive", `return ${classSource}`)(reactive);
+  return new Function("reactive", "computedOf", `return ${classSource}`)(reactive, computedOf);
 }
 
 // onMount is not invoked from the constructor: the host awaits
@@ -38,7 +38,7 @@ test("async onMount can await before setting state", async () => {
     `const Page = ${classSource};
      Page.prototype.fetchIt = async function () { return 123; };
      return Page;`
-  )(reactive);
+  )(reactive, computedOf);
 
   const instance = new PageClass();
   await instance.__onMount();

@@ -1,0 +1,15 @@
+component BenchRow
+
+props
+  row: { id: number, label: string }
+  selected: boolean
+  onSelect: (id: number) => void
+  onRemove: (id: number) => void
+
+template
+  <tr class:danger="{{ selected }}">
+    <td class="col-id">{{ row.id }}</td>
+    <td class="col-label"><a class="select" onclick="{{ onSelect(row.id) }}">{{ row.label }}</a></td>
+    <td class="col-remove"><a class="remove" onclick="{{ onRemove(row.id) }}">x</a></td>
+    <td class="col-last"></td>
+  </tr>

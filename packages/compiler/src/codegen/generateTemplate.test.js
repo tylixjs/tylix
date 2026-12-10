@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom'
 import { generateTemplate } from './generateTemplate.js'
 import { parseTemplate } from '../parser/parseTemplate.js'
 import { compileComponent } from '../compileComponent.js'
-import { reactive, effect } from '../runtime/reactive.js'
+import { reactive, effect, batch, ifBlock, eachBlock } from '../runtime/reactive.js'
 
 function renderToDom(templateSource, instance) {
   const nodes = parseTemplate(templateSource)
@@ -17,10 +17,13 @@ function renderToDom(templateSource, instance) {
     'document',
     'effect',
     'instance',
+    'batch',
+    'ifBlock',
+    'eachBlock',
     `${code}\nreturn ${rootVar};`,
   )
 
-  const rootNode = fn(document, effect, instance)
+  const rootNode = fn(document, effect, instance, batch, ifBlock, eachBlock)
   return { rootNode, document }
 }
 
@@ -140,10 +143,13 @@ test('compiles a capitalized tag as a component reference, not an HTML element',
     'effect',
     'instance',
     'components',
+    'batch',
+    'ifBlock',
+    'eachBlock',
     `${code}\nreturn ${rootVar};`,
   )
 
-  const rootNode = fn(document, () => {}, {}, { Badge })
+  const rootNode = fn(document, () => {}, {}, { Badge }, batch, ifBlock, eachBlock)
   const badgeSpan = rootNode.querySelector('span.badge')
   assert.equal(badgeSpan.textContent, 'Verified')
 })

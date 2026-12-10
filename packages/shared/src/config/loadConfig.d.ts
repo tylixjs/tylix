@@ -196,6 +196,14 @@ export interface UserConfig {
     };
     /** false: tylix dev doesn't write the typed API client. */
     typedRoutes?: boolean;
+    /**
+     * .tyx pages. "client": a link to another page of the app swaps the page
+     * without a reload; a layout both pages share stays mounted. "document"
+     * (the default): every link loads the page. The object form adds
+     * `viewTransitions: true`: the swap animates with the View Transitions
+     * API (style it with ::view-transition-* CSS).
+     */
+    navigation?: "client" | "document" | { mode: "client" | "document"; viewTransitions?: boolean };
     store?: Partial<StoreConfig>;
     database?: Partial<DatabaseConfig>;
     auth?: Partial<AuthConfig> & Record<string, unknown>;

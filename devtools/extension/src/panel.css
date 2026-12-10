@@ -171,3 +171,11 @@ input:focus, textarea:focus { outline: 1px solid var(--accent); border-color: va
 }
 .nohook h1 { font-size: 15px; margin: 0 0 8px; }
 .nohook p { color: var(--muted); line-height: 1.6; }
+
+/* Navigation log */
+.navigations { list-style: none; margin: 0; padding: 0 0 8px; }
+.navigations .nav { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 3px 10px; font-size: 12px; }
+.navigations .nav .name { font-family: var(--mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+.navigations .nav .detail { flex-basis: 100%; padding-left: 4px; color: var(--muted); }
+.navigations .nav-reload .kind { color: var(--string); }
+.navigations .nav-cancelled .kind { opacity: 0.6; }

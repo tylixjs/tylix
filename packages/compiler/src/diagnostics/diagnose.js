@@ -198,6 +198,9 @@ function collectSymbols(node, scriptLineBase) {
   if (node.onMount) {
     out.push({ kind: 'lifecycle', name: 'onMount', detail: 'onMount', line: at(node.onMount.line) })
   }
+  if (node.onDestroy) {
+    out.push({ kind: 'lifecycle', name: 'onDestroy', detail: 'onDestroy', line: at(node.onDestroy.line) })
+  }
   if (node.init) {
     out.push({ kind: 'lifecycle', name: 'init', detail: 'init', line: at(node.init.line) })
   }

@@ -308,6 +308,9 @@ Ordered by differentiation:
 - Encryption helpers, encrypted columns declared in the schema
 - Regular fuzzing of the `.tyx` parser, schema parser, and HTTP parsers
 
+**Native `.tyx` pages**
+- `docs/roadmap/TYX.md`: performance, scalability and new language features for native pages, in steps T1-T4 (T1, the runtime fundamentals, done 2026-12-10), measured with `bench/client/`
+
 **Testing**
 - `tylix test`: HTTP tests, DB transactions per test, schema factories, fakes for mail, queue, storage, and time
 - Browser tests for `.tyx` apps

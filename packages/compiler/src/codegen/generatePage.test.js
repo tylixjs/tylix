@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { generatePage } from './generatePage.js'
-import { reactive, effect } from '../runtime/reactive.js'
+import { reactive, effect, computedOf } from '../runtime/reactive.js'
 import { Parser } from '../parser/Parser.js'
 import { Lexer } from '../lexer/Lexer.js'
 
@@ -10,7 +10,7 @@ function compileAndLoad(source, className = 'Page') {
   const page = new Parser(tokens).parse()
   const classSource = generatePage(page, className)
   // reactive must be in scope for the generated class body to run
-  return new Function('reactive', `return ${classSource}`)(reactive)
+  return new Function('reactive', 'computedOf', `return ${classSource}`)(reactive, computedOf)
 }
 
 test('generates working state initializers for array, object, and null values, not just numbers/strings', () => {

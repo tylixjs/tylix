@@ -6,12 +6,14 @@
 //
 //   .tylix/pages/
 //     manifest.json
+//     _assets/runtime.<hash>.js(.br|.gz), _assets/app.<hash>.js(.br|.gz)
 //     Home.html, posts/Index.html, posts/[id].html, ...
 //     _not-found.html, docs/_not-found.html
 //     errors/404.html, errors/5xx.html, ...
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { exists as pathExists } from '@tylix/shared'
 import { resolveStylesheets } from './assetVersion.js'
@@ -19,7 +21,9 @@ import { hasAppPermissions } from './permissions.js'
 import { assemblePage, discoverPages, loadApiHelpers, loadComponents, pickNotFound } from './pageSources.js'
 
 export const BUNDLE_DIR = path.join('.tylix', 'pages')
-export const BUNDLE_VERSION = 1
+export const BUNDLE_VERSION = 2
+// Where the shared script files are served; the compiler's ASSETS_PATH.
+export const ASSETS_PATH = '/_tylix/assets/'
 // How much compiled page HTML `tylix start` keeps in memory per process.
 const BUNDLE_CACHE_BYTES = 64 * 1024 * 1024
 
@@ -40,10 +44,23 @@ export async function pageRenderSettings(baseDir, config, { extraHead = '' } = {
     language: config.compiler ?? {},
     loadingBar: config.loadingBar !== false,
     loadingScreen: config.loadingScreen !== false,
+    // `navigation: 'client'`: links between pages swap the page without a
+    // reload (the layout stays mounted). The object form adds options:
+    // { mode: 'client', viewTransitions: true }.
+    ...navigationSettings(config.navigation),
     channelsPort: config.channels?.port ?? 6001,
     permissionsEnforced: await hasAppPermissions(baseDir),
     extraHead,
   }
+}
+
+function navigationSettings(value) {
+  const options = typeof value === 'string' || value == null ? { mode: value ?? 'document' } : value
+  if (typeof options !== 'object' || !['client', 'document'].includes(options.mode ?? 'document')) {
+    throw new Error(`tylix.config: navigation must be "client", "document" or { mode: "client", viewTransitions: true }, got ${JSON.stringify(value)}`)
+  }
+  const client = options.mode === 'client'
+  return { navigation: client, viewTransitions: client && options.viewTransitions === true }
 }
 
 async function packageVersion(specifier) {
@@ -149,6 +166,31 @@ async function localImportsOutsideApp(baseDir, extractImports, file, source, fou
   }
 }
 
+// A shared script file compressed both ways. `tylix build` compresses as
+// hard as it can (once, for files that are then served for good); the dev
+// server compresses fast.
+export function compressAsset(code, mode = 'build') {
+  const text = Buffer.from(code)
+  const quality = mode === 'build' ? zlib.constants.BROTLI_MAX_QUALITY : 5
+  return {
+    br: zlib.brotliCompressSync(text, {
+      params: {
+        [zlib.constants.BROTLI_PARAM_QUALITY]: quality,
+        [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+        [zlib.constants.BROTLI_PARAM_SIZE_HINT]: text.length,
+      },
+    }),
+    gzip: zlib.gzipSync(text, { level: mode === 'build' ? 9 : 6 }),
+  }
+}
+
+// The components every page gets (app/pages/components and what they
+// import), in the order assemblePage() merges them. They go in the shared
+// app file; a page's explicit imports that differ stay with the page.
+export function sharedComponents(loaded) {
+  return { ...loaded.imported, ...loaded.components }
+}
+
 function bundleFileName(pagesDir, filePath) {
   return path.relative(pagesDir, filePath).split(path.sep).join('/').replace(/\.tyx$/, '.html')
 }
@@ -167,7 +209,7 @@ export class PageBundleError extends Error {
 // and offline page go into _pwa/, for servers that can't make them.
 export async function buildPageBundle(baseDir, { settings, pwa = null }) {
   const compiler = await import('@tylix/compiler')
-  const { extractImports, resolveImportedComponents, renderPageBundleEntry, transpileTsToJs, PROPS_SLOT } = compiler
+  const { extractImports, resolveImportedComponents, renderPageBundleEntry, renderSharedAssets, transpileTsToJs, PROPS_SLOT, ASSETS_PATH } = compiler
   const pagesDir = path.join(baseDir, 'app', 'pages')
 
   const found = await discoverPages(pagesDir)
@@ -216,6 +258,26 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
   const files = new Map() // bundle file name -> { slot (bytes), source }
   const failures = []
   try {
+    // The runtime and every shared component, as two files all pages load
+    // (see renderSharedAssets).
+    const assets = await renderSharedAssets({
+      components: sharedComponents(loaded),
+      apiHelpers,
+      capabilitiesDir: options.capabilitiesDir,
+      language,
+    })
+    options.assets = assets
+    const assetFiles = {}
+    await fs.mkdir(path.join(tmpDir, '_assets'), { recursive: true })
+    for (const asset of [assets.runtime, assets.app]) {
+      const name = `_assets/${asset.file}`
+      const encoded = compressAsset(asset.code, 'build')
+      await fs.writeFile(path.join(tmpDir, name), asset.code)
+      await fs.writeFile(path.join(tmpDir, `${name}.br`), encoded.br)
+      await fs.writeFile(path.join(tmpDir, `${name}.gz`), encoded.gzip)
+      assetFiles[ASSETS_PATH + asset.file] = { file: name, br: `${name}.br`, gzip: `${name}.gz` }
+    }
+
     for (const filePath of new Set(sources)) {
       try {
         const raw = await fs.readFile(filePath, 'utf-8')
@@ -282,6 +344,7 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
         Object.entries(found.errorPages).map(([name, file]) => [name, bundleFileName(pagesDir, file)]),
       ),
       files: Object.fromEntries([...files].sort(([a], [b]) => (a < b ? -1 : 1))),
+      assets: assetFiles,
       inputs,
       extraInputs,
       ...(pwaFiles ? { pwa: pwaFiles } : {}),
@@ -342,6 +405,22 @@ export async function loadPageBundle(baseDir, { settings }) {
     return { status: 'stale', reason: staleReason(manifest, current) }
   }
 
+  // The shared script files are small and every page needs them: read
+  // them all now.
+  const assets = new Map() // URL path -> { identity, br, gzip } (Buffers)
+  for (const [url, entry] of Object.entries(manifest.assets ?? {})) {
+    const versions = {}
+    for (const [encoding, name] of [['identity', entry.file], ['br', entry.br], ['gzip', entry.gzip]]) {
+      if (!name) continue
+      try {
+        versions[encoding] = await fs.readFile(bundleFile(dir, name))
+      } catch {
+        throw new Error(`${path.join(BUNDLE_DIR, name)} is missing. Run \`tylix build\` again.`)
+      }
+    }
+    assets.set(url, versions)
+  }
+
   // Every file is checked now, by reading just the bytes at its slot, so a
   // broken bundle fails at startup rather than on some later request.
   const slot = Buffer.from(manifest.slot)
@@ -361,9 +440,8 @@ export async function loadPageBundle(baseDir, { settings }) {
   }
 
   // Pages are read on first use and kept split at their slot, so a request
-  // only joins three buffers. Every page carries the runtime and all the
-  // components (about 2.5 MB each on a large app), so the cache has a byte
-  // budget; the least recently used pages are read again when needed.
+  // only joins three buffers. The cache has a byte budget; the least
+  // recently used pages are read again when needed.
   const cache = new Map() // name -> [before, after]
   let cachedBytes = 0
   async function partsOf(name) {
@@ -406,6 +484,11 @@ export async function loadPageBundle(baseDir, { settings }) {
       async render(file, props = {}) {
         const [before, after] = await partsOf(file)
         return Buffer.concat([before, Buffer.from(serializeProps(props)), after])
+      },
+      // A shared script file (`/_tylix/assets/...`) as
+      // { identity, br, gzip } (the encodings it has), or null.
+      asset(urlPath) {
+        return assets.get(urlPath) ?? null
       },
       // The closest _not-found page for a URL path, or null.
       notFoundFor(urlPath) {

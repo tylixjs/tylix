@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { generatePage } from './generatePage.js'
 import { generateStatement } from './generateStatement.js'
-import { reactive } from '../runtime/reactive.js'
+import { reactive, computedOf } from '../runtime/reactive.js'
 import { Parser } from '../parser/Parser.js'
 import { Lexer } from '../lexer/Lexer.js'
 
@@ -12,7 +12,7 @@ function parse(source) {
 
 function compileAndLoad(source, className = 'Page') {
   const classSource = generatePage(parse(source), className)
-  return new Function('reactive', `return ${classSource}`)(reactive)
+  return new Function('reactive', 'computedOf', `return ${classSource}`)(reactive, computedOf)
 }
 
 test('typed locals and optional params run, and types are stripped from JS', () => {

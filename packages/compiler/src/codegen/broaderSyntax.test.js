@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { generatePage } from './generatePage.js'
-import { reactive } from '../runtime/reactive.js'
+import { reactive, computedOf } from '../runtime/reactive.js'
 import { Parser } from '../parser/Parser.js'
 import { Lexer } from '../lexer/Lexer.js'
 import { buildVirtualPageTs } from '../typecheck/buildVirtualTs.js'
@@ -14,7 +14,7 @@ function parse(source) {
 // Runs `body` as a computed getter and returns its value.
 function run(body) {
   const js = generatePage(parse(`computed {\n  probe() {\n${body}\n  }\n}`), 'P')
-  const P = new Function('reactive', `return ${js}`)(reactive)
+  const P = new Function('reactive', 'computedOf', `return ${js}`)(reactive, computedOf)
   return new P().probe
 }
 
@@ -48,7 +48,7 @@ test('reactive state supports ++ and -- through the setter', () => {
     parse(`state { n: 1 }\naction { bump() { return this.n++ } }`),
     'P',
   )
-  const page = new (new Function('reactive', `return ${js}`)(reactive))()
+  const page = new (new Function('reactive', 'computedOf', `return ${js}`)(reactive, computedOf))()
   assert.equal(page.bump(), 1)
   assert.equal(page.n, 2)
 })

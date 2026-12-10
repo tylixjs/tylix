@@ -18,6 +18,7 @@ export function PageNode({
   actions = [],
   helpers = [],
   onMount = null,
+  onDestroy = null,
 }) {
   return {
     type: 'Page',
@@ -35,6 +36,7 @@ export function PageNode({
     actions,
     helpers,
     onMount,
+    onDestroy,
   }
 }
 
@@ -157,6 +159,7 @@ export function EachNode(
   children,
   indexName = null,
   elseChildren = null,
+  key = null,
 ) {
   return {
     type: 'Each',
@@ -164,6 +167,7 @@ export function EachNode(
     iterable,
     children,
     indexName,
+    key,
     elseChildren,
   }
 }

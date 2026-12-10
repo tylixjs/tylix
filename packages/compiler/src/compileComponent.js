@@ -9,7 +9,18 @@ import {
   generateStatement,
   declaredNames,
 } from './codegen/generateStatement.js'
-import { reactive, effect, untracked } from './runtime/reactive.js'
+import {
+  reactive,
+  effect,
+  untracked,
+  batch,
+  nextTick,
+  onCleanup,
+  computedOf,
+  destroyInstance,
+  ifBlock,
+  eachBlock,
+} from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
 
 /**
@@ -58,8 +69,10 @@ export function compileComponent(
   const { Class: ComponentClass, helperValues } = new Function(
     'reactive',
     'useApi',
+    'computedOf',
+    'nextTick',
     `${helperSource}\nconst __Class = ${classSource};\nreturn { Class: __Class, helperValues: { ${exposed} } };`,
-  )(reactive, useApi)
+  )(reactive, useApi, computedOf, nextTick)
 
   const templateNodes = parseTemplate(template, language)
   const { code, rootVar } = generateTemplate(templateNodes)
@@ -71,6 +84,8 @@ export function compileComponent(
       for (const key of Object.keys(helperValues)) {
         instance[key] = helperValues[key]
       }
+      // Removed with whatever renders it, like a page's components.
+      onCleanup(() => destroyInstance(instance))
       const renderFn = new Function(
         'document',
         'effect',
@@ -78,10 +93,13 @@ export function compileComponent(
         'components',
         'reactive',
         'untracked',
+        'batch',
+        'ifBlock',
+        'eachBlock',
         `${code}\nreturn ${rootVar};`,
       )
-      const node = renderFn(document, effect, instance, components, reactive, untracked)
-      return { node, instance }
+      const node = renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock)
+      return { node, instance, destroy: () => destroyInstance(instance) }
     },
   }
 }

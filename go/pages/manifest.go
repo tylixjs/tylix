@@ -5,8 +5,12 @@ import (
 	"fmt"
 )
 
-// BundleVersion is the bundle format version this package reads.
-const BundleVersion = 1
+// BundleVersion is the newest bundle format version this package reads.
+const BundleVersion = 2
+
+// MinBundleVersion is the oldest one it still reads. Version 2 added
+// Assets.
+const MinBundleVersion = 1
 
 // Manifest is .tylix/pages/manifest.json. Fields only a server next to the
 // sources needs (fingerprint, inputs) are ignored.
@@ -18,6 +22,9 @@ type Manifest struct {
 	NotFound    []NotFoundEntry      `json:"notFound"`
 	Errors      map[string]string    `json:"errors"`
 	Files       map[string]FileEntry `json:"files"`
+	// Assets are the shared script files every page loads (format 2), by
+	// the URL path they are served at (/_tylix/assets/runtime.<hash>.js).
+	Assets map[string]AssetEntry `json:"assets"`
 	// PWA is the installable-app files, when the app has them.
 	PWA *PWAFiles `json:"pwa"`
 }
@@ -39,6 +46,25 @@ type NotFoundEntry struct {
 type FileEntry struct {
 	Slot   int    `json:"slot"`
 	Source string `json:"source"`
+}
+
+// AssetEntry is a shared script file: the bundle file, and copies
+// compressed with brotli and gzip when the build made them.
+type AssetEntry struct {
+	File string `json:"file"`
+	Br   string `json:"br"`
+	Gzip string `json:"gzip"`
+}
+
+// Files are every bundle file of this asset.
+func (a AssetEntry) Files() []string {
+	out := []string{a.File}
+	for _, f := range []string{a.Br, a.Gzip} {
+		if f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // PWAFiles are the installable-app files `tylix build` wrote next to the
@@ -65,7 +91,7 @@ func parseManifest(data []byte) (*Manifest, error) {
 		}
 		return nil, &BundleError{Kind: ManifestError, Detail: err.Error()}
 	}
-	if *version.Version != BundleVersion {
+	if *version.Version < MinBundleVersion || *version.Version > BundleVersion {
 		return nil, &BundleError{Kind: VersionError, Version: *version.Version}
 	}
 	var m Manifest

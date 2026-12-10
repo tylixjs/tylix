@@ -46,6 +46,32 @@ const WS_RUN_RE = /[ \t\r\n\f]+/g
 const EACH_HEADER_RE =
   /^(\[[^\]]*\]|\{[^}]*\}|[A-Za-z_$][A-Za-z0-9_$]*)(?:\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*))?\s+(?:in|of)\s+([\s\S]+)$/
 
+// `{{#each post in posts key post.id}}`: the last ` key ` outside
+// brackets, parentheses, braces and strings starts the key expression.
+// Returns [listPart, keyPart, offsetOfKeyPart] or null when there is none.
+function splitEachKey(header) {
+  let depth = 0
+  let quote = null
+  let found = -1
+  for (let i = 0; i < header.length; i++) {
+    const c = header[i]
+    if (quote) {
+      if (c === '\\') i++
+      else if (c === quote) quote = null
+      continue
+    }
+    if (c === '"' || c === "'" || c === '`') quote = c
+    else if (c === '(' || c === '[' || c === '{') depth++
+    else if (c === ')' || c === ']' || c === '}') depth--
+    else if (depth === 0 && /\s/.test(c) && header.startsWith('key', i + 1) && /\s/.test(header[i + 4] ?? '')) {
+      found = i
+    }
+  }
+  if (found === -1) return null
+  const keyStart = found + 4 + (header.slice(found + 4).length - header.slice(found + 4).trimStart().length)
+  return [header.slice(0, found).trimEnd(), header.slice(keyStart).trimEnd(), keyStart]
+}
+
 const NAMED_ENTITIES = {
   amp: '&',
   lt: '<',
@@ -564,11 +590,14 @@ class TemplateParser {
     const header = this.source.slice(this.pos, end).trim()
     this.pos = end + 2
 
-    const match = EACH_HEADER_RE.exec(header)
+    // The key clause can only follow a full "item in items" header.
+    const keyed = EACH_HEADER_RE.test(header) ? splitEachKey(header) : null
+    const listHeader = keyed && EACH_HEADER_RE.test(keyed[0]) ? keyed[0] : header
+    const match = EACH_HEADER_RE.exec(listHeader)
     if (!match) {
       throw markAt(
         new Error(
-          `Invalid {{#each}} header "${header}": expected "item in items", "item, index in items" or "[a, b] in pairs"`,
+          `Invalid {{#each}} header "${header}": expected "item in items", "item, index in items", "[a, b] in pairs" or "item in items key item.id"`,
         ),
         blockStart,
         this.pos - blockStart,
@@ -577,7 +606,14 @@ class TemplateParser {
     const itemName = match[1]
     const indexName = match[2] ?? null
     const iterableSource = match[3]
-    const iterableStart = headerStart + header.length - match[3].length
+    const iterableStart = headerStart + listHeader.length - match[3].length
+    let key = null
+    if (listHeader !== header) {
+      if (keyed[1] === '') {
+        throw markAt(new Error(`{{#each}} "key" needs an expression, like "key ${itemName}.id"`), blockStart, this.pos - blockStart)
+      }
+      key = this.parseExpr(keyed[1], headerStart + keyed[2])
+    }
 
     this.open.push({ pos: blockStart, length: this.pos - blockStart })
     const children = this.parseNodes(null, '{{/each}}', ['{{#else'])
@@ -608,6 +644,7 @@ class TemplateParser {
         children,
         indexName,
         elseChildren,
+        key,
       ),
       line,
     }

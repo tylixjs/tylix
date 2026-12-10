@@ -27,3 +27,27 @@ CPU from the servers it measures.
 
 This folder is not part of the workspaces; its dependencies are only for
 measuring and never reach a Tylix app.
+
+## Browser benchmark for `.tyx` pages
+
+`client/` measures what a `.tyx` page does in the browser: the classic
+table-of-rows operations (create, replace, update every 10th row, select,
+swap, remove, append, clear) on a `.tyx` page, the same page with one
+component per row, and a hand-written vanilla baseline, in headless
+Chromium. It uses `playwright-core` from the repository root and a browser
+already on the machine (`CHROMIUM_PATH` if it isn't found), so it needs no
+`npm install` here.
+
+```sh
+node bench/client/run.mjs                          # all pages, 10 runs each
+node bench/client/run.mjs --only tyx,vanilla --runs 20
+node bench/client/run.mjs --json after.json        # save the medians
+node bench/client/run.mjs --compare before.json    # % change per number
+node bench/client/run.mjs --compiler ../main/packages/compiler  # another compiler
+```
+
+Each run reloads the page and waits for it to be painted; the time is one
+click (the handler, the DOM updates and the layout they force), read inside
+the page. Memory is the JS heap after a forced garbage collection: with
+1,000 rows, and after five create/clear cycles, which should land back near
+the empty page. Read the Tylix columns against vanilla on the same run.

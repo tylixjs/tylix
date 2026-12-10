@@ -49,7 +49,7 @@ import {
   loadComponents,
   pickNotFound,
 } from './pageSources.js'
-import { loadPageBundle, pageRenderSettings } from './pageBundle.js'
+import { ASSETS_PATH, compressAsset, loadPageBundle, pageRenderSettings, sharedComponents } from './pageBundle.js'
 
 export { errorPageCandidates, isErrorPageFile } from './pageSources.js'
 import {
@@ -323,6 +323,28 @@ function errorPageProps(req, status, info = {}) {
   }
 }
 
+// A shared script file (/_tylix/assets/runtime.<hash>.js, app.<hash>.js),
+// `versions` being { identity, br, gzip }. Its name changes with its
+// contents, so browsers keep it for good. Brotli when the request accepts
+// it, else gzip, else as it is (the rule res.json() uses, /\bbr\b/ on
+// Accept-Encoding).
+function sendAsset(req, res, versions) {
+  if (!versions) {
+    res.status(404).json({ error: 'Not found' })
+    return
+  }
+  const accepted = String(req.headers?.['accept-encoding'] ?? '')
+  const encoding = /\bbr\b/.test(accepted) && versions.br ? 'br' : /\bgzip\b/.test(accepted) && versions.gzip ? 'gzip' : null
+  const body = encoding ? versions[encoding] : versions.identity
+  res.status(200)
+  res.setHeader('Content-Type', 'text/javascript; charset=utf-8')
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+  res.setHeader('Vary', 'Accept-Encoding')
+  if (encoding) res.setHeader('Content-Encoding', encoding)
+  res.setHeader('Content-Length', body.length)
+  res.end(body)
+}
+
 // Production pages from the bundle `tylix build` wrote (.tylix/pages, see
 // pageBundle.js): the routes, not-found pages and error pages
 // registerPageRoutes() would serve, already compiled, so a request only
@@ -333,6 +355,8 @@ export function registerBundleRoutes(router, bundle) {
     res.setHeader('Content-Type', 'text/html')
     res.end(html)
   }
+
+  router.get(`${ASSETS_PATH}:file`, (req, res) => sendAsset(req, res, bundle.asset(`${ASSETS_PATH}${req.params.file}`)))
 
   const routes = []
   for (const page of bundle.pages) {
@@ -366,7 +390,7 @@ export function registerBundleRoutes(router, bundle) {
 export async function registerPageRoutes(
   router,
   baseDir,
-  { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, events, backend = null },
+  { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, navigation = false, viewTransitions = false, events, backend = null },
 ) {
   const pagesDir = path.join(baseDir, 'app', 'pages')
   if (!(await pathExists(pagesDir))) {
@@ -421,15 +445,16 @@ export async function registerPageRoutes(
   // is set as soon as it's known so a failure later still gets a code
   // frame in the dev error page.
   async function preparePage(filePath, ctx) {
+    const compiler = hotReloadCompiler
+      ? await import(`${compilerEntryUrl}?t=${Date.now()}`)
+      : staticCompiler
     const {
       renderPageDocument,
       diagnoseTyx,
       transpileTsToJs,
       extractImports,
       resolveImportedComponents,
-    } = hotReloadCompiler
-      ? await import(`${compilerEntryUrl}?t=${Date.now()}`)
-      : staticCompiler
+    } = compiler
 
     const pageLabel = path.relative(baseDir, filePath)
 
@@ -505,8 +530,11 @@ export async function registerPageRoutes(
     // finishes after startup is picked up on the next reload.
     const stylesheets = await resolveStylesheets(baseDir)
 
+    const assets = await sharedAssetsFor(compiler, componentsCache.value, apiHelpers)
+
     return {
       renderPageDocument,
+      assets,
       source,
       layout,
       components,
@@ -515,6 +543,54 @@ export async function registerPageRoutes(
       stylesheets,
     }
   }
+
+  // The runtime and app files every page loads (renderSharedAssets), made
+  // once per generation: any save under app/ makes new ones. The files of
+  // the last few generations stay served, so a tab opened before a save
+  // keeps working until it reloads.
+  let assetsCache = null // { generation, compiler, promise }
+  const servedAssets = new Map() // URL path -> { identity, br, gzip }, compressed on first request
+  function sharedAssetsFor(compiler, loaded, apiHelpers) {
+    if (assetsCache && assetsCache.generation === generation && assetsCache.compiler === compiler) {
+      return assetsCache.promise
+    }
+    const promise = compiler
+      .renderSharedAssets({
+        components: sharedComponents(loaded),
+        apiHelpers,
+        capabilitiesDir: path.join(baseDir, 'app', 'capabilities'),
+        language: compilerOptions,
+      })
+      .then((assets) => {
+        for (const asset of [assets.runtime, assets.app]) {
+          const url = ASSETS_PATH + asset.file
+          const existing = servedAssets.get(url)
+          servedAssets.delete(url)
+          if (existing) {
+            servedAssets.set(url, existing) // the newest last
+            continue
+          }
+          let compressed = null
+          servedAssets.set(url, {
+            identity: Buffer.from(asset.code),
+            get br() {
+              return (compressed ??= compressAsset(asset.code, 'dev')).br
+            },
+            get gzip() {
+              return (compressed ??= compressAsset(asset.code, 'dev')).gzip
+            },
+          })
+        }
+        while (servedAssets.size > 16) servedAssets.delete(servedAssets.keys().next().value)
+        return assets
+      })
+    promise.catch(() => {
+      if (assetsCache?.promise === promise) assetsCache = null
+    })
+    assetsCache = { generation, compiler, promise }
+    return promise
+  }
+  router.get(`${ASSETS_PATH}:file`, (req, res) => sendAsset(req, res, servedAssets.get(`${ASSETS_PATH}${req.params.file}`)))
 
   // Dev prepares on every request (so edits show up immediately).
   // Production prepares once per page and reuses the result; a failed
@@ -573,6 +649,9 @@ export async function registerPageRoutes(
           permissionsEnforced,
           extraHead,
           loadingScreen,
+          assets: prepared.assets,
+          navigation,
+          viewTransitions,
           // The app's own files, wherever the process was started from.
           capabilitiesDir: path.join(baseDir, 'app', 'capabilities'),
           headFile: path.join(baseDir, 'app', 'head.html'),
@@ -935,6 +1014,8 @@ export async function createApp(
           permissionsEnforced: settings.permissionsEnforced,
           extraHead: settings.extraHead,
           loadingScreen: settings.loadingScreen,
+          navigation: settings.navigation,
+          viewTransitions: settings.viewTransitions,
           events,
           backend,
         })

@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use zstd::dict::{DecoderDictionary, EncoderDictionary};
 
-use crate::manifest::{BUNDLE_VERSION, Manifest};
+use crate::manifest::{BUNDLE_VERSION, MIN_BUNDLE_VERSION, Manifest, supports_version};
 
 const MAGIC: &[u8; 8] = b"TYLIXPK\x01";
 const WINDOW_LOG: u32 = 24;
@@ -294,9 +294,9 @@ pub fn pack_app(app_dir: &Path, options: &PackOptions) -> io::Result<(Vec<u8>, P
             })?;
             let manifest: Manifest =
                 serde_json::from_slice(&manifest_text).map_err(|e| invalid(format!("manifest.json: {e}")))?;
-            if manifest.version != BUNDLE_VERSION {
+            if !supports_version(manifest.version) {
                 return Err(invalid(format!(
-                    "the page bundle is format version {}, this reads {BUNDLE_VERSION}",
+                    "the page bundle is format version {}, this reads versions {MIN_BUNDLE_VERSION} to {BUNDLE_VERSION}",
                     manifest.version
                 )));
             }
@@ -326,10 +326,13 @@ pub fn pack_app(app_dir: &Path, options: &PackOptions) -> io::Result<(Vec<u8>, P
                         codec: Codec::Dict,
                     });
                 } else {
+                    // The compressed copies of the shared scripts are
+                    // stored as they are.
+                    let name = format!("pages/{name}");
                     jobs.push(Job {
-                        name: format!("pages/{name}"),
+                        codec: codec_for(&name),
+                        name,
                         raw,
-                        codec: Codec::Zstd,
                     });
                 }
             }

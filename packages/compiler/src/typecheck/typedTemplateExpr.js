@@ -300,6 +300,10 @@ export function collectTemplateChecks(nodes, scope, out) {
         ...paramNames([node.itemName]),
         ...(node.indexName ? [node.indexName] : []),
       ])
+      // The key expression sees the item (and index) like the rows do.
+      if (node.key) {
+        children.push({ kind: 'check', expr: typedTemplateExpr(node.key, innerScope), line: node.line, eventType: null, eventBase: null })
+      }
       collectTemplateChecks(node.children, innerScope, children)
       out.push({
         kind: 'each',

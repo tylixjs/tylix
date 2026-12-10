@@ -16,6 +16,8 @@
 //   hook.call(id, action, argsJson)
 //   hook.highlight(id) / hook.highlight(null)
 //   hook.version              bumps whenever anything watched changes
+//   snapshot().navigations    the last 50 client navigations, prefetches
+//                             and full loads, with the reason for each
 // From the console: __TYLIX_DEVTOOLS_HOOK__.find("Counter")
 ;(function () {
   if (typeof window === 'undefined' || window.__TYLIX_DEVTOOLS_HOOK__) return
@@ -27,6 +29,7 @@
   var runtime = null // { effect, untracked, toRaw } from the page
   var watching = false
   var overlay = null
+  var navigations = [] // newest last, at most 50
 
   var hook = {
     version: 0,
@@ -47,6 +50,25 @@
       records.set(rec.id, rec)
       byInstance.set(instance, rec)
       if (watching) watch(rec)
+      bump()
+    },
+
+    // Called by the runtime when an instance is destroyed (an {{#if}} or
+    // {{#each}} removed it, or client navigation left its page).
+    unregister: function (instance) {
+      var rec = byInstance.get(instance)
+      if (!rec) return
+      if (rec.watcher) rec.watcher.active = false
+      records.delete(rec.id)
+      byInstance.delete(instance)
+      bump()
+    },
+
+    // Called by the page runtime (runtime/page.js): { type: 'prefetch' |
+    // 'navigate' | 'reload' | 'cancelled', url, at, ... }.
+    navigation: function (event) {
+      navigations.push(event)
+      if (navigations.length > 50) navigations.shift()
       bump()
     },
 
@@ -86,7 +108,13 @@
       capabilities.forEach(function (rec) {
         caps.push({ id: rec.id, name: rec.name })
       })
-      return { version: hook.version, instances: items, capabilities: caps, url: location.href }
+      return {
+        version: hook.version,
+        instances: items,
+        capabilities: caps,
+        navigations: navigations.slice(),
+        url: location.href,
+      }
     },
 
     inspect: function (id) {

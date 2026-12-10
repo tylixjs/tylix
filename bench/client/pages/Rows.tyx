@@ -1,0 +1,98 @@
+page Rows
+
+title "Tylix rows benchmark"
+
+const ADJECTIVES = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome", "plain", "quaint", "clean", "elegant", "easy", "angry", "crazy", "helpful", "mushy", "odd", "unsightly", "adorable", "important", "inexpensive", "cheap", "expensive", "fancy"]
+const COLOURS = ["red", "yellow", "blue", "green", "pink", "brown", "purple", "brown", "white", "black", "orange"]
+const NOUNS = ["table", "chair", "house", "bbq", "desk", "car", "pony", "cookie", "sandwich", "burger", "pizza", "mouse", "keyboard"]
+
+// A fixed seed, so every run (and the vanilla baseline) builds the same rows.
+let seed = 1
+function pick(list) {
+  seed = (seed * 16807) % 2147483647
+  return list[seed % list.length]
+}
+
+state
+  rows: []
+  selected: 0
+  nextId: 1
+
+action
+  build(count) {
+    const start = this.nextId
+    this.nextId = start + count
+    const out = []
+    for (let i = 0; i < count; i++) {
+      out.push({ id: start + i, label: pick(ADJECTIVES) + " " + pick(COLOURS) + " " + pick(NOUNS) })
+    }
+    return out
+  }
+
+  run() {
+    this.rows = this.build(1000)
+  }
+
+  runLots() {
+    this.rows = this.build(10000)
+  }
+
+  add() {
+    this.rows = this.rows.concat(this.build(1000))
+  }
+
+  update() {
+    const rows = this.rows
+    for (let i = 0; i < rows.length; i += 10) {
+      rows[i].label = rows[i].label + " !!!"
+    }
+  }
+
+  clear() {
+    this.rows = []
+  }
+
+  swapRows() {
+    const rows = this.rows
+    if rows.length > 998 {
+      const a = rows[1]
+      rows[1] = rows[998]
+      rows[998] = a
+    }
+  }
+
+  select(id) {
+    this.selected = id
+  }
+
+  remove(id) {
+    const rows = this.rows
+    const at = rows.findIndex(r => r.id === id)
+    if at >= 0 {
+      rows.splice(at, 1)
+    }
+  }
+
+template
+  <div class="container">
+    <div class="buttons">
+      <button id="run" onclick="{{ run() }}">Create 1,000 rows</button>
+      <button id="runlots" onclick="{{ runLots() }}">Create 10,000 rows</button>
+      <button id="add" onclick="{{ add() }}">Append 1,000 rows</button>
+      <button id="update" onclick="{{ update() }}">Update every 10th row</button>
+      <button id="clear" onclick="{{ clear() }}">Clear</button>
+      <button id="swaprows" onclick="{{ swapRows() }}">Swap rows</button>
+    </div>
+    <table>
+      <tbody id="tbody">
+{{#each row in rows}}
+        <tr class:danger="{{ row.id === selected }}">
+          <td class="col-id">{{ row.id }}</td>
+          <td class="col-label"><a class="select" onclick="{{ select(row.id) }}">{{ row.label }}</a></td>
+          <td class="col-remove"><a class="remove" onclick="{{ remove(row.id) }}">x</a></td>
+          <td class="col-last"></td>
+        </tr>
+{{/each}}
+      </tbody>
+    </table>
+  </div>

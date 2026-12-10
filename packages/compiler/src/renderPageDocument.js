@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -47,6 +48,10 @@ const NOT_FOUND_SOURCE = fs
   .readFileSync(path.join(__dirname, 'runtime', 'notFound.js'), 'utf-8')
   .replace(/export\s+/g, '')
 
+const PAGE_SOURCE = fs
+  .readFileSync(path.join(__dirname, 'runtime', 'page.js'), 'utf-8')
+  .replace(/export\s+/g, '')
+
 // Attaches a class's module-level helpers (see withHelpers) to a fresh
 // instance, so templates can call them: a bare `formatPrice(x)` in a
 // template compiles to `instance.formatPrice(x)`.
@@ -83,6 +88,20 @@ function __tylixAttach(instance, node) {
     try { hook.attach(instance, node); } catch (e) {}
   }
 }`
+
+// Everything every page runs before its own code, in order.
+const RUNTIME_CODE = [
+  RUNTIME_SOURCE,
+  EXPOSE_HELPERS_SOURCE,
+  CAPABILITY_SOURCE,
+  LOADING_INDICATOR_SOURCE,
+  USE_API_SOURCE,
+  NOT_FOUND_SOURCE,
+  PERMISSIONS_SOURCE,
+  USE_CHANNEL_SOURCE,
+  PAGE_SOURCE,
+].join('\n\n')
+const RUNTIME_HASH = crypto.createHash('sha256').update(RUNTIME_CODE).digest('hex').slice(0, 12)
 
 function escapeHtml(text) {
   return String(text)
@@ -457,6 +476,16 @@ async function renderDocument(
     // The full-page loading screen shown until the page first renders
     // (see loadingScreen.js). false turns it off.
     loadingScreen = true,
+    // The shared runtime and app files from renderSharedAssets(). Without
+    // them the page is one inline script with everything in it.
+    assets = null,
+    assetsPath = ASSETS_PATH,
+    // true: links to other pages of the app swap the page without a reload
+    // (runtime/page.js). Needs `assets`; ignored without them.
+    navigation = false,
+    // true: that swap runs in a View Transition (where the browser has
+    // them, and not with reduced motion).
+    viewTransitions = false,
   } = {},
   // The page's props as JavaScript: their JSON, or PROPS_SLOT.
   propsCode = '{}',
@@ -500,10 +529,6 @@ async function renderDocument(
   )
   const { code, rootVar } = generateTemplate(templateNodes)
 
-  const capabilityDefinitions = await loadCapabilityDefinitions(
-    capabilitiesDir,
-    language,
-  )
   const headTags = await loadHeadTags(headFile)
   const shell = await loadShell(shellFile)
 
@@ -514,7 +539,7 @@ async function renderDocument(
   // blocks the page.
   const loadingSource = await loadLoadingPage(loadingFile)
   let loadingClassSource = ''
-  let loadingMountCode = ''
+  let loadingDef = 'null'
   let loadingCompiledStyle = ''
   if (loadingSource !== null) {
     let loadingCompiled
@@ -530,7 +555,7 @@ async function renderDocument(
     }
     loadingClassSource = loadingCompiled.classSource
     loadingCompiledStyle = loadingCompiled.style ?? ''
-    loadingMountCode = `
+    loadingDef = `function (document) {
     try {
       const loadingInstance = __tylixExpose(new ${loadingCompiled.className}({ loading: __tylixLoading }), ${loadingCompiled.className}, { kind: "loading", name: "Loading" });
       (function (document, instance) {
@@ -544,59 +569,28 @@ ${loadingCompiled.code}
       }
     } catch (err) {
       console.error("loading page failed:", err);
-    }`
+    }
+  }`
   }
 
   // Each child is compiled exactly once, under a unique class name
   // derived from its registry key (the tag name the page uses), not
   // from whatever `component X` line the file declares.
   const childNames = Object.keys(childComponents)
-  const compiledChildren = childNames.map((name, i) => {
-    try {
-      return compileComponentSource(
-        childComponents[name],
-        childClassName(name, i),
-        language,
-      )
-    } catch (err) {
-      err.message = `In component <${name}>: ${err.message}`
-      throw err
-    }
-  })
-  const childClassSources = compiledChildren
-    .map((c) => c.classSource)
-    .join('\n\n')
+  const compiledChildren = compileChildren(childComponents, childClassName, language)
 
-  const childRegistrations = compiledChildren
-    .map((compiled, i) => {
-      const name = childNames[i]
-      const label = JSON.stringify(name)
-      const { code: childCode, rootVar: childRootVar, className } = compiled
-      return `  components[${label}] = {
-    mount(document, props = {}) {
-      const instance = __tylixExpose(new ${className}(props), ${className}, { kind: "component", name: ${label} });
-      const node = (function (document, instance) {
-${childCode}
-        return ${childRootVar};
-      })(document, instance);
-      __tylixAttach(instance, node);
-      // needs/prefetch first, then onMount, same order as pages.
-      // Runs a microtask later, after the caller has attached the node.
-      Promise.resolve()
-        .then(() => (typeof instance.__ready === "function" ? instance.__ready() : null))
-        .catch((err) => console.error("component ready failed (" + ${label} + "):", err))
-        .then(() => (typeof instance.__onMount === "function" ? instance.__onMount() : null))
-        .catch((err) => console.error("component onMount failed (" + ${label} + "):", err));
-      return { node, instance };
-    },
-  };`
-    })
-    .join('\n\n')
+  // With shared assets, a component whose source is the one in the app
+  // file is already defined there; only the page's own (an explicit
+  // import that differs) are emitted with the page.
+  const ownChildren = childNames
+    .map((name, i) => ({ name, compiled: compiledChildren[i] }))
+    .filter(({ name }) => !assets || assets.components[name] !== childComponents[name])
+  const childClassSources = ownChildren.map((c) => c.compiled.classSource).join('\n\n')
+  const childRegistrations = registrationCode(ownChildren)
 
   let layoutClassSource = ''
   let layoutCompiledStyle = ''
-  let layoutMountCode = `document.getElementById("app").appendChild(${rootVar});`
-
+  let layoutDef = 'null'
   if (layout !== null) {
     let layoutCompiled
     try {
@@ -607,32 +601,19 @@ ${childCode}
     }
     layoutClassSource = layoutCompiled.classSource
     layoutCompiledStyle = layoutCompiled.style ?? ''
-    layoutMountCode = `
-    const layoutInstance = __tylixExpose(new ${layoutCompiled.className}(), ${layoutCompiled.className}, { kind: "layout", name: "Layout" });
-    if (typeof layoutInstance.__ready === "function") {
-      try {
-        await layoutInstance.__ready();
-      } catch (err) {
-        console.error("layout ready failed:", err);
-      }
-    }
-    (function (document, instance, pageRoot) {
+    // Two pages with the same layout source keep it mounted between them
+    // when navigating.
+    layoutDef = `{
+    key: ${JSON.stringify(shortHash(layout))},
+    create() {
+      return __tylixExpose(new ${layoutCompiled.className}(), ${layoutCompiled.className}, { kind: "layout", name: "Layout" });
+    },
+    render(document, instance, components) {
 ${layoutCompiled.code}
-      const slot = ${layoutCompiled.rootVar}.querySelector("[data-tylix-slot]");
-      if (!slot) {
-        throw new Error("_layout.tyx is missing a data-tylix-slot element");
-      }
-      slot.appendChild(pageRoot);
-      document.getElementById("app").appendChild(${layoutCompiled.rootVar});
       __tylixAttach(instance, ${layoutCompiled.rootVar});
-    })(document, layoutInstance, ${rootVar});
-    if (typeof layoutInstance.__onMount === "function") {
-      try {
-        await layoutInstance.__onMount();
-      } catch (err) {
-        console.error("layout onMount failed:", err);
-      }
-    }`
+      return ${layoutCompiled.rootVar};
+    },
+  }`
   }
 
   const channelsPortScript =
@@ -643,35 +624,13 @@ ${layoutCompiled.code}
   // The page's `permissions` block, checked once the page's needs are
   // ready and before anything renders.
   const requiredPermissions = (pageNode.permissions ?? []).map((p) => p.name)
-  const pagePermissionsCheck = requiredPermissions.length
-    ? `    if (!(await __tylixPagePermitted(${JSON.stringify(requiredPermissions)}, ${permissionsEnforced === true}))) return;`
-    : ''
 
-  // If __ready() rejects (a failed needs/prefetch call), log it and keep
-  // going so the page still renders, instead of showing a blank screen.
-  const scriptBefore = `
+  // The page itself: its classes, then a description of it for
+  // __tylixPage (runtime/page.js), which mounts it. Wrapped in a function
+  // so a page script run during client navigation declares nothing global.
+  const pageBefore = `
 ${loadingClassSource || !loadingBar ? 'window.__TYLIX_CUSTOM_LOADING__ = true;' : ''}
-
-${RUNTIME_SOURCE}
-
-${EXPOSE_HELPERS_SOURCE}
-
-${CAPABILITY_SOURCE}
-
-${capabilityDefinitions}
-
-${LOADING_INDICATOR_SOURCE}
-
-${USE_API_SOURCE}
-
-${NOT_FOUND_SOURCE}
-
-${PERMISSIONS_SOURCE}
-
-${USE_CHANNEL_SOURCE}
-
-${apiHelpers}
-
+(function () {
 ${classSource}
 
 ${childClassSources}
@@ -680,80 +639,69 @@ ${layoutClassSource}
 
 ${loadingClassSource}
 
-document.addEventListener("DOMContentLoaded", () => {
-  const instance = __tylixExpose(new ${pageName}(`
-  // The props go here (see renderDocument's `propsCode`).
-  const scriptAfter = `), ${pageName}, { kind: "page", name: ${JSON.stringify(pageName)} });
-  const components = {};
+__tylixPage({
+  name: ${JSON.stringify(pageName)},
+  navigation: ${assets !== null && navigation === true},
+  viewTransitions: ${viewTransitions === true},
+  permissions: ${JSON.stringify(requiredPermissions)},
+  enforced: ${permissionsEnforced === true},
+  layout: ${layoutDef},
+  loading: ${loadingDef},
+  components(components) {
 ${childRegistrations}
-  (async function (document, instance, components) {
-${loadingMountCode}
-    if (typeof instance.__ready === "function") {
-      try {
-        await instance.__ready();
-      } catch (err) {
-        console.error("ready failed:", err);
-      }
-    }
-${pagePermissionsCheck}
+  },
+  render(document, instance, components) {
 ${code}
     __tylixAttach(instance, ${rootVar});
-${layoutMountCode}
-    if (typeof instance.__onMount === "function") {
-      try {
-        await instance.__onMount();
-      } catch (err) {
-        console.error("onMount failed:", err);
-      }
-    }
-  })(document, instance, components);
+    return ${rootVar};
+  },
+  create() {
+    return __tylixExpose(new ${pageName}(`
+  // The props go here (see renderDocument's `propsCode`).
+  const pageAfter = `), ${pageName}, { kind: "page", name: ${JSON.stringify(pageName)} });
+  },
 });
+})();
 `
+
+  // Inline: one script with everything. With assets, the runtime and the
+  // app file are <script src> tags and only the page is inline.
+  let capabilityDefinitions = ''
+  let scriptBefore = pageBefore
+  if (!assets) {
+    capabilityDefinitions = await loadCapabilityDefinitions(capabilitiesDir, language)
+    scriptBefore = `
+${RUNTIME_CODE}
+
+${capabilityDefinitions}
+
+${apiHelpers}
+${pageBefore}`
+  }
+  const scriptAfter = pageAfter
 
   // The page's own style section, then each native component's (layout,
   // loading page and children), once each.
   const componentStyles = [layoutCompiledStyle, loadingCompiledStyle, ...compiledChildren.map((c) => c.style)]
     .filter((css) => css && css.trim().length > 0)
   const allStyles = [style, ...new Set(componentStyles)].filter((css) => css && css.trim().length > 0).join('\n\n')
-  const styleTag = allStyles.length > 0 ? `<style>\n${allStyles}\n</style>` : ''
+  const styleTag = allStyles.length > 0 ? `<style data-tylix-style>\n${allStyles}\n</style>` : ''
 
   const styleLinks = stylesheets
     .map((href) => `<link rel="stylesheet" href="${href}">`)
     .join('\n  ')
 
-  const scriptSegments = [
-    { name: 'runtime (reactive.js)', code: RUNTIME_SOURCE },
-    { name: 'runtime (capability.js)', code: CAPABILITY_SOURCE },
-    { name: 'capability definitions', code: capabilityDefinitions },
-    { name: 'loading indicator', code: LOADING_INDICATOR_SOURCE },
-    { name: 'useApi', code: USE_API_SOURCE },
-    { name: 'notFound', code: NOT_FOUND_SOURCE },
-    { name: 'permissions', code: PERMISSIONS_SOURCE },
-    { name: 'useChannel', code: USE_CHANNEL_SOURCE },
-    { name: 'app/useApi helpers', code: apiHelpers },
+  checkSegments([
+    ...(assets ? [] : [
+      { name: 'runtime', code: RUNTIME_CODE },
+      { name: 'capability definitions', code: capabilityDefinitions },
+      { name: 'app/useApi helpers', code: apiHelpers },
+    ]),
     { name: 'page class', code: classSource },
     { name: 'child components', code: childClassSources },
     { name: 'layout', code: layoutClassSource },
     { name: 'loading page', code: loadingClassSource },
-  ]
-
-  for (const segment of scriptSegments) {
-    if (!segment.code || segment.code.trim().length === 0) continue
-    // The runtime sources and most components are the same on every page;
-    // parsing them once is enough.
-    if (parsedSegments.has(segment.code)) continue
-    try {
-      new Function(segment.code)
-      if (parsedSegments.size >= MAX_PARSED_SEGMENTS) parsedSegments.clear()
-      parsedSegments.add(segment.code)
-    } catch (err) {
-      const genErr = new Error(
-        `Generated JavaScript failed to parse in "${segment.name}": ${err.message}`,
-      )
-      genErr.source = segment.code
-      throw genErr
-    }
-  }
+  ])
 
   // The text either side of the props is generated from the page and may
   // contain anything, including PROPS_SLOT itself, so the slot is tracked
@@ -794,7 +742,11 @@ ${layoutMountCode}
       .filter((part) => part && part.length > 0)
       .join('\n  '),
   }
-  const bodyBefore = `${loadingScreen ? loadingScreenHtml({ root: '#app' }) + '\n  ' : ''}<div id="app"></div>\n  <script>${safeBefore}`
+  const assetTags = assets
+    ? `<script src="${escapeHtml(assetsPath + assets.runtime.file)}" data-tylix-asset="runtime"></script>\n  ` +
+      `<script src="${escapeHtml(assetsPath + assets.app.file)}" data-tylix-asset="app"></script>\n  `
+    : ''
+  const bodyBefore = `${loadingScreen ? loadingScreenHtml({ root: '#app' }) + '\n  ' : ''}<div id="app"></div>\n  ${assetTags}<script data-tylix-page>${safeBefore}`
   values.body = `${bodyBefore}${safeProps}${safeAfter}</script>`
 
   // One pass with a function replacer, so a "$&" or a placeholder-looking
@@ -821,4 +773,136 @@ ${layoutMountCode}
   }
   html += shell.slice(last)
   return { html, slot }
+}
+
+function compileChildren(childComponents, className, language) {
+  return Object.keys(childComponents).map((name, i) => {
+    try {
+      return compileComponentSource(childComponents[name], className(name, i), language)
+    } catch (err) {
+      err.message = `In component <${name}>: ${err.message}`
+      throw err
+    }
+  })
+}
+
+// `components[name] = { mount }` for each compiled component, run against
+// the page's registry (`components` in scope).
+function registrationCode(children) {
+  return children
+    .map(({ name, compiled }) => {
+      const label = JSON.stringify(name)
+      const { code: childCode, rootVar: childRootVar, className } = compiled
+      return `  components[${label}] = {
+    mount(document, props = {}) {
+      const instance = __tylixExpose(new ${className}(props), ${className}, { kind: "component", name: ${label} });
+      // Whatever rendered this component (an {{#if}} branch, an {{#each}}
+      // row, the page) destroys it when it removes it: onDestroy, the
+      // cleanup onMount returned, its computed values.
+      onCleanup(() => destroyInstance(instance));
+      const node = (function (document, instance) {
+${childCode}
+        return ${childRootVar};
+      })(document, instance);
+      __tylixAttach(instance, node);
+      // needs/prefetch first, then onMount, same order as pages.
+      // Runs a microtask later, after the caller has attached the node,
+      // and not at all if the component was removed before that.
+      Promise.resolve()
+        .then(() => (!instance.__destroyed && typeof instance.__ready === "function" ? instance.__ready() : null))
+        .catch((err) => console.error("component ready failed (" + ${label} + "):", err))
+        .then(() => (!instance.__destroyed && typeof instance.__onMount === "function" ? instance.__onMount() : null))
+        .then((cleanup) => keepMountCleanup(instance, cleanup))
+        .catch((err) => console.error("component onMount failed (" + ${label} + "):", err));
+      return { node, instance };
+    },
+  };`
+    })
+    .join('\n\n')
+}
+
+// Checks that each generated piece parses, naming the piece that doesn't.
+function checkSegments(segments) {
+  for (const segment of segments) {
+    if (!segment.code || segment.code.trim().length === 0) continue
+    // The runtime sources and most components are the same on every page;
+    // parsing them once is enough.
+    if (parsedSegments.has(segment.code)) continue
+    try {
+      new Function(segment.code)
+      if (parsedSegments.size >= MAX_PARSED_SEGMENTS) parsedSegments.clear()
+      parsedSegments.add(segment.code)
+    } catch (err) {
+      const genErr = new Error(
+        `Generated JavaScript failed to parse in "${segment.name}": ${err.message}`,
+      )
+      genErr.source = segment.code
+      throw genErr
+    }
+  }
+}
+
+function shortHash(text) {
+  return crypto.createHash('sha256').update(text).digest('hex').slice(0, 12)
+}
+
+// Shared component classes are named __S<index>_<name>; a page's own
+// components __C<index>_<name>, so the two never collide.
+function sharedClassName(name, index) {
+  return `__S${index}_${String(name).replace(/[^A-Za-z0-9_$]/g, '_')}`
+}
+
+// The URL path the asset files are served under.
+export const ASSETS_PATH = '/_tylix/assets/'
+
+// The two files every page of an app loads, so a browser downloads them
+// once and caches them for good (their names carry a hash of their
+// contents):
+//   runtime  the reactive runtime and the page runtime. It only changes
+//            with the compiler.
+//   app      the capabilities, the app/useApi helpers and every shared
+//            component (`components`: usually app/pages/components and
+//            what they import).
+// Pass the result as renderPageDocument's `assets` option. A page whose
+// own components differ from these gets its versions in its page script.
+export async function renderSharedAssets({
+  components = {},
+  apiHelpers = '',
+  capabilitiesDir = path.join(process.cwd(), 'app', 'capabilities'),
+  language: languageOption = {},
+} = {}) {
+  const language = normalizeLanguageOptions(languageOption ?? {})
+  const capabilityDefinitions = await loadCapabilityDefinitions(capabilitiesDir, language)
+  const names = Object.keys(components)
+  const compiled = compileChildren(components, sharedClassName, language)
+  const registrations = registrationCode(names.map((name, i) => ({ name, compiled: compiled[i] })))
+  checkSegments([
+    { name: 'runtime', code: RUNTIME_CODE },
+    { name: 'capability definitions', code: capabilityDefinitions },
+    { name: 'app/useApi helpers', code: apiHelpers },
+    ...compiled.map((c, i) => ({ name: `component <${names[i]}>`, code: c.classSource })),
+  ])
+  const appCode = `${capabilityDefinitions}
+
+${apiHelpers}
+
+${compiled.map((c) => c.classSource).join('\n\n')}
+
+function __tylixSharedComponents(components) {
+${registrations}
+}
+`
+  try {
+    new Function(appCode)
+  } catch (err) {
+    const genErr = new Error(`Generated JavaScript failed to parse in "app": ${err.message}`)
+    genErr.source = appCode
+    throw genErr
+  }
+  const appHash = shortHash(appCode)
+  return {
+    runtime: { file: `runtime.${RUNTIME_HASH}.js`, hash: RUNTIME_HASH, code: RUNTIME_CODE },
+    app: { file: `app.${appHash}.js`, hash: appHash, code: appCode },
+    components: { ...components },
+  }
 }

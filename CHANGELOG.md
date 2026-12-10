@@ -2,6 +2,64 @@
 
 All Tylix packages share one version number and are released together.
 
+## Unreleased
+
+### Native `.tyx` pages: keyed lists, batched updates, cached computed values
+- `{{#each}}` keeps the row of every item still in the list: adding,
+  removing or reordering items builds, removes or moves only those rows,
+  and kept rows keep their DOM, focus, typed text and components (before,
+  any change rebuilt the whole list). Rows are matched by item; for lists
+  that are fetched again as new objects, `{{#each post in posts key
+  post.id}}` matches them by key and updates them in place.
+- `{{#if}}` rebuilds its content only when a different branch is chosen,
+  not whenever something its condition reads changes.
+- An event handler is one update: what it changes reaches the page once,
+  when it returns. Array methods (`push`, `splice`, `sort`, ...) are one
+  update too, which fixes lists briefly rendering half-shifted (rows read
+  as `undefined`, logged as template errors) during a `splice`. Code in a
+  handler that needs the updated DOM awaits the new `nextTick()`.
+  Outside a handler, a write still updates the page before the next line.
+- `computed` values are cached until state they read changes (before, every
+  read ran the function again). One that reads no reactive state is still
+  computed on every read.
+- `onDestroy`, and a function returned from `onMount`, run when the
+  `{{#if}}` or `{{#each}}` that rendered a component removes it, so timers,
+  listeners and subscriptions can be stopped. A component removed before
+  its `onMount` ran no longer runs it.
+- In the new browser benchmark (`bench/client/run.mjs`), removing one row
+  from 1,000 went from about 14 s to 8 ms, swapping two rows from 84 ms to
+  6 ms and appending 1,000 rows from 120 ms to 77 ms; see
+  `docs/roadmap/TYX.md` for the rest and what comes next.
+
+### Native `.tyx` pages: shared script files and client navigation
+- Pages load the runtime and the app's components from two shared files,
+  `/_tylix/assets/runtime.<hash>.js` and `app.<hash>.js`, instead of
+  repeating them inline in every page. Their names change only with their
+  contents, so browsers cache them for good. Every page of tylix-docs
+  dropped 336 KB.
+- `navigation: "client"` in `tylix.config` makes links between pages swap
+  the page without a reload. The current page stays up until the next
+  one's data is ready; a layout both pages use stays mounted with its
+  state, and so do capabilities. Back, forward, scroll position, the title
+  and hover prefetch work as expected. `navigateTo(href)` does the same
+  from code. Anything that can't be swapped (another deploy, an error, a
+  page with a `permissions` block, a file) loads normally.
+- `navigation: { mode: "client", viewTransitions: true }` animates page
+  changes with the View Transitions API (not for visitors who prefer
+  reduced motion).
+- `tylix:beforenavigate` (cancel it to keep the page, e.g. with unsaved
+  changes) and `tylix:navigate` (for analytics) fire on `window`.
+- Tylix DevTools lists client navigations: how long each page change
+  took, what was prefetched, and why a link loaded the whole document.
+  Components and pages that are gone leave the component tree.
+- `tylix build` compresses the shared files with brotli and gzip; every
+  backend sends the copy the browser accepts (the app file of a 46-page app
+  goes from 697 KB to 80 KB with gzip).
+- The page bundle (`.tylix/pages`) is now format 2: the manifest lists the
+  shared files under `assets`. `tylix start`, the Rust and the Go backends
+  serve them; Rust and Go still read format 1 bundles. Run `tylix build`
+  again after upgrading.
+
 ## 2.5.0
 
 ### Fix: `isDate` accepted days that don't exist

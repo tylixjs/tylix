@@ -105,7 +105,10 @@ func app(t *testing.T) string {
 	write(t, dir, ".tylix/pages/Home.html", home)
 	write(t, dir, ".tylix/pages/posts/[id].html", post)
 	write(t, dir, ".tylix/pages/sw.js", "self.x=1")
-	write(t, dir, ".tylix/pages/manifest.json", `{"version":1,"slot":"`+PropsSlot+`","pages":[{"route":"/","file":"Home.html","params":[]},{"route":"/posts/:id","file":"posts/[id].html","params":["id"]}],"notFound":[],"errors":{},"files":{"Home.html":{"slot":`+slot(home)+`},"posts/[id].html":{"slot":`+slot(post)+`}}}`)
+	write(t, dir, ".tylix/pages/_assets/runtime.abc.js", "function runtime(){}")
+	write(t, dir, ".tylix/pages/_assets/runtime.abc.js.br", "BR")
+	write(t, dir, ".tylix/pages/_assets/runtime.abc.js.gz", "GZ")
+	write(t, dir, ".tylix/pages/manifest.json", `{"version":2,"assets":{"/_tylix/assets/runtime.abc.js":{"file":"_assets/runtime.abc.js","br":"_assets/runtime.abc.js.br","gzip":"_assets/runtime.abc.js.gz"}},"slot":"`+PropsSlot+`","pages":[{"route":"/","file":"Home.html","params":[]},{"route":"/posts/:id","file":"posts/[id].html","params":["id"]}],"notFound":[],"errors":{},"files":{"Home.html":{"slot":`+slot(home)+`},"posts/[id].html":{"slot":`+slot(post)+`}}}`)
 	write(t, dir, "public/robots.txt", "User-agent: *")
 	write(t, dir, "public/empty.txt", "")
 	write(t, dir, "public/uploads/a.txt", "runtime upload")
@@ -147,6 +150,20 @@ func TestPackRoundTripMatchesDisk(t *testing.T) {
 		m, _ := b.MatchPage("/posts/x")
 		if m == nil || m.File != "posts/[id].html" {
 			t.Fatalf("match %+v", m)
+		}
+	}
+	for _, b := range []*Bundle{fromDir, fromPack} {
+		for accept, want := range map[string]string{"": "function runtime(){}|", "gzip, deflate, br": "BR|br", "gzip": "GZ|gzip", "brotli": "function runtime(){}|"} {
+			got, encoding, err := b.Asset("/_tylix/assets/runtime.abc.js", accept)
+			if err != nil || string(got)+"|"+encoding != want {
+				t.Errorf("asset with %q: %q %q %v", accept, got, encoding, err)
+			}
+		}
+		if got, _, _ := b.Asset("_assets/runtime.abc.js", ""); got != nil {
+			t.Error("an asset is only found by its URL path")
+		}
+		if got, _, _ := b.Asset("/_tylix/assets/app.abc.js", ""); got != nil {
+			t.Error("unknown asset found")
 		}
 	}
 	a, _ := fromDir.Render("posts/[id].html", props)
@@ -197,8 +214,31 @@ func TestBrokenBundles(t *testing.T) {
 	if _, err := FromDir(filepath.Join(dir, ".tylix", "pages")); err == nil || !strings.Contains(err.Error(), "is missing") {
 		t.Errorf("missing: %v", err)
 	}
-	write(t, dir, ".tylix/pages/manifest.json", `{"version":2}`)
-	if _, err := FromDir(filepath.Join(dir, ".tylix", "pages")); err == nil || !strings.Contains(err.Error(), "format version 2") {
+	write(t, dir, ".tylix/pages/manifest.json", `{"version":3}`)
+	if _, err := FromDir(filepath.Join(dir, ".tylix", "pages")); err == nil || !strings.Contains(err.Error(), "format version 3") {
 		t.Errorf("version: %v", err)
+	}
+}
+
+func TestMissingAssetFailsAtStartup(t *testing.T) {
+	dir := app(t)
+	os.Remove(filepath.Join(dir, ".tylix", "pages", "_assets", "runtime.abc.js.gz"))
+	if _, err := FromDir(filepath.Join(dir, ".tylix", "pages")); err == nil || !strings.Contains(err.Error(), "_assets/runtime.abc.js.gz is missing") {
+		t.Errorf("missing asset: %v", err)
+	}
+}
+
+func TestFormat1BundlesStillRead(t *testing.T) {
+	dir := app(t)
+	file := filepath.Join(dir, ".tylix", "pages", "manifest.json")
+	text, _ := os.ReadFile(file)
+	v1 := strings.Replace(string(text), `"version":2,"assets":{"/_tylix/assets/runtime.abc.js":{"file":"_assets/runtime.abc.js","br":"_assets/runtime.abc.js.br","gzip":"_assets/runtime.abc.js.gz"}},`, `"version":1,`, 1)
+	write(t, dir, ".tylix/pages/manifest.json", v1)
+	b, err := FromDir(filepath.Join(dir, ".tylix", "pages"))
+	if err != nil || len(b.Manifest().Assets) != 0 {
+		t.Fatalf("v1: %v", err)
+	}
+	if _, err := b.Render("Home.html", ordered.New()); err != nil {
+		t.Error(err)
 	}
 }

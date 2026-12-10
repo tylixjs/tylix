@@ -80,7 +80,7 @@ style
   p { color: red; }
 `
   const html = await renderPageDocument(source)
-  assert.match(html, /<style>\s*p \{ color: red; \}\s*<\/style>/)
+  assert.match(html, /<style data-tylix-style>\s*p \{ color: red; \}\s*<\/style>/)
 })
 
 test('omits the style tag entirely when no style section is present', async () => {

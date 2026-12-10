@@ -1,4 +1,4 @@
-# Page bundle, format version 1
+# Page bundle, format version 2
 
 `tylix build` compiles every native `.tyx` page into `.tylix/pages/`. A
 server sends a page by writing the request's props into the page's slot.
@@ -18,6 +18,8 @@ render through Vite, on the Node backend only.
   .gitignore            "*" (build output, never committed)
   pages/
     manifest.json
+    _assets/runtime.3b9c0d1e2f4a.js     (+ .js.br, .js.gz)
+    _assets/app.7d1e5f0a9c2b.js         (+ .js.br, .js.gz)
     Home.html           app/pages/Home.tyx
     posts/Index.html    app/pages/posts/Index.tyx
     posts/[id].html     app/pages/posts/[id].tyx
@@ -28,15 +30,25 @@ render through Vite, on the Node backend only.
 ```
 
 Each HTML file is the finished page: the shell (`app/index.html` or the
-built-in one), the head, the stylesheets with their `?v=` hashes, and one
-inline script with the runtime, the page, its layout and its components.
-Files are UTF-8. Paths in the manifest use `/` on every platform.
+built-in one), the head, the stylesheets with their `?v=` hashes, two
+`<script src>` tags for the shared files, and one inline script with the
+page, its layout and any component it imports differently from the rest of
+the app. The shared files are the same for every page:
+
+- `runtime.<hash>.js`: the reactive runtime and the page runtime. It only
+  changes with the compiler.
+- `app.<hash>.js`: the capabilities, the `app/useApi` helpers and every
+  component under `app/pages/components` (and what those import).
+
+Their names carry a hash of their contents, so a browser downloads them
+once and keeps them. Files are UTF-8. Paths in the manifest use `/` on
+every platform.
 
 ## manifest.json
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "builtWith": { "compiler": "2.1.2", "cli": "2.1.2" },
   "fingerprint": "9f2c...",
   "slot": "/*__TYLIX_PROPS__*/{}",
@@ -53,7 +65,15 @@ Files are UTF-8. Paths in the manifest use `/` on every platform.
   ],
   "errors": { "404": "errors/404.html", "5xx": "errors/5xx.html" },
   "files": {
-    "Home.html": { "slot": 48213, "source": "app/pages/Home.tyx" }
+    "Home.html": { "slot": 4821, "source": "app/pages/Home.tyx" }
+  },
+  "assets": {
+    "/_tylix/assets/runtime.3b9c0d1e2f4a.js": {
+      "file": "_assets/runtime.3b9c0d1e2f4a.js",
+      "br": "_assets/runtime.3b9c0d1e2f4a.js.br",
+      "gzip": "_assets/runtime.3b9c0d1e2f4a.js.gz"
+    },
+    "/_tylix/assets/app.7d1e5f0a9c2b.js": { "file": "...", "br": "...", "gzip": "..." }
   },
   "inputs": { "app/pages/Home.tyx": "<sha256>" },
   "extraInputs": []
@@ -62,12 +82,13 @@ Files are UTF-8. Paths in the manifest use `/` on every platform.
 
 | Field | Meaning |
 |---|---|
-| `version` | Format version. A server refuses a version it doesn't know. |
+| `version` | Format version. A server refuses a version it doesn't know. Version 2 added `assets`; a server that reads version 2 also reads version 1 (no `assets`, everything inline in each page). |
 | `slot` | The text at each file's slot (below). |
 | `pages` | Every page route, **in priority order**. `params` are the route's `:name` segments in order. |
 | `notFound` | Every `_not-found` page and the folder it covers. A prefix segment `:name` came from a `[name]` folder. |
 | `errors` | Error pages by status (`"404"`) or family (`"4xx"`, `"5xx"`). |
 | `files` | Every HTML file once, with the **byte offset** of its slot and the source it was compiled from. One file can serve several routes (`Home.html` serves `/home` and `/`). |
+| `assets` | The shared script files, by the URL path they are served at (below): the `file`, and optional `br` and `gzip` copies of it. |
 | `builtWith`, `fingerprint`, `inputs`, `extraInputs`, `stylesheets` | Freshness, for servers that run next to the sources (below). |
 
 ## The props slot
@@ -93,12 +114,29 @@ bytes[0 .. slot] + serialize(props) + bytes[slot + len(manifest.slot) ..]
   `contract/pages/props.json` has the vectors (`npm run test:contract`).
 - An unfilled file is a working page with no props.
 
+## Shared script files
+
+A `GET` or `HEAD` for a URL path that is a key of `assets` (exact match,
+no query string) is answered with status `200`, `Content-Type:
+text/javascript; charset=utf-8`, `Cache-Control: public, max-age=31536000,
+immutable` and `Vary: Accept-Encoding`. The body is the `br` file with
+`Content-Encoding: br` when the entry has one and `Accept-Encoding`
+matches `/\bbr\b/`, else the `gzip` file with `Content-Encoding: gzip`
+likewise (`/\bgzip\b/`), else `file`. These are the rules `res.json()`
+compresses by; `tylix build` compresses at the highest levels once, so a
+server never compresses these itself. Check at startup that every file is
+there, as for pages. Any other path under `/_tylix/assets/` is not found (a
+`404` with `{"error":"Not found"}` for a script request). These come
+before `public/` files.
+
 ## Which page a request gets
 
-Only `GET` requests that are browser navigations get pages: `Sec-Fetch-Dest:
-document`, or, without that header, an `Accept` header containing
-`text/html`. API routes (`/api/...`) and the app's own routes are matched
-first; the bundle's routes come after them.
+A `GET` (or `HEAD`) whose path matches a page route gets the page,
+whatever its headers (`contract/http`: `http.pages.any-get`). Not-found and
+error pages go only to browser navigations: `Sec-Fetch-Mode: navigate`,
+`Sec-Fetch-Dest: document`, or, without those headers, an `Accept` header
+containing `text/html`. API routes (`/api/...`) and the app's own routes
+are matched first; the bundle's routes come after them.
 
 **Pages.** Strip the query string. Split the raw path (still
 percent-encoded) on `/`. A route matches when it has the same number of
@@ -152,8 +190,20 @@ has no sources to compare with and skips this check.
 
 ## Size
 
-Every page carries the runtime and every component, so pages are large
-(about 2.5 MB each on a 123-page app, 285 MB in all) and nearly identical:
-that bundle is 324 KB per page with gzip and 729 KB in all with
-`zstd -19 --long=27`. Node reads pages lazily into a 64 MB cache. A server
+In format 1 every page carried the runtime and every component, so pages
+were large (about 2.5 MB each on a 123-page app, 285 MB in all) and nearly
+identical. In format 2 those are in the two shared files and a page holds
+only its own code. Node reads pages lazily into a 64 MB cache. A server
 that embeds the bundle should store it compressed.
+
+## Client navigation
+
+With `navigation: 'client'` in `tylix.config`, a page's inline script
+installs a click handler: a link to another page of the app fetches that
+URL with `fetch()` (`Accept: text/html`, no `Sec-Fetch-Dest: document`),
+reads the inline page script, title and `<style data-tylix-style>` from the
+answer, and swaps the page in place. It only does so when the answer is
+`text/html` and loads the same two shared files (and stylesheets) as the
+current page; anything else is loaded normally. A server needs nothing
+more than the rules above: pages for any `GET`, and anything else (a
+`404`, an error) as it would answer a script.

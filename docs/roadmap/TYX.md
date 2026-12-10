@@ -1,0 +1,134 @@
+# Native `.tyx`: performance, scalability and new features
+
+Companion to `docs/ROADMAP.md`. Where native `.tyx` pages stand, what to
+change in the runtime and the compiler, and in what order. React, Vue,
+Svelte and Angular pages are out of scope here: their own runtimes do this
+work.
+
+Status markers: ✓ done, ◐ partly done, ✗ open.
+
+## How a page works today
+
+- The server sends a document with an empty `#app`, two shared script
+  files and the page's own code inline. The shared files are the runtime
+  (reactivity, `useApi`, channels, permissions, loading indicator, page
+  mounting and navigation) and the app (capabilities, `app/useApi`
+  helpers, every shared component), named by a hash of their contents and
+  cached for good. After `DOMContentLoaded` the page waits for
+  `needs`/`prefetch`, then builds its DOM one `createElement` at a time.
+- Reactivity is fine-grained (Proxy-based tracking, no virtual DOM). Since
+  T1, writes are batched per event handler and array method, `computed`
+  values are cached, `{{#if}}` rebuilds only when the chosen branch
+  changes, and `{{#each}}` keeps, moves and removes rows by key.
+- With `navigation: 'client'` in tylix.config a link swaps the page
+  without a reload and keeps the layout mounted; by default every link is
+  a full document load.
+
+## Measuring
+
+`bench/client/run.mjs` (see `bench/README.md`): the classic rows
+operations on a `.tyx` page, the same page with one component per row, and
+a vanilla baseline, in headless Chromium. Every step below states its
+effect on these numbers.
+
+## T1: runtime fundamentals ✓ (2026-12-10)
+
+| Item | Status | Notes |
+|---|---|---|
+| Keyed `{{#each}}` | ✓ | Rows matched by item, or by `key expr` (`{{#each post in posts key post.id}}`). Kept rows keep their DOM, focus and components; moved rows move (longest increasing subsequence, so a swap moves two rows); with a `key` or an index variable a row's bindings update in place. `eachBlock` in `runtime/reactive.js`. |
+| `{{#if}}` rebuilds only on a branch change | ✓ | One effect picks the branch, another renders it (`ifBlock`). `count > 0` going from 1 to 2 no longer rebuilds. |
+| Batched updates | ✓ | Event handlers and array mutators (`push`, `splice`, ...) are one batch; effects run once, in creation order (parents before children). Outside a batch a write still updates before the next line. `nextTick()` for code that needs the updated DOM inside a handler. Fixed with it: a `splice` used to re-render the list once per shifted index, through half-shifted states (`undefined` rows). |
+| Cached `computed` | ✓ | Lazy memo per instance and name (`computedOf`): computed on first read, marked stale by a write, recomputed on the next read. A getter that reads no reactive state is never cached. |
+| `onDestroy` and cleanup | ✓ | `onDestroy` section; `onMount` may return a cleanup function; both run when the `{{#if}}`/`{{#each}}` that rendered the component removes it, and computed values stop. `onCleanup` and `createRoot` in the runtime. Pages and layouts live as long as the document. |
+| Browser benchmark | ✓ | `bench/client/`. |
+
+T1 in `bench/client` (Chromium 156, median ms; before: 3 runs of the
+compiler at 2.5.0, after: 5 runs):
+
+| Operation | vanilla | `.tyx` before | `.tyx` after | per-row component before | after |
+|---|---|---|---|---|---|
+| create 1,000 rows | 46 | 61 | 59 | 66 | 67 |
+| update every 10th row | 13 | 34 | 29 | 28 | 31 |
+| swap two rows | 4.4 | 84 | 6.1 | 92 | 7.7 |
+| remove a row | 3.7 | 13,978 | 7.8 | 40,054 | 7.3 |
+| create 10,000 rows | 562 | 720 | 693 | 718 | 858 |
+| append 1,000 rows | 63 | 120 | 77 | 135 | 86 |
+| clear 1,000 rows | 6.2 | 9.6 | 7.2 | 8.5 | 7.1 |
+
+Before T1 a `splice` also rendered `undefined` rows (template errors) and
+the per-row component page crashed the tab in the memory phase. After:
+heap 2.1 MB ready, 3.7 MB with 1,000 rows, 2.7 MB after five
+create/clear cycles (no growth). Open: creating 10,000 rows with one
+component each is 20% slower than before (an owner per row and per
+component); template cloning (T4) is the fix.
+
+Open from T1:
+- A `bench/client` regression gate in CI (compare against a stored
+  baseline, fail on a large slowdown), with the HTTP gate from the perf
+  review (item 15).
+- `{{#await}}` and `{{@html}}` still clear and rebuild their range on every
+  change; they could use the same owner model as `ifBlock`.
+- Effects per binding: each `{{ }}` and attribute is its own effect with a
+  closure, a deps array and a children array. Compile-time constant
+  folding (T4) removes most of them.
+
+## T2: loading and navigation ✓ (2026-12-10)
+
+| Item | Status | Notes |
+|---|---|---|
+| Runtime as a separate, hashed, cacheable file | ✓ | `/_tylix/assets/runtime.<hash>.js`, `Cache-Control: public, max-age=31536000, immutable`, precompressed by `tylix build` (brotli 11 and gzip 9, `.br`/`.gz` next to the file; the dev server compresses on first request) and picked by `Accept-Encoding` on every backend: the aosl-new app file goes from 697 KB to 80 KB with gzip, the runtime from 79 KB to 24 KB. `renderSharedAssets()` in the compiler; `renderPageDocument(..., { assets })` links it. Page bundle format 2 (`contract/pages/README.md`): `assets` in the manifest, files in `_assets/`; Node, Rust and Go serve them (contract/http `http.pages.asset-*`) and still read format 1. The PWA worker caches them cache-first. |
+| Share compiled components between pages | ✓ | `/_tylix/assets/app.<hash>.js`: capabilities, `app/useApi` helpers and every component under `app/pages/components`. A page's inline script keeps only its own code, its layout and components it imports differently. On tylix-docs (11 pages) the bundle went to 1.2 MB, with 336 KB of shared files no longer repeated in every page. |
+| Client-side navigation | ✓ | `navigation: 'client'` in tylix.config (opt-in). `runtime/page.js`: every page script ends in `__tylixPage({...})`; a same-origin link click fetches the next page, runs its script to get that description, waits for its `needs`/`prefetch` with the old page still up, then swaps: the old page and its components are destroyed (`onDestroy`), a layout with the same source stays mounted, capabilities keep their state. History, scroll restore, hover/touch prefetch, an `aria-live` announcement, `navigateTo(href, { replace })`. Falls back to a normal load for other asset files (a deploy), other stylesheets, a non-HTML answer (404/errors as JSON), pages with a `permissions` block, files, `/api/`, `target`, modifier keys, `data-tylix-reload`, `rel="external"`. Checked on tylix-docs in Chromium: 4 page changes, back and forward, search, one document load. |
+
+T2 follow-ups (2026-12-10):
+
+| Item | Status | Notes |
+|---|---|---|
+| Compressed asset files | ✓ | See above. Contract cases `http.pages.asset-*-br` / `-gzip` on Node, Rust and Go. |
+| View Transitions | ✓ | `navigation: { mode: 'client', viewTransitions: true }`: the swap (title, styles, DOM, scroll) is one synchronous step run in `document.startViewTransition()`; skipped without the API or with `prefers-reduced-motion`. |
+| Navigation events | ✓ | `tylix:beforenavigate` (cancelable, except back/forward) and `tylix:navigate` on `window`, detail `{ url, from, trigger }`; typed in `tylix-globals.d.ts`. Chosen over an `onNavigate` section: they work from layouts, capabilities and plain scripts alike. |
+| DevTools navigation log | ✓ | `hook.navigation()` gets prefetches, swaps (with ms, prefetched or not), cancelled navigations and full loads with the reason; the panel lists them. `hook.unregister()` on `destroyInstance`, so pages left by navigation and removed components leave the tree. |
+| Leave out unused runtime parts | measured, not done | `useChannel` is 1.4 KB of the 78 KB runtime, which is downloaded once per app; not worth a runtime per page. |
+| Split the app file per route group | measured, not done | aosl-new (46 pages, 92 components): every component is used; the largest route group needs 450 KB of the 697 KB, components used by one group only are ~125 KB. A split would save a public visitor about a third of a file fetched once (80 KB gzip in all), at the cost of loading chunks during navigation and dev/build differences. Revisit for apps several times that size. |
+
+Also fixed: back/forward that falls back to a full load replaces the
+history entry instead of adding a duplicate; a reload keeps the browser's
+own scroll restoration; the new page scrolls into place before its
+`onMount` finishes.
+
+## T3: server rendering ✗
+
+| Item | Size | Notes |
+|---|---|---|
+| SSR of `.tyx` pages | XL | Render the HTML on the server (the compiler already has a `client`/`server` target switch), so the first paint does not wait for JavaScript and an API round trip. Good for LCP and for search engines. |
+| Hydration | XL | Attach effects to the server's DOM instead of building it again. Needs a stable node order between server and client output, and markers for blocks. |
+| Streaming `needs` | L | Stream data the page `needs` into the document as it arrives; pairs with `{{#await}}`. |
+| Islands / lazy components | L | `<Chart lazy>` or `client:visible`: load or hydrate a component only when it is seen. |
+
+## T4: compiler output ✗
+
+| Item | Size | Notes |
+|---|---|---|
+| Template cloning | M | Emit each block's static HTML once into a `<template>`, `cloneNode(true)` it, then walk to the dynamic nodes. What Solid and Svelte 5 do; far fewer DOM calls for large lists. |
+| Constant folding | S | Expressions that cannot change (literals, constant props) get a plain assignment, not an effect. |
+| Scoped CSS | M | A component's `style` is global today and leaks. Scope selectors with a per-component attribute; `:global()` as the escape hatch. |
+
+## New features
+
+| Feature | Size | Notes |
+|---|---|---|
+| `watch` section | S | `WATCH` is already a reserved keyword in `lexer/tokenTypes.js`, but the parser does not accept it. Run code when a value changes without writing an effect. |
+| Transitions and animations | M | `transition:fade` for enter/leave, FLIP moves for keyed lists (needs T1's keyed `{{#each}}`, done). |
+| Error boundaries | M | `{{#try}} … {{#catch err}}` around a subtree, so one broken component doesn't blank the page. |
+| Context for a subtree | S | Capabilities are global singletons; tabs, forms and accordions need state shared with descendants only. |
+| Typed forms from `@tylix/schema` | L | Client validation with the rules the Node, Rust and Go backends use, and 422 errors mapped to fields. |
+| Virtual list | M | Render only the visible rows of a 10,000-row table (needs keyed `{{#each}}`, done). |
+| Template snippets | S | Reusable fragments inside one file without making a component. |
+
+## Order
+
+1. T1 ✓.
+2. T2 ✓.
+3. T3: server rendering and hydration, then islands.
+4. T4 and the new features, as needs come up; `watch` and constant
+   folding are small and can go any time.

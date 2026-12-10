@@ -39,13 +39,15 @@ function assertUniqueMembers(pageNode, className, capabilityNames) {
  *   capability from the shared runtime registry -- unlike state,
  *   there's no matching setter, since capabilities are singletons
  *   owned by the registry, not per-page instance data.
- * - computed entries become plain getters (their body already contains
- *   a `return` statement from the parser).
+ * - computed entries become getters over a cached value (computedOf in
+ *   the runtime): computed on first read, kept until something it read
+ *   changes. Their body already contains a `return` statement from the
+ *   parser.
  * - action entries become plain instance methods.
  *
- * The generated class expects `reactive` and `resolveCapability` to be
- * in scope where the module is evaluated (imported from
- * @tylix/compiler's runtime).
+ * The generated class expects `reactive`, `computedOf` and
+ * `resolveCapability` to be in scope where the module is evaluated
+ * (imported from @tylix/compiler's runtime).
  */
 export function generatePage(pageNode, className = 'Page', target = 'client') {
   // pageNode.uses/needs/background may each name capabilities the page
@@ -114,7 +116,7 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
       const body = c.body
         .map((stmt) => `    ${statementSource(stmt)}`)
         .join('\n')
-      return `  get ${c.name}() {\n${body}\n  }`
+      return `  get ${c.name}() {\n    return computedOf(this, ${JSON.stringify(c.name)}, () => {\n${body}\n    });\n  }`
     })
     .join('\n\n')
 
@@ -169,6 +171,19 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
         })()
       : ''
 
+  // onDestroy runs when the block that rendered the component removes it
+  // (destroyInstance in the runtime). Client only, like onMount.
+  const onDestroyMethod =
+    pageNode.onDestroy && target === 'client'
+      ? (() => {
+          const body = pageNode.onDestroy.body
+            .map((stmt) => `    ${statementSource(stmt)}`)
+            .join('\n')
+          const asyncPrefix = pageNode.onDestroy.isAsync ? 'async ' : ''
+          return `  ${asyncPrefix}__onDestroy() {\n${body}\n  }`
+        })()
+      : ''
+
   return `class ${className} {
   constructor(props = {}) {
 ${propInit}    this.__state = reactive({
@@ -176,6 +191,6 @@ ${stateInit}
     });
 ${backgroundResolution ? backgroundResolution + '\n' : ''}  }
 
-${[propAccessors, stateAccessors, usesAccessors, computedGetters, actionMethods, readyMethod, onMountMethod].filter(Boolean).join('\n\n')}
+${[propAccessors, stateAccessors, usesAccessors, computedGetters, actionMethods, readyMethod, onMountMethod, onDestroyMethod].filter(Boolean).join('\n\n')}
 }`
 }

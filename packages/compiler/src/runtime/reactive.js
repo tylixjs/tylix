@@ -27,14 +27,9 @@
  * is what makes `items.push(x)` re-render a list that iterates
  * `items`.
  *
- * Every effect tracks (a) which dep Sets it's currently a member of,
- * and (b) which child effects were created while it was running
- * (e.g. an #if/#each block's effect re-creating its children's own
- * effects on every rebuild). Before an effect re-runs, it detaches
- * from every dep and deactivates every child, recursively. A
- * deactivated effect is skipped even if it is already queued in the
- * current trigger pass, so a replaced block can never fire against
- * DOM nodes that were already removed.
+ * Below: scheduling and batch(), effects and their owners (onCleanup,
+ * root), cached computed values (memo), the component lifecycle
+ * (onDestroy) and the {{#if}} / {{#each}} blocks templates compile to.
  */
 
 let activeEffect = null
@@ -88,8 +83,36 @@ function wrapValue(value) {
 
 // ---- plain objects and arrays ----
 
+// Array methods that write several indexes run as one batch, untracked:
+// a splice() of one row in a list of 1,000 updates the list once, never
+// in the half-shifted state between its writes.
+const ARRAY_MUTATORS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin'])
+const arrayMutators = {}
+for (const name of ARRAY_MUTATORS) {
+  const method = Array.prototype[name]
+  arrayMutators[name] = function (...args) {
+    return batch(() => withoutTracking(() => method.apply(this, args)))
+  }
+}
+
+// Like untracked(), but the running effect stays the running effect, so
+// a write it makes still doesn't re-trigger it.
+function withoutTracking(fn) {
+  const current = activeEffect
+  if (!current || current.noTrack) return fn()
+  current.noTrack = true
+  try {
+    return fn()
+  } finally {
+    current.noTrack = false
+  }
+}
+
 const objectHandler = {
   get(obj, key, receiver) {
+    if (Array.isArray(obj) && typeof key === 'string' && ARRAY_MUTATORS.has(key)) {
+      return arrayMutators[key]
+    }
     const result = Reflect.get(obj, key, receiver)
     if (typeof key !== 'symbol') track(obj, key)
     // Lazily wrap nested reactive targets so writes to THEIR
@@ -308,8 +331,14 @@ export function reactive(target) {
   return proxy
 }
 
+// ---- tracking ----
+
+// An owner that is not an effect (a root, a list row) or an effect that
+// is building DOM it does not want to depend on sets `noTrack`: reads
+// made while it is the active owner subscribe nothing. Effects created
+// inside it still track their own reads.
 function track(obj, key) {
-  if (!activeEffect) return
+  if (!activeEffect || activeEffect.noTrack) return
   let depsMap = targetMap.get(obj)
   if (!depsMap) targetMap.set(obj, (depsMap = new Map()))
   let dep = depsMap.get(key)
@@ -319,6 +348,73 @@ function track(obj, key) {
     activeEffect.deps.push(dep)
   }
 }
+
+// ---- scheduling ----
+//
+// A write collects the effects that read what changed and queues them.
+// Outside a batch the queue is flushed before the write returns, so the
+// DOM is up to date on the next line, as it always was. Inside batch()
+// (every event handler and every array method runs in one) the queue is
+// flushed once, when the outermost batch ends: ten writes, one update,
+// and no effect ever sees a half-finished change such as the hole a
+// splice() leaves while it shifts items.
+//
+// The queue runs in creation order (each effect has an increasing id),
+// so an {{#if}} or {{#each}} block that rebuilds runs before the effects
+// inside it, which it disposes, instead of after them.
+//
+// A computed (memo) is not queued: a write marks it stale at once, so an
+// action that writes state and then reads a computed reads a fresh one.
+
+let nextOwnerId = 0
+let batchDepth = 0
+let flushing = false
+let pendingEffects = []
+
+function scheduleEffect(fn) {
+  if (fn.queued) return
+  fn.queued = true
+  pendingEffects.push(fn)
+}
+
+function flushEffects() {
+  if (flushing) return
+  flushing = true
+  let failed = false
+  let firstError
+  let rounds = 0
+  try {
+    while (pendingEffects.length) {
+      if (++rounds > 1000) {
+        pendingEffects.forEach((fn) => (fn.queued = false))
+        pendingEffects = []
+        throw new Error('Tylix: effects kept re-triggering each other (an effect writes state another effect reads, which writes it back)')
+      }
+      const list = pendingEffects
+      pendingEffects = []
+      if (list.length > 1) list.sort(byEffectId)
+      for (const fn of list) {
+        fn.queued = false
+        if (!fn.active) continue
+        // Run every queued effect even if one throws, then rethrow the
+        // first error so a failing effect can't starve the others.
+        try {
+          fn()
+        } catch (err) {
+          if (!failed) {
+            failed = true
+            firstError = err
+          }
+        }
+      }
+    }
+  } finally {
+    flushing = false
+  }
+  if (failed) throw firstError
+}
+
+const byEffectId = (a, b) => a.id - b.id
 
 function trigger(obj, key, type, newLength) {
   const depsMap = targetMap.get(obj)
@@ -357,59 +453,142 @@ function trigger(obj, key, type, newLength) {
     }
   }
 
-  // Run every queued effect even if one throws, then rethrow the
-  // first error so a failing effect can't starve the others.
-  let failed = false
-  let firstError
-  for (const fn of queued) {
-    if (!fn.active || fn === activeEffect) continue
-    try {
-      fn()
-    } catch (err) {
-      if (!failed) {
-        failed = true
-        firstError = err
+  batchDepth++
+  try {
+    for (const fn of queued) {
+      if (!fn.active || fn === activeEffect) continue
+      if (fn.stale) fn.stale()
+      else scheduleEffect(fn)
+    }
+  } finally {
+    batchDepth--
+  }
+  if (batchDepth === 0) flushEffects()
+}
+
+// Runs fn with the DOM updates of every write it makes held back until it
+// returns, then applies them once. Returns what fn returns. An async fn
+// is batched up to its first await; what it writes after that updates as
+// it goes.
+export function batch(fn) {
+  batchDepth++
+  try {
+    return fn()
+  } finally {
+    batchDepth--
+    if (batchDepth === 0) flushEffects()
+  }
+}
+
+// Resolves once pendingEffects updates are on the page. Inside an event handler
+// (which is batched) the DOM catches up when the handler returns, so an
+// action that shows something and then needs its element awaits this
+// first:  this.open = true; await nextTick(); input.focus()
+export function nextTick() {
+  return Promise.resolve()
+}
+
+// ---- effects and owners ----
+//
+// Every effect records (a) which dep Sets it's currently a member of,
+// (b) which child effects were created while it was running (e.g. an
+// {{#if}} block's branch re-creating its children's own effects on every
+// rebuild) and (c) cleanup functions registered with onCleanup(). Before
+// an effect re-runs, it detaches from every dep, disposes every child,
+// recursively, and runs its cleanups. A disposed effect is skipped even
+// if it is already queued, so a replaced block can never fire against
+// DOM nodes that were already removed.
+//
+// The owner is fixed when an effect is created: an effect that re-runs
+// while another one is running (a write inside an effect) is not adopted
+// by it.
+
+function makeOwner(fields) {
+  return Object.assign({ id: nextOwnerId++, active: true, deps: [], children: [], cleanups: null, queued: false }, fields)
+}
+
+function cleanup(owner) {
+  for (const dep of owner.deps) dep.delete(owner)
+  owner.deps.length = 0
+  if (owner.children.length) {
+    const children = owner.children
+    owner.children = []
+    for (const child of children) disposeOwner(child)
+  }
+  if (owner.cleanups) {
+    const cleanups = owner.cleanups
+    owner.cleanups = null
+    for (let i = cleanups.length - 1; i >= 0; i--) {
+      try {
+        cleanups[i]()
+      } catch (err) {
+        console.error('Tylix: a cleanup failed:', err)
       }
     }
   }
-  if (failed) throw firstError
 }
 
-// Detaches an effect from every dep Set it was part of and
-// deactivates every child effect it created during its last run --
-// recursively, so a deeply nested #if inside an #each inside another
-// #if tears down its whole subtree.
-function cleanup(effectFn) {
-  for (const dep of effectFn.deps) dep.delete(effectFn)
-  effectFn.deps.length = 0
-  for (const child of effectFn.children) {
-    child.active = false
-    cleanup(child)
-  }
-  effectFn.children.length = 0
+function disposeOwner(owner) {
+  if (!owner.active) return
+  owner.active = false
+  cleanup(owner)
 }
 
-export function effect(fn) {
+function createEffect(fn, detached) {
   const wrapped = () => {
     if (!wrapped.active) return
     cleanup(wrapped)
     const previousEffect = activeEffect
-    // Register as a child of whichever effect is currently running
-    // (if any), so that when THAT effect re-runs, it disposes this
-    // one too.
-    if (previousEffect) previousEffect.children.push(wrapped)
     activeEffect = wrapped
     try {
-      fn()
+      return fn()
     } finally {
       activeEffect = previousEffect
     }
   }
+  wrapped.id = nextOwnerId++
   wrapped.active = true
   wrapped.deps = []
   wrapped.children = []
+  wrapped.cleanups = null
+  wrapped.queued = false
+  wrapped.noTrack = false
+  if (activeEffect && !detached) activeEffect.children.push(wrapped)
+  return wrapped
+}
+
+export function effect(fn) {
+  const wrapped = createEffect(fn, false)
   wrapped()
   return wrapped
+}
+
+// Stops an effect, its children and its cleanups for good.
+export function stopEffect(effectFn) {
+  if (effectFn) disposeOwner(effectFn)
+}
+
+// Registers fn to run when the current owner (the effect, row or root
+// that is building this code) re-runs or is disposed. Returns false when
+// nothing owns the current code, as at the top level of a page, which
+// lives as long as the document.
+export function onCleanup(fn) {
+  if (!activeEffect) return false
+  ;(activeEffect.cleanups ||= []).push(fn)
+  return true
+}
+
+// Runs fn(dispose) under a new owner that belongs to no one and tracks
+// nothing. Everything fn creates is disposed by disposeOwner().
+export function createRoot(fn) {
+  const owner = makeOwner({ noTrack: true })
+  const previousEffect = activeEffect
+  activeEffect = owner
+  try {
+    return fn(() => disposeOwner(owner))
+  } finally {
+    activeEffect = previousEffect
+  }
 }
 
 // Runs fn with dependency tracking switched off, then restores it.
@@ -424,4 +603,414 @@ export function untracked(fn) {
   } finally {
     activeEffect = previousEffect
   }
+}
+
+// ---- computed ----
+//
+// memo(getter).value is getter()'s result, computed on first read and
+// kept until something it read changes. A write marks it stale at once
+// (and everything that read it); it is computed again on the next read,
+// so a computed nobody reads costs nothing. A getter that reads no
+// reactive state at all (Date.now(), say) is never cached: it runs on
+// every read, as computed getters always did.
+export function memo(getter) {
+  const holder = { value: undefined, error: undefined }
+  let dirty = true
+  let volatile = false
+  const runner = createEffect(() => {
+    try {
+      holder.value = getter()
+      holder.error = undefined
+    } catch (err) {
+      holder.value = undefined
+      holder.error = { err }
+    }
+  }, true)
+  runner.stale = () => {
+    if (dirty) return
+    dirty = true
+    trigger(holder, 'value', 'set')
+  }
+  return {
+    get value() {
+      if (volatile) return getter()
+      if (dirty) {
+        dirty = false
+        runner()
+        if (runner.deps.length === 0) {
+          volatile = true
+          disposeOwner(runner)
+        }
+      }
+      track(holder, 'value')
+      if (holder.error) throw holder.error.err
+      return holder.value
+    },
+    stop() {
+      disposeOwner(runner)
+      volatile = true
+    },
+  }
+}
+
+// The cached value behind a component's `computed` entry: one memo per
+// instance and name, made on first read.
+export function computedOf(instance, name, getter) {
+  let memos = instance.__memos
+  if (!memos) {
+    memos = {}
+    Object.defineProperty(instance, '__memos', { value: memos, configurable: true })
+  }
+  const found = memos[name]
+  if (found) return found.value
+  const created = memo(getter)
+  memos[name] = created
+  return created.value
+}
+
+// ---- component lifecycle ----
+
+// Called when the block that rendered a component removes it: stops its
+// computed values, runs the cleanup onMount returned and its onDestroy.
+export function destroyInstance(instance) {
+  if (!instance || instance.__destroyed) return
+  Object.defineProperty(instance, '__destroyed', { value: true, configurable: true })
+  const memos = instance.__memos
+  if (memos) for (const name of Object.keys(memos)) memos[name].stop()
+  const fns = instance.__mountCleanups
+  if (fns) {
+    for (const fn of fns) {
+      try {
+        fn()
+      } catch (err) {
+        console.error('Tylix: the cleanup returned by onMount failed:', err)
+      }
+    }
+  }
+  if (typeof instance.__onDestroy === 'function') {
+    try {
+      const result = instance.__onDestroy()
+      if (result && typeof result.then === 'function') {
+        result.then(undefined, (err) => console.error('Tylix: onDestroy failed:', err))
+      }
+    } catch (err) {
+      console.error('Tylix: onDestroy failed:', err)
+    }
+  }
+  // The devtools stop listing it (runtime/devtoolsHook.js).
+  const hook = typeof window !== 'undefined' ? window.__TYLIX_DEVTOOLS_HOOK__ : undefined
+  if (hook && typeof hook.unregister === 'function') {
+    try {
+      hook.unregister(instance)
+    } catch (err) {}
+  }
+}
+
+// onMount may return a function: it runs when the component goes away.
+// If it already went away while onMount was awaiting, it runs now.
+export function keepMountCleanup(instance, result) {
+  if (typeof result !== 'function') return
+  if (instance.__destroyed) {
+    result()
+    return
+  }
+  let fns = instance.__mountCleanups
+  if (!fns) {
+    fns = []
+    Object.defineProperty(instance, '__mountCleanups', { value: fns, configurable: true })
+  }
+  fns.push(result)
+}
+
+// ---- template blocks ----
+//
+// Every {{#if}} / {{#each}} block owns the DOM range BETWEEN two comment
+// markers (start, end). `fx` is the effect function in scope where the
+// block sits: inside an {{#each}} row whose item can change it is the
+// row's own, which also follows the row.
+
+function removeBetween(start, end) {
+  const parent = start.parentNode
+  if (!parent || start.nextSibling === end) return
+  // The block fills its parent (a list in its own <tbody> or <ul>, the
+  // usual case): emptying the parent at once is far cheaper than removing
+  // a thousand rows one by one.
+  if (parent.firstChild === start && parent.lastChild === end) {
+    parent.textContent = ''
+    parent.appendChild(start)
+    parent.appendChild(end)
+    return
+  }
+  let node = start.nextSibling
+  while (node && node !== end) {
+    const next = node.nextSibling
+    parent.removeChild(node)
+    node = next
+  }
+}
+
+// {{#if}} / {{#else if}} / {{#else}}: choose() returns which branch shows
+// (-1 for none) and render(i) builds it. The branch is rebuilt only when
+// a different one is chosen, not every time something its condition
+// reads changes.
+export function ifBlock(fx, start, end, choose, render) {
+  const holder = { i: undefined }
+  let first = true
+  fx(() => {
+    const i = choose()
+    if (first) {
+      first = false
+      holder.i = i
+    } else if (!Object.is(i, holder.i)) {
+      holder.i = i
+      trigger(holder, 'i', 'set')
+    }
+  })
+  effect(() => {
+    track(holder, 'i')
+    removeBetween(start, end)
+    const self = activeEffect
+    self.noTrack = true
+    let frag
+    try {
+      frag = render(holder.i)
+    } finally {
+      self.noTrack = false
+    }
+    if (frag && end.parentNode) end.parentNode.insertBefore(frag, end)
+  })
+}
+
+// {{#each}}: rows are matched to items by key (the item itself, or the
+// `key` expression), so a row whose item is still in the list keeps its
+// DOM, its focus and its components; new items get new rows, rows whose
+// item left are disposed, and moved rows are moved (as few as possible).
+//
+// renderRow(row) builds a row from row.item and row.index. When `track`
+// is set (a `key` expression, so the item behind a key can be replaced,
+// or an index variable, which shifts), the row re-renders its bindings
+// when they change: its code calls row.sync() to re-read them and uses
+// row.effect, which follows the row.
+export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {}) {
+  const followRow = !!options.track
+  const renderElse = options.renderElse || null
+  let rows = []
+  let elseRow = null
+
+  const removeRow = (row) => {
+    const parent = row.first.parentNode
+    if (parent) {
+      if (row.first === row.last) parent.removeChild(row.first)
+      else {
+        let node = row.first
+        while (node) {
+          const next = node.nextSibling
+          parent.removeChild(node)
+          if (node === row.last) break
+          node = next
+        }
+      }
+    }
+    row.dispose()
+  }
+
+  const moveRow = (row, parent, before) => {
+    if (row.first === row.last) {
+      parent.insertBefore(row.first, before)
+      return
+    }
+    let node = row.first
+    while (node) {
+      const next = node.nextSibling
+      parent.insertBefore(node, before)
+      if (node === row.last) break
+      node = next
+    }
+  }
+
+  const build = (row, render) =>
+    createRoot((disposeRow) => {
+      row.dispose = disposeRow
+      const frag = render(row)
+      if (!frag.firstChild) frag.appendChild(start.ownerDocument.createTextNode(''))
+      row.first = frag.firstChild
+      row.last = frag.lastChild
+      return frag
+    })
+
+  const createRow = (item, index, key) => {
+    const row = { key, item, index, first: null, last: null, dispose: null, sync: noopFn, effect: fx, track: noopFn }
+    if (followRow) {
+      const holder = { v: 0 }
+      row.holder = holder
+      row.track = () => track(holder, 'v')
+      row.effect = (fn) =>
+        fx(() => {
+          track(holder, 'v')
+          return fn()
+        })
+    }
+    return { row, frag: build(row, renderRow) }
+  }
+
+  const updateRow = (row, item, index) => {
+    if (!followRow) return
+    if (Object.is(row.item, item) && row.index === index) return
+    row.item = item
+    row.index = index
+    row.sync()
+    trigger(row.holder, 'v', 'set')
+  }
+
+  onCleanup(() => {
+    for (const row of rows) row.dispose()
+    rows = []
+    if (elseRow) elseRow.dispose()
+    elseRow = null
+  })
+
+  fx(() => {
+    let list
+    try {
+      const value = getList()
+      list = value == null ? [] : Array.isArray(value) ? value.slice() : Array.from(value)
+    } catch (err) {
+      console.error('Tylix: error in {{#each}} list:', err)
+      list = []
+    }
+    const keys = keyOf ? list.map(keyOf) : list
+    const self = activeEffect
+    self.noTrack = true
+    try {
+      batch(() => reconcile(list, keys))
+    } finally {
+      self.noTrack = false
+    }
+  })
+
+  function reconcile(list, keys) {
+    const parent = end.parentNode
+    const count = list.length
+
+    if (count === 0) {
+      if (rows.length) {
+        removeBetween(start, end)
+        for (const row of rows) row.dispose()
+        rows = []
+      }
+      if (renderElse && !elseRow) {
+        elseRow = { first: null, last: null, dispose: null }
+        const frag = build(elseRow, renderElse)
+        if (parent) parent.insertBefore(frag, end)
+      }
+      return
+    }
+    if (elseRow) {
+      removeRow(elseRow)
+      elseRow = null
+    }
+
+    // Old rows by key; duplicates queue up in their old order.
+    const pool = new Map()
+    rows.forEach((row, at) => {
+      row.at = at
+      const same = pool.get(row.key)
+      if (same) same.push(row)
+      else pool.set(row.key, [row])
+    })
+    const next = new Array(count)
+    let reused = 0
+    for (let i = 0; i < count; i++) {
+      const same = pool.get(keys[i])
+      const row = same && same.shift()
+      if (row) {
+        if (same.length === 0) pool.delete(keys[i])
+        next[i] = row
+        reused++
+      }
+    }
+    // Rows whose key is gone.
+    if (reused === 0 && rows.length) {
+      removeBetween(start, end)
+      for (const row of rows) row.dispose()
+    } else {
+      for (const same of pool.values()) for (const row of same) removeRow(row)
+    }
+
+    // Nothing kept: build every row into one fragment.
+    if (reused === 0) {
+      const frag = start.ownerDocument.createDocumentFragment()
+      for (let i = 0; i < count; i++) {
+        const made = createRow(list[i], i, keys[i])
+        next[i] = made.row
+        frag.appendChild(made.frag)
+      }
+      rows = next
+      if (parent) parent.insertBefore(frag, end)
+      return
+    }
+
+    for (let i = 0; i < count; i++) if (next[i]) updateRow(next[i], list[i], i)
+
+    // Kept rows on the longest run already in order stay put; the others
+    // move. New rows are built and inserted where they go.
+    // `before` is always a node already in the parent; new rows wait in
+    // one fragment until the next kept row (or the end) places them.
+    const stay = longestIncreasing(next)
+    let before = end
+    let pendingFrag = null
+    let pendingFirst = null
+    for (let i = count - 1; i >= 0; i--) {
+      const row = next[i]
+      if (!row) {
+        const made = createRow(list[i], i, keys[i])
+        next[i] = made.row
+        if (!pendingFrag) pendingFrag = start.ownerDocument.createDocumentFragment()
+        pendingFrag.insertBefore(made.frag, pendingFrag.firstChild)
+        pendingFirst = made.row.first
+        continue
+      }
+      if (pendingFrag) {
+        parent.insertBefore(pendingFrag, before)
+        before = pendingFirst
+        pendingFrag = null
+      }
+      if (!stay.has(i)) moveRow(row, parent, before)
+      before = row.first
+    }
+    if (pendingFrag) parent.insertBefore(pendingFrag, before)
+    rows = next
+  }
+}
+
+function noopFn() {}
+
+// Indexes (into rows) of the longest run of kept rows whose old positions
+// already increase, so they need not move.
+function longestIncreasing(rows) {
+  const tails = []
+  const tailAt = []
+  const prev = new Array(rows.length)
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    if (!row) continue
+    const at = row.at
+    let lo = 0
+    let hi = tails.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (tails[mid] < at) lo = mid + 1
+      else hi = mid
+    }
+    tails[lo] = at
+    tailAt[lo] = i
+    prev[i] = lo > 0 ? tailAt[lo - 1] : -1
+  }
+  const stay = new Set()
+  let i = tails.length ? tailAt[tails.length - 1] : -1
+  while (i !== undefined && i >= 0) {
+    stay.add(i)
+    i = prev[i]
+  }
+  return stay
 }

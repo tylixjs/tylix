@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Vanilla rows benchmark</title>
+</head>
+<body>
+  <!--
+    The baseline: hand-written DOM code doing the least work each operation
+    needs, with the same rows (same seed) as pages/Rows.tyx. Numbers for
+    Tylix are read against this, not as absolute times.
+  -->
+  <div id="app">
+    <div class="container">
+      <div class="buttons">
+        <button id="run">Create 1,000 rows</button>
+        <button id="runlots">Create 10,000 rows</button>
+        <button id="add">Append 1,000 rows</button>
+        <button id="update">Update every 10th row</button>
+        <button id="clear">Clear</button>
+        <button id="swaprows">Swap rows</button>
+      </div>
+      <table><tbody id="tbody"></tbody></table>
+    </div>
+  </div>
+  <script>
+    const ADJECTIVES = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome", "plain", "quaint", "clean", "elegant", "easy", "angry", "crazy", "helpful", "mushy", "odd", "unsightly", "adorable", "important", "inexpensive", "cheap", "expensive", "fancy"]
+    const COLOURS = ["red", "yellow", "blue", "green", "pink", "brown", "purple", "brown", "white", "black", "orange"]
+    const NOUNS = ["table", "chair", "house", "bbq", "desk", "car", "pony", "cookie", "sandwich", "burger", "pizza", "mouse", "keyboard"]
+    let seed = 1
+    function pick(list) {
+      seed = (seed * 16807) % 2147483647
+      return list[seed % list.length]
+    }
+
+    const tbody = document.getElementById("tbody")
+    const template = document.createElement("template")
+    template.innerHTML = '<tr><td class="col-id"></td><td class="col-label"><a class="select"></a></td><td class="col-remove"><a class="remove">x</a></td><td class="col-last"></td></tr>'
+    const rowTemplate = template.content.firstChild
+
+    let rows = []
+    let nextId = 1
+    let selectedTr = null
+
+    function build(count) {
+      const out = []
+      for (let i = 0; i < count; i++) {
+        out.push({ id: nextId++, label: pick(ADJECTIVES) + " " + pick(COLOURS) + " " + pick(NOUNS), tr: null, text: null })
+      }
+      return out
+    }
+
+    function render(row) {
+      const tr = rowTemplate.cloneNode(true)
+      tr.firstChild.textContent = row.id
+      const text = document.createTextNode(row.label)
+      tr.childNodes[1].firstChild.appendChild(text)
+      tr.__row = row
+      row.tr = tr
+      row.text = text
+      return tr
+    }
+
+    function append(list) {
+      const frag = document.createDocumentFragment()
+      for (const row of list) frag.appendChild(render(row))
+      tbody.appendChild(frag)
+    }
+
+    function clear() {
+      tbody.textContent = ""
+      rows = []
+      selectedTr = null
+    }
+
+    document.getElementById("run").onclick = () => { clear(); rows = build(1000); append(rows) }
+    document.getElementById("runlots").onclick = () => { clear(); rows = build(10000); append(rows) }
+    document.getElementById("add").onclick = () => { const more = build(1000); rows = rows.concat(more); append(more) }
+    document.getElementById("update").onclick = () => {
+      for (let i = 0; i < rows.length; i += 10) {
+        rows[i].label += " !!!"
+        rows[i].text.nodeValue = rows[i].label
+      }
+    }
+    document.getElementById("clear").onclick = clear
+    document.getElementById("swaprows").onclick = () => {
+      if (rows.length <= 998) return
+      const a = rows[1], b = rows[998]
+      const afterB = b.tr.nextSibling
+      tbody.insertBefore(b.tr, a.tr)
+      tbody.insertBefore(a.tr, afterB)
+      rows[1] = b
+      rows[998] = a
+    }
+    tbody.onclick = (e) => {
+      const a = e.target.closest("a")
+      if (!a) return
+      const tr = a.closest("tr")
+      if (a.classList.contains("select")) {
+        if (selectedTr) selectedTr.classList.remove("danger")
+        tr.classList.add("danger")
+        selectedTr = tr
+      } else {
+        const at = rows.indexOf(tr.__row)
+        rows.splice(at, 1)
+        if (selectedTr === tr) selectedTr = null
+        tr.remove()
+      }
+    }
+  </script>
+</body>
+</html>

@@ -93,6 +93,30 @@ declare function useChannel(name: string): TylixChannel
 
 declare function notFound(): void
 
+// Resolves once pending updates are on the page: inside an event handler
+// the DOM catches up when the handler returns or reaches an await.
+declare function nextTick(): Promise<void>
+
+// Goes to another page as a link would: without a reload when client
+// navigation is on (`navigation: 'client'` in tylix.config).
+declare function navigateTo(href: string, options?: { replace?: boolean }): void
+
+// What `tylix:beforenavigate` and `tylix:navigate` carry (client
+// navigation). `trigger`: a link click, back/forward, or navigateTo().
+interface TylixNavigationDetail {
+  url: string
+  from: string
+  trigger: 'link' | 'back-forward' | 'code'
+}
+
+interface WindowEventMap {
+  // Before another page is fetched. preventDefault() stays on this page
+  // (not possible for back/forward, where the address already changed).
+  'tylix:beforenavigate': CustomEvent<TylixNavigationDetail>
+  // The new page is up and its onMount has run.
+  'tylix:navigate': CustomEvent<TylixNavigationDetail>
+}
+
 // Capability names used in page scripts compile to this call.
 declare function resolveCapability(name: string): any
 // The PWA runtime (pwa in tylix.config). Undefined on apps without it.
