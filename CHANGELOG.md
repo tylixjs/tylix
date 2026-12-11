@@ -73,6 +73,14 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: smaller compiled templates
+- An expression made only of literals (`{{ 48 }}`, `disabled="{{ false }}"`)
+  is set once when the page is built instead of being watched for
+  changes, and a constant prop is passed to a component as a plain value.
+- Each template expression's error handling is shorter in the compiled
+  code: the tylix-docs app file is 2% smaller (258 KB to 253 KB). The
+  message for a template error is unchanged.
+
 ### Native `.tyx` pages: lazy components
 - `<Comments lazy />` builds a component only when it comes within 200
   pixels of the screen; its `onMount` (and what that loads) waits until

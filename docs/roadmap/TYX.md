@@ -69,8 +69,9 @@ Open from T1:
 - `{{#await}}` and `{{@html}}` still clear and rebuild their range on every
   change; they could use the same owner model as `ifBlock`.
 - Effects per binding: each `{{ }}` and attribute is its own effect with a
-  closure, a deps array and a children array. Compile-time constant
-  folding (T4) removes most of them.
+  closure, a deps array and a children array. Constant folding (T4, done)
+  turned out to remove almost none: real templates read state. Fewer
+  effects would need several bindings of a row sharing one effect.
 
 ## T2: loading and navigation ✓ (2026-12-10)
 
@@ -106,30 +107,244 @@ own scroll restoration; the new page scrolls into place before its
 | Streaming `{{#await}}` ✓ | L | Done 2026-12-11. Found first: the server's second pass is synchronous, so every `{{#await}}` was sent pending even though the first pass had waited for its fetches. Now the first pass doesn't start `{{#await}}` blocks (the page waits only for `needs`/`prefetch`/`init`); the second starts them and renders their content without node numbers, between `<!--$r:ID-->` raw markers; the page goes out with them pending, and each top-level block (with the ones inside it) is sent again as a `<template data-tylix-await>` and a `__tylixAwaitArrived(...)` script when its promise settles, with its results (`__tylixEncode`, errors now included) and the API answers it took. Blocks have ids (`"0"`, `"0.1"` inside block 0) that the server and browser give out in the same order (`awaitBlock` in `runtime/reactive.js`, which the compiler now calls instead of inlining the effects). The page boots at DOMContentLoaded, after every piece; hydration strips the blocks' content and renders it fresh with claims paused, starting from the server's result, and keeps it when the browser's own answer is the same (no pending flash, nested blocks included). Pieces stop 200 ms before the render timeout, at most 64. Worker: more `part`s, same protocol 1; Rust/Go stream each as it comes and resume from the last part's offset on failure. `contract/http` `ssr.streamed-await` (page ≥ 250 ms before the block, byte parity on all 5 targets). Chromium: "now loading" at 47 ms, the block at 345 ms, page adopted, no API call from the browser. |
 | Islands / lazy components ✓ | L | Done 2026-12-11. `<Chart lazy />` (`lazyBlock` in `runtime/reactive.js`; the compiler drops `lazy` from the props and rejects a value). In the browser the component is built when it comes within 200 px of the screen (one shared `IntersectionObserver`; none → built at once); until then an empty `<span data-tylix-lazy="Chart">` holds its place, and one removed before it was seen is never built. With `ssr: true` the server renders it with its own node numbering between `<!--$i:ID-->…<!--$/i-->` and puts its order in the payload's `islands`; page hydration skips those ranges, leaving the server's nodes inert, and `__tylixAdoptIsland` (`runtime/hydrate.js`) claims them when the island is seen (a mismatch renders it fresh, like the page; DevTools gets an `island` event). Ids are given out in the same order on both sides; a lazy component inside an island or inside `{{#await}}` content has none and goes with its parent; an island's `{{#await}}` blocks get ids `i<ID>:N` and stream as usual. Code splitting per lazy component was measured and not done: a compiled component is about 0.5 KB (the contract app's whole app file is 5.7 KB, 1.4 KB gzipped), so a second request would cost more than it saves. `contract/http` `ssr.lazy-island` (byte parity on all 5 targets). Chromium, a component 3000 px down: server HTML present, not live and `onMount` not run at load; after scrolling, adopted with the server's nodes kept and its button working; with client rendering the placeholder becomes the component on scroll. |
 
-## T4: compiler output ✗
+## T4: compiler output ◐
 
-| Item | Size | Notes |
-|---|---|---|
-| Template cloning | M | Emit each block's static HTML once into a `<template>`, `cloneNode(true)` it, then walk to the dynamic nodes. What Solid and Svelte 5 do; far fewer DOM calls for large lists. |
-| Constant folding | S | Expressions that cannot change (literals, constant props) get a plain assignment, not an effect. |
-| Scoped CSS | M | A component's `style` is global today and leaks. Scope selectors with a per-component attribute; `:global()` as the escape hatch. |
+Today every node is one `document.createElement`/`createTextNode` call
+and every `{{ }}` is an `effect` wrapped in its own try/catch closure (see
+any compiled component in `app.<hash>.js`). Each item below says how,
+what it touches, and how it's checked. Hydration claims nodes by creation
+number (`runtime/hydrate.js`), so anything that changes how nodes are
+created has to keep that numbering the same on the server and in the
+browser.
+
+### Constant folding (S) ✓
+
+Done 2026-12-11.
+
+- An expression made only of literals and operators (`{{ 48 }}`,
+  `{{ 'a' + 1 }}`, `disabled="{{ false }}"`, `class:on="{{ true }}"`) is
+  worked out by the compiler and set once: no effect, no try/catch. A
+  constant prop is passed as a value instead of a getter. Anything naming
+  state, a template local or a global, or calling a function, is left
+  alone; so is a constant that throws (the runtime logs it as before).
+- Found while measuring: such expressions are rare. Across tylix-docs,
+  the generator's scaffolds, the playground and the 571 icons, 8 of about
+  1,200 template expressions are constants (6 `{{ true }}`). So folding
+  saves next to nothing today; it is kept because it is cheap, and
+  template cloning will use it to put constant attributes in the static
+  HTML.
+- The guard around every other expression now calls one runtime function
+  for the error (`__tylixFail`) instead of repeating the
+  `console.error("Tylix: error in …")` call and its message. A version
+  with the try itself in a shared function was smaller still (app file
+  -5.5%) but looked 3-7% slower on create/replace in the bench (one call
+  site for every expression's closure, so V8 can't inline it); the try
+  stays inline. tylix-docs: app file 258.5 → 253.1 KB (gzip 30.3 → 29.7
+  KB), the 11 pages 781 → 770 KB, runtime +0.5 KB.
+- Bench (old and new compiler alternated, 3 × 15 runs): no difference
+  beyond the noise, which is ±10% run to run on this machine.
+- Tests: `generateTemplate.test.js` (no effect for constants, class order,
+  non-constants untouched, error message), `templateSyntax.test.js`
+  (constant props reach a component); `contract/http` byte parity on all
+  5 targets.
+
+### Template cloning (L, was M)
+
+- What: each block's static markup is emitted once per component as an
+  HTML string, parsed into a `<template>` on first use, then
+  `cloneNode(true)` and walked (`firstChild`/`nextSibling`) to the nodes
+  that have dynamic text, attributes, events or an anchor for
+  `{{#if}}`/`{{#each}}`/a component. What Solid and Svelte 5 do: far fewer
+  DOM calls for big lists.
+- Hydration: a clone makes many nodes in one call. The server DOM numbers
+  a clone's nodes in document order, as it does for `createElement`; in the
+  browser, while hydrating, the clone helper returns the server's node with
+  the next number and advances the count by the subtree's size, so the
+  packed `order` table keeps working. The server DOM keeps innerHTML as
+  text today, so it needs a small parser for these strings (only the
+  compiler's own output, so it can be strict).
+- Watch out for: whitespace text nodes (must match exactly), SVG (template
+  wrapped in `<svg>`), `<tr>`/`<option>` contexts, attributes the
+  compiler normalises today (`class` merging, boolean attributes).
+- Check: `bench/client/run.mjs` (create 1,000 rows is 59 ms against
+  vanilla's 46 today; the per-row-component page too), the SSR and
+  hydration tests, `contract/http` byte parity.
+
+### Scoped CSS (M)
+
+- What: a component's `style` applies only to elements its own template
+  creates; `:global(...)` opts out. Today it's global and leaks.
+- How: a per-component attribute (`data-t-<hash of the file>`) on every
+  element the template creates (free with cloning: it's in the HTML
+  string), and each selector's last compound gets `[data-t-<hash>]`
+  (`.card h2` → `.card h2[data-t-x]`), with a small selector rewriter in
+  the compiler that walks `@media`/`@supports`/`@container` and leaves
+  `@keyframes` alone. Slot content keeps the attribute of the file that
+  wrote it, so a page styles what it passes in.
+- Decision needed: this breaks apps whose component styles reach into
+  child components or slotted markup. Options: scoped by default in a
+  minor release with `style global` to keep the old behaviour, or opt-in
+  with `style scoped`. Pages and layouts stay global either way.
+- Check: compiler tests for the rewriter, a two-component page in
+  `contract/http` (byte parity), tylix-docs looks the same.
 
 ## New features
 
-| Feature | Size | Notes |
-|---|---|---|
-| `watch` section | S | `WATCH` is already a reserved keyword in `lexer/tokenTypes.js`, but the parser does not accept it. Run code when a value changes without writing an effect. |
-| Transitions and animations | M | `transition:fade` for enter/leave, FLIP moves for keyed lists (needs T1's keyed `{{#each}}`, done). |
-| Error boundaries | M | `{{#try}} … {{#catch err}}` around a subtree, so one broken component doesn't blank the page. |
-| Context for a subtree | S | Capabilities are global singletons; tabs, forms and accordions need state shared with descendants only. |
-| Typed forms from `@tylix/schema` | L | Client validation with the rules the Node, Rust and Go backends use, and 422 errors mapped to fields. |
-| Virtual list | M | Render only the visible rows of a 10,000-row table (needs keyed `{{#each}}`, done). |
-| Template snippets | S | Reusable fragments inside one file without making a component. |
+### `watch` section (S)
+
+```tyx
+watch
+  query(value, old) {
+    this.results = await useApi(`/api/search?q=${value}`)
+  }
+  Auth.user {
+    this.drafts = []
+  }
+```
+
+- Runs when the named value changes, not on the first render; the handler
+  is untracked and batched. A path (`filters.status`, `Auth.user`) or a
+  `computed`.
+- How: `WATCH` is already a token; the parser takes the section like
+  `computed`, codegen emits one `effect` per entry that reads the path and
+  calls the handler from the second run on, owned by the instance so
+  `destroyInstance` stops it. Not run on the server (first paint only).
+- Check: Parser tests, runtime tests (fires once per batch, not on mount,
+  stops on destroy), the language server's section list.
+
+### Template snippets (S)
+
+```tyx
+{{#snippet row(user)}}
+  <li>{{ user.name }} <small>{{ user.role }}</small></li>
+{{/snippet}}
+
+{{#each user in admins}}{{@render row(user)}}{{/each}}
+```
+
+- A local function that builds a fragment, scoped to the template (it sees
+  the instance and its parameters). Same creation order on both sides, so
+  hydration needs nothing.
+- Check: templateSyntax tests, SSR test.
+
+### Context for a subtree (S-M)
+
+```tyx
+component Tabs
+state
+  active: "first"
+provide
+  tabs: this
+```
+
+```tyx
+component Tab
+inject
+  tabs
+template
+  <button class="{{ tabs.active === name ? 'on' : '' }}" onclick="{{ tabs.active = name }}">
+```
+
+- Today components don't know their parent: `mount(document, props)`. The
+  runtime keeps the instance that is rendering and gives each new instance
+  a parent link; `inject` walks it up. The parent is whoever renders the
+  component, so `<Tabs><Tab /></Tabs>` written in a page works: the slot
+  is rendered by `Tabs`. Reactive for free (the value is reactive state).
+- `inject` of something nobody provides is `undefined`, with a dev
+  warning.
+- Check: runtime tests incl. slots and `{{#each}}` rows, SSR + hydration.
+
+### Error boundaries (M)
+
+```tyx
+{{#try}}
+  <Chart data="{{ stats }}" />
+{{#catch error}}
+  <p>The chart failed: {{ error.message }}</p>
+{{/try}}
+```
+
+- Catches what throws while the content is built (a component's state,
+  constructor, `onMount`) and in effects it owns later; then disposes the
+  content and shows the catch branch. Event handler errors are not caught
+  (they don't break what's on screen). `{{ }}` errors are already caught
+  per expression and stay that way.
+- How: `tryBlock` in `runtime/reactive.js`; effects find the nearest
+  boundary through the owner chain they already have (T1).
+- SSR: a throw renders the catch branch on the server; the browser starts
+  from the same branch (an id like `{{#await}}`'s), else a mismatch.
+- Check: runtime tests, an SSR test, DevTools shows the error.
+
+### Transitions and animations (M)
+
+```tyx
+{{#if open}}
+  <div transition:slide>…</div>
+{{/if}}
+{{#each item in items key item.id}}
+  <li animate:flip transition:fade>…</li>
+{{/each}}
+```
+
+- Built in: `fade`, `slide`, `scale`, with `transition:fade="{{ { duration: 150 } }}"`;
+  `in:`/`out:` for one direction. Web Animations API (`el.animate`), no CSS
+  to ship.
+- How: `ifBlock` and `eachBlock` play the enter animation after inserting
+  and wait for the leave animation before removing (the node stays out of
+  the list's bookkeeping meanwhile). `animate:flip` measures rows before
+  and after a keyed reorder. Not on the first paint or hydration, not for
+  `prefers-reduced-motion`, ignored on the server.
+- Check: runtime tests with a stub `animate`, Chromium check.
+
+### Virtual list (M)
+
+```tyx
+<div class="h-96 overflow-auto">
+{{#each row in rows key row.id virtual 32}}
+  <Row row="{{ row }}" />
+{{/each}}
+</div>
+```
+
+- Renders the rows in view (plus a few) inside a scrolling parent, with
+  spacers above and below for the rest; fixed row height first, measured
+  heights later. Reuses the keyed `eachBlock` on a slice of the list.
+- SSR renders the first screenful. Find in page and screen readers only
+  see rendered rows: say so in the docs.
+- Check: bench case "10,000 rows, virtual"; runtime tests for the window.
+
+### Typed forms (L)
+
+```tyx
+form signup
+  email: required, isEmail
+  password: required, minLength(8)
+
+template
+  <input bind:value="{{ signup.email }}" />
+  <p>{{ signup.errors.email }}</p>
+  <button onclick="{{ signup.submit("/api/signup") }}" disabled="{{ !signup.valid }}">
+```
+
+- Rules by the names in `@tylix/shared/validation`, checked in the browser
+  as the visitor types; `submit` posts with `useApi` and puts a 422's
+  `errors` on the fields, so the server's messages show in the same place.
+- `.tyx` can't import JS, so the rules are written in the form. Rust's
+  `#[derive(Validate)]` and Go's tags already give the same messages
+  (`contract/http`), so a form that matches them is consistent on every
+  backend.
+- Decision needed: whether a later step should read the rules from the
+  route instead (`form signup from POST /api/signup`). That needs each
+  backend to export its schemas at build time.
+- Check: validation runs from the runtime file (size cost to measure),
+  compiler tests, a 422 case on all backends.
 
 ## Order
 
 1. T1 ✓.
 2. T2 ✓.
 3. T3 ✓.
-4. T4 and the new features, as needs come up; `watch` and constant
-   folding are small and can go any time.
+4. T4: constant folding ✓, then template cloning (the big speed-up, measured with the bench), then
+   scoped CSS (once decided; cloning makes the attribute free).
+5. New features, smallest first: `watch`, snippets, context, error
+   boundaries, transitions, virtual list, typed forms.

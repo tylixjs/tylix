@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom'
 import { generateTemplate } from './generateTemplate.js'
 import { parseTemplate } from '../parser/parseTemplate.js'
 import { compileComponent } from '../compileComponent.js'
-import { reactive, effect, batch, ifBlock, eachBlock } from '../runtime/reactive.js'
+import { reactive, effect, batch, ifBlock, eachBlock, __tylixFail } from '../runtime/reactive.js'
 
 function renderToDom(templateSource, instance) {
   const nodes = parseTemplate(templateSource)
@@ -20,10 +20,11 @@ function renderToDom(templateSource, instance) {
     'batch',
     'ifBlock',
     'eachBlock',
+    '__tylixFail',
     `${code}\nreturn ${rootVar};`,
   )
 
-  const rootNode = fn(document, effect, instance, batch, ifBlock, eachBlock)
+  const rootNode = fn(document, effect, instance, batch, ifBlock, eachBlock, __tylixFail)
   return { rootNode, document }
 }
 
@@ -146,10 +147,67 @@ test('compiles a capitalized tag as a component reference, not an HTML element',
     'batch',
     'ifBlock',
     'eachBlock',
+    '__tylixFail',
     `${code}\nreturn ${rootVar};`,
   )
 
-  const rootNode = fn(document, () => {}, {}, { Badge }, batch, ifBlock, eachBlock)
+  const rootNode = fn(document, () => {}, {}, { Badge }, batch, ifBlock, eachBlock, __tylixFail)
   const badgeSpan = rootNode.querySelector('span.badge')
   assert.equal(badgeSpan.textContent, 'Verified')
+})
+
+test('constant expressions are set once, without an effect', () => {
+  const source = `<p title="{{ 'a' + 1 }}" hidden="{{ false }}" class="{{ 'x' }}" class:y="{{ true }}" class:z="{{ false }}" data-none="{{ null }}">{{ 48 }} {{ -1 }}{{ undefined }}</p>`
+  const { code } = generateTemplate(parseTemplate(source))
+  assert.doesNotMatch(code, /effect\(/)
+  assert.doesNotMatch(code, /__tylixFail/)
+
+  const { rootNode } = renderToDom(source, {})
+  assert.equal(rootNode.getAttribute('title'), 'a1')
+  assert.equal(rootNode.hasAttribute('hidden'), false)
+  assert.equal(rootNode.getAttribute('class'), 'x y')
+  assert.equal(rootNode.hasAttribute('data-none'), false)
+  assert.equal(rootNode.textContent, '48 -1')
+})
+
+test('a constant class="" keeps the classes a live class: directive adds', () => {
+  const instance = reactive({ on: true })
+  const { rootNode } = renderToDom(`<p class="{{ 'base' }}" class:on="{{ on }}"></p>`, instance)
+  assert.equal(rootNode.className, 'base on')
+  instance.on = false
+  assert.equal(rootNode.className, 'base')
+  instance.on = true
+  assert.equal(rootNode.className, 'base on')
+})
+
+test('expressions that read state, locals or globals are not folded', () => {
+  for (const expr of ['count', 'count + 1', 'Math.PI', 'Date.now()', '`${count}`', '[count]']) {
+    const { code } = generateTemplate(parseTemplate(`<p>{{ ${expr} }}</p>`))
+    assert.match(code, /effect\(/, expr)
+  }
+})
+
+test('a constant prop is passed as a value, not a getter', () => {
+  const { code } = generateTemplate(parseTemplate(`<Child size="{{ 24 }}" tags="{{ ['a', 'b'] }}" />`))
+  assert.match(code, /"size": 24/)
+  assert.match(code, /"tags": \["a", "b"\]/)
+  assert.doesNotMatch(code, /get "size"|get "tags"/)
+})
+
+test('a template expression that throws is logged with its line and shows nothing', () => {
+  const errors = []
+  const original = console.error
+  console.error = (...args) => errors.push(args)
+  try {
+    const instance = reactive({ post: null })
+    const { rootNode } = renderToDom(`<p>{{ post.title }}</p>`, instance)
+    assert.equal(rootNode.textContent, '')
+    assert.equal(errors.length, 1)
+    assert.equal(errors[0][0], 'Tylix: error in {{ }} interpolation at line 1:')
+    assert.ok(errors[0][1] instanceof TypeError)
+    instance.post = { title: 'Hi' }
+    assert.equal(rootNode.textContent, 'Hi')
+  } finally {
+    console.error = original
+  }
 })

@@ -905,6 +905,16 @@ export let __tylixIslandOrders = null
 let islandCount = 0
 let islandDepth = 0
 
+// A template expression that threw (`post.date.toLocaleDateString()`
+// while `post` is still null): logged with its template line, and
+// `fallback` is shown instead, so the render goes on. Reads made before
+// the throw are still tracked, so the effect runs again once the data is
+// there.
+export function __tylixFail(error, what, line, fallback) {
+  console.error('Tylix: error in ' + what + (line ? ' at line ' + line : '') + ':', error)
+  return fallback
+}
+
 export function lazyBlock(start, end, render, name) {
   const server = __tylixIslandServer
   const id = islandDepth > 0 || awaitDepth > 0 ? null : String(islandCount++)

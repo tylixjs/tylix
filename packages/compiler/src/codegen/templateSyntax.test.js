@@ -355,3 +355,18 @@ template
   )
   assert.deepEqual(r.diagnostics.map((d) => d.message), [])
 })
+
+test('constant props reach the component', async () => {
+  const { $ } = await mount(
+    `page P
+template
+  <main><Sized size="{{ 24 }}" tags="{{ ['a', 'b'] }}" /></main>`,
+    { Sized: `component Sized
+props
+  size: number
+  tags: string[]
+template
+  <i>{{ size * 2 }} {{ tags.join('+') }}</i>` },
+  )
+  assert.equal($('i').textContent, '48 a+b')
+})

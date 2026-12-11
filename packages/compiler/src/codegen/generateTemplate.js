@@ -82,13 +82,74 @@ let followedRows = []
 // Wraps a render-time expression so a throw (for example
 // `post.createdAt.toLocaleDateString()` while `post` is still null)
 // is logged with its template line and replaced by `fallback`, instead
-// of aborting the whole mount. Reads made before the throw are still
-// tracked, so the effect re-runs once the data arrives. Not used for
-// event handlers, which already report errors through the browser.
+// of aborting the whole mount (__tylixFail in runtime/reactive.js).
+// The try stays at each call site, where V8 can inline it; one shared
+// function calling every expression's closure would be slower. Not used
+// for event handlers, which already report errors through the browser.
 function guard(exprSrc, fallback, what, line) {
-  const where = line ? ` at line ${line}` : ''
-  const label = JSON.stringify(`Tylix: error in ${what}${where}:`)
-  return `(() => { try { return ${exprSrc}; } catch (e) { console.error(${label}, e); return ${fallback}; } })()`
+  const args = [JSON.stringify(what), line ? String(line) : '0']
+  if (fallback !== 'undefined') args.push(fallback)
+  return `(() => { try { return ${exprSrc}; } catch (e) { return __tylixFail(e, ${args.join(', ')}); } })()`
+}
+
+// Constant folding: an expression made only of literals and operators
+// (`{{ 48 }}`, `{{ "a" + 1 }}`, `{{ -1 }}`) reads nothing that can change,
+// so it needs no effect. Anything that names state, a template local or a
+// global, calls a function or assigns is not constant.
+const CONSTANT_IDENTIFIERS = new Set(['undefined', 'NaN', 'Infinity'])
+function isConstant(node, scope) {
+  if (!node) return true
+  switch (node.type) {
+    case 'Literal':
+      return !(node.value instanceof RegExp) && !node.regex
+    case 'Identifier':
+      return CONSTANT_IDENTIFIERS.has(node.name) && !scope.has(node.name)
+    case 'BinaryExpression':
+    case 'NullishCoalescingExpression':
+      return isConstant(node.left, scope) && isConstant(node.right, scope)
+    case 'TernaryExpression':
+      return isConstant(node.condition, scope) && isConstant(node.consequent, scope) && isConstant(node.alternate, scope)
+    case 'UnaryExpression':
+      return node.operator !== 'delete' && isConstant(node.argument, scope)
+    case 'AsExpression':
+    case 'NonNullExpression':
+      return isConstant(node.expression, scope)
+    case 'TemplateLiteralExpression':
+      return node.parts.every((part) => part.type === 'text' || isConstant(part.expression, scope))
+    case 'ArrayExpression':
+      return node.elements.every((e) => e === null || isConstant(e, scope))
+    case 'ObjectExpression':
+      return node.properties.every((p) => !p.method && (!p.keyExpr || isConstant(p.keyExpr, scope)) && isConstant(p.value, scope))
+    case 'SpreadElement':
+      return isConstant(node.argument, scope)
+    default:
+      return false
+  }
+}
+
+// The value of a constant expression, worked out now: { value } or null
+// when it isn't constant or throws (then it is left to the runtime, which
+// logs the error as before). Only literals and operators get here, so
+// running the source is safe.
+function constantOf(node, scope) {
+  if (!isConstant(node, scope)) return null
+  const src = generateTemplateExpression(node, scope)
+  try {
+    return { value: new Function(`"use strict"; return (${src});`)() }
+  } catch {
+    return null
+  }
+}
+
+// A constant that is a plain value (not an object or array) as the text
+// the DOM would show for it, or null.
+function constantText(node, scope) {
+  const c = constantOf(node, scope)
+  if (!c) return null
+  const v = c.value
+  if (v !== null && typeof v === 'object') return null
+  if (typeof v === 'function' || typeof v === 'symbol') return null
+  return { value: v }
 }
 
 /**
@@ -128,6 +189,12 @@ function compileNode(node, lines, scope, inSvg = false) {
 
   if (node.type === 'Interpolation') {
     const varName = nextVar('text')
+    const folded = constantText(node.expression, scope)
+    if (folded) {
+      const v = folded.value
+      lines.push(`const ${varName} = document.createTextNode(${JSON.stringify(v == null ? '' : String(v))});`)
+      return varName
+    }
     const expr = generateTemplateExpression(node.expression, scope)
     lines.push(`const ${varName} = document.createTextNode("");`)
     lines.push(
@@ -406,6 +473,9 @@ function compileElement(node, lines, scope, inSvg = false) {
         return `${key}: ${expr}`
       }
 
+      // A constant is passed as it is: nothing can change it.
+      if (constantOf(attr.value, scope)) return `${key}: ${expr}`
+
       // Everything else is a lazy getter: the child reads it inside its
       // own effects, so `<Child value="{{ count }}">` stays live instead
       // of being a snapshot taken at mount().
@@ -557,12 +627,29 @@ function compileAttribute(elVar, tag, attr, lines, scope) {
   }
 
   if (attr.dynamic) {
-    const raw = generateTemplateExpression(attr.value, scope)
-    const expr = guard(raw, 'undefined', `attribute "${attr.name}"`, attr.line)
     const nameLit = JSON.stringify(attr.name)
     const useProperty =
       LIVE_PROPERTY_ATTRS.has(attr.name) && LIVE_PROPERTY_TAGS.has(tag)
     const useBoolean = BOOLEAN_ATTRS.has(attr.name) && !useProperty
+
+    // A constant is set once, the way the effect below would set it.
+    const folded = constantText(attr.value, scope)
+    if (folded) {
+      const v = folded.value
+      if (useProperty) {
+        lines.push(attr.name === 'value'
+          ? `${elVar}.value = ${JSON.stringify(v == null ? '' : String(v))};`
+          : `${elVar}.${attr.name} = ${!!v};`)
+      } else if (useBoolean) {
+        if (v) lines.push(`${elVar}.setAttribute(${nameLit}, "");`)
+      } else if (v != null) {
+        lines.push(`${elVar}.setAttribute(${nameLit}, ${JSON.stringify(String(v))});`)
+      }
+      return
+    }
+
+    const raw = generateTemplateExpression(attr.value, scope)
+    const expr = guard(raw, 'undefined', `attribute "${attr.name}"`, attr.line)
 
     if (useProperty) {
       // Set the live DOM property, not the attribute, so re-renders
@@ -659,12 +746,16 @@ function compileClassAndStyle(elVar, classAttr, styleAttr, directives, lines, sc
     return generateTemplateExpression(attr.value, scope)
   }
 
+  // A class: directive with a constant value is a plain statement; it
+  // still goes after class="" is set, which would otherwise undo it.
   const classToggles = directives.classes.map((attr) => {
     const name = attr.name.slice('class:'.length)
     if (!name) throw new Error(`class: needs a class name, like class:active (line ${attr.line})`)
     const cond = guard(valueOf(attr), 'false', `attribute "${attr.name}"`, attr.line)
-    return `${elVar}.classList.toggle(${JSON.stringify(name)}, !!(${cond}));`
-  })
+    const folded = attr.dynamic && constantText(attr.value, scope)
+    if (folded) return { constant: true, code: folded.value ? `${elVar}.classList.add(${JSON.stringify(name)});` : '' }
+    return { constant: false, code: `${elVar}.classList.toggle(${JSON.stringify(name)}, !!(${cond}));` }
+  }).filter((t) => t.code)
   const styleSets = directives.styles.map((attr) => {
     let prop = attr.name.slice('style:'.length)
     if (!prop) throw new Error(`style: needs a property, like style:color (line ${attr.line})`)
@@ -678,8 +769,20 @@ function compileClassAndStyle(elVar, classAttr, styleAttr, directives, lines, sc
     return `{ const __v = ${v}; if (__v == null) { ${elVar}.removeAttribute(${JSON.stringify(attr.name)}); } else { ${elVar}.setAttribute(${JSON.stringify(attr.name)}, __v); } }`
   }
 
-  if (classAttr) lines.push(`effect(() => { ${setAttr(classAttr)} ${classToggles.join(' ')} });`)
-  else for (const t of classToggles) lines.push(`effect(() => { ${t} });`)
+  // A constant class="" / style="" is set once, before the directives:
+  // they only add and remove their own class or property, so they don't
+  // need it set again each time.
+  const setOnce = (attr) => {
+    const folded = attr && constantText(attr.value, scope)
+    if (!folded) return false
+    if (folded.value != null) lines.push(`${elVar}.setAttribute(${JSON.stringify(attr.name)}, ${JSON.stringify(String(folded.value))});`)
+    return true
+  }
+  if (setOnce(classAttr)) classAttr = null
+  if (setOnce(styleAttr)) styleAttr = null
+
+  if (classAttr) lines.push(`effect(() => { ${setAttr(classAttr)} ${classToggles.map((t) => t.code).join(' ')} });`)
+  else for (const t of classToggles) lines.push(t.constant ? t.code : `effect(() => { ${t.code} });`)
   if (styleAttr) lines.push(`effect(() => { ${setAttr(styleAttr)} ${styleSets.join(' ')} });`)
   else for (const t of styleSets) lines.push(`effect(() => { ${t} });`)
 }

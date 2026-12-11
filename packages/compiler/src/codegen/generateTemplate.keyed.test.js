@@ -3,13 +3,13 @@ import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { generateTemplate } from './generateTemplate.js'
 import { parseTemplate } from '../parser/parseTemplate.js'
-import { reactive, effect, batch, ifBlock, eachBlock } from '../runtime/reactive.js'
+import { reactive, effect, batch, ifBlock, eachBlock, __tylixFail } from '../runtime/reactive.js'
 
 function render(templateSource, instance, components = {}) {
   const { code, rootVar } = generateTemplate(parseTemplate(templateSource))
   const { document } = new JSDOM().window
-  const fn = new Function('document', 'effect', 'instance', 'components', 'batch', 'ifBlock', 'eachBlock', `${code}\nreturn ${rootVar};`)
-  const root = fn(document, effect, instance, components, batch, ifBlock, eachBlock)
+  const fn = new Function('document', 'effect', 'instance', 'components', 'batch', 'ifBlock', 'eachBlock', '__tylixFail', `${code}\nreturn ${rootVar};`)
+  const root = fn(document, effect, instance, components, batch, ifBlock, eachBlock, __tylixFail)
   return { root, document }
 }
 
