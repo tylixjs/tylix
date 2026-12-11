@@ -172,9 +172,10 @@ const CASES = [
   {
     id: 'http.pages.slot-by-offset',
     req: { path: '/marker', headers: HTML },
-    // Pages render in the browser: the marker the page prints is a text
-    // node in its script, after the real slot, and must survive.
-    expect: (r) => page(r, { contains: ['new Marker({})', 'createTextNode("/*__TYLIX_PROPS__*/{}")'] }),
+    // Pages render in the browser: the marker the page prints is text in
+    // its script (in the markup of a cloned template), after the real
+    // slot, and must survive.
+    expect: (r) => page(r, { contains: ['new Marker({})', '<p>/*__TYLIX_PROPS__*/{}</p>'] }),
   },
   { id: 'http.pages.any-get', req: { path: '/posts/42' }, expect: (r) => page(r, { props: '{"id":"42"}' }) },
   { id: 'http.pages.json-accept', req: { path: '/about', headers: JSON_ACCEPT }, expect: (r) => page(r, {}) },
@@ -850,7 +851,7 @@ const SSR_CASES = [
     id: 'ssr.page-rendered',
     req: { path: '/rendered', headers: NAV },
     expect(r) {
-      page(r, { contains: ['<div id="app"><main id="rendered"><p>small ok</p><p>200<!--$s--> items</p></main></div>', 'window.__TYLIX_PAGE_SSR__={"page":"Rendered"'] })
+      page(r, { contains: ['<div id="app"><main id="rendered"><p>small ok</p><p>200 items</p></main></div>', 'window.__TYLIX_PAGE_SSR__={"page":"Rendered"'] })
       eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
       check(!r.body.includes('tylix-loading-screen'), 'the loading screen is left out')
     },
@@ -915,7 +916,7 @@ const SSR_CASES = [
     id: 'ssr.visitor',
     req: { path: '/visitor', headers: { ...NAV, 'accept-language': 'fr-CA,fr;q=0.8', 'user-agent': 'Conformance/1.0' } },
     expect(r) {
-      page(r, { contains: ['<p id="visitor">fr-CA<!--$s--> <!--$s-->Conformance/1.0</p>'] })
+      page(r, { contains: ['<p id="visitor">fr-CA Conformance/1.0</p>'] })
     },
   },
   {

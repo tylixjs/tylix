@@ -1,5 +1,6 @@
 import { generateTemplateExpression } from './generateTemplateExpression.js'
 import { paramNames } from './jsGlobals.js'
+import { planTemplate, escapeAttr } from './staticMarkup.js'
 
 // Any attribute named on<event> on a plain HTML element is an event
 // listener: onclick, onkeydown, onblur, onmouseenter, ondblclick,
@@ -160,9 +161,10 @@ function constantText(node, scope) {
  * loop variables) so they're referenced bare instead of prefixed with
  * "instance.".
  */
-export function generateTemplate(nodes) {
+export function generateTemplate(nodes, options = {}) {
   nodeCounter = 0
   followedRows = []
+  cloning = options.clone !== false
   const lines = []
   const rootVars = nodes.map((node) =>
     compileNode(node, lines, new Set(), false),
@@ -530,6 +532,9 @@ function compileElement(node, lines, scope, inSvg = false) {
     return compileSlot(node, lines, scope)
   }
 
+  const cloned = compileCloned(node, lines, scope, inSvg)
+  if (cloned) return cloned
+
   const varName = nextVar('el')
   if (nsForThisNode) {
     lines.push(
@@ -541,18 +546,7 @@ function compileElement(node, lines, scope, inSvg = false) {
     )
   }
 
-  const directives = { classes: [], styles: [], binds: [] }
-  let classAttr = null
-  let styleAttr = null
-  for (const attr of node.attributes) {
-    if (attr.name.startsWith('class:')) directives.classes.push(attr)
-    else if (attr.name.startsWith('style:')) directives.styles.push(attr)
-    else if (attr.name.startsWith('bind:')) directives.binds.push(attr)
-    else if (attr.name === 'class' && attr.dynamic) classAttr = attr
-    else if (attr.name === 'style' && attr.dynamic) styleAttr = attr
-    else compileAttribute(varName, node.tag, attr, lines, scope)
-  }
-  compileClassAndStyle(varName, classAttr, styleAttr, directives, lines, scope)
+  const binds = compileAttributes(varName, node, node.attributes, lines, scope)
 
   for (const child of node.children) {
     const childVar = compileNode(child, lines, scope, childInSvg)
@@ -561,9 +555,113 @@ function compileElement(node, lines, scope, inSvg = false) {
 
   // After the children, so a <select>'s options exist before its value
   // is set.
-  for (const attr of directives.binds) compileBind(varName, node, attr, lines, scope)
+  for (const attr of binds) compileBind(varName, node, attr, lines, scope)
 
   return varName
+}
+
+// An element's attributes (those in `attrs`): static ones, effects for
+// the dynamic ones, class:/style: directives and listeners. Returns its
+// bind: attributes, which the caller compiles once the children exist.
+function compileAttributes(varName, node, attrs, lines, scope) {
+  const directives = { classes: [], styles: [], binds: [] }
+  let classAttr = null
+  let styleAttr = null
+  for (const attr of attrs) {
+    if (attr.name.startsWith('class:')) directives.classes.push(attr)
+    else if (attr.name.startsWith('style:')) directives.styles.push(attr)
+    else if (attr.name.startsWith('bind:')) directives.binds.push(attr)
+    else if (attr.name === 'class' && attr.dynamic) classAttr = attr
+    else if (attr.name === 'style' && attr.dynamic) styleAttr = attr
+    else compileAttribute(varName, node.tag, attr, lines, scope)
+  }
+  compileClassAndStyle(varName, classAttr, styleAttr, directives, lines, scope)
+  return directives.binds
+}
+
+// Template cloning (codegen/staticMarkup.js): the element and what's
+// below it come from one clone of their static markup; the render code
+// then sets the text with {{ }} in it, inserts the holes (blocks,
+// components, what the parser would move) and wires the attributes left
+// to code. Null when the element can't be cloned.
+// Off only in tests, to compare against building every node.
+let cloning = true
+
+function compileCloned(node, lines, scope, inSvg) {
+  if (!cloning) return null
+  const directive = (prefix) => node.attributes.some((a) => a.name.startsWith(prefix))
+  const attrMarkup = (attr, tag) => {
+    if (/^(class|style|bind):/.test(attr.name)) return null
+    const event = EVENT_WITH_MODIFIERS.exec(attr.name)
+    if (event && (event[2] || EVENT_ATTR_PREFIX.test(attr.name))) return null
+    if (!attr.dynamic) return ` ${attr.name}="${escapeAttr(String(attr.value))}"`
+    const lowerTag = String(tag).toLowerCase()
+    if (LIVE_PROPERTY_ATTRS.has(attr.name) && LIVE_PROPERTY_TAGS.has(lowerTag)) return null
+    if ((attr.name === 'class' || attr.name === 'style') && directive(`${attr.name}:`)) return null
+    const folded = constantText(attr.value, scope)
+    if (!folded) return null
+    const v = folded.value
+    if (BOOLEAN_ATTRS.has(attr.name)) return v ? ` ${attr.name}=""` : ''
+    return v == null ? '' : ` ${attr.name}="${escapeAttr(String(v))}"`
+  }
+  const textOf = (expression) => {
+    const folded = constantText(expression, scope)
+    return folded ? (folded.value == null ? '' : String(folded.value)) : null
+  }
+  const plan = planTemplate(node, inSvg, { attrMarkup, constantText: textOf })
+  if (!plan) return null
+
+  const wanted = new Set([0])
+  for (const e of plan.elements) wanted.add(e.index)
+  for (const t of plan.texts) wanted.add(t.index)
+  for (const h of plan.holes) {
+    wanted.add(h.parent)
+    if (h.anchor !== null) wanted.add(h.anchor)
+  }
+  const picks = [...wanted].sort((a, b) => a - b)
+  const refs = new Map(picks.map((i) => [i, nextVar(i === 0 ? 'el' : 'node')]))
+  lines.push(
+    `const [${picks.map((i) => refs.get(i)).join(', ')}] = __tylixClone(document, ${JSON.stringify(plan.html)}, ${plan.size}, [${picks.join(', ')}]);`,
+  )
+
+  for (const t of plan.texts) compileTextRun(refs.get(t.index), t.parts, lines, scope)
+  for (const h of plan.holes) {
+    const holeVar = h.node.type === 'TextRun' ? compileTextHole(h.node.parts, lines, scope) : compileNode(h.node, lines, scope, h.inSvg)
+    const parentVar = refs.get(h.parent)
+    lines.push(h.anchor === null ? `${parentVar}.appendChild(${holeVar});` : `${parentVar}.insertBefore(${holeVar}, ${refs.get(h.anchor)});`)
+  }
+  const binds = []
+  for (const e of plan.elements) {
+    for (const attr of compileAttributes(refs.get(e.index), e.node, e.codeAttrs, lines, scope)) binds.push([e, attr])
+  }
+  // After the holes, so a <select>'s options exist before its value is set.
+  for (const [e, attr] of binds) compileBind(refs.get(e.index), e.node, attr, lines, scope)
+  return refs.get(0)
+}
+
+// A run of text the markup can't hold (staticMarkup.js): its own node.
+function compileTextHole(parts, lines, scope) {
+  const varName = nextVar('text')
+  if (parts.length === 1 && typeof parts[0] === 'string') {
+    lines.push(`const ${varName} = document.createTextNode(${JSON.stringify(parts[0])});`)
+    return varName
+  }
+  lines.push(`const ${varName} = document.createTextNode("");`)
+  compileTextRun(varName, parts, lines, scope)
+  return varName
+}
+
+// A text node showing a run of text and {{ }}: one effect sets it all.
+function compileTextRun(textVar, parts, lines, scope) {
+  const read = (part) => guard(generateTemplateExpression(part.expression, scope), '""', '{{ }} interpolation', part.line)
+  if (parts.length === 1) {
+    lines.push(`effect(() => { const __v = ${read(parts[0])}; ${textVar}.nodeValue = __v == null ? "" : __v; });`)
+    return
+  }
+  const steps = parts.map((part) =>
+    typeof part === 'string' ? `__s += ${JSON.stringify(part)};` : `{ const __v = ${read(part)}; if (__v != null) __s += __v; }`,
+  )
+  lines.push(`effect(() => { let __s = ""; ${steps.join(' ')} ${textVar}.nodeValue = __s; });`)
 }
 
 // Attributes that reflect live user-editable DOM state -- setting

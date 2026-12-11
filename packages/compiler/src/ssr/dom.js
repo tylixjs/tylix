@@ -90,6 +90,21 @@ export class Node {
     return this.firstChild !== null
   }
 
+  // Each copy gets the next number, parent before children: document
+  // order, as the browser counts a clone (__tylixClone).
+  cloneNode(deep = false, document = this.ownerDocument) {
+    let copy
+    if (this.nodeType === 1) {
+      copy = new Element(document, this.localName, this.namespaceURI)
+      for (const [name, value] of this.attrs) copy.attrs.set(name, value)
+    } else if (this.nodeType === 3) copy = new Text(document, this.data)
+    else if (this.nodeType === 8) copy = new Comment(document, this.data)
+    else if (this.nodeType === 11) copy = new DocumentFragment(document)
+    else throw new Error('cloneNode: cannot copy this node on the server')
+    if (deep) for (let n = this.firstChild; n; n = n.nextSibling) copy.appendChild(n.cloneNode(true, document))
+    return copy
+  }
+
   contains(other) {
     for (let n = other; n; n = n.parentNode) if (n === this) return true
     return false
@@ -845,6 +860,16 @@ export class Document extends Node {
     return new DocumentFragment(this)
   }
 
+  importNode(node, deep = false) {
+    return node.cloneNode(deep, this)
+  }
+
+  // Template cloning (__tylixClone in runtime/reactive.js): the compiler's
+  // static markup, parsed without numbers; importNode numbers the copies.
+  __tylixTemplate(html) {
+    return quietly(() => parseStaticMarkup(this, html))
+  }
+
   createEvent() {
     return { initEvent() {}, initCustomEvent() {} }
   }
@@ -862,6 +887,68 @@ export class Document extends Node {
     const done = Promise.resolve().then(() => update && update())
     return { updateCallbackDone: done, finished: done, ready: done, skipTransition() {} }
   }
+}
+
+// ---- static markup ----
+//
+// Only what codegen/staticMarkup.js writes: elements with double-quoted
+// attributes, text with &amp; &lt; &gt; &quot; &#13;, and empty comments.
+// It writes nothing the HTML parser would move, so this follows the markup
+// as it is, besides what the parser itself does: lowercase HTML names,
+// SVG below <svg>, no end tag for void elements, and no newline right
+// after <pre>.
+const STATIC_ENTITY = /&(amp|lt|gt|quot|#13);/g
+const STATIC_CHARS = { amp: '&', lt: '<', gt: '>', quot: '"', '#13': '\r' }
+const decodeStatic = (s) => s.replace(STATIC_ENTITY, (_, name) => STATIC_CHARS[name])
+
+function parseStaticMarkup(document, html) {
+  const top = new DocumentFragment(document)
+  let parent = top
+  let i = 0
+  const fail = () => {
+    throw new Error('Tylix: cannot read this template on the server: ' + html)
+  }
+  while (i < html.length) {
+    if (html.startsWith('<!--', i)) {
+      const end = html.indexOf('-->', i + 4)
+      if (end < 0) fail()
+      parent.appendChild(new Comment(document, html.slice(i + 4, end)))
+      i = end + 3
+    } else if (html.startsWith('</', i)) {
+      const end = html.indexOf('>', i)
+      if (end < 0 || parent === top) fail()
+      parent = parent.parentNode
+      i = end + 1
+    } else if (html[i] === '<') {
+      const tag = /^<([^\s>]+)/.exec(html.slice(i, i + 200))
+      if (!tag) fail()
+      i += tag[0].length
+      const svg = tag[1] === 'svg' || (parent.nodeType === 1 && parent.namespaceURI === SVG_NS)
+      const el = svg ? new Element(document, tag[1], SVG_NS) : new Element(document, tag[1].toLowerCase())
+      for (;;) {
+        const attr = /^\s+([^\s=>]+)="([^"]*)"/.exec(html.slice(i, html.indexOf('>', i) + 1))
+        if (!attr) break
+        el.setAttribute(attr[1], decodeStatic(attr[2]))
+        i += attr[0].length
+      }
+      if (html[i] !== '>') fail()
+      i++
+      parent.appendChild(el)
+      if (svg || !VOID.has(el.localName)) {
+        parent = el
+        if (el.localName === 'pre' && html[i] === '\n') i++
+      }
+    } else {
+      let end = html.indexOf('<', i)
+      if (end < 0) end = html.length
+      parent.appendChild(new Text(document, decodeStatic(html.slice(i, end))))
+      i = end
+    }
+  }
+  if (parent !== top || !top.firstChild || top.firstChild !== top.lastChild) fail()
+  const root = top.firstChild
+  top.removeChild(root)
+  return root
 }
 
 // ---- serializing ----

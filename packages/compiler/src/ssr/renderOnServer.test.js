@@ -206,7 +206,7 @@ test('the server renders the page and its layout, with what the browser needs', 
   assert.deepEqual(calls, ['/api/posts'])
   const app = out.html.slice(out.html.indexOf('<div id="app">'), out.html.indexOf('<script>window.__TYLIX_PAGE_SSR__'))
   assert.match(app, /<div class="shell"><nav><button id="bump">0<\/button><\/nav><main data-tylix-slot="true"><section id="home">Hello /)
-  assert.match(app, /<p class="ok">loaded <!--\$s-->2<!--\$s--> on day <!--\$s-->1<\/p>/)
+  assert.match(app, /<p class="ok">loaded 2 on day 1<\/p>/)
   assert.match(app, /<li>One<\/li><li>Two<\/li>/)
   assert.match(app, /<!--\$r--><i>raw<\/i> text<!--\$\/r-->/)
   assert.match(app, /<input id="q" value="hi"><textarea>hi<\/textarea>/)
@@ -467,6 +467,51 @@ test('the browser adopts the server nodes: same elements, live events, no refetc
   assert.deepEqual(w.__fetches, [])
   assert.equal($('#app').querySelectorAll('li').length, 2)
   assert.deepEqual(w.__log, ['mounted 2'])
+  assert.deepEqual(logs, [])
+})
+
+test('cloned templates: the browser adopts tables, selects, pre and text around blocks', async () => {
+  const page = `
+page Cloned
+
+needs Posts
+
+state
+  picked: "2"
+  on: true
+  n: 1
+
+template
+  <section id="cloned" class="c">
+    <table class="t"><thead><tr><th>Title</th></tr></thead><tbody>{{#each p in Posts.data key p.id}}<tr class="row"><td>{{ p.title }}</td><td>#{{ p.id }}</td></tr>{{/each}}</tbody></table>
+    <select id="pick" bind:value="{{ picked }}"><option value="0">none</option>{{#each p in Posts.data key p.id}}<option value="{{ p.id }}">{{ p.title }}</option>{{/each}}</select>
+    <pre id="code">
+first line
+  second</pre>
+    <p id="runs">a {{ n }}{{#if on}}<b>mid</b>{{/if}}b {{ n }}<i>x</i> c</p>
+    <button id="more" onclick="{{ n = n + 1 }}">more</button>
+  </section>
+`
+  const { html, assets, readAsset } = await build(page, { props: {}, layout: null })
+  assert.match(html + assets.app.code, /__tylixClone\(/)
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  const { w, $, logs } = await open(out.html, assets, (w) => {
+    w.document.addEventListener('DOMContentLoaded', () => {
+      w.__cloned = { row: w.document.querySelector('tr.row'), pre: w.document.querySelector('#code'), b: w.document.querySelector('#runs b') }
+    })
+  })
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => [e.adopted, e.reason]), [[true, undefined]])
+  assert.equal(w.__cloned.row, $('tr.row'))
+  assert.equal(w.__cloned.pre, $('#code'))
+  assert.equal(w.__cloned.b, $('#runs b'))
+  assert.equal($('tbody').children.length, 2)
+  assert.equal($('#pick').value, '2')
+  assert.equal($('#code').textContent, '\nfirst line\n  second')
+  assert.equal($('#runs').textContent, 'a 1midb 1x c')
+  $('#more').click()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal($('#runs').textContent, 'a 2midb 2x c')
   assert.deepEqual(logs, [])
 })
 

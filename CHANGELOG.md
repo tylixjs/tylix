@@ -73,13 +73,23 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
-### Native `.tyx` pages: smaller compiled templates
+### Native `.tyx` pages: smaller compiled templates, built by cloning
+- An element and what's below it are built by cloning their static
+  markup, parsed once, instead of creating and filling one node at a time.
+  Building 1,000 table rows takes 10-15% less script time. Compiled pages
+  are smaller: on tylix-docs the app file goes from 258 KB to 219 KB
+  (gzip 30.3 KB to 27.0 KB) and the pages from 781 KB to 637 KB. Server
+  rendering works as before; the browser takes over cloned nodes too.
+- Markup the HTML parser would rearrange (a `<div>` inside a `<p>`, a
+  `<tr>` straight in a `<table>`, ...) is still built node by node, so a
+  page looks exactly as before.
+- A run of text and `{{ }}` (`Hi {{ name }}, {{ n }} left`) is now one
+  text node instead of one per part, so code that walks an element's
+  `childNodes` may see fewer of them.
 - An expression made only of literals (`{{ 48 }}`, `disabled="{{ false }}"`)
-  is set once when the page is built instead of being watched for
-  changes, and a constant prop is passed to a component as a plain value.
-- Each template expression's error handling is shorter in the compiled
-  code: the tylix-docs app file is 2% smaller (258 KB to 253 KB). The
-  message for a template error is unchanged.
+  is set once instead of being watched for changes, and a constant prop
+  is passed to a component as a plain value. The message for a template
+  error is unchanged.
 
 ### Native `.tyx` pages: lazy components
 - `<Comments lazy />` builds a component only when it comes within 200

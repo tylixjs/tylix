@@ -60,7 +60,8 @@ the per-row component page crashed the tab in the memory phase. After:
 heap 2.1 MB ready, 3.7 MB with 1,000 rows, 2.7 MB after five
 create/clear cycles (no growth). Open: creating 10,000 rows with one
 component each is 20% slower than before (an owner per row and per
-component); template cloning (T4) is the fix.
+component); template cloning (T4, done) cut the JS part of that by
+7-12%, but most of it is reactivity, not DOM calls.
 
 Open from T1:
 - A `bench/client` regression gate in CI (compare against a stored
@@ -148,27 +149,64 @@ Done 2026-12-11.
   (constant props reach a component); `contract/http` byte parity on all
   5 targets.
 
-### Template cloning (L, was M)
+### Template cloning (L, was M) ✓
 
-- What: each block's static markup is emitted once per component as an
-  HTML string, parsed into a `<template>` on first use, then
-  `cloneNode(true)` and walked (`firstChild`/`nextSibling`) to the nodes
-  that have dynamic text, attributes, events or an anchor for
-  `{{#if}}`/`{{#each}}`/a component. What Solid and Svelte 5 do: far fewer
-  DOM calls for big lists.
-- Hydration: a clone makes many nodes in one call. The server DOM numbers
-  a clone's nodes in document order, as it does for `createElement`; in the
-  browser, while hydrating, the clone helper returns the server's node with
-  the next number and advances the count by the subtree's size, so the
-  packed `order` table keeps working. The server DOM keeps innerHTML as
-  text today, so it needs a small parser for these strings (only the
-  compiler's own output, so it can be strict).
-- Watch out for: whitespace text nodes (must match exactly), SVG (template
-  wrapped in `<svg>`), `<tr>`/`<option>` contexts, attributes the
-  compiler normalises today (`class` merging, boolean attributes).
-- Check: `bench/client/run.mjs` (create 1,000 rows is 59 ms against
-  vanilla's 46 today; the per-row-component page too), the SSR and
-  hydration tests, `contract/http` byte parity.
+Done 2026-12-11.
+
+- An element and what's below it compile to one
+  `__tylixClone(document, html, size, picks)` (`runtime/reactive.js`):
+  its static markup, parsed once per document into a `<template>` and
+  cloned with `importNode`, then walked in document order to the nodes the
+  render code needs (`picks`). Static and constant attributes are in the
+  markup; text, effects, listeners and binds are set on the picked nodes.
+  `codegen/staticMarkup.js` plans the markup, `compileCloned` in
+  `codegen/generateTemplate.js` emits the code. A lone element with no
+  attributes is still `createElement` (nothing to gain).
+- What the HTML parser would rearrange stays out of the markup and is
+  built and inserted as before ("holes"): a block element inside `<p>`
+  (in any inline element), `<tr>` straight in `<table>`, `<td>` outside
+  `<tr>`, anything but options in `<select>`, elements in `<option>`,
+  `<a>` in `<a>`, `<form>` in `<form>`, `<li>` in `<li>`, headings in
+  headings, HTML tags that leave `<svg>`, `<foreignObject>`, raw text
+  elements (`<textarea>`, `<script>`, `<style>`, ...). So are blocks,
+  components, `<slot>` and `{{@html}}`. `<pre>` gets the extra newline the
+  parser drops.
+- Text: a run of text and `{{ }}` is now one text node set by one effect
+  (`Hi {{ name }}, {{ n }} left` was four nodes and two effects). Server
+  HTML needs fewer `<!--$s-->` markers. A run that would touch another in
+  the markup (only holes between them) is made by code.
+- Hydration: the server DOM (`ssr/dom.js`) parses the markup with a
+  strict parser for the compiler's own output and numbers a clone's nodes
+  in document order; the browser, while adopting, takes the next `size`
+  numbers from the claim table and checks them against the template
+  (`__tylixClaimClone`), so the packed `order` table works unchanged.
+- Checks:
+  - `codegen/cloning.test.js`: 24 parser-sensitive templates build the
+    same DOM cloned and not cloned (structure after merging text), also
+    after updates; an SSR test (keyed `<tbody>` rows, `<select>` with
+    `{{#each}}` options and `bind:value`, `<pre>`, text around blocks) is
+    adopted with the server's nodes kept.
+  - Every template the compiler emits for tylix-docs, the 571 icons and
+    the contract app (734 strings) parses in Chromium's `<template>` to
+    the same nodes as the server parser, with the planned node count. The
+    browser also checks the count the first time it parses each template
+    and throws if the parser read it differently.
+  - Chromium: every contract SSR page adopted, every page rendered without
+    server rendering, no console errors. `contract/http`: all 5 targets,
+    byte parity.
+- Results:
+  - JS time to create 1,000 rows (click only, no layout): 17-20 → 15-17
+    ms; with a component per row 27.3-27.5 → 24.1-25.6 ms.
+  - `bench/client` (click + layout; old and new alternated, 3 × 15 runs):
+    no difference beyond the noise. Layout of 1,000 table rows is most
+    of the 74 ms, and the bench's vanilla page moves ±10% between runs.
+  - tylix-docs: app file 253.1 → 218.5 KB (gzip 29.7 → 27.0 KB), the 11
+    pages 770 → 637 KB; runtime +3.4 KB (+1 KB gzip).
+  - Server render of a 200-row page: HTML 96.6 → 88.4 KB, time 3-4%
+    slower at the median (the markup is parsed once per render: each
+    render has its own context).
+- Open: most of the remaining row cost is reactivity (an effect per
+  binding, the row's own objects), not DOM calls.
 
 ### Scoped CSS (M)
 
@@ -181,10 +219,13 @@ Done 2026-12-11.
   the compiler that walks `@media`/`@supports`/`@container` and leaves
   `@keyframes` alone. Slot content keeps the attribute of the file that
   wrote it, so a page styles what it passes in.
-- Decision needed: this breaks apps whose component styles reach into
-  child components or slotted markup. Options: scoped by default in a
-  minor release with `style global` to keep the old behaviour, or opt-in
-  with `style scoped`. Pages and layouts stay global either way.
+- Decided 2026-12-11: opt-in for now, `style scoped`, and the default
+  from 3.0 (with `style global` to keep a style global then). Scoping by
+  default in a 2.x release would quietly change how existing apps look
+  wherever a component's style reaches into a child component or into
+  markup passed to it, which nothing would flag. Opt-in now lets apps
+  move file by file; 3.0's upgrade notes say to add `style global` where
+  needed. Pages and layouts stay global either way.
 - Check: compiler tests for the rewriter, a two-component page in
   `contract/http` (byte parity), tylix-docs looks the same.
 
@@ -344,7 +385,7 @@ template
 1. T1 ✓.
 2. T2 ✓.
 3. T3 ✓.
-4. T4: constant folding ✓, then template cloning (the big speed-up, measured with the bench), then
-   scoped CSS (once decided; cloning makes the attribute free).
+4. T4: constant folding ✓, template cloning ✓, then scoped CSS
+   (`style scoped`, opt-in; cloning puts the attribute in the markup).
 5. New features, smallest first: `watch`, snippets, context, error
    boundaries, transitions, virtual list, typed forms.

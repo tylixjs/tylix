@@ -105,7 +105,7 @@ test('a streamed render sends the head first, then the page, then the rest', asy
     const parts = streamed.filter((m) => m.header.part)
     assert.equal(parts.length, 2)
     const page = parts[1].body.toString('utf8')
-    assert.ok(page.startsWith('<div id="app"><h1>Hi<!--$s--> é</h1></div>'), page.slice(0, 80))
+    assert.ok(page.startsWith('<div id="app"><h1>Hi é</h1></div>'), page.slice(0, 80))
     const tail = document.subarray(parts[1].header.part.resume).toString('utf8')
     assert.match(tail, /^\s*<\/body>/)
     const done = streamed.at(-1).header.done

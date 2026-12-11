@@ -3,15 +3,15 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { generateTemplate } from "./generateTemplate.js";
 import { parseTemplate } from "../parser/parseTemplate.js";
-import { reactive, effect, batch, ifBlock, eachBlock, __tylixFail } from "../runtime/reactive.js";
+import { reactive, effect, batch, ifBlock, eachBlock, __tylixFail, __tylixClone } from "../runtime/reactive.js";
 
 function renderToDom(templateSource, instance) {
   const nodes = parseTemplate(templateSource);
   const { code, rootVar } = generateTemplate(nodes);
   const dom = new JSDOM();
   const { document } = dom.window;
-  const fn = new Function("document", "effect", "instance", "components", "batch", "ifBlock", "eachBlock", "__tylixFail", `${code}\nreturn ${rootVar};`);
-  const rootNode = fn(document, effect, instance, {}, batch, ifBlock, eachBlock, __tylixFail);
+  const fn = new Function("document", "effect", "instance", "components", "batch", "ifBlock", "eachBlock", "__tylixFail", "__tylixClone", `${code}\nreturn ${rootVar};`);
+  const rootNode = fn(document, effect, instance, {}, batch, ifBlock, eachBlock, __tylixFail, __tylixClone);
   return { rootNode, document };
 }
 
@@ -104,8 +104,8 @@ test("event is available as a bare scoped identifier for oninput handlers with a
 
   const dom = new JSDOM();
   const { document } = dom.window;
-  const fn = new Function("document", "effect", "instance", "components", "batch", "ifBlock", "eachBlock", "__tylixFail", `${code}\nreturn ${rootVar};`);
-  const inputEl = fn(document, effect, instance, {}, batch, ifBlock, eachBlock, __tylixFail);
+  const fn = new Function("document", "effect", "instance", "components", "batch", "ifBlock", "eachBlock", "__tylixFail", "__tylixClone", `${code}\nreturn ${rootVar};`);
+  const inputEl = fn(document, effect, instance, {}, batch, ifBlock, eachBlock, __tylixFail, __tylixClone);
 
   document.body.appendChild(inputEl);
   inputEl.value = "Ada";
@@ -127,9 +127,9 @@ test("event can be passed as an explicit argument and calls preventDefault on th
 
   const dom = new JSDOM();
   const { document } = dom.window;
-  const fn = new Function("document", "effect", "instance", "components", "batch", "ifBlock", "eachBlock", "__tylixFail", `${code}
+  const fn = new Function("document", "effect", "instance", "components", "batch", "ifBlock", "eachBlock", "__tylixFail", "__tylixClone", `${code}
 return ${rootVar};`);
-  const formEl = fn(document, effect, instance, {}, batch, ifBlock, eachBlock, __tylixFail);
+  const formEl = fn(document, effect, instance, {}, batch, ifBlock, eachBlock, __tylixFail, __tylixClone);
 
   document.body.appendChild(formEl);
   formEl.dispatchEvent(new document.defaultView.Event("submit", { cancelable: true }));

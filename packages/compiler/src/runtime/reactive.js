@@ -905,6 +905,97 @@ export let __tylixIslandOrders = null
 let islandCount = 0
 let islandDepth = 0
 
+// Template cloning (codegen/staticMarkup.js): the static markup of an
+// element and what's below it, parsed once per document and cloned on
+// every render. `size` is how many nodes the markup makes and `picks` the
+// positions (in document order, root 0, ascending) of the ones the render
+// code needs; it gets them back in that order.
+//
+// While the browser adopts a server render (runtime/hydrate.js), the clone
+// is the server's nodes: the server numbered the clone's nodes in document
+// order, one after another, as it does for anything it creates, so they
+// are the next `size` numbers.
+const __tylixTemplates = new WeakMap()
+
+function __tylixTemplateOf(document, html, size) {
+  let cache = __tylixTemplates.get(document)
+  if (!cache) __tylixTemplates.set(document, (cache = new Map()))
+  let root = cache.get(html)
+  if (root) return root
+  if (document.__tylixTemplate) {
+    root = document.__tylixTemplate(html)
+  } else {
+    // The document's own createElement: while hydrating, document's create
+    // methods hand out the server's nodes.
+    const t = Object.getPrototypeOf(document).createElement.call(document, 'template')
+    t.innerHTML = html
+    root = t.content.firstChild
+    if (!root || root.nextSibling || __tylixCountNodes(root) !== size) {
+      throw new Error('Tylix: the browser parsed this template differently from the compiler: ' + html)
+    }
+  }
+  cache.set(html, root)
+  return root
+}
+
+function __tylixCountNodes(root) {
+  let count = 0
+  for (let n = root; n; n = __tylixNextNode(n, root)) count++
+  return count
+}
+
+// The node after `n` in document order, staying inside `root`.
+function __tylixNextNode(n, root) {
+  if (n.firstChild) return n.firstChild
+  while (n !== root && !n.nextSibling) n = n.parentNode
+  return n === root ? null : n.nextSibling
+}
+
+export function __tylixClone(document, html, size, picks) {
+  const template = __tylixTemplateOf(document, html, size)
+  const H = __tylixHydration
+  if (H && !H.paused) {
+    const base = H.next
+    H.next += size
+    if (!H.failed) {
+      const nodes = __tylixClaimClone(H, template, base, size)
+      if (nodes) return picks.map((k) => nodes[k])
+    }
+  }
+  const root = document.importNode(template, true)
+  const out = new Array(picks.length)
+  let p = 0
+  let i = 0
+  for (let n = root; p < picks.length; n = __tylixNextNode(n, root), i++) {
+    if (i === picks[p]) out[p++] = n
+  }
+  return out
+}
+
+// The server's nodes numbered base .. base+size-1, checked against the
+// template; null (and the hydration marked failed) when they differ.
+function __tylixClaimClone(H, template, base, size) {
+  const nodes = new Array(size)
+  let i = 0
+  for (let n = template; n; n = __tylixNextNode(n, template), i++) {
+    const got = H.table.get(base + i)
+    const same = got && got.nodeType === n.nodeType && (n.nodeType !== 1 || (got.localName === n.localName && got.namespaceURI === n.namespaceURI))
+    if (!same) {
+      const what = (x) => (!x ? 'nothing' : x.nodeType === 1 ? '<' + x.localName + '>' : x.nodeType === 3 ? 'text' : x.nodeType === 8 ? 'a comment' : 'a node')
+      if (!H.failed) H.failed = 'expected ' + what(n) + ', found ' + what(got)
+      return null
+    }
+    nodes[i] = got
+  }
+  for (let k = 0; k < size; k++) {
+    H.claimed.add(nodes[k])
+    // The root is placed by whatever inserts it; the rest are where the
+    // server put them.
+    if (k > 0) H.placed.add(nodes[k])
+  }
+  return nodes
+}
+
 // A template expression that threw (`post.date.toLocaleDateString()`
 // while `post` is still null): logged with its template line, and
 // `fallback` is shown instead, so the render goes on. Reads made before

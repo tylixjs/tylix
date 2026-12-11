@@ -23,6 +23,7 @@ import {
   awaitBlock,
   lazyBlock,
   __tylixFail,
+  __tylixClone,
 } from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
 
@@ -102,9 +103,10 @@ export function compileComponent(
         'awaitBlock',
         'lazyBlock',
         '__tylixFail',
+        '__tylixClone',
         `${code}\nreturn ${rootVar};`,
       )
-      const node = renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail)
+      const node = renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone)
       return { node, instance, destroy: () => destroyInstance(instance) }
     },
   }
