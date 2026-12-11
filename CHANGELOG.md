@@ -39,9 +39,14 @@ All Tylix packages share one version number and are released together.
   typed text survive) instead of building the page again, and doesn't
   repeat the API calls the server already made.
 - What the server renders is the page's first paint: data from `needs`,
-  `prefetch` and capability `init`, and `{{#await}}` blocks whose data
-  arrives in time. `onMount` runs only in the browser, so data loaded there
-  shows after the scripts run, as before.
+  `prefetch` and capability `init`. `onMount` runs only in the browser, so
+  data loaded there shows after the scripts run, as before.
+- `{{#await}}` blocks don't hold the page up: it goes out with their
+  loading branch, and each block's content follows on the same response
+  as soon as its promise settles (until shortly before
+  `TYLIX_RENDER_TIMEOUT_MS`; a block still waiting then finishes in the
+  browser). The browser keeps what the block shows and doesn't repeat its
+  API calls. Errors from a block's promise now reach the browser too.
 - Each render runs in its own isolated context, so one visitor's data
   can't reach another's page. Its `fetch` reaches only the app's own
   `GET /api/...` routes, answered in-process as the visitor. A render that
@@ -61,7 +66,8 @@ All Tylix packages share one version number and are released together.
 - The top of a server-rendered page (stylesheets, `app/head.html`, and a
   hint to fetch the page's scripts) goes out before the render starts, so
   the browser downloads them while the server waits for the page's API
-  calls. A render that fails or times out after that continues with the
+  calls; the page follows when its data is in, then each `{{#await}}`
+  block. A render that fails or times out after that continues with the
   plain page. Sent with `X-Accel-Buffering: no`, so nginx passes it on.
   On Rust and Go, such a page is logged when it has been sent in full, as
   on Node.

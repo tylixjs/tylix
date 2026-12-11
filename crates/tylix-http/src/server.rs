@@ -25,7 +25,7 @@ use crate::config::{AccessLog, CspMode, ServerConfig, origin_of};
 use crate::error::{Failure, failure_response};
 use crate::frontend::{Frontend, serialize_for_script};
 use crate::maintenance::{MAINTENANCE_FILE, Maintenance};
-use crate::render::{LoadFuture, RenderOptions, RenderOutcome, RenderPool};
+use crate::render::{LoadFuture, PagePart, RenderOptions, RenderOutcome, RenderPool};
 use crate::request::{RequestInfo, request_host, request_info};
 use crate::router::Router;
 use crate::status_page::{StatusPage, Tone};
@@ -254,8 +254,9 @@ impl Inner {
     // The response streams (contract/pages/render.md): the worker sends the
     // top of the document before it renders, and it goes out at once, so
     // the browser fetches the stylesheets and scripts while the page waits
-    // for its data; the rest follows when the render is done, or the plain
-    // document from where the top ended when it fails.
+    // for its data; then the page, and each {{#await}} block as it
+    // settles, each as it comes. The rest follows when the render is done,
+    // or the plain document from where the last part ended when it fails.
     async fn server_render_page(
         &self,
         renderer: &Arc<RenderPool>,
@@ -298,7 +299,7 @@ impl Inner {
         let origin = header("host").map(|host| format!("{scheme}://{host}")).unwrap_or_else(|| "http://localhost".into());
         let visitor = (header("user-agent").unwrap_or("").to_string(), header("accept-language").unwrap_or("").to_string());
         let document = Bytes::from(html);
-        let (part_tx, part_rx) = tokio::sync::oneshot::channel();
+        let (part_tx, mut part_rx) = tokio::sync::mpsc::unbounded_channel::<PagePart>();
         // Its own task: the render goes on while the top is being sent.
         let rendering = tokio::spawn({
             let (renderer, url, document) = (renderer.clone(), info.url.clone(), document.clone());
@@ -325,15 +326,28 @@ impl Inner {
             }
         };
         // The task drops the sender when it ends, so this always resolves.
-        let (head, resume) = match part_rx.await {
-            Ok(part) => part,
+        let Some((head, resume)) = part_rx.recv().await else {
             // The render ended without a part: an older worker, or one that
             // failed first.
-            Err(_) => return page(Body::from(finish(rendering.await, document, 0))),
+            return page(Body::from(finish(rendering.await, document, 0)));
         };
-        let rest = async move { Ok::<_, std::io::Error>(finish(rendering.await, document, resume)) };
-        let body = futures_util::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(head)) })
-            .chain(futures_util::stream::once(rest));
+        // Each next part as it comes, then the rest once the render is over
+        // (the channel closes when it is).
+        let first = futures_util::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(head)) });
+        let after = futures_util::stream::unfold(
+            Some((part_rx, resume, rendering, document, finish)),
+            |state| async move {
+                let (mut parts, resume, rendering, document, finish) = state?;
+                match parts.recv().await {
+                    Some((bytes, resume)) => Some((
+                        Ok::<_, std::io::Error>(Bytes::from(bytes)),
+                        Some((parts, resume, rendering, document, finish)),
+                    )),
+                    None => Some((Ok(finish(rendering.await, document, resume)), None)),
+                }
+            },
+        );
+        let body = first.chain(after);
         let mut res = page(Body::from_stream(body));
         res.headers_mut()
             .insert(HeaderName::from_static("x-accel-buffering"), HeaderValue::from_static("no"));

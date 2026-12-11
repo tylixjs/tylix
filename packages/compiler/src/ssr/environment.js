@@ -325,6 +325,9 @@ export function __tylixServerEnvironment(host) {
     state,
     app,
     page: () => (__tylixServerDef ? __tylixServerDef.name : null),
+    // A timer that ends with the render, and its cancel.
+    later: (fn, ms) => later(fn, ms, [], false),
+    cancel,
     close() {
       state.closed = true
       for (const id of timers) host.clearTimeout(id.handle)
@@ -344,10 +347,50 @@ export function __tylixServerEnvironment(host) {
 
 let __tylixServerDef = null
 
+// {{#await}} blocks on the server (awaitBlock in runtime/reactive.js). Pass
+// 1 doesn't start them: the page goes out without waiting for them. Pass 2
+// starts them, renders their content without node numbers, and after the
+// page went out, marks each top-level block whose content changed (its
+// promise, or one inside it, settled), so it can be sent again.
+function __tylixAwaitHost() {
+  const host = {
+    pass: 1,
+    quietly,
+    tops: new Map(), // top-level id -> { start, end }
+    pending: new Set(),
+    results: new Map(), // id -> [phase, value], blocks no longer pending
+    dirty: new Set(),
+    streaming: false,
+    block(id, start, end) {
+      if (host.pass !== 2 || id.includes('.')) return
+      start.__await = id
+      start.__awaitEnd = end
+      host.tops.set(id, { start, end })
+    },
+    wait(settled) {
+      if (host.pass !== 2) return
+      const done = () => host.pending.delete(watched)
+      const watched = settled.then(done, done)
+      host.pending.add(watched)
+    },
+    rendered(id, phase, value) {
+      if (host.pass !== 2) return
+      // The blocks inside it were made again.
+      for (const key of [...host.results.keys()]) if (key.startsWith(id + '.')) host.results.delete(key)
+      if (phase === 'pending') host.results.delete(id)
+      else host.results.set(id, [phase, value])
+      if (host.streaming) host.dirty.add(id.split('.')[0])
+    },
+  }
+  return host
+}
+
 export async function __tylixServerRender(env, settle) {
   const def = __tylixServerDef
   if (!def) throw new Error('The page script did not describe a page.')
   __tylixServer = true
+  const awaits = __tylixAwaitHost()
+  __tylixAwaitServer = awaits
   const components = __tylixComponents(def)
 
   const first = def.create()
@@ -391,12 +434,79 @@ export async function __tylixServerRender(env, settle) {
 
   const instance = def.create()
   document.__count = 0
+  awaits.pass = 2
+  __tylixAwaitReset()
   const built = __tylixBuild(def, instance, components)
   __tylixPlace(env.app, built)
   const out = serializeChildren(env.app)
-  __tylixDiscard(built)
+  // From here on a block that renders again is sent again.
+  awaits.streaming = true
 
   const loads = []
-  for (const [path, l] of env.state.loads) loads.push([path, l.status, l.type, l.body, l.count])
-  return { html: out.html, order: packOrder(out.order), states, loads, title: document.title }
+  const sent = new Map() // path -> answers sent so far
+  for (const [path, l] of env.state.loads) {
+    loads.push([path, l.status, l.type, l.body, l.count])
+    sent.set(path, l.count)
+  }
+
+  // The next piece to stream: the blocks whose content changed, with their
+  // results and the API answers taken since the last piece. null once no
+  // block is waiting, or at `until` (ms since the epoch).
+  async function next(until) {
+    for (;;) {
+      if (awaits.dirty.size) {
+        // Blocks settling at the same moment go in one piece.
+        await new Promise((resolve) => env.later(resolve, 0))
+        return piece()
+      }
+      if (!awaits.pending.size) return null
+      const left = until - Date.now()
+      if (left <= 0) return null
+      let timer = null
+      await Promise.race([Promise.race(awaits.pending), new Promise((resolve) => (timer = env.later(resolve, left)))])
+      env.cancel(timer)
+    }
+  }
+
+  function piece() {
+    const ids = [...awaits.dirty]
+    awaits.dirty.clear()
+    let html = ''
+    const blocks = []
+    for (const id of ids) {
+      const top = awaits.tops.get(id)
+      if (!top || !top.start.parentNode || top.end.parentNode !== top.start.parentNode) continue
+      html += '<template data-tylix-await="' + id + '">' + serializeRange(top.start, top.end) + '</template>'
+      const results = []
+      for (const [key, [phase, value]] of awaits.results) {
+        if (key !== id && !key.startsWith(id + '.')) continue
+        try {
+          results.push([key, phase, __tylixEncode(value)])
+        } catch (err) {
+          console.warn('Tylix: {{#await}} block ' + key + ' starts over in the browser: ' + err.message + '.')
+        }
+      }
+      blocks.push([id, results])
+    }
+    const added = []
+    for (const [path, l] of env.state.loads) {
+      const before = sent.get(path) || 0
+      if (l.count > before) {
+        added.push([path, l.status, l.type, l.body, l.count - before])
+        sent.set(path, l.count)
+      }
+    }
+    return { html, data: { blocks, loads: added } }
+  }
+
+  return {
+    html: out.html,
+    order: packOrder(out.order),
+    states,
+    loads,
+    title: document.title,
+    awaiting: awaits.pending.size > 0,
+    next,
+    discard: () => __tylixDiscard(built),
+  }
 }

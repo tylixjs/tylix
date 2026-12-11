@@ -820,6 +820,8 @@ const SSR_FILES = {
   'app/pages/Slow.tyx': 'page Slow\n\ntitle "Slow"\n\nneeds Slow\n\ntemplate\n  <p id="slow">{{ Slow.ok ? "slow ok" : "no" }}</p>\n',
   'app/capabilities/Stuck.tyx': 'capability Stuck\n\nstate\n  ok: false\n\ninit\n  async {\n    const r = await useApi("/api/conformance/stuck")\n    this.ok = r.ok\n  }\n',
   'app/pages/Stuck.tyx': 'page Stuck\n\ntitle "Stuck"\n\nneeds Stuck\n\ntemplate\n  <p id="stuck">{{ Stuck.ok ? "stuck ok" : "no" }}</p>\n',
+  'app/pages/Awaits.tyx':
+    'page Awaits\n\ntitle "Awaits"\n\naction\n  slow() {\n    return useApi("/api/conformance/slow")\n  }\n\ntemplate\n  <main id="awaits"><p>now</p>{{#await slow()}}<i>loading</i>{{#then r}}<b>{{ r.ok ? "slow ok" : "no" }}</b>{{/await}}</main>\n',
   'app/pages/Visitor.tyx': 'page Visitor\n\ntitle "Visitor"\n\ntemplate\n  <p id="visitor">{{ navigator.language }} {{ navigator.userAgent }}</p>\n',
 }
 
@@ -864,6 +866,24 @@ const SSR_CASES = [
       const early = Buffer.concat(r.arrivals.filter((a) => a.at <= end - 250).map((a) => a.bytes)).toString('utf8')
       check(early.includes('<link rel="preload" href="/_tylix/assets/app.'), 'the head arrives before the render is done')
       check(!early.includes('<div id="app"') && !early.includes('tylix-loading-screen'), 'nothing below the head arrives early')
+    },
+  },
+  {
+    // {{#await}}: the page goes out with the block pending, without
+    // waiting for it; the block follows when its data (400 ms away) is in.
+    id: 'ssr.streamed-await',
+    req: { path: '/awaits', headers: NAV },
+    expect(r) {
+      page(r, {
+        contains: [
+          '<main id="awaits"><p>now</p><!--await--><!--$r:0--><i>loading</i><!--$/r--><!--/await--></main>',
+          '<template data-tylix-await="0"><b>slow ok</b></template><script>__tylixAwaitArrived({"blocks":[["0",[["0","then",{"ok":true,"status":200,"data":{"ok":true},"error":null,"debug":null}]]]],"loads":[["/api/conformance/slow",200,"application/json","{\\"ok\\":true}",1]]})</script>',
+        ],
+      })
+      const at = (text) => r.arrivals.find((a, i) => Buffer.concat(r.arrivals.slice(0, i + 1).map((x) => x.bytes)).toString('utf8').includes(text))?.at
+      const pageAt = at('<main id="awaits">')
+      const blockAt = at('data-tylix-await="0"')
+      check(pageAt !== undefined && blockAt !== undefined && blockAt - pageAt >= 250, `the page arrives before the block (${pageAt}, ${blockAt})`)
     },
   },
   {

@@ -203,7 +203,7 @@ pub enum RenderOutcome {
     Failed { error: String, quiet: bool },
 }
 
-/// The start of a streamed page document (`contract/pages/render.md`): the
+/// A piece of a streamed page document (`contract/pages/render.md`): the
 /// bytes to send at once, and the byte offset in the document sent to the
 /// worker where it goes on after them, should the render fail.
 pub type PagePart = (Vec<u8>, usize);
@@ -770,9 +770,10 @@ impl RenderPool {
     /// (`contract/pages/render.md`). `load` answers the page's API calls
     /// and the worker's requests for the shared script files
     /// (`/_tylix/assets/...`). A `Page` outcome's `html` is the whole
-    /// document, or with `part`, what follows the part sent there: the
-    /// worker sends the start of the document before it renders, and only
-    /// one that never sent a part (an older one) gives the whole document.
+    /// document, or with `parts`, what follows the parts sent there: the
+    /// worker sends the head before it renders, then the page, then each
+    /// `{{#await}}` block as it settles. Only a worker that sent no part (an
+    /// older one) gives the whole document.
     pub async fn render_page(
         &self,
         url: &str,
@@ -780,15 +781,15 @@ impl RenderPool {
         (user_agent, language): (&str, &str),
         document: &[u8],
         load: &(dyn Fn(String) -> LoadFuture + Send + Sync),
-        part: Option<oneshot::Sender<PagePart>>,
+        parts: Option<mpsc::UnboundedSender<PagePart>>,
     ) -> RenderOutcome {
         self.monitor();
         let timeout = self.opts.timeout;
         let started = Instant::now();
         let request = json!({ "render": {
-            "url": url, "origin": origin, "userAgent": user_agent, "language": language, "stream": part.is_some()
+            "url": url, "origin": origin, "userAgent": user_agent, "language": language, "stream": parts.is_some()
         } });
-        let outcome = match tokio::time::timeout(timeout, self.exchange(request, document, true, load, part)).await {
+        let outcome = match tokio::time::timeout(timeout, self.exchange(request, document, true, load, parts)).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => RenderOutcome::Failed { error, quiet: false },
             Err(_) => RenderOutcome::Failed {
@@ -874,15 +875,15 @@ impl RenderPool {
 
     // Sends `request` (its `render` part; the id is added here) with
     // `body`, answers its loads, and returns the result. `assets`: the
-    // worker may also ask for /_tylix/assets/ files. `part` gets the start
-    // of a streamed page.
+    // worker may also ask for /_tylix/assets/ files. `parts` gets the
+    // pieces of a streamed page.
     async fn exchange(
         &self,
         mut request: Value,
         body: &[u8],
         assets: bool,
         load: &(dyn Fn(String) -> LoadFuture + Send + Sync),
-        mut part: Option<oneshot::Sender<PagePart>>,
+        parts: Option<mpsc::UnboundedSender<PagePart>>,
     ) -> Result<RenderOutcome, String> {
         let worker = self.pick()?;
         worker.ready().await?;
@@ -908,8 +909,8 @@ impl RenderPool {
                         return Err(worker.dead().unwrap_or_else(|| "the render worker exited".into()));
                     };
                     if let Some(info) = header.get("part") {
-                        // Only the first, and only when one was asked for.
-                        if let Some(tx) = part.take() {
+                        // Only when they were asked for.
+                        if let Some(tx) = &parts {
                             let resume = info["resume"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
                             let _ = tx.send((part_body, resume.min(body.len())));
                         }

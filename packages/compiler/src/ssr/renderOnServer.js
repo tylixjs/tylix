@@ -17,12 +17,21 @@
 // Resolves { rendered: true, html } or { rendered: false, error, quiet }:
 // send the original document then (log the error unless quiet).
 //
-// Streaming: with onHead(head, resumeAt), the start of the document is
-// handed over before the render begins (documentHead below), so it can be
-// sent while the page waits for its data. The result then also has `rest`,
-// what follows the head: the rendered page, or when the render fails the
-// original document from `resumeAt` on (the loading screen and the empty
-// <div id="app">).
+// Streaming: with onPart(text, resumeAt), the document is handed over in
+// pieces as they are ready, so they can be sent at once:
+//   1. the head, before the render begins (documentHead below), so the
+//      browser fetches stylesheets and scripts while the page loads data;
+//   2. the page, with its {{#await}} blocks as they are when the page's
+//      own data (needs, prefetch, capability init) is in, and its scripts;
+//   3. each {{#await}} block again once its promise settles: a <template>
+//      and a script that swaps it in (runtime/hydrate.js), until no block
+//      waits or the time is nearly up (they stay as they are then, and
+//      finish in the browser).
+// `resumeAt` is where the original document goes on, should the render
+// fail after that piece: after the head, the loading screen and the empty
+// <div id="app">; after the page, what follows its script. The result then
+// also has `rest`, what follows the last piece. The pieces and the rest
+// together are `html`, the same as a render without onPart.
 import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
@@ -83,6 +92,9 @@ const PLATFORM = Object.fromEntries(
 )
 
 const APP_DIV = '<div id="app"></div>'
+// {{#await}} pieces streamed per render at most; blocks still waiting after
+// that finish in the browser.
+const MAX_AWAIT_PIECES = 64
 const LOADING_SCREEN = loadingScreenHtml({ root: '#app' }) + '\n  '
 
 const unescapeHtml = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
@@ -102,7 +114,7 @@ export function readPageDocument(html) {
   const assets = []
   const between = html.slice(app, pageStart)
   for (const m of between.matchAll(/<script src="([^"]+)" data-tylix-asset="[a-z]+"><\/script>/g)) assets.push(unescapeHtml(m[1]))
-  return { app, assets, code: html.slice(codeStart, codeEnd) }
+  return { app, assets, code: html.slice(codeStart, codeEnd), end: codeEnd + '</script>'.length }
 }
 
 const escapeAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
@@ -143,15 +155,22 @@ export async function renderPageOnServer({
   language = '',
   logger = console,
   warn = false,
-  onHead = null,
+  onPart = null,
 }) {
   // A bundle page comes as bytes.
   if (typeof html !== 'string') html = Buffer.from(html).toString('utf8')
   const page = readPageDocument(html)
   if (!page) return { rendered: false, error: new Error('Not a .tyx page document.'), quiet: true }
-  const { head, resumeAt } = documentHead(html, page)
-  const streamed = typeof onHead === 'function'
-  if (streamed) onHead(head, resumeAt)
+  const streamed = typeof onPart === 'function'
+  let out = ''
+  let resume = 0
+  const emit = (text, resumeAt) => {
+    out += text
+    resume = resumeAt
+    if (streamed) onPart(text, resumeAt)
+  }
+  const head = documentHead(html, page)
+  emit(head.head, head.resumeAt)
 
   const pending = new Set()
   const host = {
@@ -181,6 +200,7 @@ export async function renderPageOnServer({
   const left = () => Math.max(1, timeoutMs - (Date.now() - started))
   let env = null
   let timer = null
+  let result = null
   try {
     BOOT.runInContext(context)
     env = vm.runInContext('__tylixServerEnvironment(__host)', context)
@@ -209,7 +229,8 @@ export async function renderPageOnServer({
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error(`The server render took longer than ${timeoutMs} ms.`)), left())
     })
-    const result = await Promise.race([rendering, timeout])
+    result = await Promise.race([rendering, timeout])
+    clearTimeout(timer)
 
     const payload = {
       page: env.page(),
@@ -218,15 +239,40 @@ export async function renderPageOnServer({
       loads: result.loads,
       warn,
     }
-    const after = html.slice(page.app + APP_DIV.length)
-    const rest = `<div id="app">${result.html}</div>\n  <script>window.__TYLIX_PAGE_SSR__=${scriptJson(payload)}</script>` + after
-    return streamed ? { rendered: true, html: head + rest, rest } : { rendered: true, html: head + rest }
+    emit(
+      `<div id="app">${result.html}</div>\n  <script>window.__TYLIX_PAGE_SSR__=${scriptJson(payload)}</script>` +
+        html.slice(page.app + APP_DIV.length, page.end),
+      page.end,
+    )
+
+    // The {{#await}} blocks, as they settle. They stop a little before the
+    // time is up, so a Rust or Go backend gets the rest before it gives up.
+    if (result.awaiting) {
+      const until = started + Math.max(timeoutMs / 2, timeoutMs - 200)
+      try {
+        for (let pieces = 0; pieces < MAX_AWAIT_PIECES; pieces++) {
+          const piece = await result.next(until)
+          if (!piece) break
+          if (piece.data.blocks.length === 0) continue
+          emit(`\n  ${piece.html}<script>__tylixAwaitArrived(${scriptJson(piece.data)})</script>`, page.end)
+        }
+      } catch (err) {
+        logger.error('Tylix: streaming the {{#await}} blocks stopped:', err)
+      }
+    }
+    const rest = html.slice(page.end)
+    return streamed ? { rendered: true, html: out + rest, rest } : { rendered: true, html: out + rest }
   } catch (err) {
     const failed = { rendered: false, error: err, quiet: Boolean(err && err.quiet) }
-    if (streamed) failed.rest = html.slice(resumeAt)
+    if (streamed) failed.rest = html.slice(resume)
     return failed
   } finally {
     clearTimeout(timer)
+    if (result && result.discard) {
+      try {
+        result.discard()
+      } catch {}
+    }
     if (env) env.close()
     for (const t of pending) clearTimeout(t)
     pending.clear()

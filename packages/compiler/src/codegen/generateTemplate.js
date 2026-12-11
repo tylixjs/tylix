@@ -277,58 +277,36 @@ function compileIf(node, lines, scope, inSvg = false) {
   return containerVar
 }
 
-// {{#await}}: one effect follows the promise expression and records
-// where it is (pending / then / catch) in a plain holder, then bumps a
-// reactive counter. The block's range effect reads that counter and
-// renders the matching branch, so everything it creates (nested blocks,
-// interpolations) has a normal owner and is disposed on the next run --
-// nothing is rendered from inside the promise callback itself. A
-// promise that settles after a newer one replaced it is ignored.
+// {{#await}}: awaitBlock in the runtime follows the promise and renders
+// the branch for where it is (pending / then / catch); see there for how
+// server rendering streams it.
 function compileAwait(node, lines, scope, inSvg = false) {
-  const holder = nextVar('awaitState')
-  const signal = nextVar('awaitSignal')
   const startVar = nextVar('awaitStart')
   const endVar = nextVar('awaitEnd')
   const containerVar = nextVar('awaitContainer')
   const expr = guard(generateTemplateExpression(node.promise, scope), 'undefined', '{{#await}} promise', node.line)
-  const hasCatch = node.catchChildren !== null
-  const where = JSON.stringify(`Tylix: {{#await}} at line ${node.line} rejected:`)
+  const where = node.catchChildren !== null ? 'null' : JSON.stringify(`Tylix: {{#await}} at line ${node.line} rejected:`)
 
-  lines.push(`const ${holder} = { phase: "pending", value: undefined, token: 0 };`)
-  lines.push(`const ${signal} = reactive({ n: 0 });`)
-  lines.push(`effect(() => {`)
-  lines.push(`  const __p = ${expr};`)
-  lines.push(`  const __token = ++${holder}.token;`)
-  lines.push(`  if (__p != null && typeof __p.then === "function") {`)
-  lines.push(`    ${holder}.phase = "pending"; ${holder}.value = undefined;`)
-  lines.push(`    Promise.resolve(__p).then(`)
-  lines.push(`      (__v) => { if (${holder}.token !== __token) return; ${holder}.phase = "then"; ${holder}.value = __v; untracked(() => { ${signal}.n++; }); },`)
-  lines.push(`      (e) => { if (${holder}.token !== __token) return; ${hasCatch ? '' : `console.error(${where}, e); `}${holder}.phase = "catch"; ${holder}.value = e; untracked(() => { ${signal}.n++; }); },`)
-  lines.push(`    );`)
-  lines.push(`  } else {`)
-  lines.push(`    ${holder}.phase = "then"; ${holder}.value = __p;`)
-  lines.push(`  }`)
-  lines.push(`  untracked(() => { ${signal}.n++; });`)
-  lines.push(`});`)
-
-  emitRangeOpen(lines, startVar, endVar, containerVar, 'await')
-  lines.push(`  ${signal}.n;`)
-  lines.push(`  if (${holder}.phase === "pending") {`)
+  emitMarkers(lines, startVar, endVar, containerVar, 'await')
+  lines.push(`awaitBlock(effect, ${startVar}, ${endVar}, () => (${expr}), (__phase, __value) => {`)
+  lines.push(`  const __frag = document.createDocumentFragment();`)
+  lines.push(`  if (__phase === "pending") {`)
   if (node.pending) emitBranch(lines, node.pending, scope, inSvg, '    ')
-  lines.push(`  } else if (${holder}.phase === "then") {`)
+  lines.push(`  } else if (__phase === "then") {`)
   if (node.thenChildren) {
-    if (node.thenName) lines.push(`    const ${node.thenName} = ${holder}.value;`)
+    if (node.thenName) lines.push(`    const ${node.thenName} = __value;`)
     const inner = new Set([...scope, ...(node.thenName ? paramNames([node.thenName]) : [])])
     emitBranch(lines, node.thenChildren, inner, inSvg, '    ')
   }
   lines.push(`  } else {`)
   if (node.catchChildren) {
-    if (node.catchName) lines.push(`    const ${node.catchName} = ${holder}.value;`)
+    if (node.catchName) lines.push(`    const ${node.catchName} = __value;`)
     const inner = new Set([...scope, ...(node.catchName ? paramNames([node.catchName]) : [])])
     emitBranch(lines, node.catchChildren, inner, inSvg, '    ')
   }
   lines.push(`  }`)
-  emitRangeClose(lines, endVar)
+  lines.push(`  return __frag;`)
+  lines.push(`}, ${where});`)
   return containerVar
 }
 

@@ -77,10 +77,12 @@ async function main() {
   const assets = new Map() // URL -> code
   const renders = new Map() // id -> { loads: Map<seq, resolve>, seq, cancelled }
 
-  // With `stream`, the start of the document goes back as a `part` before
-  // the render (renderPageOnServer's onHead): `resume` is the byte offset in
-  // the document the backend sent where it goes on after that part, should
-  // the render fail. `done.html` is then only what follows the part.
+  // With `stream`, the document goes back in `part`s as they are ready
+  // (renderPageOnServer's onPart): the head before the render, the page,
+  // then each {{#await}} block as it settles. A part's `resume` is the byte
+  // offset in the document the backend sent where it goes on after that
+  // part, should the render fail. `done.html` is then only what follows the
+  // last part.
   async function start(id, { url, origin, userAgent, language, stream }, document) {
     const state = { loads: new Map(), seq: 0, cancelled: false }
     renders.set(id, state)
@@ -107,14 +109,17 @@ async function main() {
       return code
     }
     const html = document.toString('utf8')
-    const onHead = stream
-      ? (head, resumeAt) => {
-          if (!state.cancelled) send({ id, part: { resume: Buffer.byteLength(html.slice(0, resumeAt)) } }, Buffer.from(head))
+    const offsets = new Map() // resumeAt -> its byte offset
+    const onPart = stream
+      ? (text, resumeAt) => {
+          if (state.cancelled) return
+          if (!offsets.has(resumeAt)) offsets.set(resumeAt, Buffer.byteLength(html.slice(0, resumeAt)))
+          send({ id, part: { resume: offsets.get(resumeAt) } }, Buffer.from(text))
         }
       : null
     const out = await renderPageOnServer({
       html,
-      onHead,
+      onPart,
       url,
       origin: origin || 'http://localhost',
       userAgent: userAgent ?? '',

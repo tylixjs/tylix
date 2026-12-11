@@ -36,8 +36,8 @@ The working folder is the app folder.
                        "userAgent": "Mozilla/5.0 ...", "language": "fr-CA,fr;q=0.8",
                        "stream": true } }
 
-// worker → backend, with "stream", first: the start of the document; the
-// body is its bytes
+// worker → backend, with "stream": the next piece of the document, as soon
+// as it is ready; the body is its bytes
 { "id": 7, "part": { "resume": 1834 } }
 
 // worker → backend: the page needs a file or an API answer
@@ -65,19 +65,32 @@ The working folder is the app folder.
   `location`. `userAgent` and `language` are the request's `User-Agent`
   and `Accept-Language` (empty when absent); the page sees them as
   `navigator.userAgent` and `navigator.language` (the first language).
-- `done.html` is the whole document, ready to send; after a `part`, only
-  what follows the part.
-- `stream` (optional, default false) asks for the document in two parts.
-  The worker sends a `part` before it starts the render: the document up
-  to where its loading screen (or `<div id="app">`) begins, which a render
-  never changes, plus `<link rel="preload" href="..." as="script">` for
-  each shared script (`renderPageOnServer`'s `onHead` in the compiler).
+- `done.html` is the whole document, ready to send; after `part`s, only
+  what follows the last one.
+- `stream` (optional, default false) asks for the document in pieces, each
+  a `part` sent as soon as it is ready (`renderPageOnServer`'s `onPart` in
+  the compiler):
+  1. before the render starts: the document up to where its loading
+     screen (or `<div id="app">`) begins, which a render never changes,
+     plus `<link rel="preload" href="..." as="script">` for each shared
+     script;
+  2. once the page's own data (`needs`, `prefetch`, capability `init`) is
+     in: `<div id="app">` with the page, the hydration payload and the
+     scripts, up to the end of the page's script. `{{#await}}` blocks are
+     in it as they are then, without waiting for their promises;
+  3. at most 64 more, as `{{#await}}` blocks settle: their content in
+     `<template data-tylix-await="ID">` and a script that swaps it in.
+     They stop 200 ms before `TYLIX_RENDER_TIMEOUT_MS` (or at half of it,
+     if that is later); a block still waiting finishes in the browser.
+
   `part.resume` is the byte offset in the document the backend sent where
-  the original goes on after the part. At most one `part` per render. A
-  worker that sends no `part` (one from before streaming) answers with
-  the whole document, so the backend streams only after it got one; a
-  backend that doesn't send `stream` gets no `part`. Nothing else changes,
-  so the protocol stays at version 1.
+  the original goes on after that part: after 1., the loading screen;
+  after 2. and 3., what follows the page's script (the end of `<body>`),
+  which `done.html` then is. A worker that sends no `part` (one from
+  before streaming) answers with the whole document, so the backend
+  streams only after it got one; a backend that doesn't send `stream` gets
+  no `part`, and `done.html` is all the pieces and the end together.
+  Nothing else changes, so the protocol stays at version 1.
 - `failed.quiet` is true for a render that ended on purpose (the page
   assigned `location`): send the plain document and log nothing.
 
@@ -104,12 +117,14 @@ props are in the slot:
    `Cache-Control: private, no-cache`. The failure is logged with the
    request id unless it was `quiet`.
 
-Backends send `stream: true` and answer as soon as a `part` arrives:
-status `200`, the headers above plus `X-Accel-Buffering: no` (so nginx
-passes it on), no `Content-Length`, and the part's bytes, flushed. When
-the render ends, the rest: `done.html`, or for anything in 4. the
-document the backend sent from `resume` on (the loading screen, the empty
-`<div id="app">` and the scripts), so the visitor gets the plain page.
+Backends send `stream: true` and answer as soon as the first `part`
+arrives: status `200`, the headers above plus `X-Accel-Buffering: no` (so
+nginx passes each part on), no `Content-Length`, and the part's bytes,
+flushed; then each later part the same way. When the render ends, the
+rest: `done.html`, or for anything in 4. the document the backend sent
+from the last part's `resume` on. After the first part that is the
+loading screen, the empty `<div id="app">` and the scripts, so the
+visitor gets the plain page; after a later one, the end of the document.
 The request is logged when the body ends, with the whole duration. Node
 does the same in-process. The bytes on the wire are the same either way:
 part and rest together equal a render without `stream`.
@@ -135,7 +150,8 @@ and the `/ready` check and `tylix_ssr_*` metrics are that pool's.
 `contract/http/run.mjs` builds an app with `ssr: true` and checks that
 Node, Rust and Go (from disk and from a pack) send the same rendered
 documents, byte for byte, and the plain page for client navigation and
-`fetch`. Two cases check streaming: a page whose data is 400 ms away gets
-its head (with the preload hints) at least 250 ms before the rest, and a
-page whose render runs past the timeout gets the plain rest after its
-head.
+`fetch`. Three cases check streaming: a page whose data is 400 ms away
+gets its head (with the preload hints) at least 250 ms before the rest; a
+page whose `{{#await}}` block waits 400 ms gets the page at least 250 ms
+before the block's piece; and a page whose render runs past the timeout
+gets the plain rest after its head.

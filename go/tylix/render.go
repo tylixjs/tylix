@@ -855,10 +855,11 @@ func (p *renderPool) render(ctx context.Context, url string, session, errObj *or
 // (contract/pages/render.md). load answers the page's API calls and the
 // worker's requests for the shared script files (/_tylix/assets/...). The
 // outcome's html is the whole document, or with onPart, what follows the
-// part given there: the worker sends the start of the document before it
-// renders (resume is the byte offset in document where it goes on), and
-// only one that never sent a part (an older one) gives the whole document.
-// onPart is called before renderPage returns.
+// parts given there: the worker sends the head before it renders, then the
+// page, then each {{#await}} block as it settles (resume is the byte offset
+// in document where it goes on after that part). Only a worker that sent no
+// part (an older one) gives the whole document. onPart is called on the
+// render's goroutine, before renderPage returns.
 func (p *renderPool) renderPage(ctx context.Context, url, origin, userAgent, language string, document []byte, load func(url string) (int, []byte), onPart func(head []byte, resume int)) (out renderOutcome) {
 	p.startMonitor()
 	started := time.Now()
@@ -933,11 +934,10 @@ func (p *renderPool) exchange(ctx context.Context, request *ordered.Object, body
 			}
 			switch {
 			case m.Part != nil:
-				// Only the first, and only when one was asked for.
+				// Only when they were asked for.
 				if onPart != nil {
 					resume := int(min(max(m.Part.Resume, 0), int64(len(body))))
 					onPart(m.Body, resume)
-					onPart = nil
 				}
 			case m.Load != nil:
 				seq, target := m.Load.Seq, m.Load.URL

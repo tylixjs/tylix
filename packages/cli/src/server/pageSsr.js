@@ -13,10 +13,11 @@
 // browser anyway.
 //
 // The response streams: the top of the document (stylesheets, and preload
-// hints for the shared scripts) goes out at once, the rest when the render
-// is done, so the browser downloads the files while the server waits for
-// the page's data. The status (200) and headers are decided before the
-// render; a failed render continues with the plain document after the head.
+// hints for the shared scripts) goes out at once, so the browser downloads
+// the files while the server waits for the page's data; then the page; then
+// each {{#await}} block as its promise settles. The status (200) and
+// headers are decided before the render; a failed render continues with
+// the plain document after the head.
 import { createInProcessRequest } from '../frontend/session.js'
 
 export function ssrSettings(value) {
@@ -40,14 +41,17 @@ export function renderTimeoutMs(env = process.env) {
   return Number.isFinite(ms) && ms > 0 ? ms : 2000
 }
 
-// Sends the top of a server-rendered page: status and headers, then `head`.
-// `X-Accel-Buffering: no` asks nginx not to hold it back until the rest.
-export function streamHead(res, head) {
+// Sends a piece of a server-rendered page, the first one after the status
+// and headers. `X-Accel-Buffering: no` asks nginx to pass each piece on
+// instead of holding it until the end.
+export function streamPart(res, text) {
   if (res.destroyed) return
-  res.statusCode = 200
-  res.setHeader('Content-Type', 'text/html')
-  res.setHeader('X-Accel-Buffering', 'no')
-  res.write(head)
+  if (!res.headersSent) {
+    res.statusCode = 200
+    res.setHeader('Content-Type', 'text/html')
+    res.setHeader('X-Accel-Buffering', 'no')
+  }
+  res.write(text)
 }
 
 // Ends a page response: the whole page, or what follows the streamed head.
@@ -60,12 +64,12 @@ export function endPage(res, html) {
   res.end(html)
 }
 
-// serverRender(req, html, { renderPageOnServer, readAsset, writeHead }) ->
-// the document, or with writeHead(head) called, what follows the head.
+// serverRender(req, html, { renderPageOnServer, readAsset, write }) -> the
+// document, or once write(piece) was called, what follows the pieces.
 export function createPageSsr(router, { production = false, timeoutMs = renderTimeoutMs() } = {}) {
   const request = createInProcessRequest(router)
 
-  return async function serverRender(req, html, { renderPageOnServer, readAsset, writeHead = null }) {
+  return async function serverRender(req, html, { renderPageOnServer, readAsset, write = null }) {
     if (!wantsServerRender(req) || typeof renderPageOnServer !== 'function') return html
     const forward = {}
     for (const name of ['cookie', 'authorization', 'accept-language', 'user-agent']) {
@@ -81,10 +85,10 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
       return { status: answer.status, type: 'application/json', body: data === undefined ? '' : JSON.stringify(data) }
     }
     let streamed = false
-    const onHead = writeHead
-      ? (head) => {
+    const onPart = write
+      ? (text) => {
           streamed = true
-          writeHead(head)
+          write(text)
         }
       : null
     const host = req.headers?.host
@@ -99,7 +103,7 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
       userAgent: req.headers?.['user-agent'] ?? '',
       language: String(req.headers?.['accept-language'] ?? '').split(',')[0].trim(),
       warn: !production,
-      onHead,
+      onPart,
     })
     if (!result.rendered && !result.quiet) {
       console.error(
@@ -107,7 +111,7 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
         result.error,
       )
     }
-    // A compiler from before streaming never calls onHead.
+    // A compiler from before streaming never calls onPart.
     if (streamed) return result.rest
     return result.rendered ? result.html : html
   }

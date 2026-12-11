@@ -211,8 +211,13 @@ test('the server renders the page and its layout, with what the browser needs', 
   assert.match(app, /<!--\$r--><i>raw<\/i> text<!--\$\/r-->/)
   assert.match(app, /<input id="q" value="hi"><textarea>hi<\/textarea>/)
   assert.match(app, /<linearGradient id="g"><\/linearGradient>/)
-  // {{#await}} is still pending on the server.
-  assert.match(app, /<!--await--><span>wait<\/span><!--\/await-->/)
+  // {{#await}} goes out pending, between raw markers, then streams once
+  // its promise settles, after the page's script.
+  assert.match(app, /<!--await--><!--\$r:0--><span>wait<\/span><!--\$\/r--><!--\/await-->/)
+  const pageScript = out.html.indexOf('<script data-tylix-page>')
+  const piece = out.html.indexOf('<template data-tylix-await="0"><span class="v">5</span></template>')
+  assert.ok(piece > pageScript, 'the block streams after the page script')
+  assert.match(out.html, /<\/template><script>__tylixAwaitArrived\(\{"blocks":\[\["0",\[\["0","then",5\]\]\]\],"loads":\[\]\}\)<\/script>\n<\/body>/)
   assert.doesNotMatch(out.html, /tylix-loading-screen/)
   const payload = JSON.parse(out.html.match(/window\.__TYLIX_PAGE_SSR__=(.*?)<\/script>/)[1])
   assert.equal(payload.page, 'Home')
@@ -221,7 +226,7 @@ test('the server renders the page and its layout, with what the browser needs', 
   assert.ok(Array.isArray(payload.order) && payload.order.length % 2 === 0)
 })
 
-test('streaming: the head goes out before the render, with preload hints for the shared scripts', async () => {
+test('streaming: the head goes out before the render, with preload hints for the shared scripts, then the page, then {{#await}} blocks', async () => {
   const { html, assets, readAsset } = await build()
   const events = []
   const out = await renderPageOnServer({
@@ -235,14 +240,13 @@ test('streaming: the head goes out before the render, with preload hints for the
       events.push('asset')
       return readAsset(src)
     },
-    onHead: (head, resumeAt) => events.push({ head, resumeAt }),
+    onPart: (text, resumeAt) => events.push({ text, resumeAt }),
   })
   assert.equal(out.rendered, true, String(out.error))
-  // Before the shared scripts are read or the API is called.
-  const [first] = events
-  assert.equal(typeof first, 'object')
-  assert.equal(events.filter((e) => typeof e === 'object').length, 1)
-  const { head, resumeAt } = first
+  // The head before the shared scripts are read or the API is called.
+  const parts = events.filter((e) => typeof e === 'object')
+  assert.equal(events[0], parts[0])
+  const { text: head, resumeAt } = parts[0]
   assert.ok(head.includes('<head>') && head.includes('<body>'))
   assert.ok(!head.includes('tylix-loading-screen') && !head.includes('<div id="app">'))
   assert.ok(html.slice(resumeAt).startsWith('<div id="tylix-loading-screen"'))
@@ -250,10 +254,17 @@ test('streaming: the head goes out before the render, with preload hints for the
     assert.ok(head.includes(`<link rel="preload" href="${ASSETS_PATH}${file}" as="script">`), file)
   }
   assert.deepEqual(documentHead(html), { head, resumeAt })
-  // The rest follows the head; the whole is what a render without
+  // Then the page, up to its script, then the {{#await}} block; the rest is
+  // what follows the page's script. The whole is what a render without
   // streaming gives.
-  assert.ok(out.rest.startsWith('<div id="app"><div class="shell">'))
-  assert.equal(out.html, head + out.rest)
+  assert.equal(parts.length, 3)
+  assert.ok(parts[1].text.startsWith('<div id="app"><div class="shell">'))
+  assert.ok(parts[1].text.endsWith('</script>'))
+  assert.equal(parts[1].resumeAt, parts[2].resumeAt)
+  assert.ok(html.slice(0, parts[1].resumeAt).endsWith('</script>'))
+  assert.ok(parts[2].text.includes('<template data-tylix-await="0">'))
+  assert.equal(out.rest, html.slice(parts[1].resumeAt))
+  assert.equal(out.html, parts.map((p) => p.text).join('') + out.rest)
   const whole = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
   assert.equal(whole.html, out.html)
   assert.equal(whole.rest, undefined)
@@ -262,7 +273,7 @@ test('streaming: the head goes out before the render, with preload hints for the
 test('streaming: a failed render continues with the original document after the head', async () => {
   const { html } = await build()
   let head = null
-  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset: () => null, onHead: (h) => (head = h) })
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset: () => null, onPart: (h) => (head = h) })
   assert.equal(out.rendered, false)
   const { resumeAt } = documentHead(html)
   assert.equal(out.rest, html.slice(resumeAt))
@@ -272,9 +283,88 @@ test('streaming: a failed render continues with the original document after the 
 
   // Not a page document: no head, nothing streamed.
   let called = false
-  const notAPage = await renderPageOnServer({ html: '<p>hi</p>', url: '/', load: apiLoader(), readAsset: () => null, onHead: () => (called = true) })
+  const notAPage = await renderPageOnServer({ html: '<p>hi</p>', url: '/', load: apiLoader(), readAsset: () => null, onPart: () => (called = true) })
   assert.equal(called, false)
   assert.equal(notAPage.rest, undefined)
+})
+
+test('{{#await}} blocks stream in and the browser starts from their results', async () => {
+  const Stream = `
+page Stream
+
+needs Posts
+
+state
+  label: "x"
+
+action
+  slow() {
+    return useApi("/api/slow")
+  }
+  fails() {
+    return Promise.reject(new Error("bad"))
+  }
+  later() {
+    return new Promise(r => setTimeout(() => r("late"), 400))
+  }
+
+template
+  <section id="s"><p id="count">{{ Posts.data.length }}</p>{{#await slow()}}<i class="wait">wait</i>{{#then r}}<b class="got">{{ r.data.n }}</b>{{#each x in r.data.items}}<em>{{ x }}</em>{{/each}}{{#await fails()}}<u>pending</u>{{#then v}}<u>no</u>{{#catch e}}<span class="err">{{ e.message }}</span>{{/await}}{{/await}}<p id="label">{{ label }}</p>{{#await later()}}<i class="slow">slow</i>{{#then v}}<i class="slow">{{ v }}</i>{{/await}}</section>
+`
+  const { html, assets, readAsset } = await build(Stream, { props: {}, layout: null })
+  const calls = []
+  const load = async (path) => {
+    calls.push(path)
+    if (path === '/api/slow') {
+      await new Promise((r) => setTimeout(r, 50))
+      return { status: 200, type: 'application/json', body: JSON.stringify({ n: 7, items: ['a', 'b'] }) }
+    }
+    return apiLoader()(path)
+  }
+  const parts = []
+  const started = Date.now()
+  const out = await renderPageOnServer({ html, url: '/', load, readAsset, timeoutMs: 300, onPart: (text) => parts.push({ text, at: Date.now() - started }) })
+  assert.equal(out.rendered, true, String(out.error))
+  // Head, page (with both blocks pending), then the first block once its
+  // API call is in; the 400 ms one runs past the time and stays pending.
+  assert.equal(parts.length, 3)
+  assert.match(parts[1].text, /<!--\$r:0--><i class="wait">wait<\/i><!--\$\/r-->/)
+  assert.match(parts[1].text, /<!--\$r:1--><i class="slow">slow<\/i><!--\$\/r-->/)
+  assert.match(parts[2].text, /<template data-tylix-await="0"><b class="got">7<\/b><!--each--><em>a<\/em><em>b<\/em><!--\/each--><!--await--><span class="err">bad<\/span><!--\/await--><\/template>/)
+  assert.doesNotMatch(out.html, /data-tylix-await="1"/)
+  assert.ok(parts[2].at < 250, `the block streamed at ${parts[2].at} ms`)
+  const data = JSON.parse(parts[2].text.match(/__tylixAwaitArrived\((.*)\)<\/script>/)[1])
+  assert.deepEqual(data.blocks[0][1].map(([id, phase]) => [id, phase]), [
+    ['0', 'then'],
+    ['0.0', 'catch'],
+  ])
+  assert.deepEqual(data.blocks[0][1][1][2], { $: 'e', v: ['Error', 'bad'] })
+  assert.deepEqual(data.loads.map((l) => [l[0], l[4]]), [['/api/slow', 1]])
+
+  // The browser: the page is adopted, the block shows the server's result
+  // from the start and never shows "wait", and nothing is fetched again.
+  const { w, $, logs } = await open(out.html, assets, (win) => {
+    win.__seen = []
+    new win.MutationObserver(() => {
+      const s = win.document.querySelector('#s')
+      if (s) win.__seen.push(s.textContent)
+    }).observe(win.document, { childList: true, subtree: true, characterData: true })
+  })
+  const hydrate = w.__events.find((e) => e.type === 'hydrate')
+  assert.equal(hydrate.adopted, true, hydrate.reason)
+  assert.equal($('.got').textContent, '7')
+  assert.equal($('.err').textContent, 'bad')
+  assert.equal($('#count').textContent, '2')
+  // "wait" until the piece came in (the parser got there first), then
+  // never again, and the block inside never shows its pending branch.
+  const swapped = w.__seen.findIndex((t) => t.includes('7ab'))
+  assert.ok(swapped >= 0, w.__seen.join(' | '))
+  assert.ok(!w.__seen.slice(swapped).some((t) => t.includes('wait') || t.includes('pending')), w.__seen.join(' | '))
+  assert.deepEqual(w.__fetches, [])
+  assert.equal(w.document.querySelector('template'), null)
+  // The late block finishes in the browser.
+  await until(() => $('.slow').textContent === 'late')
+  assert.deepEqual(logs.filter((l) => !l.includes('rejected')), [])
 })
 
 test('the browser adopts the server nodes: same elements, live events, no refetch', async () => {

@@ -50,7 +50,7 @@ import {
   pickNotFound,
 } from './pageSources.js'
 import { ASSETS_PATH, compressAsset, loadPageBundle, pageRenderSettings, sharedComponents } from './pageBundle.js'
-import { createPageSsr, endPage, streamHead } from './pageSsr.js'
+import { createPageSsr, endPage, streamPart } from './pageSsr.js'
 
 export { errorPageCandidates, isErrorPageFile } from './pageSources.js'
 import {
@@ -370,7 +370,7 @@ export function registerBundleRoutes(router, bundle, { ssr = null, compiler = nu
         html = await ssr(req, html, {
           renderPageOnServer: compiler.renderPageOnServer,
           readAsset,
-          writeHead: (head) => streamHead(res, head),
+          write: (text) => streamPart(res, text),
         })
         endPage(res, html)
         return
@@ -738,7 +738,7 @@ export async function registerPageRoutes(
         html = await ssr(req, html, {
           renderPageOnServer: latestCompiler.renderPageOnServer,
           readAsset: (src) => servedAssets.get(src)?.identity?.toString('utf8') ?? null,
-          writeHead: (head) => streamHead(res, head),
+          write: (text) => streamPart(res, text),
         })
       }
       endPage(res, html)

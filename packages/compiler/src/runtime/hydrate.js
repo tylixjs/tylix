@@ -8,6 +8,15 @@
 //   loads   the API answers the page got (GET /api/...), with how often
 //   order   the creation number of each node in the HTML
 //
+// {{#await}} blocks are sent without numbers, between raw markers
+// (<!--$r:ID-->...<!--$/r-->), and the server streams each one's content
+// again when its promise settles, after the page's scripts: a <template>
+// and a call to __tylixAwaitArrived, which swaps it in and keeps the
+// block's result (and the API answers it took). The page starts at
+// DOMContentLoaded, once they are all in; the browser takes the blocks'
+// content out and renders it itself from those results (awaitBlock in
+// runtime/reactive.js), so it never has to match node for node.
+//
 // The browser restores the states, then runs the same render code once,
 // in the same order, against the server's nodes: each createElement,
 // createTextNode and createComment gets back the server's node with the
@@ -59,6 +68,8 @@ function __tylixEncode(value, seen) {
     if (proto === Map.prototype) return { $: 'm', v: Array.from(value, ([k, v]) => [__tylixEncode(k, seen), __tylixEncode(v, seen)]) }
     if (proto === Set.prototype) return { $: 's', v: Array.from(value, (v) => __tylixEncode(v, seen)) }
     if (proto === RegExp.prototype) return { $: 'r', v: [value.source, value.flags] }
+    // An {{#await}} that failed: its message and name come through.
+    if (Object.prototype.toString.call(value) === '[object Error]') return { $: 'e', v: [String(value.name), String(value.message)] }
     if (proto !== Object.prototype && proto !== null) {
       throw new TypeError('an instance of ' + ((value.constructor && value.constructor.name) || 'a class') + ' cannot be sent to the browser')
     }
@@ -90,6 +101,11 @@ function __tylixDecode(value) {
         return new Set(v.map(__tylixDecode))
       case 'r':
         return new RegExp(v[0], v[1])
+      case 'e': {
+        const err = new Error(v[1])
+        if (v[0] !== 'Error') err.name = v[0]
+        return err
+      }
       case 'o': {
         const out = {}
         for (const key of Object.keys(v)) out[key] = __tylixDecode(v[key])
@@ -111,7 +127,11 @@ function __tylixServeLoads(loads) {
   if (!Array.isArray(loads) || loads.length === 0 || typeof window.fetch !== 'function') return
   const real = window.fetch
   const answers = new Map()
-  for (const [key, status, type, body, count] of loads) answers.set(key, { status, type, body, count })
+  for (const [key, status, type, body, count] of loads) {
+    // Streamed {{#await}} blocks add their own calls of a URL.
+    const before = answers.get(key)
+    answers.set(key, { status, type, body, count: count + (before ? before.count : 0) })
+  }
   const noBody = (status) => status === 101 || status === 204 || status === 205 || status === 304
   const served = function (input, init) {
     try {
@@ -142,6 +162,11 @@ const __TYLIX_MARK_SPLIT = '$s'
 const __TYLIX_MARK_RAW = '$r'
 const __TYLIX_MARK_RAW_END = '$/r'
 const __TYLIX_FREE = -2147483648
+
+// <!--$r--> ({{@html}}) or <!--$r:ID--> ({{#await}} block ID).
+function __tylixIsRawStart(data) {
+  return data === __TYLIX_MARK_RAW || data.startsWith(__TYLIX_MARK_RAW + ':')
+}
 
 function __tylixUnpackOrder(packed) {
   const order = []
@@ -174,7 +199,7 @@ function __tylixClaimTable(app, order) {
         n = next
         continue
       }
-      if (n.nodeType === 8 && n.data === __TYLIX_MARK_RAW) {
+      if (n.nodeType === 8 && __tylixIsRawStart(n.data)) {
         let m = n
         while (m && !(m.nodeType === 8 && m.data === __TYLIX_MARK_RAW_END)) {
           const after = m.nextSibling
@@ -232,6 +257,8 @@ function __tylixHydrate(app, packedOrder, build) {
     placed: new Set(),
     virtual: new WeakMap(),
     failed: null,
+    // Above 0 while an {{#await}} block renders: its nodes are new.
+    paused: 0,
   }
   const fail = (reason) => {
     if (!H.failed) H.failed = reason
@@ -250,6 +277,7 @@ function __tylixHydrate(app, packedOrder, build) {
   const realInsert = NodeProto.insertBefore
 
   const claim = (check, fresh) => {
+    if (H.paused) return fresh()
     const i = H.next++
     if (H.failed) return fresh()
     const node = H.table.get(i)
@@ -290,7 +318,7 @@ function __tylixHydrate(app, packedOrder, build) {
       )
     },
     createDocumentFragment() {
-      H.next++
+      if (!H.paused) H.next++
       return realCreate.createDocumentFragment.call(doc)
     },
   }
@@ -391,6 +419,66 @@ function __tylixHydrate(app, packedOrder, build) {
     if (app.contains(node)) return `${__tylixDescribe(node)} was rendered twice`
   }
   return null
+}
+
+// ---- streamed {{#await}} blocks ----
+//
+// Called by the server's script after each streamed piece, while the page
+// is still loading: data is { blocks: [[id, results]], loads }, with the
+// content of block `id` in the <template data-tylix-await="id"> before the
+// script, and `results` the [id, phase, value] of that block and the ones
+// inside it. A block whose markers aren't found (the parser moved them)
+// keeps what it showed; the browser renders it anyway.
+function __tylixAwaitArrived(data) {
+  const ssr = window.__TYLIX_PAGE_SSR__
+  if (!ssr || !data) return
+  const app = document.getElementById('app')
+  for (const [id, results] of data.blocks || []) {
+    const template = document.querySelector('template[data-tylix-await="' + id + '"]')
+    if (!template) continue
+    const start = app && __tylixFindComment(app, __TYLIX_MARK_RAW + ':' + id)
+    const end = start && __tylixFindComment(start.parentNode, __TYLIX_MARK_RAW_END, start)
+    if (end) {
+      while (start.nextSibling && start.nextSibling !== end) start.parentNode.removeChild(start.nextSibling)
+      start.parentNode.insertBefore(template.content, end)
+    }
+    template.remove()
+    const awaits = (ssr.awaits = ssr.awaits || [])
+    for (let i = awaits.length - 1; i >= 0; i--) {
+      if (awaits[i][0] === id || awaits[i][0].startsWith(id + '.')) awaits.splice(i, 1)
+    }
+    for (const result of results || []) awaits.push(result)
+  }
+  if (Array.isArray(data.loads)) ssr.loads = (ssr.loads || []).concat(data.loads)
+  const script = document.currentScript
+  if (script && script.parentNode) script.parentNode.removeChild(script)
+}
+
+// The first comment with this text under root, after `after` (a sibling).
+function __tylixFindComment(root, text, after) {
+  if (after) {
+    for (let n = after.nextSibling; n; n = n.nextSibling) if (n.nodeType === 8 && n.data === text) return n
+    return null
+  }
+  const walker = document.createTreeWalker(root, 128)
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) if (n.data === text) return n
+  return null
+}
+
+// Whether two values would reach the browser the same (__tylixEncode).
+function __tylixSameValue(a, b) {
+  try {
+    return JSON.stringify(__tylixEncode(a)) === JSON.stringify(__tylixEncode(b))
+  } catch {
+    return false
+  }
+}
+
+// The server's results for its {{#await}} blocks, decoded, by id.
+function __tylixAwaitResults(ssr) {
+  const records = new Map()
+  for (const [id, phase, value] of ssr.awaits || []) records.set(id, [phase, __tylixDecode(value)])
+  return records
 }
 
 function __tylixDescribe(node) {

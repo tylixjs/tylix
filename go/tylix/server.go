@@ -703,8 +703,9 @@ func (s *server) renderFailure(info *RequestInfo, r *http.Request, f *failure) *
 // The response streams (contract/pages/render.md): the worker sends the top
 // of the document before it renders, and it goes out at once, so the
 // browser fetches the stylesheets and scripts while the page waits for its
-// data; the rest follows when the render is done, or the plain document
-// from where the top ended when it fails.
+// data; then the page, and each {{#await}} block as it settles, each as it
+// comes. The rest follows when the render is done, or the plain document
+// from where the last part ended when it fails.
 func (s *server) serverRenderPage(html []byte, info *RequestInfo, r *http.Request) *response {
 	page := func(body []byte) *response {
 		res := htmlResponse(200, "text/html", body)
@@ -738,7 +739,9 @@ func (s *server) serverRenderPage(html []byte, info *RequestInfo, r *http.Reques
 		head   []byte
 		resume int
 	}
-	parts := make(chan pagePart, 1)
+	// The head, the page, at most 64 {{#await}} pieces (renderOnServer.js),
+	// so the render never waits on a slow client.
+	parts := make(chan pagePart, 72)
 	outcomes := make(chan renderOutcome, 1)
 	go func() {
 		outcomes <- s.pageRenderer.renderPage(r.Context(), info.URL, origin, r.UserAgent(), r.Header.Get("Accept-Language"), html, load,
@@ -776,12 +779,34 @@ func (s *server) serverRenderPage(html []byte, info *RequestInfo, r *http.Reques
 	res := page(nil)
 	res.header.Set("X-Accel-Buffering", "no")
 	res.stream = func(w http.ResponseWriter) {
-		_, _ = w.Write(part.head)
-		_ = http.NewResponseController(w).Flush()
-		if !finished {
-			out = <-outcomes
+		flusher := http.NewResponseController(w)
+		resume := part.resume
+		write := func(p pagePart) {
+			_, _ = w.Write(p.head)
+			_ = flusher.Flush()
+			resume = p.resume
 		}
-		_, _ = w.Write(finish(out, part.resume))
+		write(*part)
+		for !finished {
+			select {
+			case p := <-parts:
+				write(p)
+			case out = <-outcomes:
+				finished = true
+			}
+		}
+		// Parts are sent before renderPage returns: any left are in the
+		// channel.
+		for {
+			select {
+			case p := <-parts:
+				write(p)
+				continue
+			default:
+			}
+			break
+		}
+		_, _ = w.Write(finish(out, resume))
 	}
 	return res
 }

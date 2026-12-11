@@ -873,17 +873,39 @@ const commentData = (s) => s.replace(/--/g, '- -').replace(/^>/, ' >').replace(/
 // number of the server node behind it. A negative number (-1 - n) marks an
 // element whose own children are not the render's (a <textarea> showing
 // its value), so the browser leaves them be.
+//
+// An {{#await}} block's content (its start marker has `__awaitEnd`, see
+// ssr/environment.js) goes between raw markers, <!--$r:ID--> and
+// <!--$/r-->, without numbers: the browser renders it itself.
 export function serializeChildren(parent) {
   const out = { html: '', order: [] }
   writeChildren(parent, out, null)
   return out
 }
 
-function writeChildren(parent, out, parentEl) {
+// The HTML between two siblings, as an {{#await}} block's content: no
+// numbers and no markers, for the browser never claims it.
+export function serializeRange(start, end) {
+  const out = { html: '', order: null, plain: true }
+  const parent = start.parentNode
+  writeChildren(parent, out, parent && parent.nodeType === 1 ? parent : null, start.nextSibling, end)
+  return out.html
+}
+
+function writeChildren(parent, out, parentEl, from = parent.firstChild, to = null) {
   const raw = parentEl && parentEl.namespaceURI === HTML_NS && RAW_TEXT.has(parentEl.localName)
   let previousWasText = false
   let first = true
-  for (let n = parent.firstChild; n; n = n.nextSibling) {
+  for (let n = from; n && n !== to; n = n.nextSibling) {
+    const end = n.__awaitEnd
+    if (end && !out.plain && end.parentNode === parent) {
+      writeNode(n, out)
+      out.html += `<!--${MARK_RAW}:${n.__await}-->${serializeRange(n, end)}<!--${MARK_RAW_END}-->`
+      n = end.previousSibling
+      previousWasText = false
+      first = false
+      continue
+    }
     if (n.nodeType === 3) {
       if (raw) {
         out.html += n.data
@@ -892,13 +914,13 @@ function writeChildren(parent, out, parentEl) {
         continue
       }
       if (n.data === '') {
-        out.html += `<!--${MARK_EMPTY}-->`
+        if (!out.plain) out.html += `<!--${MARK_EMPTY}-->`
         if (out.order) out.order.push(numberOf(n))
         previousWasText = false
         first = false
         continue
       }
-      if (previousWasText) out.html += `<!--${MARK_SPLIT}-->`
+      if (previousWasText && !out.plain) out.html += `<!--${MARK_SPLIT}-->`
       let data = n.data
       if (first && parentEl && LEADING_NEWLINE.has(parentEl.localName) && data.startsWith('\n')) data = '\n' + data
       out.html += escapeText(data)
@@ -914,7 +936,7 @@ function writeChildren(parent, out, parentEl) {
 
 function writeNode(n, out) {
   if (n.nodeType === -1) {
-    out.html += `<!--${MARK_RAW}-->${n.html}<!--${MARK_RAW_END}-->`
+    out.html += out.plain ? n.html : `<!--${MARK_RAW}-->${n.html}<!--${MARK_RAW_END}-->`
     return
   }
   if (n.nodeType === 8) {
@@ -923,7 +945,7 @@ function writeNode(n, out) {
     return
   }
   if (n.nodeType === 3) {
-    out.html += n.data === '' ? `<!--${MARK_EMPTY}-->` : escapeText(n.data)
+    out.html += n.data === '' ? (out.plain ? '' : `<!--${MARK_EMPTY}-->`) : escapeText(n.data)
     if (out.order) out.order.push(numberOf(n))
     return
   }

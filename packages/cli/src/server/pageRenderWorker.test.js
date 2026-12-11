@@ -50,7 +50,7 @@ function startWorker() {
   }
 }
 
-test('a streamed render sends the head first, then the rest', async () => {
+test('a streamed render sends the head first, then the page, then the rest', async () => {
   const caps = fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-worker-caps-'))
   fs.writeFileSync(
     path.join(caps, 'Greeting.tyx'),
@@ -100,13 +100,21 @@ test('a streamed render sends the head first, then the rest', async () => {
     // `resume` is a byte offset into the document sent: the plain document
     // goes on from there (the loading screen).
     assert.ok(document.subarray(resume).toString('utf8').startsWith('<div id="tylix-loading-screen"'))
+    // Then the page, up to its script; after it the document goes on as
+    // the original, and that is what done has.
+    const parts = streamed.filter((m) => m.header.part)
+    assert.equal(parts.length, 2)
+    const page = parts[1].body.toString('utf8')
+    assert.ok(page.startsWith('<div id="app"><h1>Hi<!--$s--> é</h1></div>'), page.slice(0, 80))
+    const tail = document.subarray(parts[1].header.part.resume).toString('utf8')
+    assert.match(tail, /^\s*<\/body>/)
     const done = streamed.at(-1).header.done
-    assert.ok(done.html.startsWith('<div id="app"><h1>Hi<!--$s--> é</h1></div>'), done.html.slice(0, 80))
+    assert.equal(done.html, tail)
 
     // Without `stream`: no part, the whole document in done.
     const whole = await render(2, false)
     assert.equal(whole.filter((m) => m.header.part).length, 0)
-    assert.equal(whole.at(-1).header.done.html, head + done.html)
+    assert.equal(whole.at(-1).header.done.html, head + page + done.html)
   } finally {
     worker.stop()
     fs.rmSync(caps, { recursive: true, force: true })

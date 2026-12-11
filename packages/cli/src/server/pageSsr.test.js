@@ -109,8 +109,10 @@ test('pages are rendered on the server, from the bundle and compiled alike', asy
       assert.match(ann.body, /window\.__TYLIX_PAGE_SSR__=/)
       assert.equal(ann.headers['Cache-Control'], 'private, no-cache')
       // Streamed: the head first, with preload hints for the shared
-      // scripts and without the loading screen, then the rendered rest.
-      assert.equal(ann.chunks.length, 2)
+      // scripts and without the loading screen, then the rendered page,
+      // then the end of the document.
+      assert.equal(ann.chunks.length, 3)
+      assert.match(ann.chunks[2], /^\s*<\/body>/)
       assert.equal(ann.headers['X-Accel-Buffering'], 'no')
       assert.match(ann.chunks[0], /<link rel="stylesheet" href="\/tailwind\.css[^"]*">/)
       assert.match(ann.chunks[0], /<link rel="preload" href="\/_tylix\/assets\/runtime\.[0-9a-f]+\.js" as="script">/)

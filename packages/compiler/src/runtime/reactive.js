@@ -760,6 +760,110 @@ export function clearRange(start, end) {
   while (start.nextSibling && start.nextSibling !== end) start.nextSibling.remove()
 }
 
+// {{#await}}: promiseOf() is the block's expression and render(phase,
+// value) builds its branch for "pending", "then" or "catch". One effect
+// follows the expression and where its promise is, in a plain holder, then
+// bumps a counter; the range effect reads the counter and renders the
+// matching branch, so everything it creates has a normal owner and is
+// disposed on the next run. A promise that settles after a newer one
+// replaced it is ignored. `where` labels a rejection the block has no
+// {{#catch}} for (null when it has one).
+//
+// Server rendering streams these blocks (ssr/environment.js,
+// runtime/hydrate.js). Each block has an id, the same on the server and in
+// the browser: its number among the blocks the page's first build makes
+// ("0", "1"), or for a block inside another one's branch, that block's id
+// and its number in that branch ("0.1"). The server renders a block's
+// content without node numbers (__tylixAwaitServer), sends the page with
+// it, then each block's content again as its promise settles. The browser
+// never claims that content: it renders it itself, from the server's
+// result for the block (__tylixAwaitRecords) instead of starting pending.
+export let __tylixAwaitServer = null
+export let __tylixAwaitRecords = null
+let awaitScope = null
+let awaitCount = 0
+
+// Before a page's first build: ids start again from "0".
+export function __tylixAwaitReset() {
+  awaitCount = 0
+  awaitScope = null
+}
+
+export function awaitBlock(fx, start, end, promiseOf, render, where) {
+  const id = awaitScope ? awaitScope.id + '.' + awaitScope.n++ : String(awaitCount++)
+  const holder = { phase: 'pending', value: undefined, token: 0 }
+  const signal = reactive({ n: 0 })
+  const server = __tylixAwaitServer
+  const record = __tylixAwaitRecords ? __tylixAwaitRecords.get(id) : undefined
+  const bump = () =>
+    untracked(() => {
+      signal.n++
+    })
+  if (server) server.block(id, start, end)
+  fx(() => {
+    // The server's first pass only loads the page's own data.
+    if (server && server.pass === 1) return
+    const p = promiseOf()
+    const token = ++holder.token
+    if (p != null && typeof p.then === 'function') {
+      if (token === 1 && record) {
+        holder.phase = record[0]
+        holder.value = record[1]
+      } else {
+        holder.phase = 'pending'
+        holder.value = undefined
+      }
+      // Started from the server's result: the browser's own answer, when it
+      // is the same, leaves what is on screen (and the blocks inside) be.
+      const settle = (phase, value) => {
+        if (holder.token !== token) return
+        const same = token === 1 && record && record[0] === phase && __tylixSameValue(record[1], value)
+        holder.phase = phase
+        holder.value = value
+        if (!same) bump()
+      }
+      const settled = Promise.resolve(p).then(
+        (v) => settle('then', v),
+        (e) => {
+          if (holder.token !== token) return
+          if (where) console.error(where, e)
+          settle('catch', e)
+        },
+      )
+      if (server) server.wait(settled)
+    } else {
+      holder.phase = 'then'
+      holder.value = p
+    }
+    bump()
+  })
+  effect(() => {
+    signal.n
+    clearRange(start, end)
+    const outer = awaitScope
+    awaitScope = { id, n: 0 }
+    let frag
+    try {
+      const build = () => render(holder.phase, holder.value)
+      if (server) frag = server.quietly(build)
+      else if (__tylixHydration) {
+        // The server's content was taken out (runtime/hydrate.js): this
+        // one is new, and claims nothing.
+        __tylixHydration.paused++
+        try {
+          frag = build()
+        } finally {
+          __tylixHydration.paused--
+        }
+      } else frag = build()
+    } finally {
+      awaitScope = outer
+    }
+    if (frag && end.parentNode) end.parentNode.insertBefore(frag, end)
+    if (server) server.rendered(id, holder.phase, holder.value)
+  })
+}
+
 // {{#if}} / {{#else if}} / {{#else}}: choose() returns which branch shows
 // (-1 for none) and render(i) builds it. The branch is rebuilt only when
 // a different one is chosen, not every time something its condition
