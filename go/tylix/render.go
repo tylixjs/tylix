@@ -230,6 +230,12 @@ type workerMessage struct {
 		Error string `json:"error"`
 		Quiet bool   `json:"quiet"`
 	} `json:"failed"`
+	// The start of a streamed page (contract/pages/render.md), whose bytes
+	// are the frame's body: the only message whose body is kept.
+	Part *struct {
+		Resume int64 `json:"resume"`
+	} `json:"part"`
+	Body []byte `json:"-"`
 }
 
 type renderWorker struct {
@@ -478,12 +484,17 @@ func readWorkerFrame(r *bufio.Reader) (*workerMessage, error) {
 	if bodyLen > maxRenderFrame {
 		return nil, errors.New("the render worker sent a malformed frame")
 	}
-	if _, err := io.CopyN(io.Discard, r, int64(bodyLen)); err != nil {
-		return nil, fmt.Errorf("reading from the render worker: %w", err)
-	}
 	var m workerMessage
 	if err := json.Unmarshal(header, &m); err != nil {
 		return nil, errors.New("the render worker sent a header that is not JSON")
+	}
+	if m.Part != nil {
+		m.Body = make([]byte, bodyLen)
+		if _, err := io.ReadFull(r, m.Body); err != nil {
+			return nil, fmt.Errorf("reading from the render worker: %w", err)
+		}
+	} else if _, err := io.CopyN(io.Discard, r, int64(bodyLen)); err != nil {
+		return nil, fmt.Errorf("reading from the render worker: %w", err)
 	}
 	return &m, nil
 }
@@ -830,7 +841,7 @@ func (p *renderPool) render(ctx context.Context, url string, session, errObj *or
 		errValue = errObj
 	}
 	request := ordered.New("url", url, "session", sessionValue, "error", errValue)
-	out, err := p.exchange(ctx, request, nil, false, load)
+	out, err := p.exchange(ctx, request, nil, false, load, nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			return renderOutcome{err: fmt.Sprintf("the render took longer than %d ms (TYLIX_RENDER_TIMEOUT_MS)", p.opts.timeout.Milliseconds())}
@@ -843,14 +854,19 @@ func (p *renderPool) render(ctx context.Context, url string, session, errObj *or
 // renderPage renders a native .tyx page from its finished document
 // (contract/pages/render.md). load answers the page's API calls and the
 // worker's requests for the shared script files (/_tylix/assets/...). The
-// outcome's html is the whole document.
-func (p *renderPool) renderPage(ctx context.Context, url, origin, userAgent, language string, document []byte, load func(url string) (int, []byte)) (out renderOutcome) {
+// outcome's html is the whole document, or with onPart, what follows the
+// part given there: the worker sends the start of the document before it
+// renders (resume is the byte offset in document where it goes on), and
+// only one that never sent a part (an older one) gives the whole document.
+// onPart is called before renderPage returns.
+func (p *renderPool) renderPage(ctx context.Context, url, origin, userAgent, language string, document []byte, load func(url string) (int, []byte), onPart func(head []byte, resume int)) (out renderOutcome) {
 	p.startMonitor()
 	started := time.Now()
 	defer func() { p.record(out, time.Since(started)) }()
 	ctx, cancel := context.WithTimeout(ctx, p.opts.timeout)
 	defer cancel()
-	out, err := p.exchange(ctx, ordered.New("url", url, "origin", origin, "userAgent", userAgent, "language", language), document, true, load)
+	request := ordered.New("url", url, "origin", origin, "userAgent", userAgent, "language", language, "stream", onPart != nil)
+	out, err := p.exchange(ctx, request, document, true, load, onPart)
 	if err != nil {
 		if ctx.Err() != nil {
 			return renderOutcome{err: fmt.Sprintf("the render took longer than %d ms (TYLIX_RENDER_TIMEOUT_MS)", p.opts.timeout.Milliseconds())}
@@ -862,8 +878,8 @@ func (p *renderPool) renderPage(ctx context.Context, url, origin, userAgent, lan
 
 // exchange sends request (the render part) with body, answers its loads
 // (and, with assets, its requests for /_tylix/assets/ files) and returns
-// the result.
-func (p *renderPool) exchange(ctx context.Context, request *ordered.Object, body []byte, assets bool, load func(string) (int, []byte)) (renderOutcome, error) {
+// the result. onPart gets the start of a streamed page.
+func (p *renderPool) exchange(ctx context.Context, request *ordered.Object, body []byte, assets bool, load func(string) (int, []byte), onPart func([]byte, int)) (renderOutcome, error) {
 	w, err := p.pick()
 	if err != nil {
 		return renderOutcome{}, err
@@ -916,6 +932,13 @@ func (p *renderPool) exchange(ctx context.Context, request *ordered.Object, body
 				return renderOutcome{}, errors.New(dead)
 			}
 			switch {
+			case m.Part != nil:
+				// Only the first, and only when one was asked for.
+				if onPart != nil {
+					resume := int(min(max(m.Part.Resume, 0), int64(len(body))))
+					onPart(m.Body, resume)
+					onPart = nil
+				}
 			case m.Load != nil:
 				seq, target := m.Load.Seq, m.Load.URL
 				asset := assets && strings.HasPrefix(target, assetsPath)

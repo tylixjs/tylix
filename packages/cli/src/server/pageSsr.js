@@ -11,6 +11,12 @@
 // Only for a browser loading the page (or a crawler): a fetch from client
 // navigation gets the plain document, since the page renders in the
 // browser anyway.
+//
+// The response streams: the top of the document (stylesheets, and preload
+// hints for the shared scripts) goes out at once, the rest when the render
+// is done, so the browser downloads the files while the server waits for
+// the page's data. The status (200) and headers are decided before the
+// render; a failed render continues with the plain document after the head.
 import { createInProcessRequest } from '../frontend/session.js'
 
 export function ssrSettings(value) {
@@ -34,11 +40,32 @@ export function renderTimeoutMs(env = process.env) {
   return Number.isFinite(ms) && ms > 0 ? ms : 2000
 }
 
-// serverRender(req, html, { renderPageOnServer, readAsset }) -> html
+// Sends the top of a server-rendered page: status and headers, then `head`.
+// `X-Accel-Buffering: no` asks nginx not to hold it back until the rest.
+export function streamHead(res, head) {
+  if (res.destroyed) return
+  res.statusCode = 200
+  res.setHeader('Content-Type', 'text/html')
+  res.setHeader('X-Accel-Buffering', 'no')
+  res.write(head)
+}
+
+// Ends a page response: the whole page, or what follows the streamed head.
+export function endPage(res, html) {
+  if (res.headersSent) {
+    if (!res.destroyed) res.end(html)
+    return
+  }
+  res.setHeader('Content-Type', 'text/html')
+  res.end(html)
+}
+
+// serverRender(req, html, { renderPageOnServer, readAsset, writeHead }) ->
+// the document, or with writeHead(head) called, what follows the head.
 export function createPageSsr(router, { production = false, timeoutMs = renderTimeoutMs() } = {}) {
   const request = createInProcessRequest(router)
 
-  return async function serverRender(req, html, { renderPageOnServer, readAsset }) {
+  return async function serverRender(req, html, { renderPageOnServer, readAsset, writeHead = null }) {
     if (!wantsServerRender(req) || typeof renderPageOnServer !== 'function') return html
     const forward = {}
     for (const name of ['cookie', 'authorization', 'accept-language', 'user-agent']) {
@@ -53,6 +80,13 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
       }
       return { status: answer.status, type: 'application/json', body: data === undefined ? '' : JSON.stringify(data) }
     }
+    let streamed = false
+    const onHead = writeHead
+      ? (head) => {
+          streamed = true
+          writeHead(head)
+        }
+      : null
     const host = req.headers?.host
     const origin = host ? `${req.secure ? 'https' : 'http'}://${host}` : 'http://localhost'
     const result = await renderPageOnServer({
@@ -65,14 +99,16 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
       userAgent: req.headers?.['user-agent'] ?? '',
       language: String(req.headers?.['accept-language'] ?? '').split(',')[0].trim(),
       warn: !production,
+      onHead,
     })
-    if (result.rendered) return result.html
-    if (!result.quiet) {
+    if (!result.rendered && !result.quiet) {
       console.error(
         `[tylix] Server render of ${String(req.url).split('?')[0]} failed${req.id ? ` (request ${req.id})` : ''}; the page renders in the browser instead:`,
         result.error,
       )
     }
-    return html
+    // A compiler from before streaming never calls onHead.
+    if (streamed) return result.rest
+    return result.rendered ? result.html : html
   }
 }

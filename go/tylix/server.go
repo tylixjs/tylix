@@ -38,6 +38,9 @@ type response struct {
 	header  http.Header
 	body    []byte
 	failure *failure
+	// Writes the body instead of body, as it comes (a server-rendered
+	// page); the request is logged when it returns.
+	stream func(w http.ResponseWriter)
 }
 
 func jsonResponse(status int, body any) *response {
@@ -359,12 +362,20 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.applySecurityHeaders(&info, res.header)
 	compressJSON(res, r, s.config.CompressMinBytes)
-	s.logRequest(&info, res.status, time.Since(started))
 
 	h := w.Header()
 	for k, v := range res.header {
 		h[k] = v
 	}
+	if res.stream != nil {
+		w.WriteHeader(res.status)
+		if r.Method != http.MethodHead {
+			res.stream(w)
+		}
+		s.logRequest(&info, res.status, time.Since(started))
+		return
+	}
+	s.logRequest(&info, res.status, time.Since(started))
 	if res.status != 204 && res.status != 304 && h.Get("Content-Length") == "" {
 		h.Set("Content-Length", strconv.Itoa(len(res.body)))
 	}
@@ -688,39 +699,90 @@ func (s *server) renderFailure(info *RequestInfo, r *http.Request, f *failure) *
 // crawler). Client navigation's fetch gets the plain document, as does any
 // request when the render fails. Never cached by a shared cache: it can
 // hold the visitor's own data.
+//
+// The response streams (contract/pages/render.md): the worker sends the top
+// of the document before it renders, and it goes out at once, so the
+// browser fetches the stylesheets and scripts while the page waits for its
+// data; the rest follows when the render is done, or the plain document
+// from where the top ended when it fails.
 func (s *server) serverRenderPage(html []byte, info *RequestInfo, r *http.Request) *response {
+	page := func(body []byte) *response {
+		res := htmlResponse(200, "text/html", body)
+		res.header.Set("Cache-Control", "private, no-cache")
+		return res
+	}
 	mode := r.Header.Get("Sec-Fetch-Mode")
 	navigationFetch := r.Header.Get("X-Tylix-Navigation") != "" || (mode != "" && mode != "navigate")
-	body := html
-	if !navigationFetch && r.Method == http.MethodGet {
-		load := func(url string) (int, []byte) {
-			if strings.HasPrefix(url, assetsPath) {
-				data, _, err := s.pages.Asset(url, "")
-				if err != nil || data == nil {
-					return 404, nil
-				}
-				return 200, data
+	if navigationFetch || r.Method != http.MethodGet {
+		return page(html)
+	}
+	load := func(url string) (int, []byte) {
+		if strings.HasPrefix(url, assetsPath) {
+			data, _, err := s.pages.Asset(url, "")
+			if err != nil || data == nil {
+				return 404, nil
 			}
-			return s.inProcessGet(r, info, url, pageVisitorHeaders)
+			return 200, data
 		}
-		scheme := "http"
-		if s.config.TrustProxy && r.Header.Get("X-Forwarded-Proto") == "https" {
-			scheme = "https"
+		return s.inProcessGet(r, info, url, pageVisitorHeaders)
+	}
+	scheme := "http"
+	if s.config.TrustProxy && r.Header.Get("X-Forwarded-Proto") == "https" {
+		scheme = "https"
+	}
+	origin := "http://localhost"
+	if r.Host != "" {
+		origin = scheme + "://" + r.Host
+	}
+	type pagePart struct {
+		head   []byte
+		resume int
+	}
+	parts := make(chan pagePart, 1)
+	outcomes := make(chan renderOutcome, 1)
+	go func() {
+		outcomes <- s.pageRenderer.renderPage(r.Context(), info.URL, origin, r.UserAgent(), r.Header.Get("Accept-Language"), html, load,
+			func(head []byte, resume int) { parts <- pagePart{head, resume} })
+	}()
+	// What follows the top: the rendered rest, or the plain document from
+	// resume on (the whole of it when nothing was sent yet).
+	finish := func(out renderOutcome, resume int) []byte {
+		if out.page {
+			return []byte(out.html)
 		}
-		origin := "http://localhost"
-		if r.Host != "" {
-			origin = scheme + "://" + r.Host
-		}
-		out := s.pageRenderer.renderPage(r.Context(), info.URL, origin, r.UserAgent(), r.Header.Get("Accept-Language"), html, load)
-		switch {
-		case out.page:
-			body = []byte(out.html)
-		case out.err != "" && !out.quiet:
+		if out.err != "" && !out.quiet {
 			s.log.Error("Server rendering of "+info.Path+" failed; the page renders in the browser instead: "+out.err, "requestId", info.ID)
 		}
+		return html[resume:]
 	}
-	res := htmlResponse(200, "text/html", body)
-	res.header.Set("Cache-Control", "private, no-cache")
+	var part *pagePart
+	var out renderOutcome
+	finished := false
+	select {
+	case p := <-parts:
+		part = &p
+	case out = <-outcomes:
+		finished = true
+		// A part is sent before renderPage returns.
+		select {
+		case p := <-parts:
+			part = &p
+		default:
+		}
+	}
+	if part == nil {
+		return page(finish(out, 0))
+	}
+	res := page(nil)
+	res.header.Set("X-Accel-Buffering", "no")
+	res.stream = func(w http.ResponseWriter) {
+		_, _ = w.Write(part.head)
+		_ = http.NewResponseController(w).Flush()
+		if !finished {
+			out = <-outcomes
+		}
+		_, _ = w.Write(finish(out, part.resume))
+	}
 	return res
 }
 

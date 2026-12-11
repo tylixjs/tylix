@@ -61,6 +61,18 @@ async fn small() -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
+// For streamed server renders: the page waits on it.
+async fn slow() -> Json<Value> {
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    Json(json!({ "ok": true }))
+}
+
+// Longer than the server render may take (TYLIX_RENDER_TIMEOUT_MS=1000).
+async fn stuck() -> Json<Value> {
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    Json(json!({ "ok": true }))
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut app_dir = None;
@@ -93,6 +105,8 @@ fn main() {
         r.post("/api/conformance/signup", signup);
         r.get("/api/conformance/big", big);
         r.get("/api/conformance/small", small);
+        r.get("/api/conformance/slow", slow);
+        r.get("/api/conformance/stuck", stuck);
     })
     .run();
 }

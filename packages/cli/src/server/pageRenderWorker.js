@@ -36,8 +36,8 @@ function frame(header, body = Buffer.alloc(0)) {
   return out
 }
 
-function send(header) {
-  process.stdout.write(frame(header))
+function send(header, body) {
+  process.stdout.write(frame(header, body))
 }
 
 // The version of @tylix/compiler this worker renders with. A bundle built
@@ -77,7 +77,11 @@ async function main() {
   const assets = new Map() // URL -> code
   const renders = new Map() // id -> { loads: Map<seq, resolve>, seq, cancelled }
 
-  async function start(id, { url, origin, userAgent, language }, document) {
+  // With `stream`, the start of the document goes back as a `part` before
+  // the render (renderPageOnServer's onHead): `resume` is the byte offset in
+  // the document the backend sent where it goes on after that part, should
+  // the render fail. `done.html` is then only what follows the part.
+  async function start(id, { url, origin, userAgent, language, stream }, document) {
     const state = { loads: new Map(), seq: 0, cancelled: false }
     renders.set(id, state)
     const ask = (target) => {
@@ -102,8 +106,15 @@ async function main() {
       assets.set(src, code)
       return code
     }
+    const html = document.toString('utf8')
+    const onHead = stream
+      ? (head, resumeAt) => {
+          if (!state.cancelled) send({ id, part: { resume: Buffer.byteLength(html.slice(0, resumeAt)) } }, Buffer.from(head))
+        }
+      : null
     const out = await renderPageOnServer({
-      html: document.toString('utf8'),
+      html,
+      onHead,
       url,
       origin: origin || 'http://localhost',
       userAgent: userAgent ?? '',
@@ -115,7 +126,7 @@ async function main() {
     })
     renders.delete(id)
     if (state.cancelled) return
-    if (out.rendered) send({ id, done: { status: 200, html: out.html } })
+    if (out.rendered) send({ id, done: { status: 200, html: out.rest ?? out.html } })
     else send({ id, failed: { error: String(out.error?.stack ?? out.error), quiet: Boolean(out.quiet) } })
   }
 

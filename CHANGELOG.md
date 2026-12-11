@@ -58,6 +58,13 @@ All Tylix packages share one version number and are released together.
   frontends, and send the same documents as Node, byte for byte
   (`contract/http`). The worker must run the compiler the bundle was built
   with.
+- The top of a server-rendered page (stylesheets, `app/head.html`, and a
+  hint to fetch the page's scripts) goes out before the render starts, so
+  the browser downloads them while the server waits for the page's API
+  calls. A render that fails or times out after that continues with the
+  plain page. Sent with `X-Accel-Buffering: no`, so nginx passes it on.
+  On Rust and Go, such a page is logged when it has been sent in full, as
+  on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
 ### Native `.tyx` pages: shared script files and client navigation

@@ -34,19 +34,34 @@ function apiRouter() {
 }
 
 async function get(router, url, headers = {}) {
+  return send(router, url, headers)
+}
+
+async function send(router, url, headers) {
   const res = {
     statusCode: 200,
     headers: {},
     body: null,
+    // What went out, write by write: a streamed page is two.
+    chunks: [],
+    headersSent: false,
+    destroyed: false,
     status(code) {
       this.statusCode = code
       return this
     },
     setHeader(k, v) {
+      if (this.headersSent) throw new Error(`${k} set after the headers were sent`)
       this.headers[k] = v
     },
+    write(chunk) {
+      this.headersSent = true
+      this.chunks.push(String(chunk))
+    },
     end(body) {
-      this.body = String(body)
+      if (body !== undefined) this.chunks.push(String(body))
+      this.headersSent = true
+      this.body = this.chunks.join('')
     },
     json(data) {
       this.end(JSON.stringify(data))
@@ -93,13 +108,49 @@ test('pages are rendered on the server, from the bundle and compiled alike', asy
       assert.match(ann.body, /<div id="app"><h1 id="greeting">Hello Ann<\/h1><\/div>/)
       assert.match(ann.body, /window\.__TYLIX_PAGE_SSR__=/)
       assert.equal(ann.headers['Cache-Control'], 'private, no-cache')
+      // Streamed: the head first, with preload hints for the shared
+      // scripts and without the loading screen, then the rendered rest.
+      assert.equal(ann.chunks.length, 2)
+      assert.equal(ann.headers['X-Accel-Buffering'], 'no')
+      assert.match(ann.chunks[0], /<link rel="stylesheet" href="\/tailwind\.css[^"]*">/)
+      assert.match(ann.chunks[0], /<link rel="preload" href="\/_tylix\/assets\/runtime\.[0-9a-f]+\.js" as="script">/)
+      assert.doesNotMatch(ann.chunks[0], /tylix-loading-screen|<div id="app">/)
+      assert.ok(ann.chunks[1].startsWith('<div id="app"><h1 id="greeting">'))
       // Another visitor, another page.
       assert.match((await get(router, '/')).body, /<h1 id="greeting">Hello guest<\/h1>/)
       // Client navigation renders in the browser: the plain document.
       const nav = await get(router, '/', { cookie: 'who=Ann', 'x-tylix-navigation': '1' })
       assert.match(nav.body, /<div id="app"><\/div>/)
       assert.doesNotMatch(nav.body, /__TYLIX_PAGE_SSR__/)
+      assert.equal(nav.chunks.length, 1)
     }
+
+    // A render that takes too long: the head is out, the plain document
+    // follows it, loading screen and all, and the page renders in the
+    // browser.
+    const slowRouter = new Router()
+    slowRouter.get('/api/greeting', async (req, res) => {
+      await new Promise((r) => setTimeout(r, 200))
+      res.json({ text: 'late' })
+    })
+    registerBundleRoutes(slowRouter, loaded.bundle, { ssr: createPageSsr(slowRouter, { production: true, timeoutMs: 30 }), compiler })
+    const logged = []
+    const error = console.error
+    console.error = (...args) => logged.push(args.join(' '))
+    let slow
+    try {
+      slow = await get(slowRouter, '/')
+    } finally {
+      console.error = error
+    }
+    assert.equal(slow.chunks.length, 2)
+    assert.equal(slow.statusCode, 200)
+    assert.ok(slow.chunks[1].startsWith('<div id="tylix-loading-screen"'))
+    assert.match(slow.chunks[1], /<div id="app"><\/div>/)
+    assert.doesNotMatch(slow.body, /__TYLIX_PAGE_SSR__/)
+    assert.match(logged.join('\n'), /longer than 30 ms/)
+    const plain = await loaded.bundle.render('Home.html', {})
+    assert.equal(slow.body.replace(/<link rel="preload" [^>]+>\n {2}/g, ''), Buffer.isBuffer(plain) ? plain.toString('utf8') : String(plain))
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }

@@ -50,7 +50,7 @@ import {
   pickNotFound,
 } from './pageSources.js'
 import { ASSETS_PATH, compressAsset, loadPageBundle, pageRenderSettings, sharedComponents } from './pageBundle.js'
-import { createPageSsr } from './pageSsr.js'
+import { createPageSsr, endPage, streamHead } from './pageSsr.js'
 
 export { errorPageCandidates, isErrorPageFile } from './pageSources.js'
 import {
@@ -365,9 +365,15 @@ export function registerBundleRoutes(router, bundle, { ssr = null, compiler = nu
     router.get(page.route, async (req, res) => {
       let html = await bundle.render(page.file, req.params)
       if (ssr && compiler) {
-        html = await ssr(req, html, { renderPageOnServer: compiler.renderPageOnServer, readAsset })
         // A rendered page can hold the visitor's own data.
         res.setHeader('Cache-Control', 'private, no-cache')
+        html = await ssr(req, html, {
+          renderPageOnServer: compiler.renderPageOnServer,
+          readAsset,
+          writeHead: (head) => streamHead(res, head),
+        })
+        endPage(res, html)
+        return
       }
       sendHtml(res, 200, html)
     })
@@ -727,14 +733,15 @@ export async function registerPageRoutes(
       let { html, ok } = await renderFileSafely(filePath, req.params, { requestId: req.id, path: req.url })
       if (!ok) res.status(500)
       else if (ssr && latestCompiler) {
+        // A rendered page can hold the visitor's own data.
+        res.setHeader('Cache-Control', 'private, no-cache')
         html = await ssr(req, html, {
           renderPageOnServer: latestCompiler.renderPageOnServer,
           readAsset: (src) => servedAssets.get(src)?.identity?.toString('utf8') ?? null,
+          writeHead: (head) => streamHead(res, head),
         })
-        // A rendered page can hold the visitor's own data.
-        res.setHeader('Cache-Control', 'private, no-cache')
       }
-      res.end(html)
+      endPage(res, html)
     })
     if (routePath !== '/' || filePath !== discovered.homeFile) registered.push(routePath)
   }

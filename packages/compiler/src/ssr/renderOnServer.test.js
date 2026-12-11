@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import jsdom from 'jsdom'
 import { renderPageDocument, renderSharedAssets, ASSETS_PATH } from '../renderPageDocument.js'
-import { renderPageOnServer, readPageDocument } from './renderOnServer.js'
+import { renderPageOnServer, readPageDocument, documentHead } from './renderOnServer.js'
 
 const { JSDOM, requestInterceptor, VirtualConsole } = jsdom
 const missing = '/nonexistent'
@@ -219,6 +219,62 @@ test('the server renders the page and its layout, with what the browser needs', 
   assert.deepEqual(payload.states.Posts.at, { $: 'd', v: 86400000 })
   assert.deepEqual(payload.loads, [['/api/posts', 200, 'application/json', JSON.stringify(POSTS), 1]])
   assert.ok(Array.isArray(payload.order) && payload.order.length % 2 === 0)
+})
+
+test('streaming: the head goes out before the render, with preload hints for the shared scripts', async () => {
+  const { html, assets, readAsset } = await build()
+  const events = []
+  const out = await renderPageOnServer({
+    html,
+    url: '/',
+    load: async (path) => {
+      events.push('load ' + path)
+      return apiLoader()(path)
+    },
+    readAsset: (src) => {
+      events.push('asset')
+      return readAsset(src)
+    },
+    onHead: (head, resumeAt) => events.push({ head, resumeAt }),
+  })
+  assert.equal(out.rendered, true, String(out.error))
+  // Before the shared scripts are read or the API is called.
+  const [first] = events
+  assert.equal(typeof first, 'object')
+  assert.equal(events.filter((e) => typeof e === 'object').length, 1)
+  const { head, resumeAt } = first
+  assert.ok(head.includes('<head>') && head.includes('<body>'))
+  assert.ok(!head.includes('tylix-loading-screen') && !head.includes('<div id="app">'))
+  assert.ok(html.slice(resumeAt).startsWith('<div id="tylix-loading-screen"'))
+  for (const file of [assets.runtime.file, assets.app.file]) {
+    assert.ok(head.includes(`<link rel="preload" href="${ASSETS_PATH}${file}" as="script">`), file)
+  }
+  assert.deepEqual(documentHead(html), { head, resumeAt })
+  // The rest follows the head; the whole is what a render without
+  // streaming gives.
+  assert.ok(out.rest.startsWith('<div id="app"><div class="shell">'))
+  assert.equal(out.html, head + out.rest)
+  const whole = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(whole.html, out.html)
+  assert.equal(whole.rest, undefined)
+})
+
+test('streaming: a failed render continues with the original document after the head', async () => {
+  const { html } = await build()
+  let head = null
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset: () => null, onHead: (h) => (head = h) })
+  assert.equal(out.rendered, false)
+  const { resumeAt } = documentHead(html)
+  assert.equal(out.rest, html.slice(resumeAt))
+  assert.ok(out.rest.startsWith('<div id="tylix-loading-screen"') && out.rest.includes('<div id="app"></div>'))
+  // The head is the original's start plus hints only.
+  assert.equal(head.replace(/<link rel="preload" [^>]+>\n {2}/g, '') + out.rest, html)
+
+  // Not a page document: no head, nothing streamed.
+  let called = false
+  const notAPage = await renderPageOnServer({ html: '<p>hi</p>', url: '/', load: apiLoader(), readAsset: () => null, onHead: () => (called = true) })
+  assert.equal(called, false)
+  assert.equal(notAPage.rest, undefined)
 })
 
 test('the browser adopts the server nodes: same elements, live events, no refetch', async () => {

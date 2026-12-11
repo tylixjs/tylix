@@ -29,4 +29,14 @@ export async function routes(router) {
   })
   router.get('/api/conformance/big', async (req, res) => res.json({ items: Array.from({ length: 200 }, (_, i) => ({ i, text: 'conformance' })) }))
   router.get('/api/conformance/small', async (req, res) => res.json({ ok: true }))
+  // For streamed server renders: the page waits on it.
+  router.get('/api/conformance/slow', async (req, res) => {
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    return res.json({ ok: true })
+  })
+  // Longer than the server render may take (TYLIX_RENDER_TIMEOUT_MS=1000).
+  router.get('/api/conformance/stuck', async (req, res) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    return res.json({ ok: true })
+  })
 }

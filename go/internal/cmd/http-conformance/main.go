@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"go.tylix.dev/env"
 	"go.tylix.dev/ordered"
@@ -78,6 +79,16 @@ func main() {
 			return ordered.New("items", items), nil
 		})
 		tylix.Get(r, "/api/conformance/small", func(*tylix.Ctx) (*ordered.Object, error) {
+			return ordered.New("ok", true), nil
+		})
+		// For streamed server renders: the page waits on it.
+		tylix.Get(r, "/api/conformance/slow", func(*tylix.Ctx) (*ordered.Object, error) {
+			time.Sleep(400 * time.Millisecond)
+			return ordered.New("ok", true), nil
+		})
+		// Longer than the server render may take (TYLIX_RENDER_TIMEOUT_MS=1000).
+		tylix.Get(r, "/api/conformance/stuck", func(*tylix.Ctx) (*ordered.Object, error) {
+			time.Sleep(1500 * time.Millisecond)
 			return ordered.New("ok", true), nil
 		})
 	})

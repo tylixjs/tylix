@@ -14,8 +14,15 @@
 //                    { status, type, body } (body as text)
 //   readAsset(src)   the code of a shared asset (/_tylix/assets/runtime.….js)
 //
-// Resolves { rendered: true, html, status } or { rendered: false, error,
-// quiet }: send the original document then (log the error unless quiet).
+// Resolves { rendered: true, html } or { rendered: false, error, quiet }:
+// send the original document then (log the error unless quiet).
+//
+// Streaming: with onHead(head, resumeAt), the start of the document is
+// handed over before the render begins (documentHead below), so it can be
+// sent while the page waits for its data. The result then also has `rest`,
+// what follows the head: the rendered page, or when the render fails the
+// original document from `resumeAt` on (the loading screen and the empty
+// <div id="app">).
 import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
@@ -98,6 +105,22 @@ export function readPageDocument(html) {
   return { app, assets, code: html.slice(codeStart, codeEnd) }
 }
 
+const escapeAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+
+// The start of a page document that can go out before its server render:
+// everything above the loading screen (or above <div id="app"> without
+// one), which a render never changes, plus a preload hint for each shared
+// script below it, so the browser fetches the stylesheets and scripts while
+// the server waits for the page's data. `resumeAt` is where the original
+// document goes on after the head. null when it isn't a .tyx page.
+export function documentHead(html, page = readPageDocument(html)) {
+  if (!page) return null
+  const screenAt = page.app - LOADING_SCREEN.length
+  const resumeAt = screenAt >= 0 && html.startsWith(LOADING_SCREEN, screenAt) ? screenAt : page.app
+  const hints = page.assets.map((src) => `<link rel="preload" href="${escapeAttr(src)}" as="script">\n  `).join('')
+  return { head: html.slice(0, resumeAt) + hints, resumeAt }
+}
+
 // JSON inside <script>: <, > and & escaped, so no value can end the tag.
 export function scriptJson(value) {
   return JSON.stringify(value)
@@ -120,11 +143,15 @@ export async function renderPageOnServer({
   language = '',
   logger = console,
   warn = false,
+  onHead = null,
 }) {
   // A bundle page comes as bytes.
   if (typeof html !== 'string') html = Buffer.from(html).toString('utf8')
   const page = readPageDocument(html)
   if (!page) return { rendered: false, error: new Error('Not a .tyx page document.'), quiet: true }
+  const { head, resumeAt } = documentHead(html, page)
+  const streamed = typeof onHead === 'function'
+  if (streamed) onHead(head, resumeAt)
 
   const pending = new Set()
   const host = {
@@ -191,15 +218,13 @@ export async function renderPageOnServer({
       loads: result.loads,
       warn,
     }
-    const before = html.slice(0, page.app)
     const after = html.slice(page.app + APP_DIV.length)
-    const out =
-      before.replace(LOADING_SCREEN, '') +
-      `<div id="app">${result.html}</div>\n  <script>window.__TYLIX_PAGE_SSR__=${scriptJson(payload)}</script>` +
-      after
-    return { rendered: true, html: out }
+    const rest = `<div id="app">${result.html}</div>\n  <script>window.__TYLIX_PAGE_SSR__=${scriptJson(payload)}</script>` + after
+    return streamed ? { rendered: true, html: head + rest, rest } : { rendered: true, html: head + rest }
   } catch (err) {
-    return { rendered: false, error: err, quiet: Boolean(err && err.quiet) }
+    const failed = { rendered: false, error: err, quiet: Boolean(err && err.quiet) }
+    if (streamed) failed.rest = html.slice(resumeAt)
+    return failed
   } finally {
     clearTimeout(timer)
     if (env) env.close()

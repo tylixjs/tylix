@@ -59,7 +59,12 @@ function send(base, { method = 'GET', path: urlPath, headers = {}, body, request
       { host: url.hostname, port: url.port, method, path: urlPath, headers: allHeaders, agent: false },
       (res) => {
         const chunks = []
-        res.on('data', (c) => chunks.push(c))
+        // When each piece arrived, for streamed pages.
+        const arrivals = []
+        res.on('data', (c) => {
+          chunks.push(c)
+          arrivals.push({ at: Date.now(), bytes: c })
+        })
         res.on('end', () => {
           let raw = Buffer.concat(chunks)
           const encoding = res.headers['content-encoding']
@@ -70,6 +75,7 @@ function send(base, { method = 'GET', path: urlPath, headers = {}, body, request
             headers: res.headers,
             body: raw,
             text: raw.toString('utf8'),
+            arrivals,
             json() {
               return JSON.parse(raw.toString('utf8'))
             },
@@ -810,6 +816,10 @@ const SSR_FILES = {
     'capability Conformance\n\nstate\n  small: null\n  count: 0\n\ninit\n  async {\n    const a = await useApi("/api/conformance/small")\n    const b = await useApi("/api/conformance/big")\n    this.small = a.data\n    this.count = b.ok ? b.data.items.length : -1\n  }\n',
   'app/pages/Rendered.tyx':
     'page Rendered\n\ntitle "Rendered"\n\nneeds Conformance\n\ntemplate\n  <main id="rendered"><p>{{ Conformance.small && Conformance.small.ok ? "small ok" : "no" }}</p><p>{{ Conformance.count }} items</p></main>\n',
+  'app/capabilities/Slow.tyx': 'capability Slow\n\nstate\n  ok: false\n\ninit\n  async {\n    const r = await useApi("/api/conformance/slow")\n    this.ok = r.ok\n  }\n',
+  'app/pages/Slow.tyx': 'page Slow\n\ntitle "Slow"\n\nneeds Slow\n\ntemplate\n  <p id="slow">{{ Slow.ok ? "slow ok" : "no" }}</p>\n',
+  'app/capabilities/Stuck.tyx': 'capability Stuck\n\nstate\n  ok: false\n\ninit\n  async {\n    const r = await useApi("/api/conformance/stuck")\n    this.ok = r.ok\n  }\n',
+  'app/pages/Stuck.tyx': 'page Stuck\n\ntitle "Stuck"\n\nneeds Stuck\n\ntemplate\n  <p id="stuck">{{ Stuck.ok ? "stuck ok" : "no" }}</p>\n',
   'app/pages/Visitor.tyx': 'page Visitor\n\ntitle "Visitor"\n\ntemplate\n  <p id="visitor">{{ navigator.language }} {{ navigator.userAgent }}</p>\n',
 }
 
@@ -822,7 +832,9 @@ function prepareSsr(dir) {
   }
   fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir')
   fs.mkdirSync(path.join(dir, 'storage'), { recursive: true })
-  fs.writeFileSync(path.join(dir, '.env'), Object.entries(ENV).map(([k, v]) => `${k}=${v}`).join('\n') + '\n')
+  // A short render timeout, for the case that runs into it.
+  const env = { ...ENV, TYLIX_RENDER_TIMEOUT_MS: '1000' }
+  fs.writeFileSync(path.join(dir, '.env'), Object.entries(env).map(([k, v]) => `${k}=${v}`).join('\n') + '\n')
   run(process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'build'], {
     cwd: dir,
     env: { ...process.env, NODE_ENV: 'production' },
@@ -837,6 +849,33 @@ const SSR_CASES = [
       page(r, { contains: ['<div id="app"><main id="rendered"><p>small ok</p><p>200<!--$s--> items</p></main></div>', 'window.__TYLIX_PAGE_SSR__={"page":"Rendered"'] })
       eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
       check(!r.body.includes('tylix-loading-screen'), 'the loading screen is left out')
+    },
+  },
+  {
+    // Streamed: the top of the document (stylesheets, preload hints for
+    // the shared scripts) goes out at once; the rest when the page's data
+    // (400 ms away) is in.
+    id: 'ssr.streamed-head',
+    req: { path: '/slow', headers: NAV },
+    expect(r) {
+      page(r, { contains: ['<div id="app"><p id="slow">slow ok</p></div>', '<link rel="preload" href="/_tylix/assets/runtime.'] })
+      eq(r.headers['x-accel-buffering'], 'no', 'X-Accel-Buffering')
+      const end = r.arrivals.at(-1).at
+      const early = Buffer.concat(r.arrivals.filter((a) => a.at <= end - 250).map((a) => a.bytes)).toString('utf8')
+      check(early.includes('<link rel="preload" href="/_tylix/assets/app.'), 'the head arrives before the render is done')
+      check(!early.includes('<div id="app"') && !early.includes('tylix-loading-screen'), 'nothing below the head arrives early')
+    },
+  },
+  {
+    // The render times out after the head went out: the plain document
+    // follows it (loading screen, empty #app), and the page renders in the
+    // browser.
+    id: 'ssr.streamed-fallback',
+    req: { path: '/stuck', headers: NAV },
+    expect(r) {
+      page(r, { contains: ['<link rel="preload" href="/_tylix/assets/runtime.', '<div id="tylix-loading-screen"', '<div id="app"></div>'] })
+      check(!r.body.includes('__TYLIX_PAGE_SSR__'), 'no server render')
+      check(r.arrivals.length > 1 && r.arrivals.at(-1).at - r.arrivals[0].at >= 700, 'the head went out before the timeout')
     },
   },
   {

@@ -9,12 +9,12 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt};
 use serde_json::{Map, Value, json};
 use tylix_core::{AppConfig, Env, describe_status};
 use tylix_pages::{Assets, Bundle, Pack, Props};
@@ -72,6 +72,26 @@ pub(crate) struct Inner {
 /// What every request shares.
 #[derive(Clone)]
 pub(crate) struct Shared(Arc<Inner>);
+
+// On a response whose body streams (a server-rendered page): the request is
+// logged when the body ends, as Node logs on `finish`, not when the
+// response starts.
+#[derive(Clone, Copy)]
+struct Streamed;
+
+// Logs its request when dropped: with the streamed body it rides along in.
+struct LogOnEnd {
+    shared: Shared,
+    info: RequestInfo,
+    status: StatusCode,
+    started: Instant,
+}
+
+impl Drop for LogOnEnd {
+    fn drop(&mut self) {
+        self.shared.log_request(&self.info, self.status, self.started.elapsed());
+    }
+}
 
 impl Deref for Shared {
     type Target = Inner;
@@ -230,6 +250,12 @@ impl Inner {
     // navigation's fetch gets the plain document, as does any request when
     // the render fails. Never cached by a shared cache: it can hold the
     // visitor's own data.
+    //
+    // The response streams (contract/pages/render.md): the worker sends the
+    // top of the document before it renders, and it goes out at once, so
+    // the browser fetches the stylesheets and scripts while the page waits
+    // for its data; the rest follows when the render is done, or the plain
+    // document from where the top ended when it fails.
     async fn server_render_page(
         &self,
         renderer: &Arc<RenderPool>,
@@ -240,41 +266,78 @@ impl Inner {
         let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
         let navigation_fetch = header("x-tylix-navigation").is_some()
             || header("sec-fetch-mode").is_some_and(|mode| mode != "navigate");
-        let mut body = html;
-        if !navigation_fetch && info.method == Method::GET {
-            let load = {
-                let (in_process, info, headers) = (self.in_process.clone(), info.clone(), headers.clone());
-                let assets = self.page_assets.clone();
-                move |url: String| -> LoadFuture {
-                    let (in_process, info, headers, assets) = (in_process.clone(), info.clone(), headers.clone(), assets.clone());
-                    Box::pin(async move {
-                        if url.starts_with("/_tylix/assets/") {
-                            return match assets.get(&url) {
-                                Some(bytes) => (200, bytes.to_vec()),
-                                None => (404, Vec::new()),
-                            };
-                        }
-                        match in_process_get(&in_process, &info, &headers, &url, &PAGE_VISITOR).await {
-                            Some((status, body)) => (status.as_u16(), body),
-                            None => (500, br#"{"error":"Server error"}"#.to_vec()),
-                        }
-                    })
-                }
-            };
-            let scheme = if self.config.trust_proxy && header("x-forwarded-proto") == Some("https") { "https" } else { "http" };
-            let origin = header("host").map(|host| format!("{scheme}://{host}")).unwrap_or_else(|| "http://localhost".into());
-            let visitor = (header("user-agent").unwrap_or(""), header("accept-language").unwrap_or(""));
-            match renderer.render_page(&info.url, &origin, visitor, &body, &load).await {
-                RenderOutcome::Page { html, .. } => body = html.into_bytes(),
-                RenderOutcome::Failed { error, quiet: false } => {
-                    tracing::error!(request_id = %info.id, "Server rendering of {} failed; the page renders in the browser instead: {error}", info.path);
-                }
-                _ => {}
-            }
+        let page = |body: Body| {
+            let mut res = html_response(StatusCode::OK, "text/html", body);
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            res
+        };
+        if navigation_fetch || info.method != Method::GET {
+            return page(Body::from(html));
         }
-        let mut res = html_response(StatusCode::OK, "text/html", body);
+        let load = {
+            let (in_process, info, headers) = (self.in_process.clone(), info.clone(), headers.clone());
+            let assets = self.page_assets.clone();
+            move |url: String| -> LoadFuture {
+                let (in_process, info, headers, assets) = (in_process.clone(), info.clone(), headers.clone(), assets.clone());
+                Box::pin(async move {
+                    if url.starts_with("/_tylix/assets/") {
+                        return match assets.get(&url) {
+                            Some(bytes) => (200, bytes.to_vec()),
+                            None => (404, Vec::new()),
+                        };
+                    }
+                    match in_process_get(&in_process, &info, &headers, &url, &PAGE_VISITOR).await {
+                        Some((status, body)) => (status.as_u16(), body),
+                        None => (500, br#"{"error":"Server error"}"#.to_vec()),
+                    }
+                })
+            }
+        };
+        let scheme = if self.config.trust_proxy && header("x-forwarded-proto") == Some("https") { "https" } else { "http" };
+        let origin = header("host").map(|host| format!("{scheme}://{host}")).unwrap_or_else(|| "http://localhost".into());
+        let visitor = (header("user-agent").unwrap_or("").to_string(), header("accept-language").unwrap_or("").to_string());
+        let document = Bytes::from(html);
+        let (part_tx, part_rx) = tokio::sync::oneshot::channel();
+        // Its own task: the render goes on while the top is being sent.
+        let rendering = tokio::spawn({
+            let (renderer, url, document) = (renderer.clone(), info.url.clone(), document.clone());
+            async move {
+                renderer
+                    .render_page(&url, &origin, (&visitor.0, &visitor.1), &document, &load, Some(part_tx))
+                    .await
+            }
+        });
+        let (request_id, path) = (info.id.clone(), info.path.clone());
+        // What follows the top: the rendered rest, or the plain document
+        // from `resume` on (the whole of it when nothing was sent yet).
+        let finish = move |outcome: Result<RenderOutcome, tokio::task::JoinError>, document: Bytes, resume: usize| {
+            let outcome = outcome.unwrap_or_else(|err| RenderOutcome::Failed { error: err.to_string(), quiet: false });
+            match outcome {
+                RenderOutcome::Page { html, .. } => Bytes::from(html),
+                RenderOutcome::Failed { error, quiet } => {
+                    if !quiet {
+                        tracing::error!(request_id = %request_id, "Server rendering of {path} failed; the page renders in the browser instead: {error}");
+                    }
+                    document.slice(resume..)
+                }
+                RenderOutcome::Redirect(_) => document.slice(resume..),
+            }
+        };
+        // The task drops the sender when it ends, so this always resolves.
+        let (head, resume) = match part_rx.await {
+            Ok(part) => part,
+            // The render ended without a part: an older worker, or one that
+            // failed first.
+            Err(_) => return page(Body::from(finish(rendering.await, document, 0))),
+        };
+        let rest = async move { Ok::<_, std::io::Error>(finish(rendering.await, document, resume)) };
+        let body = futures_util::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(head)) })
+            .chain(futures_util::stream::once(rest));
+        let mut res = page(Body::from_stream(body));
         res.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            .insert(HeaderName::from_static("x-accel-buffering"), HeaderValue::from_static("no"));
+        res.extensions_mut().insert(Streamed);
         res
     }
 
@@ -779,6 +842,20 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
     }
     shared.apply_security_headers(&info, res.headers_mut());
     let res = compress_json(res, &request_headers, shared.config.compress_min_bytes).await;
+    if res.extensions().get::<Streamed>().is_some() {
+        let (parts, body) = res.into_parts();
+        let guard = LogOnEnd {
+            shared: shared.clone(),
+            info,
+            status: parts.status,
+            started,
+        };
+        let body = body.into_data_stream().map(move |chunk| {
+            let _ = &guard;
+            chunk
+        });
+        return Response::from_parts(parts, Body::from_stream(body));
+    }
     shared.log_request(&info, res.status(), started.elapsed());
     res
 }
