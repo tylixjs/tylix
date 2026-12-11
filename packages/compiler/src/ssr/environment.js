@@ -391,6 +391,20 @@ export async function __tylixServerRender(env, settle) {
   __tylixServer = true
   const awaits = __tylixAwaitHost()
   __tylixAwaitServer = awaits
+  // Lazy components (lazyBlock in runtime/reactive.js): rendered at once,
+  // their nodes numbered on their own, from 0, and marked for the
+  // serializer, which sends them with their own order.
+  __tylixIslandServer = (id, start, end, build) => {
+    const outer = document.__count
+    document.__count = 0
+    try {
+      return build()
+    } finally {
+      document.__count = outer
+      start.__island = id
+      start.__islandEnd = end
+    }
+  }
   const components = __tylixComponents(def)
 
   const first = def.create()
@@ -435,7 +449,7 @@ export async function __tylixServerRender(env, settle) {
   const instance = def.create()
   document.__count = 0
   awaits.pass = 2
-  __tylixAwaitReset()
+  __tylixResetIds()
   const built = __tylixBuild(def, instance, components)
   __tylixPlace(env.app, built)
   const out = serializeChildren(env.app)
@@ -502,6 +516,7 @@ export async function __tylixServerRender(env, settle) {
   return {
     html: out.html,
     order: packOrder(out.order),
+    islands: out.islands,
     states,
     loads,
     title: document.title,

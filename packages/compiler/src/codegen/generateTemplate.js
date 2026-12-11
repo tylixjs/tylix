@@ -380,6 +380,11 @@ function compileElement(node, lines, scope, inSvg = false) {
     const varName = nextVar('component')
     const tagLiteral = JSON.stringify(node.tag)
 
+    // `lazy`: mounted when it comes into view (lazyBlock in the runtime).
+    const lazyAttr = node.attributes.find((attr) => attr.name === 'lazy')
+    if (lazyAttr && lazyAttr.dynamic) {
+      throw new Error(`<${node.tag}> lazy takes no value: write <${node.tag} lazy> (line ${lazyAttr.line})`)
+    }
     for (const attr of node.attributes) {
       if (/^(bind|class|style):/.test(attr.name) || /^on[A-Za-z]+\./.test(attr.name)) {
         throw new Error(
@@ -387,7 +392,7 @@ function compileElement(node, lines, scope, inSvg = false) {
         )
       }
     }
-    const propEntries = node.attributes.map((attr) => {
+    const propEntries = node.attributes.filter((attr) => attr !== lazyAttr).map((attr) => {
       const key = JSON.stringify(attr.name)
       if (!attr.dynamic) return `${key}: ${JSON.stringify(attr.value)}`
 
@@ -413,6 +418,19 @@ function compileElement(node, lines, scope, inSvg = false) {
     const slotFns = compileSlotFunctions(node, scope, inSvg)
     if (slotFns) propEntries.push(`"__slots": ${slotFns}`)
     const propsExpr = `{ ${propEntries.join(', ')} }`
+
+    if (lazyAttr) {
+      const startVar = nextVar('lazyStart')
+      const endVar = nextVar('lazyEnd')
+      const containerVar = nextVar('lazyContainer')
+      emitMarkers(lines, startVar, endVar, containerVar, 'lazy')
+      lines.push(`lazyBlock(${startVar}, ${endVar}, () => {`)
+      lines.push(`  if (components[${tagLiteral}]) return components[${tagLiteral}].mount(document, ${propsExpr}).node;`)
+      lines.push(`  console.warn('Component "' + ${tagLiteral} + '" not found. Did you forget to restart tylix dev after creating it?');`)
+      lines.push(`  return document.createComment(${tagLiteral} + ' not found');`)
+      lines.push(`}, ${tagLiteral});`)
+      return containerVar
+    }
 
     lines.push(`let ${varName};`)
     lines.push(`if (components[${tagLiteral}]) {`)

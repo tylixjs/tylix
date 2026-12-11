@@ -162,6 +162,8 @@ const __TYLIX_MARK_SPLIT = '$s'
 const __TYLIX_MARK_RAW = '$r'
 const __TYLIX_MARK_RAW_END = '$/r'
 const __TYLIX_FREE = -2147483648
+const __TYLIX_MARK_ISLAND = '$i'
+const __TYLIX_MARK_ISLAND_END = '$/i'
 
 // <!--$r--> ({{@html}}) or <!--$r:ID--> ({{#await}} block ID).
 function __tylixIsRawStart(data) {
@@ -184,16 +186,30 @@ function __tylixUnpackOrder(packed) {
 // between raw markers ({{@html}}) is removed, for the render puts it back.
 // Returns null when the HTML has other nodes than the server listed (the
 // parser moved something, or a browser extension added nodes).
-function __tylixClaimTable(app, order) {
+// `from` and `to` limit the walk to some of app's children (a lazy
+// component's nodes, __tylixAdoptIsland). A lazy component's nodes
+// (between <!--$i:ID--> and <!--$/i-->) are its own: the walk leaves them
+// where they are, unclaimed.
+function __tylixClaimTable(app, order, from = app.firstChild, to = null) {
   const table = new Map()
   const nodes = []
   const free = []
   let k = 0
   let ok = true
-  const walk = (parent) => {
-    let n = parent.firstChild
-    while (n && ok) {
+  const walk = (parent, first = parent.firstChild, last = null) => {
+    let n = first
+    while (n && n !== last && ok) {
       let next = n.nextSibling
+      if (n.nodeType === 8 && n.data.startsWith(__TYLIX_MARK_ISLAND + ':')) {
+        let m = n.nextSibling
+        while (m && !(m.nodeType === 8 && m.data === __TYLIX_MARK_ISLAND_END)) m = m.nextSibling
+        if (!m) {
+          ok = false
+          return
+        }
+        n = m.nextSibling
+        continue
+      }
       if (n.nodeType === 8 && n.data === __TYLIX_MARK_SPLIT) {
         parent.removeChild(n)
         n = next
@@ -237,7 +253,7 @@ function __tylixClaimTable(app, order) {
       n = next
     }
   }
-  walk(app)
+  walk(app, from, to)
   if (!ok || k !== order.length) return null
   return { table, nodes, free }
 }
@@ -246,8 +262,8 @@ function __tylixClaimTable(app, order) {
 // nodes and appends of nodes already in place doing nothing. Returns null
 // when every server node was taken and put where it was, or the reason it
 // didn't work out.
-function __tylixHydrate(app, packedOrder, build) {
-  const claims = __tylixClaimTable(app, __tylixUnpackOrder(packedOrder || []))
+function __tylixHydrate(app, packedOrder, build, from, to) {
+  const claims = __tylixClaimTable(app, __tylixUnpackOrder(packedOrder || []), from, to)
   if (!claims) return 'the HTML has other nodes than the server rendered'
 
   const H = {
@@ -419,6 +435,22 @@ function __tylixHydrate(app, packedOrder, build) {
     if (app.contains(node)) return `${__tylixDescribe(node)} was rendered twice`
   }
   return null
+}
+
+// A lazy component coming into view (lazyBlock in runtime/reactive.js):
+// build() mounts it against the server's nodes between start and end,
+// numbered on their own (`order`). Returns null when they were adopted, or
+// why not; the caller then renders it again in their place.
+function __tylixAdoptIsland(start, end, order, build) {
+  const parent = start.parentNode
+  if (!parent || end.parentNode !== parent) return 'its markers moved'
+  const open = start.nextSibling
+  const close = end.previousSibling
+  if (!open || open.nodeType !== 8 || !open.data.startsWith(__TYLIX_MARK_ISLAND + ':')) return 'its server nodes are gone'
+  if (!close || close.nodeType !== 8 || close.data !== __TYLIX_MARK_ISLAND_END) return 'its server nodes are gone'
+  parent.removeChild(open)
+  parent.removeChild(close)
+  return __tylixHydrate(parent, order, build, start.nextSibling, end)
 }
 
 // ---- streamed {{#await}} blocks ----

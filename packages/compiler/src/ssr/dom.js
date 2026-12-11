@@ -27,6 +27,9 @@ export const MARK_EMPTY = '$e'
 export const MARK_SPLIT = '$s'
 export const MARK_RAW = '$r'
 export const MARK_RAW_END = '$/r'
+// The two ends of a lazy component's nodes, numbered on their own.
+export const MARK_ISLAND = '$i'
+export const MARK_ISLAND_END = '$/i'
 // In `order`: a node the DOM made itself (textContent, append("text")).
 // The render makes it again its own way, so the browser claims nothing
 // for it; it only checks the server's copy is gone afterwards.
@@ -877,8 +880,12 @@ const commentData = (s) => s.replace(/--/g, '- -').replace(/^>/, ' >').replace(/
 // An {{#await}} block's content (its start marker has `__awaitEnd`, see
 // ssr/environment.js) goes between raw markers, <!--$r:ID--> and
 // <!--$/r-->, without numbers: the browser renders it itself.
+//
+// A lazy component's nodes (its start marker has `__islandEnd`) go between
+// <!--$i:ID--> and <!--$/i-->, with numbers of their own: their order is
+// `islands[ID]`, packed, and not part of `order`.
 export function serializeChildren(parent) {
-  const out = { html: '', order: [] }
+  const out = { html: '', order: [], islands: {} }
   writeChildren(parent, out, null)
   return out
 }
@@ -897,6 +904,18 @@ function writeChildren(parent, out, parentEl, from = parent.firstChild, to = nul
   let previousWasText = false
   let first = true
   for (let n = from; n && n !== to; n = n.nextSibling) {
+    const islandEnd = n.__islandEnd
+    if (islandEnd && out.islands && islandEnd.parentNode === parent) {
+      writeNode(n, out)
+      const own = { html: '', order: [], islands: null }
+      writeChildren(parent, own, parentEl, n.nextSibling, islandEnd)
+      out.islands[n.__island] = packOrder(own.order)
+      out.html += `<!--${MARK_ISLAND}:${n.__island}-->${own.html}<!--${MARK_ISLAND_END}-->`
+      n = islandEnd.previousSibling
+      previousWasText = false
+      first = false
+      continue
+    }
     const end = n.__awaitEnd
     if (end && !out.plain && end.parentNode === parent) {
       writeNode(n, out)

@@ -782,15 +782,28 @@ export let __tylixAwaitServer = null
 export let __tylixAwaitRecords = null
 let awaitScope = null
 let awaitCount = 0
+// Above 0 while an {{#await}} block's content renders.
+let awaitDepth = 0
+// Inside a lazy component's content (lazyBlock below): its blocks are
+// numbered on their own ("i0:0", "i0:1"), since the browser builds them
+// later than the rest of the page.
+let islandAwaits = null
 
-// Before a page's first build: ids start again from "0".
-export function __tylixAwaitReset() {
+// Before a page's first build: {{#await}} and lazy component ids start
+// again from "0".
+export function __tylixResetIds() {
   awaitCount = 0
   awaitScope = null
+  islandCount = 0
+  islandAwaits = null
 }
 
 export function awaitBlock(fx, start, end, promiseOf, render, where) {
-  const id = awaitScope ? awaitScope.id + '.' + awaitScope.n++ : String(awaitCount++)
+  const id = awaitScope
+    ? awaitScope.id + '.' + awaitScope.n++
+    : islandAwaits
+      ? islandAwaits.prefix + islandAwaits.n++
+      : String(awaitCount++)
   const holder = { phase: 'pending', value: undefined, token: 0 }
   const signal = reactive({ n: 0 })
   const server = __tylixAwaitServer
@@ -842,6 +855,7 @@ export function awaitBlock(fx, start, end, promiseOf, render, where) {
     clearRange(start, end)
     const outer = awaitScope
     awaitScope = { id, n: 0 }
+    awaitDepth++
     let frag
     try {
       const build = () => render(holder.phase, holder.value)
@@ -858,10 +872,154 @@ export function awaitBlock(fx, start, end, promiseOf, render, where) {
       } else frag = build()
     } finally {
       awaitScope = outer
+      awaitDepth--
     }
     if (frag && end.parentNode) end.parentNode.insertBefore(frag, end)
     if (server) server.rendered(id, holder.phase, holder.value)
   })
+}
+
+// <Name lazy />: a component mounted only when it comes into view (an
+// island). render() mounts it and returns its node.
+//
+// In the browser, the block holds a placeholder (an empty <span>) and an
+// IntersectionObserver mounts the component once that is within 200px of
+// the viewport; without IntersectionObserver it mounts at once.
+//
+// With server rendering, the server renders it at once, but numbers its
+// nodes on their own (__tylixIslandServer, ssr/environment.js) and sends
+// them between <!--$i:ID--> and <!--$/i-->, with their own order
+// (`islands` in the page's payload). The page's hydration leaves them be
+// (runtime/hydrate.js); once they come into view, the component is built
+// against them alone, adopting them as the page adopts its own nodes, or
+// rendered again in their place if they don't match.
+//
+// Ids are the order lazy blocks are made in during the page's first
+// build, the same on both sides. A lazy component inside another one, or
+// inside an {{#await}} block's content, has no id and isn't an island of
+// its own: inside another it mounts with it; inside an {{#await}} it
+// mounts at once while the page is adopted (its content is rendered fresh
+// then), and when it is seen otherwise.
+export let __tylixIslandServer = null
+export let __tylixIslandOrders = null
+let islandCount = 0
+let islandDepth = 0
+
+export function lazyBlock(start, end, render, name) {
+  const server = __tylixIslandServer
+  const id = islandDepth > 0 || awaitDepth > 0 ? null : String(islandCount++)
+  const packed = id !== null && __tylixIslandOrders ? __tylixIslandOrders.get(id) : undefined
+  const adopting = !!__tylixHydration
+  let adopt = adopting && packed !== undefined ? packed : null
+  // Its {{#await}} blocks' results, for when it is built.
+  let records = null
+  if (adopt && __tylixAwaitRecords) {
+    records = new Map()
+    for (const [key, value] of __tylixAwaitRecords) if (key.startsWith('i' + id + ':')) records.set(key, value)
+  }
+  const shown = reactive({ on: !!server || islandDepth > 0 || (adopting && adopt === null) })
+
+  const run = () => {
+    const outer = islandAwaits
+    const outerRecords = __tylixAwaitRecords
+    islandAwaits = id !== null ? { prefix: 'i' + id + ':', n: 0 } : outer
+    if (records) __tylixAwaitRecords = records
+    islandDepth++
+    try {
+      return render()
+    } finally {
+      islandDepth--
+      islandAwaits = outer
+      if (records) __tylixAwaitRecords = outerRecords
+    }
+  }
+  const place = (node) => {
+    if (node && end.parentNode) end.parentNode.insertBefore(node, end)
+  }
+
+  effect(() => {
+    if (!shown.on) return
+    // Owned by this effect, tracking nothing: a prop read while it mounts
+    // doesn't mount it again.
+    let dispose = null
+    const build = (fn) => createRoot((d) => ((dispose = d), fn()))
+    onCleanup(() => dispose && dispose())
+    if (adopt !== null) {
+      const order = adopt
+      adopt = null
+      const problem = __tylixAdoptIsland(start, end, order, () => build(() => place(run())))
+      if (typeof __tylixReport === 'function') __tylixReport({ type: 'island', component: name, adopted: !problem, reason: problem || undefined })
+      if (!problem) return
+      if (dispose) dispose()
+    }
+    removeBetween(start, end)
+    if (server && id !== null) build(() => place(server(id, start, end, run)))
+    else build(() => place(run()))
+  })
+
+  if (!shown.on) {
+    // Watch the server's nodes, or a placeholder until it mounts.
+    let targets = []
+    if (adopting) {
+      for (let n = start.nextSibling; n && n !== end; n = n.nextSibling) if (n.nodeType === 1) targets.push(n)
+    } else {
+      const holder = document.createElement('span')
+      holder.setAttribute('data-tylix-lazy', name)
+      end.parentNode.insertBefore(holder, end)
+      targets = [holder]
+    }
+    const stop = __tylixWhenSeen(targets.length ? targets : [start.parentNode], () => {
+      shown.on = true
+    })
+    onCleanup(stop)
+  }
+}
+
+// Calls show() once any of `targets` is within 200px of the viewport (at
+// once without IntersectionObserver). Returns a function that stops
+// watching. Targets are watched from the next microtask, once the block
+// they are in has been put in the page.
+let lazyObserver = null
+const lazyWatched = new Map() // element -> watcher
+function __tylixWhenSeen(targets, show) {
+  if (typeof IntersectionObserver !== 'function') {
+    show()
+    return () => {}
+  }
+  const watcher = { targets, show, done: false }
+  const stop = () => {
+    watcher.done = true
+    for (const t of targets) {
+      if (lazyWatched.get(t) === watcher) {
+        lazyWatched.delete(t)
+        if (lazyObserver) lazyObserver.unobserve(t)
+      }
+    }
+  }
+  watcher.stop = stop
+  if (!lazyObserver) {
+    lazyObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          const w = lazyWatched.get(entry.target)
+          if (!w || w.done) continue
+          w.stop()
+          w.show()
+        }
+      },
+      { rootMargin: '200px' },
+    )
+  }
+  Promise.resolve().then(() => {
+    if (watcher.done) return
+    for (const t of targets) {
+      if (!t) continue
+      lazyWatched.set(t, watcher)
+      lazyObserver.observe(t)
+    }
+  })
+  return stop
 }
 
 // {{#if}} / {{#else if}} / {{#else}}: choose() returns which branch shows

@@ -21,6 +21,7 @@ import {
   ifBlock,
   eachBlock,
   awaitBlock,
+  lazyBlock,
 } from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
 
@@ -98,9 +99,10 @@ export function compileComponent(
         'ifBlock',
         'eachBlock',
         'awaitBlock',
+        'lazyBlock',
         `${code}\nreturn ${rootVar};`,
       )
-      const node = renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock)
+      const node = renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock)
       return { node, instance, destroy: () => destroyInstance(instance) }
     },
   }

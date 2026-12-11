@@ -73,6 +73,19 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: lazy components
+- `<Comments lazy />` builds a component only when it comes within 200
+  pixels of the screen; its `onMount` (and what that loads) waits until
+  then, and one that's never seen is never built. An empty
+  `<span data-tylix-lazy="Comments">` holds its place.
+- With `ssr: true` the server still renders it, so it's in the HTML for
+  visitors and search engines, but the browser leaves it as plain HTML
+  until it's seen and then takes it over. Pages with a heavy component
+  far down become interactive sooner. Its `{{#await}}` blocks stream in
+  as usual.
+- A lazy component inside another is built with it. `lazy` takes no
+  value. The component's code is still in the app's script file.
+
 ### Native `.tyx` pages: shared script files and client navigation
 - Pages load the runtime and the app's components from two shared files,
   `/_tylix/assets/runtime.<hash>.js` and `app.<hash>.js`, instead of

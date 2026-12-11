@@ -179,5 +179,6 @@ input:focus, textarea:focus { outline: 1px solid var(--accent); border-color: va
 .navigations .nav .detail { flex-basis: 100%; padding-left: 4px; color: var(--muted); }
 .navigations .nav-reload .kind { color: var(--string); }
 .navigations .nav-cancelled .kind { opacity: 0.6; }
-.navigations .nav-hydrate .kind { color: var(--accent, inherit); }
+.navigations .nav-hydrate .kind,
+.navigations .nav-island .kind { color: var(--accent, inherit); }
 .navigations .nav-mismatch .kind { color: var(--string); }

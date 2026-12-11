@@ -235,6 +235,8 @@ export async function renderPageOnServer({
     const payload = {
       page: env.page(),
       order: result.order,
+      // Lazy components' own orders, when the page has any.
+      ...(result.islands && Object.keys(result.islands).length ? { islands: result.islands } : {}),
       states: result.states,
       loads: result.loads,
       warn,

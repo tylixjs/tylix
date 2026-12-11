@@ -231,9 +231,11 @@ async function __tylixShowServerPage(def, ssr) {
 
   let built = null
   let instance = def.create()
-  // {{#await}} blocks start from the server's results (runtime/reactive.js).
+  // {{#await}} blocks start from the server's results, and lazy components
+  // find their own nodes' order (runtime/reactive.js).
   __tylixAwaitRecords = __tylixAwaitResults(ssr)
-  __tylixAwaitReset()
+  __tylixIslandOrders = new Map(Object.entries(ssr.islands || {}))
+  __tylixResetIds()
   const problem = __tylixHydrate(app, ssr.order, () => {
     built = __tylixBuild(def, instance, components)
     __tylixPlace(app, built)
@@ -243,12 +245,15 @@ async function __tylixShowServerPage(def, ssr) {
     if (built) __tylixDiscard(built)
     else destroyInstance(instance)
     instance = def.create()
-    __tylixAwaitReset()
+    __tylixResetIds()
+    // Rendered from scratch: lazy components wait to be seen again.
+    __tylixIslandOrders = null
     built = __tylixBuild(def, instance, components)
     if (built.layout) built.layout.slot.appendChild(built.pageRoot)
     app.replaceChildren(built.layout ? built.layout.node : built.pageRoot)
   }
   __tylixAwaitRecords = null
+  __tylixIslandOrders = null
   __tylixReport({ type: 'hydrate', url: location.href, page: def.name, adopted: !problem, reason: problem || undefined })
   __tylixCurrent = { instance, disposePage: built.disposePage, layout: built.layout }
   __tylixStartDeferredInits()

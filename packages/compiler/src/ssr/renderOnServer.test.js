@@ -367,6 +367,81 @@ template
   assert.deepEqual(logs.filter((l) => !l.includes('rejected')), [])
 })
 
+test('a lazy component: the server renders it, the browser adopts it once it is seen', async () => {
+  const Islands = `
+page Isl
+
+state
+  n: 1
+
+template
+  <section id="top"><p id="before">{{ n }}</p><Card lazy title="lazy {{ n }}"><b class="slot">slot {{ n }}</b>{{#await Promise.resolve(3)}}<i class="v">wait</i>{{#then v}}<i class="v">{{ v }}</i>{{/await}}</Card><p id="after">{{ n }}</p><button id="inc" onclick="{{ n = n + 1 }}">+</button>{{#await Promise.resolve(4)}}<i class="w">wait</i>{{#then v}}<i class="w">{{ v }}</i>{{/await}}</section>
+`
+  const { html, assets, readAsset } = await build(Islands, { props: {}, layout: null })
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  // Its nodes go between their own markers, with their own order; the
+  // {{#await}} inside it has an id of its own ("i0:0") and streams.
+  assert.match(out.html, /<!--lazy--><!--\$i:0--><div class="card"><h3>lazy 1<\/h3>/)
+  assert.match(out.html, /<!--\$r:i0:0--><i class="v">wait<\/i><!--\$\/r-->/)
+  assert.match(out.html, /<!--\$\/i--><!--\/lazy--><p id="after">1<\/p>/)
+  assert.match(out.html, /<template data-tylix-await="i0:0"><i class="v">3<\/i><\/template>/)
+  assert.match(out.html, /<template data-tylix-await="0"><i class="w">4<\/i><\/template>/)
+  const payload = JSON.parse(out.html.match(/window\.__TYLIX_PAGE_SSR__=(.*?)<\/script>/)[1])
+  assert.deepEqual(Object.keys(payload.islands), ['0'])
+
+  const { w, $, logs } = await open(out.html, assets, (win) => {
+    win.__observers = []
+    win.IntersectionObserver = class {
+      constructor(callback) {
+        this.callback = callback
+        this.targets = new Set()
+        win.__observers.push(this)
+      }
+      observe(t) {
+        this.targets.add(t)
+      }
+      unobserve(t) {
+        this.targets.delete(t)
+      }
+      disconnect() {}
+    }
+    win.__see = () => {
+      for (const io of win.__observers) io.callback([...io.targets].map((target) => ({ target, isIntersecting: true })))
+    }
+  })
+  const tick = () => new Promise((r) => setTimeout(r, 10))
+  const hydrate = w.__events.find((e) => e.type === 'hydrate')
+  assert.equal(hydrate.adopted, true, hydrate.reason)
+  // The page is live; the island isn't yet, but shows the server's HTML
+  // (with its streamed block) and is watched.
+  const serverH3 = $('.card h3')
+  assert.equal(serverH3, w.__server.h3)
+  assert.equal($('.v').textContent, '3')
+  assert.equal($('.w').textContent, '4')
+  $('.toggle').dispatchEvent(new w.MouseEvent('click', { bubbles: true }))
+  await tick()
+  assert.equal($('.toggle').textContent, 'open', 'not live before it is seen')
+  assert.ok(w.__observers[0].targets.has($('.card')))
+
+  w.__see()
+  await tick()
+  const island = w.__events.find((e) => e.type === 'island')
+  assert.equal(island && island.adopted, true, island && island.reason)
+  assert.equal($('.card h3'), serverH3, 'the server node is kept')
+  assert.equal($('.v').textContent, '3')
+  $('.toggle').dispatchEvent(new w.MouseEvent('click', { bubbles: true }))
+  await tick()
+  assert.equal($('.toggle').textContent, 'close')
+  $('#inc').dispatchEvent(new w.MouseEvent('click', { bubbles: true }))
+  await tick()
+  assert.equal(serverH3.textContent, 'lazy 2')
+  assert.equal($('.slot').textContent, 'slot 2')
+  assert.equal($('#after').textContent, '2')
+  assert.equal(w.document.querySelector('#app').innerHTML.includes('$i'), false, 'its markers are gone')
+  assert.deepEqual(logs, [])
+})
+
 test('the browser adopts the server nodes: same elements, live events, no refetch', async () => {
   const { html, assets, readAsset } = await build()
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })

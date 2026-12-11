@@ -822,6 +822,8 @@ const SSR_FILES = {
   'app/pages/Stuck.tyx': 'page Stuck\n\ntitle "Stuck"\n\nneeds Stuck\n\ntemplate\n  <p id="stuck">{{ Stuck.ok ? "stuck ok" : "no" }}</p>\n',
   'app/pages/Awaits.tyx':
     'page Awaits\n\ntitle "Awaits"\n\naction\n  slow() {\n    return useApi("/api/conformance/slow")\n  }\n\ntemplate\n  <main id="awaits"><p>now</p>{{#await slow()}}<i>loading</i>{{#then r}}<b>{{ r.ok ? "slow ok" : "no" }}</b>{{/await}}</main>\n',
+  'app/pages/components/Tile.tyx': 'component Tile\n\nprops\n  label: string\n\ntemplate\n  <div class="tile">{{ label }}</div>\n',
+  'app/pages/Lazy.tyx': 'page Lazy\n\ntitle "Lazy"\n\ntemplate\n  <main id="lazy"><p>top</p><Tile lazy label="tile" /></main>\n',
   'app/pages/Visitor.tyx': 'page Visitor\n\ntitle "Visitor"\n\ntemplate\n  <p id="visitor">{{ navigator.language }} {{ navigator.userAgent }}</p>\n',
 }
 
@@ -884,6 +886,15 @@ const SSR_CASES = [
       const pageAt = at('<main id="awaits">')
       const blockAt = at('data-tylix-await="0"')
       check(pageAt !== undefined && blockAt !== undefined && blockAt - pageAt >= 250, `the page arrives before the block (${pageAt}, ${blockAt})`)
+    },
+  },
+  {
+    // A lazy component: rendered, between its own markers, with its own
+    // node order, which the browser uses once it is seen.
+    id: 'ssr.lazy-island',
+    req: { path: '/lazy', headers: NAV },
+    expect(r) {
+      page(r, { contains: ['<main id="lazy"><p>top</p><!--lazy--><!--$i:0--><div class="tile">tile</div><!--$/i--><!--/lazy--></main>', '"islands":{"0":[0,'] })
     },
   },
   {
