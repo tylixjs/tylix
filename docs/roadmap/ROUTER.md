@@ -1,8 +1,38 @@
 # Tylix Router: end-to-end plan
 
-Status: planning draft (v2). Effort scale: S (days), M (1-2 weeks), L (3-6 weeks), XL (6+ weeks).
+Status: RT0 and RT1 done (2026-12-16, unreleased); RT2 next. Effort scale: S (days), M (1-2 weeks), L (3-6 weeks), XL (6+ weeks).
 Step IDs use the prefix RT so they do not collide with R0-R6 (Rust), G0-G6 (Go), F0-F5 (hosted frontends) or T1-T4 (native pages).
 Names and API examples: `docs/roadmap/ROUTER-API.md`.
+
+## 0. Status
+
+| Step | Status |
+|---|---|
+| RT0 | **Done 2026-12-16.** RFC 0004 written. Audit, dependency inventory and baselines below. `packages/router` is in the workspaces and the release (22 packages). Repo scripts: `test:contract` (now including the router vectors), `test:contract:router`, `test:deps`, `bench:router`; CI runs the vectors and the dependency check. Not done: the Angular spike, moved to the start of RT6 (the recommendation is in RFC 0004). |
+| RT1 | **Done 2026-12-16.** Contract version 1 (`contract/router/README.md` plus 86 vectors); `@tylix/router/match`; core's `Router` matches through `RouteTree` and passes the vectors; seeded differential fuzzers. The rules pin what Node, Rust and Go already did, so nothing changes for apps. |
+| RT2 to RT11 | Not started. |
+
+**Gates.** RG1 and RG2 were taken as recommended, pending review (RFC 0004, "Decisions"):
+- Names as in ROUTER-API.md.
+- An ordered table where the earliest route that fits wins.
+- No trailing-slash or case normalization.
+- A bad escape is a result, never an exception.
+
+RG8 (Angular) and RG10 (tool dependencies) have recommendations and are not closed.
+
+**Baselines (RT0, Node 22, one laptop, median of 5 to 7 runs, about 10% noise)**
+- **Runtime size.** The shared runtime file is 202.8 KB raw, 58.8 KB gzip and 50.0 KB brotli. `runtime/page.js` (client navigation) is 26.0 KB raw and 7.8 KB gzip. Budget for RT4: the router engine may not grow the runtime's gzip size by more than 10%.
+- **Matching, lookups per second.** Run with `node bench/router/run.mjs`, plus `--app <dir>` for a real app's pages:
+
+  | Routes | `createMatcher` | core `Router` | in-order scan (Rust/Go today) |
+  |---|---|---|---|
+  | 100 | 2.9M static, 1.6M param, 1.0M deep | 1.6M, 1.2M, 0.8M | 1.5M, 1.4M, 0.8M |
+  | 1,000 | 2.5M, 1.3M, 0.9M | 1.5M, 1.2M, 0.8M | 0.19M, 0.20M, 0.11M |
+  | 10,000 | 2.7M, 1.5M, 1.0M (75 ms to build) | 1.4M, 1.1M, 0.8M | 19k, 19k, 11k |
+  | the deployer's 124 pages | 27M | 3.2M | 0.8M |
+
+  Core's `Router` before RT1 measured the same within noise. Note for RT3: the Rust and Go page matchers scan the list in order, so they slow down linearly with the number of pages.
+- **Competitors.** `find-my-way` and `path-to-regexp` are optional dependencies of `bench/router` and need a manual `npm install` there. They have not been measured yet.
 
 ## 1. Vision, goals, non-goals
 
@@ -84,7 +114,7 @@ Also: `tylix router:compat` lists per-page behavior changes (for example a page 
 ## 5. Current state
 
 **Verified**
-- `packages/router` does not exist. The root `package.json` has `workspaces: ["packages/*"]`, so a new package joins automatically. Version is 2.5.0 and `release` versions all packages together via `scripts/release.mjs` (RT0 checks that it picks up a new package).
+- `packages/router` exists since RT0. The root `package.json` has `workspaces: ["packages/*"]`, and `scripts/release.mjs` releases every package in `packages/` that isn't private, so it ships with the next release (22 packages).
 - `contract/`, `bench/`, `devtools/extension` and `editors/vscode` are outside the workspaces. `test:contract` chains the `scripts/*-vectors.mjs --check` scripts.
 - Core has a segment-tree router (`packages/core/src/router/Router.js`): static segment first, a param matches any non-empty segment, lookup backtracks.
 - Client navigation already shipped in T2 (unreleased): `runtime/page.js` has history, popstate, scroll, hover prefetch, `navigateTo`, View Transitions, `tylix:beforenavigate` and `tylix:navigate`, the DevTools navigation log, and the fallbacks (another deploy, other stylesheets, non-HTML answer, pages with a `permissions` block, files, `/api/`). Tests: `renderPageDocument.navigation.test.js`.
@@ -323,10 +353,17 @@ Deferred: per-route code chunks. T2 measured the saving as small; revisit for ap
 10. Security and accessibility reviews are done.
 11. At least two real apps (for example `tylix-docs` and the deployer) run on it in production.
 
-## 15b. Open questions
+## 15b. Open questions (answered in RT0)
 
-1. Which routing libraries do the starters, `tylix-docs` and the deployer use today?
-2. Do native pages support catch-all segments?
-3. Does the `meta` page section exist, and what does it hold?
-4. Which of the devDependencies of the editor, DevTools and `bench/` can be removed?
-5. Should the nav payload extend the SSR payload format?
+1. **Which routing libraries do the starters, `tylix-docs` and the deployer use today?**
+   - The React, Vue and Angular starters use `react-router` ^7.9, `vue-router` ^5 and `@angular/router` ^22.
+   - Svelte uses its own router in `@tylix/svelte` (`route`, `navigate`, `matchPath`). It accepts a trailing slash and `*` splats, which the servers don't; RT6 aligns it.
+   - `tylix-docs` and the deployer are native `.tyx` apps and use the runtime's own navigation, with no routing library.
+2. **Do native pages support catch-all segments?** No. `[name]` is the only dynamic segment, and catch-alls are left out of contract version 1 (RT8).
+3. **Does the `meta` page section exist?** Yes. It holds `key: value` literal entries (strings, numbers, durations, booleans). It is parsed but codegen doesn't use it yet. Route ID overrides will use `meta` / `id: "..."` (wired in RT2).
+4. **Which devDependencies of the editor, DevTools and `bench/` can be removed?**
+   - DevTools has none.
+   - The editor has `@vscode/vsce`, `esbuild`, `vscode-languageclient`, `vscode-oniguruma` and `vscode-textmate`. The language server has `vscode-languageserver` and `vscode-languageserver-textdocument`.
+   - These seven are listed in `scripts/check-router-deps.mjs` until RG10 decides on each one. The language client and server (JSON-RPC framing over stdio) are the realistic hand-roll candidates; `esbuild` and `vsce` are build-only.
+   - `bench/` (autocannon, express, fastify, hono) is outside the policy's scope.
+5. **Should the nav payload extend the SSR payload format?** Yes. Reuse its encodings and leave out what only adoption needs (RFC 0004, decision 6).

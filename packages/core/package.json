@@ -52,6 +52,7 @@
   "dependencies": {
     "@tylix/auth": "^2.6.0",
     "@tylix/orm": "^2.6.0",
+    "@tylix/router": "^2.6.0",
     "@tylix/shared": "^2.6.0",
     "ws": "^8.18.0"
   },

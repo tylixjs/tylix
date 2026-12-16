@@ -858,8 +858,11 @@ Done 2026-12-16: i18n.
   sets document.cookie in the environment, and writes the locale used into
   the payload. Node passes them from pageSsr; Rust and Go read the cookie
   and send `locale` in the render message (contract/pages/render.md).
-  `<html lang>` is set by the browser, not by the render (the head streams
-  before the render starts).
+  `<html lang>`: documents list the locales on <html> (withLocales in
+  renderPageDocument); renderOnServer picks the locale from them before
+  the head streams, rewrites only the emitted head (resume offsets still
+  index the original document) and passes it to the render as
+  window.__TYLIX_RENDER_LOCALE__, which the runtime's pick reads first.
 - tylix check: literal t("key") calls against the default locale (errors),
   file errors, and gaps per locale (warnings).
 - Checks: compiler runtime/i18n.test.js (jsdom and SSR adoption), cli

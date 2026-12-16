@@ -141,6 +141,21 @@ function i18nSetup(i18n) {
   return `__tylixI18nSetup(${JSON.stringify(config).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')});`
 }
 
+// An app with translations: <html> lists its locales, default first, for
+// the server render to pick the visitor's before the head goes out
+// (ssr/renderOnServer.js), and has the default as its lang unless the
+// shell (app/index.html) sets one. The browser sets lang itself.
+function withLocales(shell, i18n) {
+  if (!i18n || !Array.isArray(i18n.locales) || i18n.locales.length === 0) return shell
+  const fallback = i18n.default ?? i18n.locales[0]
+  const locales = [fallback, ...i18n.locales.filter((l) => l !== fallback)].filter((l) => /^[A-Za-z0-9-]{1,35}$/.test(l))
+  return shell.replace(/<html(?=[\s>])[^>]*>/i, (tag) => {
+    if (/\sdata-tylix-locales\s*=/i.test(tag)) return tag
+    const lang = /\slang\s*=/i.test(tag) ? '' : ` lang="${fallback}"`
+    return tag.replace(/^<html/i, `<html${lang} data-tylix-locales="${locales.join(' ')}"`)
+  })
+}
+
 function escapeHtml(text) {
   return String(text)
     .replace(/&/g, '&amp;')
@@ -566,8 +581,9 @@ async function renderDocument(
     // (codegen/sourceMarkers.js).
     sourceMarkers = false,
     // Translations (runtime/i18n.js): { default, locales, messages:
-    // { en: { "posts.title": "Posts", ... } }, warn }. With `assets` they
-    // are in the app file instead (renderSharedAssets' `i18n`).
+    // { en: { "posts.title": "Posts", ... } }, warn }. With `assets` the
+    // messages are in the app file instead (renderSharedAssets' `i18n`);
+    // either way <html> gets the locales (withLocales).
     i18n = null,
   } = {},
   // The page's props as JavaScript: their JSON, or PROPS_SLOT.
@@ -628,7 +644,7 @@ async function renderDocument(
   const headRegion = dynamicTitle || headNodes ? `${HEAD_START}${headNodes ? staticHeadHtml(headNodes) : ''}${HEAD_END}` : ''
 
   const headTags = await loadHeadTags(headFile)
-  const shell = await loadShell(shellFile)
+  const shell = withLocales(await loadShell(shellFile), i18n)
 
   // The loading page is compiled like a layout and mounted before the
   // page's own data requests start, so the very first request shows it.

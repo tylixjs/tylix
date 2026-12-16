@@ -2,6 +2,9 @@
 // (jsdom), and through a server render the browser takes over.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import jsdom from 'jsdom'
 import { renderPageDocument, renderSharedAssets, ASSETS_PATH } from '../renderPageDocument.js'
 import { renderPageOnServer } from '../ssr/renderOnServer.js'
@@ -47,15 +50,16 @@ template
   </section>
 `
 
-async function build(source = Page, i18n = I18N) {
+async function build(source = Page, i18n = I18N, { shellFile = missing } = {}) {
   const assets = await renderSharedAssets({ components: {}, capabilitiesDir: missing, i18n })
   const html = await renderPageDocument(source, {}, {
     stylesheets: [],
     capabilitiesDir: missing,
     headFile: missing,
-    shellFile: missing,
+    shellFile,
     loadingFile: missing,
     assets,
+    i18n,
   })
   const readAsset = (src) =>
     src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
@@ -244,4 +248,60 @@ test('the server renders in the cookie locale, else Accept-Language, and the bro
   assert.equal(text('#title'), 'Articles')
   assert.equal(text('#locale'), 'fr')
   assert.deepEqual(logs, [])
+})
+
+test('<html lang>: the document lists the locales, the server sends the visitor\'s in the head it streams', async () => {
+  const { html, readAsset } = await build()
+  // Without a server render: the default, until the browser picks.
+  assert.match(html, /<html lang="en" data-tylix-locales="en fr pt-BR">/)
+  const load = async () => ({ status: 404, type: 'application/json', body: '{}' })
+  const parts = []
+  const out = await renderPageOnServer({ html, url: '/', load, readAsset, language: 'pt-PT,pt;q=0.9', onPart: (text) => parts.push(text) })
+  assert.equal(out.rendered, true, String(out.error))
+  // The head goes out before the render, already in the visitor's locale,
+  // and the render agrees with it.
+  assert.match(parts[0], /^<!DOCTYPE html>\s*<html lang="pt-BR" data-tylix-locales="en fr pt-BR">/)
+  assert.match(out.html, /<h1 id="title">Postagens<\/h1>/)
+  assert.match(out.html, /"locale":"pt-BR"/)
+
+  const cookie = await renderPageOnServer({ html, url: '/', load, readAsset, language: 'pt', locale: 'fr' })
+  assert.match(cookie.html, /<html lang="fr" /)
+  // A cookie for a locale the app doesn't have: Accept-Language decides.
+  const stale = await renderPageOnServer({ html, url: '/', load, readAsset, language: 'fr', locale: 'de' })
+  assert.match(stale.html, /<html lang="fr" /)
+  assert.match(stale.html, /<h1 id="title">Articles<\/h1>/)
+
+  // The documents Rust and Go fall back to are the document as it was:
+  // only the head that goes out changes.
+  assert.ok(html.includes('<html lang="en" '))
+})
+
+test('<html lang> without Accept-Language is the default locale, in the head and the render alike', async () => {
+  const { html, readAsset } = await build(Page, { ...I18N, default: 'fr' })
+  assert.match(html, /<html lang="fr" data-tylix-locales="fr en pt-BR">/)
+  const out = await renderPageOnServer({ html, url: '/', load: async () => ({ status: 404, type: 'application/json', body: '{}' }), readAsset })
+  assert.match(out.html, /<html lang="fr" /)
+  assert.match(out.html, /<h1 id="title">Articles<\/h1>/)
+  assert.match(out.html, /"locale":"fr"/)
+})
+
+test('<html lang> in an app/index.html: its own lang is the default, replaced by the visitor\'s on the server', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-i18n-shell-'))
+  const shellFile = path.join(dir, 'index.html')
+  fs.writeFileSync(shellFile, "<!DOCTYPE html>\n<html class='h-full' lang='en-US'>\n<head><title>%tylix.title%</title>%tylix.head%</head>\n<body>%tylix.body%</body>\n</html>\n")
+  try {
+    const { html, readAsset } = await build(Page, I18N, { shellFile })
+    assert.match(html, /<html data-tylix-locales="en fr pt-BR" class='h-full' lang='en-US'>/)
+    const out = await renderPageOnServer({ html, url: '/', load: async () => ({ status: 404, type: 'application/json', body: '{}' }), readAsset, language: 'fr' })
+    assert.equal(out.rendered, true, String(out.error))
+    assert.match(out.html, /<html data-tylix-locales="en fr pt-BR" class='h-full' lang="fr">/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('without translations the document is unchanged', async () => {
+  const { html } = await build(Page, null)
+  assert.match(html, /<html>/)
+  assert.doesNotMatch(html, /data-tylix-locales/)
 })

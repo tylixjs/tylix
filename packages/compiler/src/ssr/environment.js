@@ -8,7 +8,8 @@
 //
 // `host` comes from renderOnServer.js:
 //   url, origin, userAgent, language, languages (Accept-Language, best
-//   first), locale (the tylix_locale cookie)
+//   first), locale (the tylix_locale cookie), renderLocale (the one
+//   picked for <html lang>, when the document lists the app's locales)
 //   load(path) -> Promise<{ status, type, body }>   a GET of /api/..., as the visitor
 //   setTimeout, clearTimeout                         the process's own timers
 //   console                                          where the page's logs go
@@ -31,6 +32,8 @@ export function __tylixServerEnvironment(host) {
   // Only the locale the visitor chose (tylix_locale), for t(): the rest
   // of their cookies never reach the page code.
   if (host.locale) document.cookie = `tylix_locale=${encodeURIComponent(host.locale)}`
+  // The locale renderOnServer picked for <html lang>, so t() renders in it.
+  if (host.renderLocale) g.__TYLIX_RENDER_LOCALE__ = host.renderLocale
 
   // ---- location ----
   const here = new URL(host.url, host.origin)

@@ -184,8 +184,12 @@ test('translations: the server renders in the visitor\'s locale, from the bundle
       const fr = await get(router, '/hi', { 'accept-language': 'fr-CA,fr;q=0.9,en;q=0.5' })
       assert.match(fr.body, /<h1 id="hi">Bonjour<\/h1>/)
       assert.match(fr.body, /"locale":"fr"/)
+      assert.match(fr.chunks[0], /<html lang="fr" data-tylix-locales="en fr">/)
       const chosen = await get(router, '/hi', { 'accept-language': 'fr', cookie: 'tylix_locale=en' })
       assert.match(chosen.body, /<h1 id="hi">Hello<\/h1>/)
+      assert.match(chosen.body, /<html lang="en" /)
+      // Rendered in the browser: the default until the runtime picks.
+      assert.match((await get(router, '/hi', { 'accept-language': 'fr', 'x-tylix-navigation': '1' })).body, /<html lang="en" data-tylix-locales="en fr">/)
       assert.match((await get(router, '/hi')).body, /<h1 id="hi">Hello<\/h1>/)
     }
 

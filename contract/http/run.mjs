@@ -964,14 +964,14 @@ const SSR_CASES = [
     id: 'ssr.i18n-language',
     req: { path: '/translated', headers: { ...NAV, 'accept-language': 'de;q=0.9, fr-CA;q=0.95, en;q=0.1' } },
     expect(r) {
-      page(r, { contains: ['<p id="translated">Bonjour, 2 articles</p>', '"locale":"fr"'] })
+      page(r, { contains: ['<html lang="fr" data-tylix-locales="en fr">', '<p id="translated">Bonjour, 2 articles</p>', '"locale":"fr"'] })
     },
   },
   {
     id: 'ssr.i18n-cookie',
     req: { path: '/translated', headers: { ...NAV, 'accept-language': 'fr', cookie: 'tylix_locale=en' } },
     expect(r) {
-      page(r, { contains: ['<p id="translated">Hello, 2 items</p>', '"locale":"en"'] })
+      page(r, { contains: ['<html lang="en" data-tylix-locales="en fr">', '<p id="translated">Hello, 2 items</p>', '"locale":"en"'] })
     },
   },
   {

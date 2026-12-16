@@ -31,7 +31,7 @@ function __tylixLocaleCookie() {
 
 // The configured locale that best matches a wanted one: exact (case
 // aside), then the same language (fr-CA -> fr, fr -> fr-FR).
-function __tylixMatchLocale(wanted, locales) {
+export function __tylixMatchLocale(wanted, locales) {
   if (!wanted) return null
   const want = String(wanted).toLowerCase()
   const exact = locales.find((l) => l.toLowerCase() === want)
@@ -44,6 +44,10 @@ function __tylixPickLocale() {
   const config = __tylixI18n.config
   if (!config) return 'en'
   const locales = config.locales
+  // On the server: the locale renderOnServer chose for the <html lang> it
+  // already sent.
+  const chosen = typeof window !== 'undefined' && window.__TYLIX_RENDER_LOCALE__ ? __tylixMatchLocale(window.__TYLIX_RENDER_LOCALE__, locales) : null
+  if (chosen) return chosen
   const ssr = typeof window !== 'undefined' && window.__TYLIX_PAGE_SSR__
   const fromServer = ssr && ssr.locale ? __tylixMatchLocale(ssr.locale, locales) : null
   if (fromServer) return fromServer

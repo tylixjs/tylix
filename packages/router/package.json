@@ -1,0 +1,53 @@
+{
+  "name": "@tylix/router",
+  "version": "2.6.0",
+  "description": "The Tylix router (preview): one path matcher for every Tylix backend and frontend, with route IDs, path building and location parsing, and no dependencies.",
+  "license": "MIT",
+  "author": "Mbiyrukzz",
+  "type": "module",
+  "keywords": [
+    "tylix",
+    "router",
+    "routing",
+    "matcher",
+    "navigation"
+  ],
+  "homepage": "https://github.com/tylixjs/tylix/tree/main/packages/router#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tylixjs/tylix.git",
+    "directory": "packages/router"
+  },
+  "bugs": {
+    "url": "https://github.com/tylixjs/tylix/issues"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "sideEffects": false,
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./match": {
+      "types": "./src/match.d.ts",
+      "default": "./src/match.js"
+    }
+  },
+  "files": [
+    "src",
+    "!**/*.test.js",
+    "!**/*.test.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test src/*.test.js"
+  }
+}

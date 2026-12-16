@@ -72,7 +72,11 @@ The working folder is the app folder.
   when it is 1–35 ASCII letters, digits and `-`. `t()` renders in it when
   the app has that locale, else in the best match for `language`, else in
   the default; the document's `__TYLIX_PAGE_SSR__` carries the locale used,
-  and the browser keeps it.
+  and the browser keeps it. The worker picks it before the first `part`,
+  from the locales the document lists (`<html data-tylix-locales="en fr">`),
+  and sends the head with `<html lang>` set to it. Only the head text
+  changes, never the document, so a `resume` offset still points into the
+  document the backend holds.
 - `done.html` is the whole document, ready to send; after `part`s, only
   what follows the last one.
 - `stream` (optional, default false) asks for the document in pieces, each

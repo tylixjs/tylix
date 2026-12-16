@@ -1,0 +1,13 @@
+{
+  "name": "tylix-bench-router",
+  "private": true,
+  "type": "module",
+  "description": "Router benchmarks: the Tylix matcher against core's previous router, a naive in-order matcher and (when installed here) other frameworks' matchers. Not part of the workspaces, the release or the dependency check; nothing shipped imports it.",
+  "scripts": {
+    "bench": "node run.mjs"
+  },
+  "optionalDependencies": {
+    "find-my-way": "9.3.0",
+    "path-to-regexp": "8.2.0"
+  }
+}

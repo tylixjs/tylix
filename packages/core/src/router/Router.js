@@ -1,6 +1,6 @@
-// Routes are kept in a tree of path segments, so a lookup walks the URL's
-// segments instead of testing every route's pattern in turn: the cost
-// grows with the length of the path, not the number of routes. Exact
+// Paths match through @tylix/router's RouteTree (one per method), the
+// matcher every Tylix backend shares (contract/router): a lookup walks the
+// URL's segments instead of testing every route's pattern in turn. Exact
 // paths ("/api/health") skip the tree entirely through a Map.
 //
 // When several routes match the same URL (say "/users/:id" and
@@ -8,6 +8,8 @@
 //
 // Each route's middleware chain is built once and reused, and rebuilt
 // only when router.use() adds middleware.
+
+import { RouteTree } from '@tylix/router/match'
 
 function compose(fns) {
   if (fns.length === 1) {
@@ -33,17 +35,14 @@ function compose(fns) {
   }
 }
 
-function createNode() {
-  return { statics: new Map(), param: null, routes: null }
-}
-
 export class Router {
   constructor() {
     this.routes = []
     this.middlewares = []
     // "GET /api/health" -> routes without parameters, by method and path.
     this.exact = new Map()
-    this.tree = createNode()
+    // "GET" -> the RouteTree of that method's routes with parameters.
+    this.trees = new Map()
     this.firstParamOrder = Infinity
     this.version = 0
   }
@@ -81,20 +80,12 @@ export class Router {
     }
 
     this.firstParamOrder = Math.min(this.firstParamOrder, route.order)
-    let node = this.tree
-    for (const segment of segments) {
-      if (segment.startsWith(':')) {
-        node.param ??= createNode()
-        node = node.param
-      } else {
-        if (!node.statics.has(segment)) node.statics.set(segment, createNode())
-        node = node.statics.get(segment)
-      }
+    let tree = this.trees.get(route.method)
+    if (!tree) {
+      tree = new RouteTree()
+      this.trees.set(route.method, tree)
     }
-    node.routes ??= new Map()
-    const list = node.routes.get(route.method) ?? []
-    list.push(route)
-    node.routes.set(route.method, list)
+    tree.add(pattern, route, route.order)
     return this
   }
 
@@ -118,26 +109,6 @@ export class Router {
     return this.register('DELETE', pattern, ...handlers)
   }
 
-  // The earliest-registered route for this method under `node`, matching
-  // segments[i..], with the values its parameters captured.
-  find(node, segments, i, method, captured) {
-    if (i === segments.length) {
-      const route = node.routes?.get(method)?.[0]
-      return route ? { route, values: captured.slice() } : null
-    }
-    let best = null
-    const next = node.statics.get(segments[i])
-    if (next) best = this.find(next, segments, i + 1, method, captured)
-    // A parameter matches any non-empty segment, like the old ([^/]+).
-    if (node.param && segments[i] !== '') {
-      captured.push(segments[i])
-      const viaParam = this.find(node.param, segments, i + 1, method, captured)
-      captured.pop()
-      if (viaParam && (!best || viaParam.route.order < best.route.order)) best = viaParam
-    }
-    return best
-  }
-
   chainOf(route) {
     if (route.chainVersion !== this.version) {
       route.chain = compose([...this.middlewares, ...route.routeMiddleware, route.finalHandler])
@@ -158,8 +129,8 @@ export class Router {
     // exact one, so the tree is checked unless the exact route came before
     // every parameterised route.
     if (!exact || exact.order > this.firstParamOrder) {
-      const viaTree = this.find(this.tree, pathname.split('/'), 0, upper, [])
-      if (viaTree && (!found || viaTree.route.order < found.route.order)) found = viaTree
+      const viaTree = this.trees.get(upper)?.find(pathname)
+      if (viaTree && (!found || viaTree.value.order < found.route.order)) found = { route: viaTree.value, values: viaTree.values }
     }
     if (!found) return null
 

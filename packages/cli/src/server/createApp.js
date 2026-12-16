@@ -705,6 +705,9 @@ export async function registerPageRoutes(
           navigation,
           viewTransitions,
           sourceMarkers: !production,
+          // The messages are in the shared app file; the document lists
+          // the locales on <html> for the server render.
+          i18n: currentI18n(),
           // The app's own files, wherever the process was started from.
           capabilitiesDir: path.join(baseDir, 'app', 'capabilities'),
           headFile: path.join(baseDir, 'app', 'head.html'),

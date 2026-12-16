@@ -38,6 +38,7 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { loadingScreenHtml } from '../loadingScreen.js'
 import { HEAD_START, HEAD_END, HOLD_HEAD } from '../codegen/generateHead.js'
+import { __tylixMatchLocale as matchLocale } from '../runtime/i18n.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const stripExports = (source) => source.replace(/^export\s+/gm, '')
@@ -197,6 +198,40 @@ function acceptedLanguages(header) {
     .map((l) => l.tag)
 }
 
+// ---- the visitor's locale (translations) ----
+//
+// A document of an app with translations lists its locales on <html>
+// (renderPageDocument): <html lang="en" data-tylix-locales="en fr">. The
+// locale is picked here, before the head goes out, the way the runtime
+// would (runtime/i18n.js): the tylix_locale cookie, then Accept-Language,
+// then the default (the first). The head carries it as <html lang>, and
+// the render uses the same one.
+const HTML_TAG = /<html(?=[\s>])[^>]*>/i
+const LANG_ATTR = /\slang\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i
+
+function documentLocales(html, end) {
+  const tag = HTML_TAG.exec(html.slice(0, end))
+  const list = tag && /\sdata-tylix-locales="([^"]*)"/i.exec(tag[0])
+  const locales = list ? list[1].split(/\s+/).filter((l) => /^[A-Za-z0-9-]{1,35}$/.test(l)) : []
+  return locales.length ? locales : null
+}
+
+function pickLocale(locales, cookie, languages) {
+  const fromCookie = matchLocale(cookie, locales)
+  if (fromCookie) return fromCookie
+  for (const lang of languages) {
+    const found = matchLocale(lang, locales)
+    if (found) return found
+  }
+  return locales[0]
+}
+
+function withLang(text, locale) {
+  return text.replace(HTML_TAG, (tag) =>
+    LANG_ATTR.test(tag) ? tag.replace(LANG_ATTR, ` lang="${locale}"`) : tag.replace(/^<html/i, `<html lang="${locale}"`),
+  )
+}
+
 export async function renderPageOnServer({
   html,
   url,
@@ -228,6 +263,11 @@ export async function renderPageOnServer({
     if (streamed) onPart(text, resumeAt)
   }
   const head = documentHead(html, page)
+  const visitorLocale = typeof locale === 'string' && /^[A-Za-z0-9-]{1,35}$/.test(locale) ? locale : ''
+  const languages = acceptedLanguages(language)
+  const locales = documentLocales(html, page.app)
+  const renderLocale = locales ? pickLocale(locales, visitorLocale, languages) : ''
+  if (head && renderLocale) head.head = withLang(head.head, renderLocale)
   // Sent before the render, unless the page holds it: with required loads
   // its answer may be an error page instead (codegen/generateHead.js).
   let headSent = false
@@ -241,9 +281,10 @@ export async function renderPageOnServer({
     url,
     origin,
     userAgent,
-    language: acceptedLanguages(language)[0] ?? '',
-    languages: acceptedLanguages(language),
-    locale: typeof locale === 'string' && /^[A-Za-z0-9-]{1,35}$/.test(locale) ? locale : '',
+    language: languages[0] ?? '',
+    languages,
+    locale: visitorLocale,
+    renderLocale,
     maxLoads,
     load,
     setTimeout: (fn, ms) => {

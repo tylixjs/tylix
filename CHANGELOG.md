@@ -2,6 +2,38 @@
 
 All Tylix packages share one version number and are released together.
 
+## Unreleased
+
+### New package: `@tylix/router` (preview)
+- The first step of the Tylix router (docs/roadmap/ROUTER.md, RFC 0004):
+  one routing model for native `.tyx` pages, React, Vue, Svelte and
+  Angular, on every backend, with no third-party dependencies. This
+  release has the matcher: `import { createMatcher } from
+  "@tylix/router/match"`, with route IDs, `href()`, `parseLocation()`,
+  `rankPages()` and `validateRoutes()`.
+- The matching rules are a contract (`contract/router`, 86 vectors). They
+  pin what Node, Rust and Go already did, so no app changes behavior:
+  - the earliest route that fits wins;
+  - `:param` takes any non-empty segment;
+  - segments are compared raw and case-sensitively, and trailing slashes
+    count;
+  - a bad `%` escape in a param is a 400.
+- `@tylix/core`'s server router now matches through it, at the same speed.
+
+### Fix: server-rendered pages carry the visitor's `<html lang>`
+- With translations and `ssr: true`, the HTML now arrives with
+  `<html lang="fr">` for a French visitor, on Node, Rust and Go. It used
+  to arrive without `lang`, which the browser set only once the scripts
+  ran, so crawlers and screen readers saw no language.
+- The locale is picked from the `tylix_locale` cookie, then
+  `Accept-Language`, before the top of the page streams out. The render
+  uses the same locale, so the `lang` and the text always match.
+- Documents of apps with translations have the default locale as their
+  `lang` (unless `app/index.html` sets one) and list the locales:
+  `<html lang="en" data-tylix-locales="en fr">`.
+- Fixed: without `Accept-Language`, a server render picked English when
+  the app had it, even when another locale was the default.
+
 ## 2.6.0
 
 ### Native `.tyx` pages: keyed lists, batched updates, cached computed values

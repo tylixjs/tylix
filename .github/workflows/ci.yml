@@ -27,6 +27,10 @@ jobs:
       - run: node scripts/document-vectors.mjs --check
       # The bundled renderer every backend loads (D1) is up to date.
       - run: node scripts/bundle-renderer.mjs --check
+      # contract/router (ROUTER.md, RT1): the matcher gives every answer and
+      # the vectors file is current; nothing third-party in the router.
+      - run: node scripts/router-vectors.mjs --check
+      - run: node scripts/check-router-deps.mjs
 
   rust:
     name: Rust backend (crates/)
