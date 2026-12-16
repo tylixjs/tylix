@@ -127,8 +127,10 @@
   // prefetched, how long a page change took, and why a link loaded the
   // whole document instead. With ssr: true, a 'hydrate' event says whether
   // the browser kept the server's HTML or had to render the page again, and
-  // an 'island' event the same for a lazy component once it was seen.
-  const NAV_LABELS = { navigate: 'swap', prefetch: 'prefetch', reload: 'full load', cancelled: 'cancelled' }
+  // an 'island' event the same for a lazy component once it was seen. An
+  // 'error' event is a {{#try}} block that caught an error and shows its
+  // catch content.
+  const NAV_LABELS = { navigate: 'swap', prefetch: 'prefetch', reload: 'full load', cancelled: 'cancelled', error: 'caught error' }
   const kindOf = (e) =>
     e.type === 'hydrate' ? (e.adopted ? 'server HTML kept' : 'rendered again')
       : e.type === 'island' ? (e.adopted ? 'lazy, HTML kept' : 'lazy, rendered again')
@@ -138,15 +140,15 @@
     const events = (snapshot.navigations ?? []).slice().reverse()
     for (const e of events) {
       const li = document.createElement('li')
-      li.className = `nav nav-${e.type}${(e.type === 'hydrate' || e.type === 'island') && !e.adopted ? ' nav-mismatch' : ''}`
+      li.className = `nav nav-${e.type}${((e.type === 'hydrate' || e.type === 'island') && !e.adopted) || e.type === 'error' ? ' nav-mismatch' : ''}`
       const kind = document.createElement('span')
       kind.className = 'kind'
       kind.textContent = kindOf(e)
       const where = document.createElement('span')
       where.className = 'name'
-      where.textContent = e.type === 'island' ? `<${e.component}>` : e.url ? pathOf(e.url) : e.page ?? ''
+      where.textContent = e.type === 'island' ? `<${e.component}>` : e.type === 'error' ? e.where : e.url ? pathOf(e.url) : e.page ?? ''
       li.append(kind, where)
-      const note = e.type === 'navigate' ? `${e.ms} ms${e.prefetched ? ', prefetched' : ''}` : e.reason
+      const note = e.type === 'navigate' ? `${e.ms} ms${e.prefetched ? ', prefetched' : ''}` : e.type === 'error' ? e.message : e.reason
       if (note) {
         const detail = document.createElement('span')
         detail.className = 'detail'

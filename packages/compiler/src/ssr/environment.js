@@ -450,8 +450,12 @@ export async function __tylixServerRender(env, settle) {
   document.__count = 0
   awaits.pass = 2
   __tylixResetIds()
+  // {{#try}} blocks that fail in this pass (tryBlock, runtime/reactive.js).
+  __tylixTryServer = new Map()
   const built = __tylixBuild(def, instance, components)
   __tylixPlace(env.app, built)
+  const failed = Object.fromEntries(__tylixTryServer)
+  __tylixTryServer = null
   const out = serializeChildren(env.app)
   // From here on a block that renders again is sent again.
   awaits.streaming = true
@@ -517,6 +521,7 @@ export async function __tylixServerRender(env, settle) {
     html: out.html,
     order: packOrder(out.order),
     islands: out.islands,
+    failed,
     states,
     loads,
     title: document.title,

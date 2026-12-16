@@ -709,6 +709,69 @@ template
   assert.deepEqual(logs, [])
 })
 
+test('{{#try}}: a block that failed on the server starts from its catch content in the browser', async () => {
+  const Chart = `
+component Chart
+
+props
+  data: any
+
+state
+  total: this.data.reduce((a, b) => a + b, 0)
+
+template
+  <p class="total"><b>{{ total }}</b></p>
+`
+  const page = `
+page Tried
+
+state
+  stats: null
+  ok: [3]
+
+action
+  fix(retry) {
+    this.stats = [1, 2]
+    retry()
+  }
+
+template
+  <main id="tried">
+    {{#try}}<Chart data="{{ ok }}" />{{#catch}}<p>never</p>{{/try}}
+    {{#try}}<div class="before"><Chart data="{{ stats }}" /></div>{{#catch error, retry}}<p id="failed">failed: {{ error.name }}</p><button id="retry" onclick="{{ fix(retry) }}">retry</button>{{/try}}
+    <p id="after">after</p>
+  </main>
+`
+  const components = { Chart }
+  const assets = await renderSharedAssets({ components, capabilitiesDir: capsDir })
+  const html = await renderPageDocument(page, components, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.match(out.html, /<p class="total"><b>3<\/b><\/p>/)
+  assert.match(out.html, /<p id="failed">failed: TypeError<\/p>/)
+  assert.ok(!out.html.includes('class="before"'))
+  assert.match(out.html, /"failed":\{"t1":\{"name":"TypeError","message":"[^"]*reduce/)
+  const { w, $, logs } = await open(out.html, assets, (w) => {
+    w.document.addEventListener('DOMContentLoaded', () => {
+      w.__kept = { failed: w.document.querySelector('#failed'), after: w.document.querySelector('#after'), total: w.document.querySelector('.total') }
+    })
+  })
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => [e.adopted, e.reason]), [[true, undefined]])
+  assert.equal(w.__kept.failed, $('#failed'))
+  assert.equal(w.__kept.after, $('#after'))
+  assert.equal(w.__kept.total, $('.total'))
+  // The content never ran in the browser: nothing was logged there.
+  assert.deepEqual(logs, [])
+  $('#retry').click()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal($('.before .total').textContent, '3')
+  assert.equal($('#failed'), null)
+})
+
 test('init runs again after adoption: browser-only state shows up then', async () => {
   const { html, assets, readAsset } = await build()
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })

@@ -235,6 +235,8 @@ async function __tylixShowServerPage(def, ssr) {
   // find their own nodes' order (runtime/reactive.js).
   __tylixAwaitRecords = __tylixAwaitResults(ssr)
   __tylixIslandOrders = new Map(Object.entries(ssr.islands || {}))
+  // Kept for lazy components adopted later; only read while adopting.
+  __tylixTryFailed = new Map(Object.entries(ssr.failed || {}))
   __tylixResetIds()
   const problem = __tylixHydrate(app, ssr.order, () => {
     built = __tylixBuild(def, instance, components)
@@ -248,6 +250,7 @@ async function __tylixShowServerPage(def, ssr) {
     __tylixResetIds()
     // Rendered from scratch: lazy components wait to be seen again.
     __tylixIslandOrders = null
+    __tylixTryFailed = null
     built = __tylixBuild(def, instance, components)
     if (built.layout) built.layout.slot.appendChild(built.pageRoot)
     app.replaceChildren(built.layout ? built.layout.node : built.pageRoot)

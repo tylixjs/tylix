@@ -14,8 +14,8 @@ observability built in; and a generator-first CLI that ties it together.
 Modern web development often means assembling a dozen libraries before the
 first feature. With Tylix they already work together.
 
-* ⚡ Reactive `.tyx` compiler, or React, Vue, Svelte and Angular
-* 🖥️ Server-side rendering for every frontend
+* ⚡ Its own reactive `.tyx` pages (keyed lists, streaming server rendering, client navigation, scoped styles, error boundaries), or React, Vue, Svelte and Angular
+* 🖥️ Server-side rendering for every frontend, on every backend
 * 🔐 Authentication: sessions, email verification, password reset
 * 🛡️ Roles and permissions for any JS framework: wildcards, inheritance, denies, teams, an admin page (`tylix make:permissions`)
 * 📲 Installable, offline-ready PWAs for every frontend (`tylix make:pwa`)
@@ -28,14 +28,16 @@ first feature. With Tylix they already work together.
 * 📈 Laravel-style log channels, request ids, metrics, health checks
 * 🧩 Plugins, static site export and deployment adapters
 * 🧵 Several workers or servers acting as one (shared store, `--workers`)
-* 🦀 Optional Rust backend (preview): the same API, auth and database from one binary (`--backend rust`)
+* 🦀 Rust and Go backends (preview): the same API, auth, database and frontends from one binary (`--backend rust`, `--backend go`)
+* 📄 PDF and Excel documents (`@tylix/pdf`, `@tylix/excel`), from Node, Rust or Go
+* 🚧 Maintenance mode that open tabs follow (`tylix off`, `tylix on`)
 * 🚀 Generators for features, pages, components, jobs and more
 * 🎨 571 icons for every frontend in `tylix-icons`
 * 🩺 `tylix doctor` and 🖥️ `tylix tinker`
 
 ---
 
-**Status: stable (2.2).** Tylix follows [semantic versioning](https://semver.org):
+**Status: stable (2.5).** Tylix follows [semantic versioning](https://semver.org):
 2.x releases add features and fix bugs without breaking your app; anything
 that would break it waits for 3.0. See the [changelog](CHANGELOG.md), and
 [Upgrading from 1.x](#upgrading-from-1x).
@@ -51,7 +53,7 @@ npm create tylix@latest
 Requires Node.js 22.13 or later. The installer asks for:
 
 * Frontend: native Tylix, React, Vue, Svelte or Angular
-* Backend (with the Tylix frontend): Node.js, or Rust (preview)
+* Backend, for any frontend: Node.js, Rust (preview) or Go (preview)
 * JavaScript or TypeScript
 * SQLite, PostgreSQL, MySQL, MariaDB, CockroachDB or MongoDB
 * Styling: Tailwind CSS or plain CSS
@@ -80,7 +82,7 @@ back. React, Vue, Svelte and Angular frontends hot-reload through Vite.
 
 ---
 
-# Example Page
+# Native `.tyx` Pages
 
 A native Tylix page:
 
@@ -107,6 +109,92 @@ template
     <button onclick="{{ increment }}">Increment</button>
   </div>
 ```
+
+Saving it as `app/pages/Home.tyx` serves it at `/`, and `tylix make:page`
+writes a new one. Updates are fine-grained: changing `count` touches the
+two text nodes that show it and nothing else.
+
+A fuller page loads data, lists it, and keeps a failing part from taking
+the rest down:
+
+```tyx
+page Posts
+
+import StatsChart from "./components/StatsChart"
+
+title "Posts"
+
+state
+  posts: []
+  query: ""
+
+watch
+  query(value) {
+    this.posts = (await getApi(`posts?q=${value}`)).data.data
+  }
+
+onMount
+  async {
+    this.posts = (await getApi("posts")).data.data
+  }
+
+template
+  <input bind:value="{{ query }}" placeholder="Search" />
+{{#snippet card(post)}}
+  <article><h2>{{ post.title }}</h2><p>{{ post.excerpt }}</p></article>
+{{/snippet}}
+{{#each post in posts key post.id}}
+  {{@render card(post)}}
+{{/each}}
+{{#try}}
+  <StatsChart lazy />
+{{#catch error, retry}}
+  <p>The chart failed: {{ error.message }}</p>
+  <button onclick="{{ retry() }}">Try again</button>
+{{/try}}
+
+style scoped
+  article { padding: 1rem; }
+```
+
+What `.tyx` pages and components have:
+
+* **Sections** for `props`, `state`, `computed` (cached until what it
+  reads changes), `watch`, `action`, `onMount`, `onDestroy`, `template`
+  and `style`, in JavaScript or TypeScript, with readable operators
+  (`is`, `not`, `has`).
+* **Keyed lists**: `{{#each}}` keeps the rows of items still in the list,
+  so adding, removing or reordering moves only those rows, and focus and
+  typed text survive. `key post.id` matches data fetched again as new
+  objects.
+* **Blocks**: `{{#if}}`, `{{#each}}`, `{{#await}}`, `{{#try}}` (error
+  boundaries with a `retry()`), and `{{#snippet}}` / `{{@render}}` for
+  markup written once and used several times.
+* **Components** with props, slots, `provide` / `inject` for components
+  that work together (tabs and their buttons), `lazy` ones built only when
+  they scroll into view, and `onDestroy` when an `{{#if}}` or `{{#each}}`
+  removes them.
+* **Capabilities** (`uses Auth`) for state the whole app shares, and
+  `needs` for the ones whose data must load first (with server rendering,
+  it is in the first paint).
+* **Server rendering** with `ssr: true`: the HTML goes out before the
+  scripts run, `{{#await}}` blocks stream in on the same response as their
+  data arrives, and the browser takes the HTML over instead of building it
+  again.
+* **Client navigation** with `navigation: "client"`: links swap the page
+  without a reload, with view transitions if you want them.
+* **Scoped styles**: `style scoped` applies a page's or component's CSS to
+  its own elements only (`:global(...)` opts out).
+* **Small, fast output**: templates compile to cloned HTML with constants
+  folded in, updates are batched per event handler, and `tylix check`
+  typechecks templates too.
+
+Keyed lists, server rendering, client navigation, lazy components, scoped
+styles, `watch`, snippets, `provide` / `inject` and `{{#try}}` are on
+`main` and ship in the next release. See [docs/roadmap/TYX.md](docs/roadmap/TYX.md)
+for what comes next: transitions, a virtual list and typed forms.
+
+## React, Vue, Svelte and Angular
 
 With React, Vue, Svelte or Angular, pages are ordinary components. Data
 comes from providers, and API calls live in services, so pages only
@@ -461,19 +549,22 @@ still needs the backend.
 
 ---
 
-# Rust Backend (preview)
+# Rust and Go Backends (preview)
 
-An app can serve its API in Rust instead of Node, while keeping its `.tyx`
-pages, migrations, database, auth tables and cookies, and the CLI:
+An app can serve its API in Rust or Go instead of Node, while keeping its
+pages (`.tyx`, React, Vue, Svelte or Angular), migrations, database, auth
+tables and cookies, and the CLI:
 
 ```bash
-npx create-tylix@latest my-app --backend rust
+npx create-tylix@latest my-app --backend rust     # or --backend go
+npx create-tylix@latest my-app --frontend react --backend go
 ```
 
-This writes `server/` (a Cargo crate on the `tylix` crate) and sets
-`backend: "rust"` in `tylix.config`. `tylix dev`, `tylix build` and
-`tylix start` work as usual; the build produces one release binary with the
-pages inside.
+This writes `server/` (a Cargo crate on the `tylix` crate, or a Go module
+on `go.tylix.dev`) and sets `backend` in `tylix.config`. `tylix dev`,
+`tylix build`, `tylix start`, `tylix test` and `tylix check` work as usual.
+`tylix dev` rebuilds the binary when you save, and a compile error shows
+in the tab. The build produces one release binary with the pages inside.
 
 ```rust
 use tylix::prelude::*;
@@ -490,19 +581,45 @@ pub fn routes(r: &mut Router) {
 }
 ```
 
-The Rust side covers the whole AuthController (including password resets,
-social sign-in and permissions), SQLite, MySQL, MariaDB and PostgreSQL,
-models and validation (`#[derive(Model)]`, `#[derive(Validate)]`), mail,
-queues, seeders, scheduled tasks, cache and channels. A Rust app's server
-code is all Rust (`server/src/routes`, `jobs`, `seeders`, `schedule.rs`);
-only its migrations stay TypeScript or JavaScript. Node and Rust share tables and the store, so
-both can run against one database. The conformance suites in `contract/`
-check that both backends answer the same.
+```go
+type Post struct {
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+}
 
-Still Node only: React, Vue, Svelte and Angular frontends, and resource
-rules written in JavaScript. The crates are not on crates.io yet; the
-scaffold depends on them by git. See [`crates/`](crates) and
-[RFC 0001](rfcs/0001-rust-backend.md).
+func mine(c *tylix.Ctx) ([]Post, error) {
+	rows, err := c.DB().Table("posts").Where("user_id", userID(c)).Get(c.Context())
+	if err != nil {
+		return nil, err
+	}
+	return db.DecodeAll[Post](rows)
+}
+
+func postRoutes(r *tylix.Router) {
+	tylix.Get(r, "/api/posts/mine", mine).Auth()
+}
+```
+
+Both cover the whole AuthController (password resets, social sign-in,
+permissions), SQLite, MySQL, MariaDB, PostgreSQL and CockroachDB,
+models and validation with the same rules and messages, mail, queues,
+cache, channels, seeders, scheduled tasks, PDF and Excel documents, API
+tests in a rolled-back transaction, and `make:*` generators that write
+Rust or Go. The handlers' types become the typed API client. A Rust or Go
+app's server code is all Rust or Go; only its migrations stay TypeScript
+or JavaScript. Node, Rust and Go share tables and the store, so they can
+run against one database. The conformance suites in `contract/` check
+that every backend answers the same, byte for byte.
+
+React, Vue, Svelte and Angular are served by the binary as well. With
+server rendering, the binary starts a few Node render workers that only
+render; their data calls come back through the binary's own routes.
+
+Not yet: MongoDB on Rust or Go. The crate is not on crates.io and the Go
+module has no tagged release yet: scaffolds depend on them from git. See
+[`crates/`](crates), [`go/`](go), [RFC 0001](rfcs/0001-rust-backend.md),
+[RFC 0002](rfcs/0002-go-and-java-backends.md) and
+[RFC 0003](rfcs/0003-hosted-frontends-on-every-backend.md).
 
 ---
 
@@ -512,8 +629,10 @@ scaffold depends on them by git. See [`crates/`](crates) and
 tylix dev
 tylix build
 tylix start --workers auto
+tylix test                     # the backend's tests (node, cargo test, go test)
 tylix check                    # parse and typecheck every .tyx file
 tylix migrate
+tylix off                      # maintenance mode; tylix on to return
 
 tylix make:feature Invoice title:string total:number
 tylix make:page Reports --auth
@@ -568,7 +687,9 @@ there are any. In TypeScript projects it typechecks too (`--typecheck` /
 * **Tylix DevTools**: a Chrome and Firefox extension (Chrome Web Store:
   *Tylix DevTools*; source in [`devtools/extension`](devtools/extension)). It adds a *Tylix* panel that
   shows the live page, layout, components and capabilities. You can edit
-  state, run actions, and highlight a component on the page. Run
+  state, run actions, and highlight a component on the page. Its list of
+  navigations shows whether the server's HTML was kept, and errors caught
+  by `{{#try}}`. Run
   `npm run build` there and load `devtools/extension/dist` unpacked. It
   works on pages served by `tylix dev` and asks for no site permissions.
 
@@ -631,6 +752,7 @@ Each folder has a README saying what goes there and which command makes it.
 | [`tylix-icons`](packages/tylix-icons) | icons for every frontend |
 | [`@tylix/charts`](packages/charts) | SVG charts for `.tyx` pages |
 | [`crates/`](crates) | the Rust backend (`tylix`, `tylix-http`, `tylix-db`, `tylix-auth`, `tylix-mail`, ...) |
+| [`go/`](go) | the Go backend, module `go.tylix.dev` (`tylix`, `db`, `auth`, `validate`, `queue`, `mail`, `documents`, `tylixtest`, ...) |
 
 ---
 
@@ -655,10 +777,19 @@ Each folder has a README saying what goes there and which command makes it.
 * Deployment adapters
 * Roles and permissions (`@tylix/permissions`, `tylix make:permissions`)
 * Installable, offline-ready PWAs (`@tylix/pwa`, `tylix make:pwa`)
+* PDF and Excel (`@tylix/pdf`, `@tylix/excel`)
+* Maintenance mode (`tylix off`, `tylix on`)
+* Rust backend ([RFC 0001](rfcs/0001-rust-backend.md)) and Go backend ([RFC 0002](rfcs/0002-go-and-java-backends.md)), as previews
+* React, Vue, Svelte and Angular on Rust and Go, with server rendering ([RFC 0003](rfcs/0003-hosted-frontends-on-every-backend.md))
+* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries (on `main`, next release)
 
 ## In progress
 
-* Rust backend ([RFC 0001](rfcs/0001-rust-backend.md)): steps R2-R5 done, crates.io release next. See [docs/ROADMAP.md](docs/ROADMAP.md)
+* Native `.tyx` pages: transitions, a virtual list, typed forms ([docs/roadmap/TYX.md](docs/roadmap/TYX.md))
+* Rust and Go: deploys with rollback, the crate on crates.io, a tagged Go module
+* Java backend, planned ([RFC 0002](rfcs/0002-go-and-java-backends.md), [docs/roadmap/BACKENDS.md](docs/roadmap/BACKENDS.md))
+
+See [docs/ROADMAP.md](docs/ROADMAP.md) for the whole plan.
 
 ---
 

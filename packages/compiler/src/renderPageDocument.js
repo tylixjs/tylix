@@ -830,12 +830,14 @@ ${childCode}
       // needs/prefetch first, then onMount, same order as pages.
       // Runs a microtask later, after the caller has attached the node,
       // and not at all if the component was removed before that.
+      // A failure there goes to the {{#try}} block it is in, if any.
+      const boundary = boundaryHere();
       Promise.resolve()
         .then(() => (!instance.__destroyed && typeof instance.__ready === "function" ? instance.__ready() : null))
-        .catch((err) => console.error("component ready failed (" + ${label} + "):", err))
+        .catch((err) => failTo(boundary, err, "component ready failed (" + ${label} + "):"))
         .then(() => (!instance.__destroyed && !__tylixServer && typeof instance.__onMount === "function" ? instance.__onMount() : null))
         .then((cleanup) => keepMountCleanup(instance, cleanup))
-        .catch((err) => console.error("component onMount failed (" + ${label} + "):", err));
+        .catch((err) => failTo(boundary, err, "component onMount failed (" + ${label} + "):"));
       return { node, instance };
     },
   };`

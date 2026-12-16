@@ -28,6 +28,7 @@ import {
   renderSnippet,
   renderingAs,
   injectOf,
+  tryBlock,
 } from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
 
@@ -111,9 +112,10 @@ export function compileComponent(
         '__tylixFail',
         '__tylixClone',
         'renderSnippet',
+        'tryBlock',
         `${code}\nreturn ${rootVar};`,
       )
-      const node = renderingAs(instance, () => renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet))
+      const node = renderingAs(instance, () => renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet, tryBlock))
       return { node, instance, destroy: () => destroyInstance(instance) }
     },
   }

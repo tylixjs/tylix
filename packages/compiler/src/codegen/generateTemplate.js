@@ -227,6 +227,10 @@ function compileNode(node, lines, scope, inSvg = false) {
     return compileRender(node, lines, scope)
   }
 
+  if (node.type === 'Try') {
+    return compileTry(node, lines, scope, inSvg)
+  }
+
   if (node.type === 'RawHtml') {
     const startVar = nextVar('htmlStart')
     const endVar = nextVar('htmlEnd')
@@ -454,6 +458,29 @@ function compileIf(node, lines, scope, inSvg = false) {
   lines.push(`  return __frag;`)
   lines.push(`});`)
 
+  return containerVar
+}
+
+// {{#try}}…{{#catch error, retry}}…{{/try}}: tryBlock in the runtime.
+function compileTry(node, lines, scope, inSvg = false) {
+  const startVar = nextVar('tryStart')
+  const endVar = nextVar('tryEnd')
+  const containerVar = nextVar('tryContainer')
+  emitMarkers(lines, startVar, endVar, containerVar, 'try')
+  lines.push(`tryBlock(${startVar}, ${endVar}, () => {`)
+  lines.push(`  const __frag = document.createDocumentFragment();`)
+  emitBranch(lines, node.children, scope, inSvg, '  ')
+  lines.push(`  return __frag;`)
+  if (node.catchChildren) {
+    const names = [node.errorName ?? '__error', node.retryName ?? '__retry']
+    lines.push(`}, (${names.join(', ')}) => {`)
+    lines.push(`  const __frag = document.createDocumentFragment();`)
+    emitBranch(lines, node.catchChildren, new Set([...scope, ...names]), inSvg, '  ')
+    lines.push(`  return __frag;`)
+    lines.push(`}, ${JSON.stringify(`{{#try}} at line ${node.line}`)});`)
+  } else {
+    lines.push(`}, null, ${JSON.stringify(`{{#try}} at line ${node.line}`)});`)
+  }
   return containerVar
 }
 

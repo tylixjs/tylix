@@ -344,6 +344,11 @@ class TemplateParser {
         continue
       }
 
+      if (this.at('{{#try}}') || this.at('{{#try ')) {
+        nodes.push(this.parseTryBlock())
+        continue
+      }
+
       if (this.at('{{#snippet')) {
         nodes.push(this.parseSnippetBlock())
         continue
@@ -516,6 +521,44 @@ class TemplateParser {
     }
     this.pos = end + 2
     return { ...RawHtmlNode(this.parseExpr(raw, exprStart)), line }
+  }
+
+  // {{#try}}…{{#catch error, retry}}…{{/try}}; the {{#catch}} part and its
+  // names are optional.
+  parseTryBlock() {
+    const line = this.lineAt(this.pos)
+    const blockStart = this.pos
+    const headerEnd = this.findInterpEnd(this.pos + '{{#try'.length)
+    if (headerEnd === -1) throw markAt(new Error("Unterminated {{#try}}: missing '}}'"), blockStart, 6)
+    if (this.source.slice(blockStart + '{{#try'.length, headerEnd).trim()) {
+      throw markAt(new Error('{{#try}} takes nothing: write {{#try}}…{{#catch error}}…{{/try}}'), blockStart, headerEnd + 2 - blockStart)
+    }
+    this.pos = headerEnd + 2
+    this.open.push({ pos: blockStart, length: this.pos - blockStart })
+    const children = this.parseNodes(null, '{{/try}}', ['{{#catch'])
+    let errorName = null
+    let retryName = null
+    let catchChildren = null
+    if (this.stopHit === '{{#catch') {
+      const markerStart = this.pos
+      this.pos += '{{#catch'.length
+      const nameEnd = this.findInterpEnd(this.pos)
+      if (nameEnd === -1) throw markAt(new Error("Unterminated {{#catch}}: missing '}}'"), markerStart, 8)
+      const names = this.source.slice(this.pos, nameEnd).trim()
+      const m = /^(?:([A-Za-z_$][\w$]*)(?:\s*,\s*([A-Za-z_$][\w$]*))?)?$/.exec(names)
+      if (!m) {
+        throw markAt(new Error(`Invalid {{#catch}} names "${names}": write {{#catch error}} or {{#catch error, retry}}`), markerStart, nameEnd + 2 - markerStart)
+      }
+      errorName = m[1] ?? null
+      retryName = m[2] ?? null
+      this.pos = nameEnd + 2
+      catchChildren = this.parseNodes(null, '{{/try}}')
+    }
+    if (this.stopHit !== '{{/try}}') {
+      throw markAt(new Error('Unclosed {{#try}}: expected {{/try}} before this point'), blockStart, 7)
+    }
+    this.open.pop()
+    return { type: 'Try', children, errorName, retryName, catchChildren, line }
   }
 
   // {{#snippet name(a, b)}}…{{/snippet}}: a piece of template to render

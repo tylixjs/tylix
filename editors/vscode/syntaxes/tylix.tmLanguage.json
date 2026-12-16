@@ -202,7 +202,7 @@
           ]
         },
         {
-          "match": "(\\{\\{)\\s*(#else|#then|#catch|/if|/each|/await|/snippet)\\b([^}]*)(\\}\\})",
+          "match": "(\\{\\{)\\s*(#try|#else|#then|#catch|/if|/each|/await|/snippet|/try)\\b([^}]*)(\\}\\})",
           "captures": {
             "1": {
               "name": "punctuation.section.embedded.begin.tylix"

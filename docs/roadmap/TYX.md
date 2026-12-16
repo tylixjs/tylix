@@ -425,6 +425,33 @@ template
 - SSR: a throw renders the catch branch on the server; the browser starts
   from the same branch (an id like `{{#await}}`'s), else a mismatch.
 - Check: runtime tests, an SSR test, DevTools shows the error.
+- Done 2026-12-16:
+  - `tryBlock(start, end, renderTry, renderCatch, label)` in reactive.js.
+    `currentBoundary` is captured per effect (like `renderingInstance`);
+    an effect that throws calls `boundary.fail(err)` (createEffect's run
+    got a `catch`), and a boundary that is gone or already failed passes
+    the error to the one around it. A throw during the build is caught
+    in place; what was built is disposed (`disposeOwned`: children and
+    cleanups, the effect keeps its deps). Component mount captures
+    `boundaryHere()` and its `needs`/onMount rejections go through
+    `failTo(boundary, err, message)`. `retry` rebuilds.
+  - SSR: ids `t0`, `t1`… (`i<ID>:t<n>` in islands, none in await
+    content, which the browser renders fresh); pass 2 collects failures
+    in `__tylixTryServer` → payload `failed: { id: { name, message } }`
+    (no stack); the browser keeps them in `__tylixTryFailed` and, only
+    while adopting, starts those blocks from the catch content. On the
+    server a failed build gives its node numbers back
+    (`document.__count`), so the nodes after it stay numbered like the
+    browser's.
+  - `__tylixReport({ type: 'error', where, message })`; the DevTools
+    panel lists it as "caught error".
+  - Microbench after the extra save/restore + catch: within noise (median
+    ~12.6 ms for 20,000 effects, before and after).
+  - Checks: `codegen/try.test.js` (build-time, later effect, onMount,
+    retry, nested, rows, no catch, page in jsdom with a failing state
+    initializer and onMount, handler errors not caught, typecheck), an
+    SSR test (failed on the server, adopted with nodes kept before and
+    after, nothing re-run, retry in the browser), grammar test.
 
 ### Transitions and animations (M)
 
@@ -498,4 +525,4 @@ template
 4. T4 ✓: constant folding, template cloning, scoped CSS (`style
    scoped`, opt-in; default in 3.0).
 5. New features, smallest first: `watch` ✓, snippets ✓, context ✓, error
-   boundaries, transitions, virtual list, typed forms.
+   boundaries ✓, transitions, virtual list, typed forms.

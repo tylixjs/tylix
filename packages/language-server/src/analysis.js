@@ -57,6 +57,7 @@ export const KEYWORD_DOCS = {
   needs: 'Capabilities that must be ready (their `init` finished) before the page renders.',
   bind: '`bind:value="{{ field }}"` keeps an input and a state field in sync (also `bind:checked`, and `bind:group` for radios and checkbox lists).',
   slot: '`<slot />` in a component renders the children the parent passed (`<Card>…</Card>`); `<slot name="footer">` takes children marked `slot="footer"`. Content inside `<slot>` is the fallback.',
+  try: '`{{#try}}…{{#catch error, retry}}…{{/try}}` — when the content fails while it is built, later in an effect, or in a component\'s `needs`/`onMount`, it is removed and the catch content shows; `retry()` builds it again. Event handler errors are not caught.',
   snippet: '`{{#snippet row(user)}}…{{/snippet}}` — a piece of template with parameters, rendered with `{{@render row(u)}}` anywhere in the same block, below it or inside itself.',
   render: '`{{@render row(user)}}` — renders a `{{#snippet}}`. When an argument changes, the snippet updates in place.',
   await: '`{{#await promise}}pending{{#then value}}…{{#catch error}}…{{/await}}`, or `{{#await promise then value}}…{{/await}}`.',
@@ -182,6 +183,7 @@ const BLOCK_SNIPPETS = [
   { label: '{{#each}}', insertText: '{{#each ${1:item} in ${2:items}}}\n\t$0\n{{/each}}', detail: 'each block' },
   { label: '{{#await}}', insertText: '{{#await ${1:promise}}}\n\t${2:Loading…}\n{{#then ${3:value}}}\n\t$0\n{{#catch ${4:error}}}\n\t{{ ${4:error}.message }}\n{{/await}}', detail: 'await block' },
   { label: '{{@html}}', insertText: '{{@html ${1:content}}}', detail: 'trusted HTML' },
+  { label: '{{#try}}', insertText: '{{#try}}\n\t$0\n{{#catch ${1:error}, ${2:retry}}}\n\t<p>{{ ${1:error}.message }}</p>\n{{/try}}', detail: 'error boundary' },
   { label: '{{#snippet}}', insertText: '{{#snippet ${1:name}(${2:item})}}\n\t$0\n{{/snippet}}', detail: 'snippet: a piece of template to render' },
   { label: '{{@render}}', insertText: '{{@render ${1:name}(${2})}}', detail: 'render a snippet' },
 ]

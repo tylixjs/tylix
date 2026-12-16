@@ -166,6 +166,11 @@ test('provide and inject are section keywords', () => {
   for (const kw of ['provide', 'inject']) assert.match(scopesOf(t, kw), /keyword\.control\.section\.tylix/, kw)
 })
 
+test('try blocks', () => {
+  const t = tokenize('component C\n\ntemplate\n  {{#try}}<Chart />{{#catch error, retry}}<p>{{ error.message }}</p>{{/try}}\n')
+  for (const kw of ['#try', '#catch', '/try']) assert.match(scopesOf(t, kw), /keyword\.control\.block\.tylix/, kw)
+})
+
 test('snippet and render blocks', () => {
   const t = tokenize('component C\n\ntemplate\n  {{#snippet row(user)}}<li>{{ user.name }}</li>{{/snippet}}\n  {{@render row(item)}}\n')
   for (const kw of ['#snippet', '/snippet', '@render']) assert.match(scopesOf(t, kw), /keyword\.control\.block\.tylix/, kw)

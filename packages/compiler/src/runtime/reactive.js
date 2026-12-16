@@ -38,6 +38,9 @@ let activeEffect = null
 // effect remembers the one it was made under, so content built later by
 // an {{#if}}, {{#each}} or lazy block gets the right parent too.
 let renderingInstance = null
+// The {{#try}} block (tryBlock below) that content being built belongs to.
+// Effects remember theirs too: one that throws later fails that block.
+let currentBoundary = null
 const targetMap = new WeakMap()
 
 // target -> proxy, so re-reading the same nested object returns the
@@ -545,16 +548,23 @@ function createEffect(fn, detached) {
     cleanup(wrapped)
     const previousEffect = activeEffect
     const previousInstance = renderingInstance
+    const previousBoundary = currentBoundary
     activeEffect = wrapped
     renderingInstance = wrapped.instance
+    currentBoundary = wrapped.boundary
     try {
       return fn()
+    } catch (err) {
+      if (wrapped.boundary && wrapped.boundary.fail(err)) return
+      throw err
     } finally {
       activeEffect = previousEffect
       renderingInstance = previousInstance
+      currentBoundary = previousBoundary
     }
   }
   wrapped.instance = renderingInstance
+  wrapped.boundary = currentBoundary
   wrapped.id = nextOwnerId++
   wrapped.active = true
   wrapped.deps = []
@@ -720,6 +730,129 @@ export function watchOf(instance, read, handler, label) {
   }, true)
   watches.push(runner)
   runner()
+}
+
+// ---- error boundaries ----
+//
+// {{#try}}…{{#catch error, retry}}…{{/try}}: renderTry() builds the
+// content. When something throws while it is built (a component's
+// constructor or state, its render), in an effect it made later, or in a
+// component's `needs` or onMount inside it, the content is disposed and
+// renderCatch(error, retry) shows instead; retry() builds the content
+// again. A throw in the catch content goes to the block around it.
+// `{{ }}` errors don't get here: each expression catches its own.
+//
+// Server rendering: a block that failed on the server sends its id (like
+// an {{#await}}'s) with the page, and the browser taking the page over
+// starts it from the catch content, without running the content again.
+export let __tylixTryServer = null
+export let __tylixTryFailed = null
+let tryCount = 0
+
+export function tryBlock(start, end, renderTry, renderCatch, label) {
+  const id = awaitDepth > 0 ? null : islandAwaits ? islandAwaits.prefix + 't' + (islandAwaits.t = (islandAwaits.t || 0) + 1) : 't' + tryCount++
+  const holder = { v: 0 }
+  const outer = currentBoundary
+  let building = false
+  const boundary = {
+    active: true,
+    failed: false,
+    error: undefined,
+    // true when it took the error.
+    fail(err) {
+      if (!boundary.active || boundary.failed) return outer ? outer.fail(err) : false
+      boundary.failed = true
+      boundary.error = err
+      console.error(`Tylix: ${label} caught:`, err)
+      if (typeof __tylixReport === 'function') __tylixReport({ type: 'error', where: label, message: String((err && err.message) || err) })
+      if (!building) trigger(holder, 'v', 'set')
+      return true
+    },
+  }
+  onCleanup(() => {
+    boundary.active = false
+  })
+  const fromServer = id !== null && __tylixHydration && __tylixTryFailed ? __tylixTryFailed.get(id) : undefined
+  if (fromServer) {
+    boundary.failed = true
+    boundary.error = Object.assign(new Error(fromServer.message), { name: fromServer.name })
+  }
+  const retry = () => {
+    if (!boundary.active || !boundary.failed) return
+    boundary.failed = false
+    boundary.error = undefined
+    trigger(holder, 'v', 'set')
+  }
+  effect(() => {
+    track(holder, 'v')
+    removeBetween(start, end)
+    const self = activeEffect
+    self.noTrack = true
+    let frag = null
+    try {
+      if (!boundary.failed) {
+        // On the server, nodes are numbered as they are made: the ones a
+        // failed build made are dropped, so their numbers are given back
+        // (the browser starts from the catch content and never makes them).
+        const counted = __tylixTryServer ? document.__count : undefined
+        currentBoundary = boundary
+        building = true
+        try {
+          frag = renderTry()
+        } catch (err) {
+          if (!boundary.failed) boundary.fail(err)
+        } finally {
+          building = false
+          currentBoundary = outer
+        }
+        if (boundary.failed) {
+          // What was built before the throw goes: its effects, its
+          // components (their onDestroy runs).
+          frag = null
+          disposeOwned(self)
+          if (counted !== undefined) document.__count = counted
+          if (__tylixTryServer && id !== null) {
+            const err = boundary.error
+            __tylixTryServer.set(id, { name: String((err && err.name) || 'Error'), message: String((err && err.message) || err) })
+          }
+        }
+      }
+      if (boundary.failed && renderCatch) frag = renderCatch(boundary.error, retry)
+    } finally {
+      self.noTrack = false
+    }
+    if (frag && end.parentNode) end.parentNode.insertBefore(frag, end)
+  })
+}
+
+// Disposes what an owner made in its current run (children, cleanups),
+// keeping it and what it tracks.
+function disposeOwned(owner) {
+  const children = owner.children
+  owner.children = []
+  for (const child of children) disposeOwner(child)
+  const cleanups = owner.cleanups
+  owner.cleanups = null
+  if (cleanups) {
+    for (let i = cleanups.length - 1; i >= 0; i--) {
+      try {
+        cleanups[i]()
+      } catch (err) {
+        console.error('Tylix: a cleanup failed:', err)
+      }
+    }
+  }
+}
+
+// The block a component mounting now is in, and where its later failures
+// (needs, onMount) go: that block, or the console.
+export function boundaryHere() {
+  return currentBoundary
+}
+
+export function failTo(boundary, err, message) {
+  if (boundary && boundary.fail(err)) return
+  console.error(message, err)
 }
 
 // ---- context (provide / inject) ----
@@ -897,6 +1030,7 @@ let islandAwaits = null
 // Before a page's first build: {{#await}} and lazy component ids start
 // again from "0".
 export function __tylixResetIds() {
+  tryCount = 0
   awaitCount = 0
   awaitScope = null
   islandCount = 0

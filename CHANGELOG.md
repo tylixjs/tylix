@@ -73,6 +73,19 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: error boundaries (`{{#try}}`)
+- `{{#try}}…{{#catch error, retry}}…{{/try}}`: when the content fails
+  while it is built, later in an effect, or in a component's `needs` or
+  `onMount`, it is removed and the catch content shows; `retry()` builds
+  it again. The nearest block catches; an error in catch content goes to
+  the block around it. Event handler errors and `{{ }}` errors are not
+  caught (the latter are already caught per expression).
+- With server rendering, a block that failed on the server is sent with
+  its catch content (the payload carries its error's name and message)
+  and the browser takes it over without running the content again.
+- Caught errors are logged and listed in Tylix DevTools. The typechecker,
+  language server (completion, hover) and VS Code grammar know the block.
+
 ### Native `.tyx` pages: `provide` and `inject`
 - A component can `provide` values (`tabs: this`) to the components it
   renders, including the content it renders in its slots, and those

@@ -318,6 +318,15 @@ export function collectTemplateChecks(nodes, scope, out) {
       }
     } else if (node.type === 'RawHtml') {
       out.push({ kind: 'check', expr: typedTemplateExpr(node.expression, scope), line: node.line, eventType: null, eventBase: null })
+    } else if (node.type === 'Try') {
+      collectTemplateChecks(node.children, scope, out)
+      if (node.catchChildren) {
+        const names = [node.errorName, node.retryName].filter(Boolean)
+        const inner = []
+        collectTemplateChecks(node.catchChildren, new Set([...scope, ...names]), inner)
+        if (names.length) out.push({ kind: 'each', itemName: `[${names.join(', ')}]`, indexName: null, iterableExpr: '[]', line: node.line, children: inner })
+        else out.push(...inner)
+      }
     } else if (node.type === 'Snippet') {
       // Its parameters are bound like an each item (typed any).
       const inner = []

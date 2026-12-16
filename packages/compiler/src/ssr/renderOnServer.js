@@ -237,6 +237,8 @@ export async function renderPageOnServer({
       order: result.order,
       // Lazy components' own orders, when the page has any.
       ...(result.islands && Object.keys(result.islands).length ? { islands: result.islands } : {}),
+      // {{#try}} blocks that failed: the browser starts them from {{#catch}}.
+      ...(result.failed && Object.keys(result.failed).length ? { failed: result.failed } : {}),
       states: result.states,
       loads: result.loads,
       warn,
