@@ -115,6 +115,7 @@ export function describedRoutes(driver, description) {
     auth: Boolean(r.auth),
     body: r.body ?? undefined,
     response: r.response ?? undefined,
+    validation: r.validation ?? undefined,
   }))
 }
 

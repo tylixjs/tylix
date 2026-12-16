@@ -28,8 +28,10 @@ test('a description must be version 1 with a routes list', () => {
 })
 
 test('described routes carry the driver name as their source', () => {
-  const [route] = describedRoutes({ name: 'go' }, { routes: [{ method: 'POST', pattern: '/api/posts', auth: 1, body: 'NewPost', response: null }] })
-  assert.deepEqual(route, { method: 'POST', pattern: '/api/posts', source: 'go', auth: true, body: 'NewPost', response: undefined })
+  const validation = [{ field: 'title', rules: [{ rule: 'required' }] }]
+  const [route, plain] = describedRoutes({ name: 'go' }, { routes: [{ method: 'POST', pattern: '/api/posts', auth: 1, body: 'NewPost', response: null, validation }, { method: 'GET', pattern: '/api/posts', auth: false, body: null, response: null }] })
+  assert.deepEqual(route, { method: 'POST', pattern: '/api/posts', source: 'go', auth: true, body: 'NewPost', response: undefined, validation })
+  assert.equal(plain.validation, undefined)
 })
 
 test('Node API routes the binary lacks are reported; internal ones are not', () => {

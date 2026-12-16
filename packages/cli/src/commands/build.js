@@ -15,7 +15,7 @@ import { createPwa } from '../server/pwa.js'
 import { preparePlugins } from '../server/plugins.js'
 import { backendDriver } from '../server/backends/index.js'
 import { buildBackend, describeBackend, describedRoutes } from '../server/backends/compiled.js'
-import { writeRouteClient } from './routesTypes.js'
+import { ROUTE_FORM, ROUTE_RULES_FILE, routesApp, writeRouteClient } from './routesTypes.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -78,6 +78,43 @@ async function checkTyxFiles(baseDir, typecheck) {
     return true
   }
   console.log(`\n${failed.length} of ${result.checked} .tyx file(s) failed.`)
+  return false
+}
+
+// Pages with `form … from` compile their fields from the routes' rules,
+// so app/types/api.rules.json is brought up to date before they are
+// checked and bundled: from the Node app, or from a compiled backend's
+// release build (the build below then only re-embeds the pages).
+async function refreshRouteRules(baseDir, config) {
+  if (!(await anyTyx(path.join(baseDir, 'app'), (source) => ROUTE_FORM.test(source)))) return true
+  console.log("\nReading the API's rules for forms (form … from)...")
+  let app
+  try {
+    app = await routesApp(baseDir, config, { release: true })
+    const { changed } = await writeRouteClient(baseDir, app, { rulesOnly: config.typedRoutes === false })
+    console.log(changed.includes(ROUTE_RULES_FILE) ? `✔ ${ROUTE_RULES_FILE} updated.` : `✔ ${ROUTE_RULES_FILE} is up to date.`)
+    return true
+  } catch (err) {
+    console.log(`✘ ${err.message}`)
+    return false
+  } finally {
+    await app?.close?.()
+  }
+}
+
+async function anyTyx(dir, test) {
+  let entries
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true })
+  } catch {
+    return false
+  }
+  for (const entry of entries) {
+    const file = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name !== 'node_modules' && (await anyTyx(file, test))) return true
+    } else if (entry.name.endsWith('.tyx') && test(await fs.readFile(file, 'utf8'))) return true
+  }
   return false
 }
 
@@ -245,6 +282,7 @@ export async function build() {
   }
 
   if (driver === NATIVE_DRIVER) {
+    if (config && !results.includes(false)) results.push(await refreshRouteRules(baseDir, config))
     // Every .tyx file is parsed (so a syntax error fails the build in
     // JavaScript projects too); TypeScript projects are typechecked.
     results.push(await checkTyxFiles(baseDir, language === 'typescript'))

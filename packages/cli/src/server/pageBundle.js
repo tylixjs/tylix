@@ -20,6 +20,7 @@ import { exists as pathExists } from '@tylix/shared'
 import { resolveStylesheets } from './assetVersion.js'
 import { hasAppPermissions } from './permissions.js'
 import { assemblePage, discoverPages, loadApiHelpers, loadComponents, pickNotFound } from './pageSources.js'
+import { withRouteRules } from './routeRules.js'
 
 export const BUNDLE_DIR = path.join('.tylix', 'pages')
 export const BUNDLE_VERSION = 2
@@ -42,7 +43,8 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.tylix'])
 // exactly the way the server would compile the page itself.
 export async function pageRenderSettings(baseDir, config, { extraHead = '' } = {}) {
   return {
-    language: config.compiler ?? {},
+    // With app/types/api.rules.json, for `form … from` (routeRules.js).
+    language: withRouteRules(config.compiler, baseDir),
     loadingBar: config.loadingBar !== false,
     loadingScreen: config.loadingScreen !== false,
     // `navigation: 'client'`: links between pages swap the page without a

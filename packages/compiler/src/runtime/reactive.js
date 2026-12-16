@@ -1234,6 +1234,7 @@ export function formOf(
   fields,
   rules = typeof __tylixRules !== 'undefined' ? __tylixRules : null,
   api = typeof useApi === 'function' ? useApi : null,
+  route = null,
 ) {
   const names = Object.keys(fields)
   const schema = {}
@@ -1337,6 +1338,12 @@ export function formOf(
     },
     submit: {
       async value(url, options = {}) {
+        // submit({ params }) on a form from a route: its own URL.
+        if (url && typeof url === 'object') {
+          options = url
+          url = undefined
+        }
+        if (!url && route) url = routeUrl(name, route.path, options.params)
         if (!url) throw new Error(`form ${name}: submit needs the URL to send it to, like ${name}.submit("/api/${name}")`)
         batch(() => {
           state.submitted = true
@@ -1347,7 +1354,8 @@ export function formOf(
         state.submitting = true
         let result
         try {
-          result = await api(url, { ...options, method: options.method || 'POST', body: options.body ?? snapshot() })
+          const { params: _params, ...rest } = options
+          result = await api(url, { ...rest, method: rest.method || (route && route.method) || 'POST', body: rest.body ?? snapshot() })
         } finally {
           state.submitting = false
         }
@@ -1368,6 +1376,18 @@ export function formOf(
     },
   })
   return form
+}
+
+// A route's path with its :name (or {name}) parts filled from params.
+function routeUrl(form, path, params) {
+  return path.replace(/:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)[^}]*\}/g, (_, colon, brace) => {
+    const key = colon || brace
+    const value = params && params[key]
+    if (value === undefined || value === null || value === '') {
+      throw new Error(`form ${form}: its route ${path} needs ${key}; send it with ${form}.submit({ params: { ${key}: … } })`)
+    }
+    return encodeURIComponent(String(value))
+  })
 }
 
 export function destroyInstance(instance) {
@@ -2508,8 +2528,11 @@ export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {
       console.error('Tylix: error in {{#each}} list:', err)
       list = []
     }
+    let anchor = null
     if (virtual) {
-      const [from, to] = virtual.range(list.length)
+      anchor = virtual.hold()
+      const all = list
+      const [from, to] = virtual.range(all.length, keyOf ? (i) => keyOf(all[i], i) : null)
       offset = from
       list = list.slice(from, to)
     }
@@ -2521,6 +2544,7 @@ export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {
       const before = flips && built ? rows.map((row) => row.transitions && row.transitions.map((e) => (e.kind === 'animate' ? e.el.getBoundingClientRect() : null))) : null
       const kept = before ? new Map(rows.map((row, k) => [row, before[k]])) : null
       batch(() => reconcile(list, keys))
+      if (virtual) virtual.rendered(rows, offset, anchor)
       if (kept) {
         for (const row of rows) {
           const rects = kept.get(row)
@@ -2642,11 +2666,21 @@ export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {
 // above and below. The first build shows the first ~1,000 pixels of rows,
 // the same on the server and in the browser; once the list is on screen
 // the window follows the nearest scrolling ancestor (or the page).
+//
+// `sizeOf` is a function giving every row's height (`virtual 32`), or
+// "measure" (`virtual` alone): each row's height is measured once it is on
+// the page (and again when it resizes), kept by the row's key (or index),
+// and rows not measured yet count as the average of those that are (40 px
+// before any). When measuring changes the height of what is above the
+// visitor's view, the scroll position moves with it, so what they are
+// reading stays put.
 const VIRTUAL_FIRST_PIXELS = 1000
 const VIRTUAL_OVERSCAN = 5
+const VIRTUAL_GUESS = 40
 
 function virtualWindow(start, end, sizeOf, spacerTag) {
   const doc = start.ownerDocument
+  const measured = typeof sizeOf !== 'function'
   const makeSpacer = () => {
     const el = doc.createElement(spacerTag)
     el.setAttribute('aria-hidden', 'true')
@@ -2668,28 +2702,143 @@ function virtualWindow(start, end, sizeOf, spacerTag) {
   let count = 0
   const size = () => {
     const s = Number(sizeOf())
-    return s > 0 ? s : 40
+    return s > 0 ? s : VIRTUAL_GUESS
   }
   if (start.parentNode) {
     start.parentNode.insertBefore(top, start.nextSibling)
     start.parentNode.insertBefore(bottom, end)
   }
 
+  // ---- Measured rows ----
+  const heights = new Map() // key -> px
+  let total = 0 // sum of heights, for the average
+  let keyAt = (i) => i
+  let offsets = null // offsets[i]: where row i starts; rebuilt when null
+  let moved = false // the window moved (the list didn't change)
+  let shown = [] // the rows on the page, with the index of the first
+  let shownFrom = 0
+  const guess = () => (heights.size ? total / heights.size : VIRTUAL_GUESS)
+  const offsetsOf = () => {
+    if (offsets && offsets.length === count + 1) return offsets
+    const g = guess()
+    offsets = new Float64Array(count + 1)
+    for (let i = 0; i < count; i++) {
+      const h = heights.get(keyAt(i))
+      offsets[i + 1] = offsets[i] + (h === undefined ? g : h)
+    }
+    return offsets
+  }
+  const offsetOf = (i) => (measured ? offsetsOf()[i] : i * size())
+  // The row at `y` pixels from the list's top.
+  const indexAt = (y) => {
+    const o = offsetsOf()
+    let lo = 0
+    let hi = count
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (o[mid] <= y) lo = mid
+      else hi = mid - 1
+    }
+    return lo
+  }
+  const sizeSpacers = (first, last) => {
+    top.style.height = `${offsetOf(first)}px`
+    bottom.style.height = `${offsetOf(count) - offsetOf(last)}px`
+  }
+  const firstElement = (row) => {
+    for (let node = row.first; node; node = node.nextSibling) {
+      if (node.nodeType === 1) return node
+      if (node === row.last) break
+    }
+    return null
+  }
+  const viewTop = () => (scroller ? scroller.getBoundingClientRect().top : 0)
+  const scrollBy = (dy) => {
+    if (!dy) return
+    if (scroller) scroller.scrollTop += dy
+    else doc.defaultView.scrollBy(0, dy)
+  }
+  // The first row the visitor sees, and where it is, to keep it in place
+  // when heights above it change. Only once the list's top is above the
+  // view (before that, nothing above the view moves).
+  const hold = () => {
+    if (!measured || !top.isConnected || !shown.length) return null
+    const edge = viewTop()
+    if (top.getBoundingClientRect().top >= edge) return null
+    for (const row of shown) {
+      const el = firstElement(row)
+      if (!el) continue
+      const box = el.getBoundingClientRect()
+      if (box.bottom > edge) return { row, el, top: box.top }
+    }
+    return null
+  }
+  const restore = (anchor) => {
+    if (!anchor || !anchor.el.isConnected || !shown.includes(anchor.row)) return
+    scrollBy(anchor.el.getBoundingClientRect().top - anchor.top)
+  }
+  // Each shown row's height: from its first element to the next row's
+  // (or the bottom spacer), so margins between rows count. True when one
+  // changed.
+  const measureRows = () => {
+    if (!measured || !shown.length || !top.isConnected) return false
+    const tops = shown.map((row) => {
+      const el = firstElement(row)
+      return el ? el.getBoundingClientRect().top : null
+    })
+    let next = bottom.getBoundingClientRect().top
+    let changed = false
+    for (let k = shown.length - 1; k >= 0; k--) {
+      if (tops[k] === null) continue
+      const h = next - tops[k]
+      next = tops[k]
+      // 0 px: not laid out (a hidden list, a closed tab): not a height.
+      if (!(h > 0)) continue
+      const key = keyAt(shownFrom + k)
+      const old = heights.get(key)
+      if (old === h) continue
+      total += h - (old === undefined ? 0 : old)
+      heights.set(key, h)
+      changed = true
+    }
+    if (changed) {
+      offsets = null
+      sizeSpacers(shownFrom, shownFrom + shown.length)
+    }
+    return changed
+  }
+  const resizes =
+    measured && typeof ResizeObserver === 'function' ? new ResizeObserver(() => later()) : null
+
   let scroller = null
   let frame = 0
   const measure = () => {
     frame = 0
     if (!top.isConnected) return
-    const s = size()
+    if (measured) {
+      // A list that isn't laid out (display: none) keeps its window.
+      if (!(scroller ? scroller.clientHeight : doc.defaultView.innerHeight) || !top.getClientRects().length) return
+      const anchor = hold()
+      if (measureRows()) restore(anchor)
+    }
     const view = doc.defaultView
     const box = scroller ? scroller.getBoundingClientRect() : { top: 0 }
     const height = scroller ? scroller.clientHeight : view.innerHeight
     const y = box.top - top.getBoundingClientRect().top
-    const nextFrom = Math.max(0, Math.floor(y / s) - VIRTUAL_OVERSCAN)
-    const nextTo = Math.max(nextFrom, Math.ceil((y + height) / s) + VIRTUAL_OVERSCAN)
+    let nextFrom
+    let nextTo
+    if (measured) {
+      nextFrom = Math.max(0, indexAt(y) - VIRTUAL_OVERSCAN)
+      nextTo = Math.max(nextFrom, indexAt(y + height) + 1 + VIRTUAL_OVERSCAN)
+    } else {
+      const s = size()
+      nextFrom = Math.max(0, Math.floor(y / s) - VIRTUAL_OVERSCAN)
+      nextTo = Math.max(nextFrom, Math.ceil((y + height) / s) + VIRTUAL_OVERSCAN)
+    }
     if (nextFrom !== from || nextTo !== to) {
       from = nextFrom
       to = nextTo
+      moved = true
       trigger(holder, 'v', 'set')
     }
   }
@@ -2714,6 +2863,7 @@ function virtualWindow(start, end, sizeOf, spacerTag) {
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(attach)
   onCleanup(() => {
     if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+    if (resizes) resizes.disconnect()
     if (target) {
       target.removeEventListener('scroll', later)
       doc.defaultView.removeEventListener('resize', later)
@@ -2723,18 +2873,49 @@ function virtualWindow(start, end, sizeOf, spacerTag) {
   return {
     top,
     bottom,
+    hold,
     // The rows to show of a list of n: [from, to). Reading it follows
-    // the window.
-    range(n) {
+    // the window. `keys(i)`: row i's key, for measured heights (else its
+    // index).
+    range(n, keys) {
       track(holder, 'v')
+      // A new list (not just a moved window): where rows start changes.
+      if (!moved || n !== count) offsets = null
+      moved = false
       count = n
-      const s = size()
-      const end = to < 0 ? Math.ceil(VIRTUAL_FIRST_PIXELS / s) + VIRTUAL_OVERSCAN : to
+      if (measured) keyAt = keys || ((i) => i)
+      let end
+      if (to >= 0) end = to
+      else if (measured) {
+        // The first build: rows until ~1,000 pixels, by what is known.
+        const o = offsetsOf()
+        end = from
+        while (end < n && o[end] - o[from] < VIRTUAL_FIRST_PIXELS) end++
+        end += VIRTUAL_OVERSCAN
+      } else end = Math.ceil(VIRTUAL_FIRST_PIXELS / size()) + VIRTUAL_OVERSCAN
       const first = Math.min(from, Math.max(0, n - (end - from)))
       const last = Math.min(n, Math.max(end, first))
-      top.style.height = `${first * s}px`
-      bottom.style.height = `${(count - last) * s}px`
+      sizeSpacers(first, last)
       return [first, last]
+    },
+    // The rows now on the page (after the window or the list changed):
+    // measured, watched for resizes, and the view kept where it was.
+    rendered(rows, first, anchor) {
+      shown = rows
+      shownFrom = first
+      if (!measured) return
+      if (resizes) {
+        resizes.disconnect()
+        for (const row of rows) {
+          const el = firstElement(row)
+          if (el) resizes.observe(el)
+        }
+      }
+      if (!top.isConnected) return
+      const changed = measureRows()
+      restore(anchor)
+      // Rows shorter or taller than guessed: the window may need more.
+      if (changed && typeof requestAnimationFrame === 'function') later()
     },
   }
 }

@@ -46,7 +46,7 @@ import * as validationRules from '@tylix/shared/validation'
 
 // A form's rules and requests here are the module's own (in a page they
 // are the runtime file's).
-const formWith = (instance, name, fields) => formOf(instance, name, fields, validationRules, useApi)
+const formWith = (instance, name, fields, rules, api, route) => formOf(instance, name, fields, validationRules, useApi, route)
 
 /**
  * Compiles raw .tyx source into a mountable component descriptor.

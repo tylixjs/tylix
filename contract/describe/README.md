@@ -70,6 +70,15 @@ subsystems fixture):
 - `routes`: in registration order. `body` and `response` are TypeScript
   types; `definitions` holds every declaration they name, complete, so the
   CLI can write `app/types/api.d.ts` without knowing the language.
+- `validation` (optional, per route): the body's rules when the route
+  checks them (Node `validated(schema)`, Rust `Valid<T>`, Go `PostJSON` /
+  `PutJSON` / `PatchJSON`), as `[{ "field", "rules": [{ "rule", "value"?,
+  "flags"?, "message"? }] }]`, in field and rule order. Only the rules the
+  browser runs (the names in schema.json); `unique` and custom rules are
+  left out. `value` is the number, the `oneOf` values, the pattern source
+  (a leading `(?i)`, `(?s)` or `(?m)` moves to `flags`), or `confirmed`'s
+  other field; `message` only when the rule has its own. The CLI writes
+  these to `app/types/api.rules.json` for `form … from` in `.tyx` pages.
 - Field types follow the same rules on every backend: a required field is
   its type, an optional one is `T | null`; JSON numbers are `number`, any
   JSON is `unknown`; names are the JSON names (after renames).

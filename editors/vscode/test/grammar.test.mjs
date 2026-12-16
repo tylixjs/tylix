@@ -175,6 +175,20 @@ test('form sections, transitions and virtual lists', () => {
   assert.doesNotMatch(scopesOf(t, 'form', 1), /keyword\.control\.section/, 'the <form> tag')
 })
 
+test('virtual alone, at the end of an each header', () => {
+  const t = tokenize('component C\n\ntemplate\n  {{#each m in messages key m.id virtual}}<p>{{ m.text }}</p>{{/each}}\n')
+  assert.match(scopesOf(t, 'virtual'), /keyword\.control\.block\.tylix/)
+})
+
+test('a form from a route', () => {
+  const t = tokenize('page P\n\nform signup from POST /api/users/:id\n  terms(boolean) = false\n\ntemplate\n  <p></p>\n')
+  assert.match(scopesOf(t, 'form'), /keyword\.control\.section\.tylix/)
+  assert.match(scopesOf(t, 'signup'), /entity\.name\.type\.form\.tylix/)
+  assert.match(scopesOf(t, 'from'), /keyword\.control\.from\.tylix/)
+  assert.match(scopesOf(t, 'POST'), /constant\.language\.http-method\.tylix/)
+  assert.match(scopesOf(t, '/api/users/:id'), /string\.unquoted\.route\.tylix/)
+})
+
 test('try blocks', () => {
   const t = tokenize('component C\n\ntemplate\n  {{#try}}<Chart />{{#catch error, retry}}<p>{{ error.message }}</p>{{/try}}\n')
   for (const kw of ['#try', '#catch', '/try']) assert.match(scopesOf(t, kw), /keyword\.control\.block\.tylix/, kw)

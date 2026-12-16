@@ -7,7 +7,36 @@
       "auth": false,
       "permission": null,
       "body": "Named",
-      "response": "unknown"
+      "response": "unknown",
+      "validation": [
+        {
+          "field": "name",
+          "rules": [
+            {
+              "rule": "required"
+            },
+            {
+              "rule": "isString"
+            }
+          ]
+        },
+        {
+          "field": "value",
+          "rules": []
+        },
+        {
+          "field": "ttl",
+          "rules": [
+            {
+              "rule": "isInteger"
+            }
+          ]
+        },
+        {
+          "field": "at",
+          "rules": []
+        }
+      ]
     },
     {
       "method": "POST",
@@ -15,7 +44,36 @@
       "auth": false,
       "permission": null,
       "body": "Named",
-      "response": "unknown"
+      "response": "unknown",
+      "validation": [
+        {
+          "field": "name",
+          "rules": [
+            {
+              "rule": "required"
+            },
+            {
+              "rule": "isString"
+            }
+          ]
+        },
+        {
+          "field": "value",
+          "rules": []
+        },
+        {
+          "field": "ttl",
+          "rules": [
+            {
+              "rule": "isInteger"
+            }
+          ]
+        },
+        {
+          "field": "at",
+          "rules": []
+        }
+      ]
     },
     {
       "method": "POST",
@@ -23,7 +81,36 @@
       "auth": false,
       "permission": null,
       "body": "Named",
-      "response": "unknown"
+      "response": "unknown",
+      "validation": [
+        {
+          "field": "name",
+          "rules": [
+            {
+              "rule": "required"
+            },
+            {
+              "rule": "isString"
+            }
+          ]
+        },
+        {
+          "field": "value",
+          "rules": []
+        },
+        {
+          "field": "ttl",
+          "rules": [
+            {
+              "rule": "isInteger"
+            }
+          ]
+        },
+        {
+          "field": "at",
+          "rules": []
+        }
+      ]
     },
     {
       "method": "POST",
@@ -39,7 +126,36 @@
       "auth": false,
       "permission": null,
       "body": "Named",
-      "response": "unknown"
+      "response": "unknown",
+      "validation": [
+        {
+          "field": "name",
+          "rules": [
+            {
+              "rule": "required"
+            },
+            {
+              "rule": "isString"
+            }
+          ]
+        },
+        {
+          "field": "value",
+          "rules": []
+        },
+        {
+          "field": "ttl",
+          "rules": [
+            {
+              "rule": "isInteger"
+            }
+          ]
+        },
+        {
+          "field": "at",
+          "rules": []
+        }
+      ]
     },
     {
       "method": "POST",

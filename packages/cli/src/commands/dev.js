@@ -417,12 +417,13 @@ async function runServer({ port } = {}) {
   const app = await createApp(baseDir, { production: false, hotReloadCompiler })
 
   // Keep the typed API client in step with the routes (typedRoutes: false
-  // in tylix.config turns it off). Written only when it changed. Not while
-  // a compiled backend's first build has failed: with no routes known, it
+  // in tylix.config turns it off, but not app/types/api.rules.json, which
+  // `form … from` reads). Written only when it changed. Not while a
+  // compiled backend's first build has failed: with no routes known, it
   // would lose every backend type until the next good build.
-  if (app.config.typedRoutes !== false && (!app.backend || app.backend.state.status === 'ready')) {
+  if (!app.backend || app.backend.state.status === 'ready') {
     try {
-      const { changed } = await writeRouteClient(baseDir, app)
+      const { changed } = await writeRouteClient(baseDir, app, { rulesOnly: app.config.typedRoutes === false })
       if (changed.length && !wasRestarted) console.log(`  Typed API client updated: ${changed.join(', ')}`)
     } catch (err) {
       console.warn(`⚠ Could not write the typed API client: ${err.message}`)
@@ -455,9 +456,9 @@ async function runServer({ port } = {}) {
   // pages listen on Vite's socket, not /__tylix/hmr; the backend
   // compile-error page they get meanwhile listens on /__tylix/hmr. So both.
   app.backend?.onRestarted(async (state) => {
-    if (state.status === 'ready' && app.config.typedRoutes !== false) {
+    if (state.status === 'ready') {
       try {
-        const { changed } = await writeRouteClient(baseDir, app)
+        const { changed } = await writeRouteClient(baseDir, app, { rulesOnly: app.config.typedRoutes === false })
         if (changed.length) console.log(`  Typed API client updated: ${changed.join(', ')}`)
       } catch (err) {
         console.warn(`⚠ Could not write the typed API client: ${err.message}`)

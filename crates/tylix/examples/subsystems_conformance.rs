@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use tylix::core::{AppConfig, Env};
 use tylix::prelude::*;
 
-#[derive(Deserialize, Api)]
+// Valid<Named>, as Go's PostJSON: the description lists its rules
+// (`validation`), for `form … from` in .tyx pages.
+#[derive(Deserialize, Validate, Api)]
 struct Named {
     name: String,
     value: Option<Value>,
@@ -19,21 +21,21 @@ struct Named {
     at: Option<Value>,
 }
 
-async fn cache_set(ctx: Ctx, Json(b): Json<Named>) -> Result<Json<Value>, Error> {
+async fn cache_set(ctx: Ctx, Valid(b): Valid<Named>) -> Result<Json<Value>, Error> {
     ctx.cache()?
         .set(&b.name, &b.value.unwrap_or(Value::Null), b.ttl)
         .await?;
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn cache_get(ctx: Ctx, Json(b): Json<Named>) -> Result<Json<Value>, Error> {
+async fn cache_get(ctx: Ctx, Valid(b): Valid<Named>) -> Result<Json<Value>, Error> {
     let cache = ctx.cache()?;
     Ok(Json(
         json!({ "value": cache.get_value(&b.name).await?, "has": cache.has(&b.name).await? }),
     ))
 }
 
-async fn cache_forget(ctx: Ctx, Json(b): Json<Named>) -> Result<Json<Value>, Error> {
+async fn cache_forget(ctx: Ctx, Valid(b): Valid<Named>) -> Result<Json<Value>, Error> {
     ctx.cache()?.forget(&b.name).await?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -43,7 +45,7 @@ async fn cache_clear(ctx: Ctx, JsonBody(b): JsonBody) -> Result<Json<Value>, Err
     Ok(Json(json!({ "cleared": ctx.cache()?.clear(prefix).await? })))
 }
 
-async fn cache_remember(ctx: Ctx, Json(b): Json<Named>) -> Result<Json<Value>, Error> {
+async fn cache_remember(ctx: Ctx, Valid(b): Valid<Named>) -> Result<Json<Value>, Error> {
     let at = b.at.clone().unwrap_or(Value::Null);
     let value: Value = ctx
         .cache()?

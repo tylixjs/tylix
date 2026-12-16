@@ -58,6 +58,7 @@ import {
   SwitchStatement,
 } from '../ast/nodes.js'
 import { parseExpressionString } from './parseExpressionString.js'
+import { expandFormRoute } from './formRoutes.js'
 import { generateExpression } from '../codegen/generateExpression.js'
 
 const COMPARISON_SYMBOLS = {
@@ -327,8 +328,10 @@ export class Parser {
       } else if (this.isFormSection()) {
         const line = this.advance().line
         const name = this.parseNameToken('Expected a form name after "form"')
-        const fields = this.parseSectionBlock(this.parseFormField.bind(this))
-        page.forms = [...(page.forms ?? []), { type: 'Form', name, fields, line }]
+        const from = this.parseFormRoute(name, line)
+        const fields = this.isFormFieldsAhead(line) ? this.parseSectionBlock(this.parseFormField.bind(this)) : []
+        const form = { type: 'Form', name, fields, line, ...(from ? { from } : {}) }
+        page.forms = [...(page.forms ?? []), from ? expandFormRoute(form, this.options.routeRules) : form]
       } else if (this.isWordSection('load')) {
         this.advance()
         page.load = [...(page.load ?? []), ...this.parseSectionBlock(this.parseLoadEntry.bind(this))]
@@ -469,7 +472,51 @@ export class Parser {
     const name = this.tokens[this.pos + 1]
     if (!name || name.type !== TokenType.IDENTIFIER || name.line !== token.line) return false
     const next = this.tokens[this.pos + 2]
+    if (next && next.type === TokenType.FROM && next.line === token.line) return true
     return !next || next.type === TokenType.EOF || next.line > token.line || next.type === TokenType.LBRACE
+  }
+
+  // `from POST /api/signup` (or "/api/signup") after a form's name: its
+  // fields and rules come from that route (app/types/api.rules.json).
+  parseFormRoute(name, line) {
+    if (!this.match(TokenType.FROM)) return null
+    const where = `form ${name} (line ${line})`
+    const method = this.peek()
+    const METHODS = ['POST', 'PUT', 'PATCH', 'DELETE']
+    if (method.type !== TokenType.IDENTIFIER || method.line !== line || !METHODS.includes(method.value)) {
+      throw new Error(`${where}: "from" takes the route the form sends to, like from POST /api/signup (${METHODS.join(', ')})`)
+    }
+    this.advance()
+    let path = ''
+    const first = this.peek()
+    if (first.type === TokenType.STRING && first.line === line) {
+      this.advance()
+      path = first.value
+    } else {
+      // A bare path: the tokens on this line, written without spaces.
+      let last = null
+      while (this.peek().line === line && this.peek().type !== TokenType.EOF && this.peek().type !== TokenType.LBRACE) {
+        const t = this.peek()
+        const text = t.raw ?? String(t.value)
+        if (last && t.start !== undefined && last.start !== undefined && t.start !== last.end) {
+          throw new Error(`${where}: the path has a space in it`)
+        }
+        path += text
+        last = { start: t.start, end: t.start === undefined ? undefined : t.start + text.length }
+        this.advance()
+      }
+    }
+    if (!path.startsWith('/')) throw new Error(`${where}: the route's path starts with /, like from ${method.value} /api/signup`)
+    return { method: method.value, path }
+  }
+
+  // Fields under a form header: anything on the next lines that isn't the
+  // next section.
+  isFormFieldsAhead(line) {
+    const next = this.peek()
+    if (next.type === TokenType.EOF) return false
+    if (next.type === TokenType.LBRACE) return true
+    return !this.isAtSectionBoundary(true)
   }
 
     isAtSectionBoundary(allowDeclarations = false) {

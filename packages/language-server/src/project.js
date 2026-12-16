@@ -26,6 +26,8 @@ export function findProjectRoot(file) {
 
 // `compiler: { not: 'loose' }` read out of the config text.
 export function readCompilerOptions(root) {
+  const routeRules = readRouteRules(root)
+  const withRules = (options) => (routeRules ? { ...options, routeRules } : options)
   for (const name of CONFIG_NAMES) {
     let text
     try {
@@ -35,9 +37,34 @@ export function readCompilerOptions(root) {
     }
     const block = /compiler\s*:\s*\{([^}]*)\}/.exec(text)
     const not = block && /\bnot\s*:\s*['"`](loose|tight)['"`]/.exec(block[1])
-    return not ? { not: not[1] } : {}
+    return withRules(not ? { not: not[1] } : {})
   }
-  return {}
+  return withRules({})
+}
+
+// app/types/api.rules.json (tylix dev writes it): the routes' rules that
+// `form signup from POST /api/signup` takes its fields from. Re-read when
+// it changes.
+const rulesCache = new Map()
+export function readRouteRules(root) {
+  const file = path.join(root, 'app', 'types', 'api.rules.json')
+  let stat
+  try {
+    stat = fs.statSync(file)
+  } catch {
+    return null
+  }
+  const hit = rulesCache.get(file)
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.rules
+  let rules = null
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'))
+    if (parsed && typeof parsed.routes === 'object') rules = parsed
+  } catch {
+    rules = null
+  }
+  rulesCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, rules })
+  return rules
 }
 
 export function isTypeScriptProject(root) {

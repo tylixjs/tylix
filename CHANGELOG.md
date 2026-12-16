@@ -73,6 +73,50 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: virtual lists with rows of different heights
+- `{{#each m in messages key m.id virtual}}`, without a number, measures
+  each row once it is on the page (and again when it resizes), for
+  messages, comments and cards that wrap to different heights. Rows not
+  measured yet count as the average of those that are. Measurements are
+  kept by key, so a row keeps its height when the list is reordered or
+  rows arrive at the top.
+- When rows above the view turn out taller or shorter than guessed, the
+  scroll position moves with them, so what the visitor is reading stays
+  put.
+- The first build guesses 40 px a row on the server and in the browser,
+  so server-rendered lists are taken over unchanged. A list under
+  `display: none` keeps its first rows until it is shown.
+- `virtual 32` (every row that tall) works as before.
+
+### Rust and Go backends
+- No longer marked as previews in the README.
+
+### Native `.tyx` pages: forms from the route
+- `form signup from POST /api/signup` takes the form's fields, rules and
+  messages from the route's validation, so they are written once, in the
+  API: a Node route with the new `validated(schema)` middleware from
+  `@tylix/core`, a Rust handler taking `Valid<T>`, or a Go `PostJSON`,
+  `PutJSON` or `PatchJSON` route. Lines under the header add fields or
+  rules; `confirmed` brings its `_confirmation` field; field types come
+  from the rules. `signup.submit()` sends to the route with its method,
+  and `submit({ params: { id } })` fills a `:id`.
+- Rules the browser can't run (`unique`, your own functions, nested
+  fields, a pattern JavaScript can't read) stay on the server, and their
+  422 shows on the field as before.
+- The rules travel through the new `app/types/api.rules.json`, written by
+  `tylix dev` (at start and whenever the API changes, also with
+  `typedRoutes: false`), `tylix routes:types`, and `tylix build` before it
+  compiles pages. `tylix check`, the typechecker and the editor read it.
+  A route that isn't there is a compile error naming it.
+- `validated(schema)` checks the body before the handler, answers 422
+  `{ errors }`, and gives the handler only the declared fields.
+- The description every compiled backend prints (`contract/describe`)
+  gives a validated route's `validation`. Rust turns a pattern's leading
+  `(?i)` into a JavaScript flag, and Go does the same. Node, Rust and Go
+  describe the same rules identically (golden test).
+- `@tylix/shared/validation`: `describeRules(schema)`, and the rule
+  functions record their value and message.
+
 ### Native `.tyx` pages: custom transitions, `load ... stream` and `every`
 - `transition:pop`, `in:pop`, `out:pop` with a name that isn't built in
   call your own function (a helper, an action or a capability's member)

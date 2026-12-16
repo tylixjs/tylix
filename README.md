@@ -28,7 +28,7 @@ first feature. With Tylix they already work together.
 * 📈 Laravel-style log channels, request ids, metrics, health checks
 * 🧩 Plugins, static site export and deployment adapters
 * 🧵 Several workers or servers acting as one (shared store, `--workers`)
-* 🦀 Rust and Go backends (preview): the same API, auth, database and frontends from one binary (`--backend rust`, `--backend go`)
+* 🦀 Rust and Go backends: the same API, auth, database and frontends from one binary (`--backend rust`, `--backend go`)
 * 📄 PDF and Excel documents (`@tylix/pdf`, `@tylix/excel`), from Node, Rust or Go
 * 🚧 Maintenance mode that open tabs follow (`tylix off`, `tylix on`)
 * 🚀 Generators for features, pages, components, jobs and more
@@ -53,7 +53,7 @@ npm create tylix@latest
 Requires Node.js 22.13 or later. The installer asks for:
 
 * Frontend: native Tylix, React, Vue, Svelte or Angular
-* Backend, for any frontend: Node.js, Rust (preview) or Go (preview)
+* Backend, for any frontend: Node.js, Rust or Go
 * JavaScript or TypeScript
 * SQLite, PostgreSQL, MySQL, MariaDB, CockroachDB or MongoDB
 * Styling: Tailwind CSS or plain CSS
@@ -167,11 +167,12 @@ What `.tyx` pages and components have:
   so adding, removing or reordering moves only those rows, and focus and
   typed text survive. `key post.id` matches data fetched again as new
   objects. `virtual 32` builds only the rows in view, for lists of
-  thousands.
+  thousands; `virtual` alone measures rows of different heights.
 * **Typed forms**: `form signup` with `email: required, isEmail` per
   field. Messages show as the visitor types, with the same rules and
   messages as the API, and `signup.submit("/api/signup")` puts a 422's
-  messages on the fields.
+  messages on the fields. `form signup from POST /api/signup` takes the
+  fields and rules from the route instead, on Node, Rust and Go.
 * **Transitions**: `transition:fade`, `in:fly`, `out:slide` when a block
   adds or removes an element, `animate:flip` for reordered rows, your own
   keyframe functions (`in:pop`), and `crossfade()` for items moving
@@ -580,7 +581,7 @@ still needs the backend.
 
 ---
 
-# Rust and Go Backends (preview)
+# Rust and Go Backends
 
 An app can serve its API in Rust or Go instead of Node, while keeping its
 pages (`.tyx`, React, Vue, Svelte or Angular), migrations, database, auth
@@ -814,9 +815,9 @@ Each folder has a README saying what goes there and which command makes it.
 * Installable, offline-ready PWAs (`@tylix/pwa`, `tylix make:pwa`)
 * PDF and Excel (`@tylix/pdf`, `@tylix/excel`)
 * Maintenance mode (`tylix off`, `tylix on`)
-* Rust backend ([RFC 0001](rfcs/0001-rust-backend.md)) and Go backend ([RFC 0002](rfcs/0002-go-and-java-backends.md)), as previews
+* Rust backend ([RFC 0001](rfcs/0001-rust-backend.md)) and Go backend ([RFC 0002](rfcs/0002-go-and-java-backends.md))
 * React, Vue, Svelte and Angular on Rust and Go, with server rendering ([RFC 0003](rfcs/0003-hosted-frontends-on-every-backend.md))
-* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}`, `load` (`required`, `stream`, `every`), dynamic title and head, persisted state, portals, custom transitions and `crossfade` (on `main`, next release)
+* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}`, `load` (`required`, `stream`, `every`), dynamic title and head, persisted state, portals, custom transitions and `crossfade`, forms from the route, measured virtual rows (on `main`, next release)
 * A dev error overlay that places frontend and backend (Node, Rust, Go) errors on their exact file and line (on `main`, next release)
 
 ## In progress

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.tylix.dev/pages"
+	"go.tylix.dev/validate"
 )
 
 // Router holds an app's routes, written as in Node: /posts/:id. When
@@ -37,6 +38,7 @@ type Route struct {
 	// For the description (api.go).
 	responseType reflect.Type
 	bodyType     reflect.Type
+	validation   validate.Schema // a typed body's rules (PostJSON, ...)
 	auth         bool
 	permissions  []string
 	untyped      bool

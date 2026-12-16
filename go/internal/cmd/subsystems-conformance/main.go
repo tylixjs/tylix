@@ -119,7 +119,7 @@ func seconds(n float64) time.Duration { return time.Duration(n * float64(time.Se
 type Named struct {
 	Name  string           `json:"name"`
 	Value *json.RawMessage `json:"value"`
-	TTL   *float64         `json:"ttl"`
+	TTL   *uint64          `json:"ttl"`
 	At    *json.RawMessage `json:"at"`
 }
 
@@ -135,11 +135,11 @@ func raw(m *json.RawMessage) any {
 	return v
 }
 
-func ttl(n *float64) time.Duration {
+func ttl(n *uint64) time.Duration {
 	if n == nil {
 		return 0
 	}
-	return seconds(*n)
+	return seconds(float64(*n))
 }
 
 func routes(r *tylix.Router) {

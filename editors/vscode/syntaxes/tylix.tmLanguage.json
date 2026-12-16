@@ -97,6 +97,26 @@
     "section-keyword": {
       "patterns": [
         {
+          "match": "^(form)[ \\t]+([A-Za-z_$][\\w$]*)[ \\t]+(from)[ \\t]+(POST|PUT|PATCH|DELETE)[ \\t]+(\"[^\"]*\"|/\\S*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.section.tylix"
+            },
+            "2": {
+              "name": "entity.name.type.form.tylix"
+            },
+            "3": {
+              "name": "keyword.control.from.tylix"
+            },
+            "4": {
+              "name": "constant.language.http-method.tylix"
+            },
+            "5": {
+              "name": "string.unquoted.route.tylix"
+            }
+          }
+        },
+        {
           "match": "^(form)[ \\t]+([A-Za-z_$][\\w$]*)(?=\\s*(?:\\{|$))",
           "captures": {
             "1": {
@@ -215,7 +235,7 @@
           "name": "meta.block.tylix",
           "patterns": [
             {
-              "match": "(?<=\\s)(key|virtual)(?=\\s)",
+              "match": "(?<=\\s)(key|virtual)(?=\\s|\\}\\})",
               "name": "keyword.control.block.tylix"
             },
             {

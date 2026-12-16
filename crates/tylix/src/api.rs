@@ -174,6 +174,9 @@ pub struct Signature {
     pub body: Option<String>,
     /// The JSON response's type (`None`: unknown).
     pub response: Option<String>,
+    /// The body's rules (a [`crate::validate::Valid`] argument), as
+    /// [`crate::validate::describe_rules`] writes them.
+    pub validation: Option<Value>,
 }
 
 /// An argument a described handler may take.
@@ -513,14 +516,18 @@ impl Router {
             .docs
             .iter()
             .map(|d| {
-                json!({
+                let mut route = json!({
                     "method": d.method,
                     "pattern": d.pattern,
                     "auth": d.signature.auth,
                     "permission": d.permission,
                     "body": d.signature.body,
                     "response": d.signature.response,
-                })
+                });
+                if let Some(rules) = &d.signature.validation {
+                    route["validation"] = rules.clone();
+                }
+                route
             })
             .collect();
         let definitions: Vec<Value> = self.defs.iter().map(|(_, text)| json!(text)).collect();
@@ -587,7 +594,8 @@ mod tests {
             Signature {
                 auth: true,
                 body: None,
-                response: Some("Post".into())
+                response: Some("Post".into()),
+                validation: None,
             }
         );
         assert_eq!(docs[1].signature.body.as_deref(), Some("NewPost"));

@@ -13,6 +13,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { detectLanguage, loadConfig, exists as pathExists } from '@tylix/shared'
 import { stripModuleSyntax } from '../server/stripModuleSyntax.js'
+import { withRouteRules } from '../server/routeRules.js'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.tylix'])
 
@@ -47,11 +48,11 @@ export async function loadApiHelpersForTypecheck(baseDir) {
 // and whether to typecheck (TypeScript projects do, like `tylix dev`).
 async function projectSettings(baseDir) {
   const language = await detectLanguage(baseDir)
-  let compiler = {}
+  let compiler = withRouteRules({}, baseDir)
   let configError = null
   try {
     const config = await loadConfig(baseDir, language)
-    compiler = config?.compiler ?? {}
+    compiler = withRouteRules(config?.compiler, baseDir)
   } catch (err) {
     configError = err
   }

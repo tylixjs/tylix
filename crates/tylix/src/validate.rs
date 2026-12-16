@@ -352,15 +352,127 @@ impl<S: Send + Sync, T: Validate + DeserializeOwned> FromRequestParts<S> for Val
     }
 }
 
-impl<T: crate::api::TsType> crate::api::ApiArg for Valid<T> {
+impl<T: crate::api::TsType + Validate> crate::api::ApiArg for Valid<T> {
     fn describe(signature: &mut crate::api::Signature, defs: &mut crate::api::Definitions) {
         signature.body = Some(T::ts(defs));
+        signature.validation = Some(describe_rules(&T::rules()));
     }
+}
+
+/// The rules as JSON, the form every backend prints for a route's body
+/// (contract/describe, a route's `validation`), so a .tyx form can take
+/// its fields from the route (`form signup from POST /api/signup`):
+/// `[{ "field": "email", "rules": [{ "rule": "required" }, { "rule": "isEmail" }] }]`.
+/// A pattern's leading `(?i)` (or `s`, `m`) becomes its `flags`.
+pub fn describe_rules(schema: &[(&str, Vec<Check>)]) -> Value {
+    let number = |n: f64| -> Value {
+        if n.fract() == 0.0 && n.abs() < 9e15 {
+            Value::from(n as i64)
+        } else {
+            json!(n)
+        }
+    };
+    let fields: Vec<Value> = schema
+        .iter()
+        .map(|(field, checks)| {
+            let rules: Vec<Value> = checks
+                .iter()
+                .map(|check| {
+                    let (name, value, flags) = match &check.rule {
+                        Rule::Required => ("required", None, None),
+                        Rule::Nullable => ("nullable", None, None),
+                        Rule::IsString => ("isString", None, None),
+                        Rule::IsBoolean => ("isBoolean", None, None),
+                        Rule::IsInteger => ("isInteger", None, None),
+                        Rule::IsNumber => ("isNumber", None, None),
+                        Rule::IsArray => ("isArray", None, None),
+                        Rule::IsEmail => ("isEmail", None, None),
+                        Rule::IsUrl => ("isUrl", None, None),
+                        Rule::IsDate => ("isDate", None, None),
+                        Rule::MinLength(n) => ("minLength", Some(number(*n)), None),
+                        Rule::MaxLength(n) => ("maxLength", Some(number(*n)), None),
+                        Rule::Min(n) => ("min", Some(number(*n)), None),
+                        Rule::Max(n) => ("max", Some(number(*n)), None),
+                        Rule::OneOf(values) => ("oneOf", Some(Value::Array(values.clone())), None),
+                        Rule::Matches(re) => {
+                            let (source, flags) = split_flags(re.as_str());
+                            ("matches", Some(Value::from(source)), flags)
+                        }
+                        Rule::Confirmed(other) => ("confirmed", other.as_ref().map(|o| Value::from(o.as_str())), None),
+                    };
+                    let mut entry = Map::new();
+                    entry.insert("rule".into(), Value::from(name));
+                    if let Some(value) = value {
+                        entry.insert("value".into(), value);
+                    }
+                    if let Some(flags) = flags {
+                        entry.insert("flags".into(), Value::from(flags));
+                    }
+                    if let Some(message) = &check.message {
+                        entry.insert("message".into(), Value::from(message.as_str()));
+                    }
+                    Value::Object(entry)
+                })
+                .collect();
+            json!({ "field": field, "rules": rules })
+        })
+        .collect();
+    Value::Array(fields)
+}
+
+// "(?i)^[a-z]+$" -> ("^[a-z]+$", Some("i")): JavaScript takes the flags
+// apart from the pattern.
+fn split_flags(source: &str) -> (&str, Option<String>) {
+    if let Some(rest) = source.strip_prefix("(?") {
+        if let Some(end) = rest.find(')') {
+            let flags = &rest[..end];
+            if !flags.is_empty() && flags.chars().all(|c| matches!(c, 'i' | 's' | 'm')) {
+                return (&rest[end + 1..], Some(flags.to_string()));
+            }
+        }
+    }
+    (source, None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describes_rules_as_every_backend_does() {
+        let schema = vec![
+            (
+                "password",
+                vec![
+                    Rule::Required.into(),
+                    Rule::MinLength(8.0).into(),
+                    Check {
+                        rule: Rule::Confirmed(None),
+                        message: Some("Type it twice.".into()),
+                    },
+                ],
+            ),
+            (
+                "code",
+                vec![Rule::Matches(regex::Regex::new("(?i)^[a-z]+$").unwrap()).into()],
+            ),
+            (
+                "role",
+                vec![
+                    Rule::OneOf(vec![json!("admin"), json!(2)]).into(),
+                    Rule::Max(1.5).into(),
+                ],
+            ),
+        ];
+        assert_eq!(
+            describe_rules(&schema),
+            json!([
+                { "field": "password", "rules": [{ "rule": "required" }, { "rule": "minLength", "value": 8 }, { "rule": "confirmed", "message": "Type it twice." }] },
+                { "field": "code", "rules": [{ "rule": "matches", "value": "^[a-z]+$", "flags": "i" }] },
+                { "field": "role", "rules": [{ "rule": "oneOf", "value": ["admin", 2] }, { "rule": "max", "value": 1.5 }] },
+            ])
+        );
+    }
 
     fn schema() -> Vec<(&'static str, Vec<Check>)> {
         vec![

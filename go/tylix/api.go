@@ -79,6 +79,7 @@ func handleJSON[B, T any](r *Router, method, pattern string, h BodyHandler[B, T]
 		return h(c, body)
 	})
 	route.bodyType = reflect.TypeFor[B]()
+	route.validation = schema
 	return route
 }
 
@@ -309,10 +310,15 @@ func (a *App) Describe() *ordered.Object {
 				response = defs.ts(t)
 			}
 		}
-		routes = append(routes, ordered.New(
+		entry := ordered.New(
 			"method", route.Method, "pattern", route.Pattern, "auth", auth,
 			"permission", permissionOf(route), "body", body, "response", response,
-		))
+		)
+		// The body's rules, for `form … from` in .tyx pages.
+		if route.validation != nil && !route.untyped && route.raw == nil {
+			entry.Set("validation", validate.Describe(route.validation))
+		}
+		routes = append(routes, entry)
 	}
 	jobs, chans, seeders, schedule := a.describeLists()
 	description := ordered.New(

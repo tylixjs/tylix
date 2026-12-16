@@ -819,6 +819,39 @@ template
   assert.deepEqual(logs, [])
 })
 
+test('a measured virtual list: the server renders the guessed first rows, the browser adopts them', async () => {
+  const page = `
+page Measured
+
+state
+  messages: Array.from({ length: 300 }, (_, i) => ({ id: i, text: "message " + i }))
+
+template
+  <div id="scroll" style="height: 200px; overflow-y: auto">
+    {{#each m in messages key m.id virtual}}<p>{{ m.text }}</p>{{/each}}
+  </div>
+`
+  const assets = await renderSharedAssets({ components: {}, capabilitiesDir: capsDir })
+  const html = await renderPageDocument(page, {}, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  // ~1,000 px at the 40 px guess, 5 more; the rest guessed at 40 px.
+  assert.equal((out.html.match(/<p>message \d+<\/p>/g) ?? []).length, 30)
+  assert.match(out.html, new RegExp(`<div aria-hidden="true" style="height: ${(300 - 30) * 40}px;?"></div>`))
+  const { w, $, logs } = await open(out.html, assets, (w) => {
+    w.document.addEventListener('DOMContentLoaded', () => {
+      w.__kept = w.document.querySelector('#scroll p')
+    })
+  })
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => [e.adopted, e.reason]), [[true, undefined]])
+  assert.equal(w.__kept, $('#scroll p'))
+  assert.deepEqual(logs, [])
+})
+
 test('refs, actions and {{#key}}: actions run only in the browser, after adoption', async () => {
   const page = `
 page Refs

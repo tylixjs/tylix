@@ -336,8 +336,18 @@ const compiledComponents = new Map()
 const MAX_COMPILED = 2000
 
 // `unit` (dev only): the name source markers give it (codegen/sourceMarkers.js).
+// The route rules (`form … from`) can be large: the key names them by an id.
+const ruleIds = new WeakMap()
+let nextRuleId = 1
+function languageKey(language) {
+  const rules = language.routeRules
+  if (!rules || typeof rules !== 'object') return JSON.stringify(language)
+  if (!ruleIds.has(rules)) ruleIds.set(rules, nextRuleId++)
+  return JSON.stringify({ ...language, routeRules: `#${ruleIds.get(rules)}` })
+}
+
 function compileComponentSource(source, fallbackClassName, language, unit = null) {
-  const key = `${fallbackClassName}\0${JSON.stringify(language)}\0${unit ?? ''}\0${source}`
+  const key = `${fallbackClassName}\0${languageKey(language)}\0${unit ?? ''}\0${source}`
   const hit = compiledComponents.get(key)
   if (hit) return hit
   const compiled = compileComponentSourceUncached(source, fallbackClassName, language, unit)

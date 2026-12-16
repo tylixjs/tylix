@@ -210,3 +210,12 @@ type TylixForm<T extends Record<string, unknown>> = T & {
   validate(): boolean
   setErrors(errors: Record<string, string | string[]>): void
 }
+
+type TylixSubmitOptions = { method?: string; body?: unknown; headers?: Record<string, string>; timeout?: number; signal?: AbortSignal }
+
+// `form signup from POST /api/signup`: submit() sends to that route; a
+// route with :id parts takes them as params.
+type TylixRouteForm<T extends Record<string, unknown>> = Omit<TylixForm<T>, 'submit'> & {
+  submit(options?: TylixSubmitOptions & { params?: Record<string, string | number> }): Promise<TylixApiResult>
+  submit(url: string, options?: TylixSubmitOptions): Promise<TylixApiResult>
+}

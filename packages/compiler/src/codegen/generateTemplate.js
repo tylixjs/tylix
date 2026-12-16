@@ -619,6 +619,9 @@ function compileEach(node, lines, scope, inSvg = false) {
   if (node.virtual) {
     const size = guard(generateTemplateExpression(node.virtual, scope), '40', '{{#each}} virtual row height', node.line)
     extra = `, virtual: () => ${size}, spacer: ${JSON.stringify(SPACER_TAGS[node.parentTag] ?? 'div')}`
+  } else if (node.measured) {
+    // `virtual` alone: each row's height is measured as it renders.
+    extra = `, virtual: "measure", spacer: ${JSON.stringify(SPACER_TAGS[node.parentTag] ?? 'div')}`
   }
   if (node.elseChildren) {
     lines.push(`}, { track: ${follow}${extra}, renderElse: () => {`)

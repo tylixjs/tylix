@@ -16,9 +16,13 @@
 
 const missing = (value) => value === undefined || value === null
 
-// Gives a rule a name (for messages and debugging) and returns it.
-function named(name, rule) {
+// Gives a rule a name (for messages and debugging) and returns it. A
+// factory's rule also keeps its value and its own message (describeRules
+// reads them, so a backend can tell a .tyx form its rules).
+function named(name, rule, value, message) {
   Object.defineProperty(rule, 'ruleName', { value: name })
+  if (value !== undefined) Object.defineProperty(rule, 'ruleValue', { value })
+  if (message !== undefined) Object.defineProperty(rule, 'ruleMessage', { value: message })
   return rule
 }
 
@@ -101,7 +105,7 @@ export function minLength(n, message) {
     const length = lengthOf(value)
     if (length === null || length >= n) return null
     return message ?? (Array.isArray(value) ? `Choose at least ${n}.` : `This field must be at least ${n} characters.`)
-  })
+  }, n, message)
 }
 
 export function maxLength(n, message) {
@@ -109,45 +113,47 @@ export function maxLength(n, message) {
     const length = lengthOf(value)
     if (length === null || length <= n) return null
     return message ?? (Array.isArray(value) ? `Choose at most ${n}.` : `This field must be at most ${n} characters.`)
-  })
+  }, n, message)
 }
 
 export function min(n, message) {
   return named('min', (value) =>
     typeof value !== 'number' || value >= n ? null : (message ?? `This field must be at least ${n}.`),
-  )
+  n, message)
 }
 
 export function max(n, message) {
   return named('max', (value) =>
     typeof value !== 'number' || value <= n ? null : (message ?? `This field must be at most ${n}.`),
-  )
+  n, message)
 }
 
 export function oneOf(values, message) {
   const allowed = [...values]
   return named('oneOf', (value) =>
     missing(value) || allowed.includes(value) ? null : (message ?? `This field must be one of: ${allowed.join(', ')}.`),
-  )
+  allowed, message)
 }
 
-export function matches(pattern, message = 'This field has an invalid format.') {
+export function matches(pattern, message) {
   if (!(pattern instanceof RegExp)) throw new TypeError('matches(pattern) needs a regular expression.')
+  const text = message ?? 'This field has an invalid format.'
   return named('matches', (value) => {
     if (missing(value)) return null
     pattern.lastIndex = 0 // a /g pattern keeps state between tests
-    return typeof value === 'string' && pattern.test(value) ? null : message
-  })
+    return typeof value === 'string' && pattern.test(value) ? null : text
+  }, pattern, message)
 }
 
 // The value must equal another field, by default <field>_confirmation:
 //   password: [required, minLength(8), confirmed()]
-export function confirmed(otherField, message = 'The confirmation does not match.') {
+export function confirmed(otherField, message) {
+  const text = message ?? 'The confirmation does not match.'
   return named('confirmed', (value, context = {}) => {
     if (missing(value)) return null
     const other = otherField ?? `${context.field}_confirmation`
-    return context.data?.[other] === value ? null : message
-  })
+    return context.data?.[other] === value ? null : text
+  }, otherField ?? undefined, message)
 }
 
 // No other row may have this value. Takes a model with where(), e.g. User:
@@ -156,13 +162,15 @@ export function confirmed(otherField, message = 'The confirmation does not match
 // Asynchronous: use validateAsync().
 export function unique(Model, column, { ignore, message = 'This value is already taken.' } = {}) {
   if (typeof Model?.where !== 'function') throw new TypeError('unique(Model) needs a model class, e.g. unique(User).')
-  return named('unique', async (value, context = {}) => {
+  const rule = named('unique', async (value, context = {}) => {
     if (missing(value) || value === '') return null
     let query = Model.where(column ?? context.field, value)
     const ignoreId = typeof ignore === 'function' ? ignore(context.data ?? {}) : ignore
     if (ignoreId !== undefined && ignoreId !== null) query = query.where('id', '!=', ignoreId)
     return (await query.first()) ? message : null
   })
+  Object.defineProperty(rule, 'serverOnly', { value: true })
+  return rule
 }
 
 // Replaces a rule's message: withMessage(required, 'Tell us your name.').
@@ -173,7 +181,8 @@ export function withMessage(rule, message) {
     return result ? message : null
   }
   if (rule.nullable) wrapped.nullable = true
-  return named(rule.ruleName ?? 'custom', wrapped)
+  if (rule.serverOnly) wrapped.serverOnly = true
+  return named(rule.ruleName ?? 'custom', wrapped, rule.ruleValue, message)
 }
 
 // Tagged so validate() can say "call it" when one is used uncalled:

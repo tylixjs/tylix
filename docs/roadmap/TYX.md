@@ -551,9 +551,9 @@ template
   `#[derive(Validate)]` and Go's tags already give the same messages
   (`contract/http`), so a form that matches them is consistent on every
   backend.
-- Decision needed: whether a later step should read the rules from the
-  route instead (`form signup from POST /api/signup`). That needs each
-  backend to export its schemas at build time.
+- Decided and done 2026-12-16: the rules can also be read from the route
+  (`form signup from POST /api/signup`), each backend describing its
+  schemas (below, "Done 2026-12-16: forms from the route").
 - Check: validation runs from the runtime file (size cost to measure),
   compiler tests, a 422 case on all backends.
 - Done 2026-12-16 (rules in the form; reading them from the route stays
@@ -608,8 +608,8 @@ options are done (2026-12-16, below); the rest are not started.
 | ~~Persisted state: `draft(string): "" persist`~~ done | S | State kept in localStorage/sessionStorage across reloads (drafts, filters, a sidebar), restored without a server/browser mismatch. |
 | ~~Portals: `<Portal to="body">`~~ done | S | Modals, menus and toasts that escape `overflow: hidden` and stacking contexts, still owned (and removed) by their block. |
 | ~~Custom transitions~~ done | S | A function returning keyframes (`transition:{{ pop }}`), and `crossfade` for an element moving between two lists. |
-| Measured row heights in virtual lists | M | `virtual` without a number: rows of different heights, measured as they render. |
-| Forms from the route: `form signup from POST /api/signup` | M | The open decision above: rules written once, in the API. Needs each backend to export its schemas at build time (Node validators, Rust `#[derive(Validate)]`, Go tags). |
+| ~~Measured row heights in virtual lists~~ done | M | `virtual` without a number: rows of different heights, measured as they render. |
+| ~~Forms from the route: `form signup from POST /api/signup`~~ done | M | The open decision above: rules written once, in the API. Needs each backend to export its schemas at build time (Node validators, Rust `#[derive(Validate)]`, Go tags). |
 | ~~A `load` section~~ done | M | Typed data per page from the API (`posts: GET /api/posts`), rendered on the server, with `loading` / `error` / `refresh()`, instead of `onMount` + `useApi` or a capability. |
 | ~~`load` options: `required`, `stream`, `every 30s`~~ done | S–M | ~~`post: GET … required` answers the page with the load's status and error page (on the server too)~~; `stream` renders without waiting and streams the data like `{{#await}}`; `every 30s` polls while the page is visible. |
 | Component testing: `@tylix/compiler/testing` | M | `render(Component, props)` in jsdom with `click`, `type`, `await settled()`, for app tests (`tylix test`). |
@@ -771,8 +771,58 @@ Done 2026-12-16: `load` `stream` and `every`.
 - Tests: codegen/load.test.js, an SSR test, contract/http
   `ssr.load-stream` (5 targets parity).
 
-Left (2026-12-16): measured row heights in virtual lists (M), forms from
-the route (M), component testing (M), i18n (L).
+Done 2026-12-16: forms from the route.
+- Description: a route's optional `validation`, `[{ field, rules: [{
+  rule, value?, flags?, message? }] }]` (contract/describe/schema.json).
+  Node: `validated(schema)` (@tylix/core) marks its middleware with the
+  schema (Symbol.for('tylix.validation')); routeRecorder describes it with
+  `describeRules` (@tylix/shared/validation; rules record ruleValue and
+  ruleMessage, unique is serverOnly). Rust: `Valid<T>`'s ApiArg sets
+  Signature.validation from `validate::describe_rules(&T::rules())`. Go:
+  handleJSON keeps the schema, Describe prints `validate.Describe`.
+  Leading `(?i)`/`s`/`m` become flags. The subsystems fixtures now take
+  `Valid<Named>` / PostJSON with the same rules; golden/subsystems.json
+  carries them, and a shared test compares Node's describeRules with it.
+- CLI: writeRouteClient writes app/types/api.rules.json (`{ version,
+  routes: { "METHOD /pattern": validation } }`, native frontends only;
+  `rulesOnly` when typedRoutes is off). routeRules.js `withRouteRules`
+  puts a `routeRules` getter on the compiler options (re-read by mtime),
+  used by pageRenderSettings (dev, bundle and its fingerprint) and
+  `tylix check`. `tylix build` refreshes the file first when a .tyx has
+  `form … from` (routesApp: Node app, or the compiled backend's release
+  build). The language server reads the file too.
+- Compiler: Parser `form x from METHOD /path` (bare or quoted path);
+  parser/formRoutes.js expands the route's rules into ordinary FormField
+  nodes (types from rules, `_confirmation` fields, written lines merged),
+  so codegen and the checker are unchanged. `formOf` takes the route;
+  `submit()` / `submit({ params })` fill `:id` / `{id}`. TylixRouteForm
+  types that. Compile cache keys name the rules by id.
+- Checks: compiler/cli/core/shared tests, cargo and go tests, describe,
+  subsystems and http contracts, the frontends e2e, and a real Chromium
+  run of a Node app (client messages, the confirmation check, submit()
+  to the route, dev picking up a changed rule).
 
-Recommendation: forms from the route next (rules written once, in the
-API), then measured row heights.
+Done 2026-12-16: measured row heights.
+- parseTemplate: `virtual` with nothing after it sets `measured: true`
+  (it used to be an error); codegen passes `virtual: "measure"`.
+- virtualWindow (reactive.js): heights by key (keyOf of the whole list,
+  else the index) in a Map; offsets in a Float64Array rebuilt when the
+  list or a height changes (not when only the window moved); rows not
+  measured count as the average (40 before any). A row's height is from
+  its first element's top to the next row's (or the bottom spacer), so
+  margins count. Measured after each render (rendered()) and on scroll,
+  resize and ResizeObserver; 0 px and lists not laid out are skipped.
+  When heights above the view change, the first visible row is held in
+  place (hold/restore; idempotent with the browser's scroll anchoring).
+  The first build guesses 40 px a row on server and browser alike (30
+  rows), so adoption is unchanged. Fixed `virtual 32` is unchanged.
+- Checks: codegen/virtual.test.js (a fake layout for jsdom), an SSR
+  adoption test, and real Chromium: 2,000 wrapped messages, jumps to
+  5k-120k px, the bottom row reached, 40 upward steps through guessed
+  rows with no jump and no gap, a list hidden at first measured once
+  shown.
+
+Left (2026-12-16): component testing (M), i18n (L).
+
+Recommendation: component testing next (`@tylix/compiler/testing`), then
+i18n.

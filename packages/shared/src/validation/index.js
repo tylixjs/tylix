@@ -2,3 +2,4 @@
 // frontend code. Nothing here touches Node.
 export * from './rules.js'
 export * from './validate.js'
+export * from './describe.js'

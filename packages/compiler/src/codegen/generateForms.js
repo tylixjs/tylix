@@ -85,7 +85,9 @@ export function generateForms(pageNode, className) {
       const rules = field.rules.map((rule) => ruleSource(rule, form.name, field, names))
       return `${JSON.stringify(field.name)}: { value: () => (${value}), rules: (__r) => [${rules.join(', ')}] }`
     })
-    return `      ${form.name}: formOf(this, ${JSON.stringify(form.name)}, { ${fields.join(', ')} }),`
+    // `form x from POST /api/x`: submit() sends to that route.
+    const route = form.from ? `, undefined, undefined, ${JSON.stringify({ method: form.from.method, path: form.from.path })}` : ''
+    return `      ${form.name}: formOf(this, ${JSON.stringify(form.name)}, { ${fields.join(', ')} }${route}),`
   })
   const init = `    this.__forms = {\n${entries.join('\n')}\n    };\n`
   const getters = forms.map((form) => `  get ${form.name}() {\n    return this.__forms.${form.name};\n  }`).join('\n\n')

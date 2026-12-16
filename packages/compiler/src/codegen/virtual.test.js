@@ -111,7 +111,11 @@ test('in a table the spacers are rows', () => {
 })
 
 test('header errors', () => {
-  assert.throws(() => parseTemplate('{{#each r in items virtual}}x{{/each}}'), /Invalid \{\{#each\}\} header|needs the height of a row/)
+  // `virtual` alone: rows measured as they render.
+  const measured = parseTemplate('{{#each r in items key r.id virtual}}x{{/each}}')[0]
+  assert.equal(measured.measured, true)
+  assert.equal(measured.virtual, undefined)
+  assert.equal(measured.key.type, 'MemberExpression')
   // `virtual` as a name is still a list.
   const nodes = parseTemplate('{{#each r in virtual}}x{{/each}}')
   assert.equal(nodes[0].virtual, undefined)
@@ -123,4 +127,143 @@ test('typecheck: the row height must be a number', () => {
   assert.deepEqual(typecheckPage(page('32')).map((d) => d.message), [])
   const bad = typecheckPage(page('"tall"')).map((d) => d.message)
   assert.ok(bad.some((m) => /number/.test(m)), bad.join('\n'))
+})
+
+// A layout for jsdom, which has none: the scroller's children stack from
+// its top, each as tall as its data-h (rows) or style.height (spacers).
+function fakeLayout(window, scroller, viewHeight) {
+  let scrollTop = 0
+  Object.defineProperty(scroller, 'scrollTop', { get: () => scrollTop, set: (v) => (scrollTop = Math.max(0, v)), configurable: true })
+  Object.defineProperty(scroller, 'clientHeight', { value: viewHeight, configurable: true })
+  scroller.getBoundingClientRect = () => ({ top: 0, bottom: viewHeight, left: 0, width: 300, height: viewHeight })
+  const heightOf = (el) => (el.dataset.h ? Number(el.dataset.h) : parseFloat(el.style.height) || 0)
+  const original = window.Element.prototype.getBoundingClientRect
+  window.Element.prototype.getBoundingClientRect = function () {
+    if (this.parentNode !== scroller) return original.call(this)
+    let y = -scrollTop
+    for (const el of scroller.children) {
+      if (el === this) break
+      y += heightOf(el)
+    }
+    return { top: y, bottom: y + heightOf(this), left: 0, width: 300, height: heightOf(this) }
+  }
+  const originalRects = window.Element.prototype.getClientRects
+  window.Element.prototype.getClientRects = function () {
+    return this.parentNode === scroller ? [this.getBoundingClientRect()] : originalRects.call(this)
+  }
+  return { get scrollTop() { return scrollTop }, scrollTo(v) { scrollTop = v; scroller.dispatchEvent(new window.Event('scroll')) } }
+}
+
+function withFrames(fn) {
+  globalThis.requestAnimationFrame = (f) => {
+    frames.push(f)
+    return frames.length
+  }
+  globalThis.cancelAnimationFrame = () => {}
+  try {
+    return fn()
+  } finally {
+    delete globalThis.requestAnimationFrame
+    delete globalThis.cancelAnimationFrame
+    frames = []
+  }
+}
+
+// Rows 20, 60, 20, 60, ... pixels tall: 40 on average.
+const mixed = (n) => Array.from({ length: n }, (_, i) => ({ id: i, h: i % 2 ? 60 : 20 }))
+const shownIds = (el) => Array.from(el.querySelectorAll('p'), (p) => Number(p.textContent))
+
+test('virtual alone: the first build guesses 40 px a row; the rows are then measured', () => {
+  withFrames(() => {
+    const { host, window } = render('<div style="overflow-y: auto">{{#each r in items key r.id virtual}}<p data-h="{{ r.h }}">{{ r.id }}</p>{{/each}}</div>', { items: mixed(1000) })
+    const scroller = host.firstChild
+    const [top, bottom] = scroller.querySelectorAll('div[aria-hidden="true"]')
+    // The same rows the server renders: ~1,000 px at 40 px, 5 more.
+    assert.equal(shownIds(scroller).length, 30)
+    assert.equal(bottom.style.height, `${970 * 40}px`)
+    fakeLayout(window, scroller, 200)
+    flushFrames() // attach: measure the 30 rows, then the window for 200 px
+    flushFrames()
+    // 200 px holds rows 0..5 (20+60+20+60+20+60 = 240), 5 more after.
+    assert.deepEqual(shownIds(scroller).slice(0, 3), [0, 1, 2])
+    assert.ok(shownIds(scroller).length < 30, `shown ${shownIds(scroller).length}`)
+    assert.equal(top.style.height, '0px')
+    // The rows not shown count as the average of the measured ones (40).
+    const shown = shownIds(scroller).length
+    const measuredBelow = 30 - shown // measured rows past the window: their own heights
+    assert.ok(measuredBelow > 0)
+    const known = mixed(30).slice(shown).reduce((sum, r) => sum + r.h, 0)
+    assert.equal(bottom.style.height, `${known + (1000 - 30) * 40}px`)
+  })
+})
+
+test('virtual alone: scrolling finds rows by their measured offsets', () => {
+  withFrames(() => {
+    const { host, window } = render('<div style="overflow-y: auto">{{#each r in items key r.id virtual}}<p data-h="{{ r.h }}">{{ r.id }}</p>{{/each}}</div>', { items: mixed(1000) })
+    const scroller = host.firstChild
+    const layout = fakeLayout(window, scroller, 200)
+    flushFrames()
+    flushFrames()
+    // Row 100 starts at 50 * 80 = 4,000 px once rows are 20/60 measured;
+    // until then the rows past the first 30 are guessed at 40: the same.
+    layout.scrollTo(4000)
+    flushFrames()
+    flushFrames()
+    const ids = shownIds(scroller)
+    assert.ok(ids.includes(100), `rows ${ids[0]}..${ids.at(-1)}`)
+    assert.ok(ids[0] >= 90 && ids[0] <= 100, `first ${ids[0]}`)
+    // The rows in view are those the scroll position reaches.
+    const inView = Array.from(scroller.querySelectorAll('p')).filter((p) => {
+      const box = p.getBoundingClientRect()
+      return box.bottom > 0 && box.top < 200
+    })
+    assert.ok(inView.length >= 4, `in view ${inView.length}`)
+    const top = scroller.querySelector('div[aria-hidden="true"]')
+    // The spacer above holds the rows above the window, near 40 px each.
+    assert.ok(Math.abs(parseFloat(top.style.height) - ids[0] * 40) < ids[0] * 2, top.style.height)
+  })
+})
+
+test('virtual alone: when rows above the view turn out taller, the view stays on what it showed', () => {
+  withFrames(() => {
+    // Every row is 100 px: the guess (40) is far off.
+    const items = Array.from({ length: 500 }, (_, i) => ({ id: i, h: 100 }))
+    const { host, window } = render('<div style="overflow-y: auto">{{#each r in items key r.id virtual}}<p data-h="{{ r.h }}">{{ r.id }}</p>{{/each}}</div>', { items })
+    const scroller = host.firstChild
+    const layout = fakeLayout(window, scroller, 300)
+    flushFrames()
+    flushFrames()
+    // Jump far down: the rows there are rendered, measured at 100 px,
+    // and what the visitor looks at keeps its place on screen.
+    layout.scrollTo(8000)
+    for (let i = 0; i < 6; i++) flushFrames()
+    const visible = Array.from(scroller.querySelectorAll('p')).filter((p) => {
+      const box = p.getBoundingClientRect()
+      return box.bottom > 0 && box.top < 300
+    })
+    assert.ok(visible.length >= 3, `visible ${visible.length}`)
+    const first = Number(visible[0].textContent)
+    const box = visible[0].getBoundingClientRect()
+    // The spacer above holds the rows above the window at their sizes,
+    // so the rows in view sit where their offsets say.
+    const [top] = scroller.querySelectorAll('div[aria-hidden="true"]')
+    const firstShown = shownIds(scroller)[0]
+    assert.equal(Math.round(parseFloat(top.style.height) + (first - firstShown) * 100 - layout.scrollTop), Math.round(box.top))
+  })
+})
+
+test('virtual alone: a list that isn\'t laid out (display: none) keeps its first rows', () => {
+  withFrames(() => {
+    const { host } = render('<div style="overflow-y: auto">{{#each r in items key r.id virtual}}<p>{{ r.id }}</p>{{/each}}</div>', { items: mixed(500) })
+    flushFrames()
+    flushFrames()
+    assert.deepEqual(shownIds(host.firstChild).slice(0, 2), [0, 1])
+    assert.equal(shownIds(host.firstChild).length, 30)
+  })
+})
+
+test('virtual alone in a component page: the server and the browser show the same first rows', () => {
+  const { host } = render('<ul>{{#each r in items virtual}}<li>{{ r.id }}</li>{{/each}}</ul>', { items: mixed(100) })
+  assert.equal(host.querySelectorAll('li:not([aria-hidden])').length, 30)
+  assert.equal(host.querySelectorAll('li[aria-hidden="true"]').length, 2)
 })

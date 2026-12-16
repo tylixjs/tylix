@@ -86,7 +86,7 @@ func TestDescribeTypes(t *testing.T) {
 	want := []string{
 		`{"method":"GET","pattern":"/api/posts","auth":false,"permission":null,"body":null,"response":"Listing_Article"}`,
 		`{"method":"GET","pattern":"/api/posts/:id","auth":true,"permission":null,"body":null,"response":"Article"}`,
-		`{"method":"POST","pattern":"/api/posts","auth":false,"permission":null,"body":"ArticleInput","response":"Record<string, unknown>"}`,
+		`{"method":"POST","pattern":"/api/posts","auth":false,"permission":null,"body":"ArticleInput","response":"Record<string, unknown>","validation":[{"field":"title","rules":[{"rule":"required"},{"rule":"isString"},{"rule":"maxLength","value":20}]},{"field":"draft","rules":[{"rule":"isBoolean"}]},{"field":"score","rules":[{"rule":"isInteger"},{"rule":"min","value":0}]}]}`,
 		`{"method":"DELETE","pattern":"/api/posts/:id","auth":true,"permission":null,"body":null,"response":null}`,
 		`{"method":"GET","pattern":"/api/any","auth":false,"permission":null,"body":null,"response":"unknown"}`,
 		`{"method":"GET","pattern":"/api/list","auth":false,"permission":null,"body":null,"response":null}`,

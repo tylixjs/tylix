@@ -97,7 +97,7 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null, ex
   // starting value, else string).
   for (const form of pageNode.forms ?? []) {
     const fields = form.fields.map((f) => `${f.name}: ${f.typeAnnotation ?? (f.value ? 'any' : 'string')}`)
-    sink.pushLine(`  ${form.name}!: TylixForm<{ ${fields.join('; ')} }>;`, form.line)
+    sink.pushLine(`  ${form.name}!: ${form.from ? 'TylixRouteForm' : 'TylixForm'}<{ ${fields.join('; ')} }>;`, form.line)
     // Starting values are checked against their field's type.
     form.fields.forEach((f, k) => {
       if (!f.value) return

@@ -731,14 +731,14 @@ class TemplateParser {
     let header = this.source.slice(this.pos, end).trim()
     this.pos = end + 2
 
-    // `virtual 32` comes last.
+    // `virtual 32` (rows of that height) or `virtual` alone (rows measured
+    // as they render) comes last.
     let virtual = null
+    let measured = false
     const virtualClause = EACH_HEADER_RE.test(header) ? splitEachClause(header, 'virtual') : null
     if (virtualClause && EACH_HEADER_RE.test(virtualClause[0])) {
-      if (virtualClause[1] === '') {
-        throw markAt(new Error('{{#each}} "virtual" needs the height of a row in pixels, like "virtual 32"'), blockStart, this.pos - blockStart)
-      }
-      virtual = this.parseExpr(virtualClause[1], headerStart + virtualClause[2])
+      if (virtualClause[1] === '') measured = true
+      else virtual = this.parseExpr(virtualClause[1], headerStart + virtualClause[2])
       header = virtualClause[0]
     }
 
@@ -799,6 +799,7 @@ class TemplateParser {
         key,
       ),
       ...(virtual ? { virtual } : {}),
+      ...(measured ? { measured: true } : {}),
       line,
     }
   }

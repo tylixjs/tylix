@@ -1,3 +1,5 @@
+import { describeRules } from '@tylix/shared/validation'
+
 // Records every route registered through it, so `tylix dev` can print
 // what is actually served instead of guessing from manifests.
 //
@@ -7,7 +9,16 @@
 const AUTH_MARK = Symbol.for('tylix.requireAuth')
 // Set by @tylix/permissions guards to what they require ("posts.edit").
 const PERMISSION_MARK = Symbol.for('tylix.permission')
+// Set by @tylix/core's validated(schema) to the schema it checks.
+const VALIDATION_MARK = Symbol.for('tylix.validation')
 const VERBS = ['get', 'post', 'put', 'patch', 'delete']
+
+// The body rules of validated(schema), as every backend describes them
+// (contract/describe), for .tyx forms built from the route.
+function validationOf(handlers) {
+  const marked = handlers.find((handler) => typeof handler === 'function' && handler[VALIDATION_MARK])
+  return marked ? describeRules(marked[VALIDATION_MARK]) : undefined
+}
 
 function isGuarded(handlers) {
   return handlers.some(
@@ -54,6 +65,7 @@ export function createRouteRecorder(router) {
       pattern,
       auth: isGuarded(handlers),
       permissions: requiredPermissions(handlers),
+      validation: validationOf(handlers),
       source,
     })
   }

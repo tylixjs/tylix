@@ -276,3 +276,130 @@ template
   assert.equal(doc.querySelector('p').textContent, 'ok')
   dom.window.close()
 })
+
+// `form signup from POST /api/signup`: the fields and rules come from the
+// route (app/types/api.rules.json, given to the compiler as routeRules).
+const ROUTE_RULES = {
+  version: 1,
+  routes: {
+    'POST /api/signup': [
+      { field: 'name', rules: [{ rule: 'required', message: 'Tell us your name.' }, { rule: 'maxLength', value: 20 }] },
+      { field: 'email', rules: [{ rule: 'required' }, { rule: 'isEmail' }] },
+      { field: 'age', rules: [{ rule: 'isInteger' }, { rule: 'min', value: 13 }] },
+      { field: 'role', rules: [{ rule: 'oneOf', value: ['admin', 'member'] }] },
+      { field: 'code', rules: [{ rule: 'matches', value: '^[a-z]+$', flags: 'i', message: 'Letters only.' }, { rule: 'matches', value: '(?P<x>a)' }] },
+      { field: 'password', rules: [{ rule: 'required' }, { rule: 'minLength', value: 8 }, { rule: 'confirmed' }] },
+      { field: 'items.*.name', rules: [{ rule: 'required' }] },
+      { field: 'nickname', rules: [{ rule: 'someServerRule' }] },
+    ],
+    'PUT /api/users/{id}': [{ field: 'name', rules: [{ rule: 'required' }] }],
+  },
+}
+
+const ROUTE_FORM = `<script>
+form signup from POST /api/signup
+  email: maxLength(30)
+  terms(boolean) = false
+form edit from PUT /api/users/:id
+</script>
+<template><p id="name-error">{{ signup.errors.name }}</p></template>`
+
+function mountRoute(source = ROUTE_FORM, options = { routeRules: ROUTE_RULES }) {
+  const { window } = new JSDOM()
+  const { instance } = compileSfc(source, 'Signup', options).mount(window.document)
+  return { window, instance }
+}
+
+test('from a route: its fields, types and rules, plus the ones written under the form', () => {
+  const { window, instance } = mountRoute()
+  const form = instance.signup
+  // Dotted fields stay on the server; confirmed brings its field.
+  assert.deepEqual(form.values, { name: '', email: '', age: null, role: '', code: '', password: '', password_confirmation: '', nickname: '', terms: false })
+  form.validate()
+  assert.equal(form.errors.name, 'Tell us your name.')
+  assert.equal(form.errors.email, 'This field is required.')
+  Object.assign(form, { name: 'Ada', email: `${'a'.repeat(30)}@example.com`, code: 'ab1', password: 'longpass1', password_confirmation: 'other' })
+  assert.match(form.errors.email, /30/)
+  assert.equal(form.errors.code, 'Letters only.')
+  assert.ok(form.errors.password_confirmation === undefined && form.errors.password)
+  form.age = 9
+  assert.match(form.errors.age, /13/)
+  window.close()
+})
+
+test('from a route: submit() sends to it, with its :params', async () => {
+  const { instance } = mountRoute()
+  const fetched = fakeFetch({ status: 200, body: { ok: true } })
+  try {
+    Object.assign(instance.signup, { name: 'Ada', email: 'ada@example.com', password: 'longpass1', password_confirmation: 'longpass1' })
+    assert.equal((await instance.signup.submit()).ok, true)
+    instance.edit.name = 'Grace'
+    assert.equal((await instance.edit.submit({ params: { id: 'a b' } })).ok, true)
+    await assert.rejects(() => instance.edit.submit(), /its route \/api\/users\/:id needs id/)
+    assert.deepEqual(fetched.sent.map((s) => `${s.method} ${s.url}`), ['POST /api/signup', 'PUT /api/users/a%20b'])
+    assert.equal(fetched.sent[0].body.email, 'ada@example.com')
+  } finally {
+    fetched.restore()
+  }
+})
+
+test('from a route: errors without the rules file, for an unknown route, and for a bad header', () => {
+  assert.throws(() => mountRoute(ROUTE_FORM, {}), /reads the route's rules from app\/types\/api\.rules\.json, which isn't there yet/)
+  assert.throws(
+    () => compileSfc(ROUTE_FORM.replace('POST /api/signup', 'PATCH /api/signup'), 'Signup', { routeRules: ROUTE_RULES }),
+    /no route PATCH \/api\/signup with rules .* It has POST \/api\/signup/,
+  )
+  assert.throws(() => compileSfc(ROUTE_FORM.replace('POST /api/signup', 'GET /api/signup'), 'Signup', { routeRules: ROUTE_RULES }), /"from" takes the route/)
+  assert.throws(() => compileSfc(ROUTE_FORM.replace('POST /api/signup', 'POST api/signup'), 'Signup', { routeRules: ROUTE_RULES }), /starts with \//)
+  assert.throws(() => compileSfc(ROUTE_FORM.replace('POST /api/signup', 'POST /api/ signup'), 'Signup', { routeRules: ROUTE_RULES }), /space/)
+  // A quoted path works too.
+  const { instance } = mountRoute(ROUTE_FORM.replace('/api/signup', '"/api/signup"'))
+  assert.equal(instance.signup.name, '')
+})
+
+test('typecheck: a form from a route is typed from its rules', () => {
+  const diagnostics = typecheckPage(`page P
+
+form signup from POST /api/signup
+
+action
+  async save() {
+    const n: number = this.signup.email
+    const age: number | null = this.signup.age
+    await this.signup.submit()
+    await this.signup.submit({ params: { id: 1 } })
+    return this.signup.nope && age
+  }
+
+template
+  <p>{{ signup.errors.password }}</p>
+`, '', { routeRules: ROUTE_RULES })
+  const messages = diagnostics.map((d) => d.message)
+  assert.ok(messages.some((m) => /'string' is not assignable to type 'number'/.test(m)), messages.join('\n'))
+  assert.ok(messages.some((m) => /nope/.test(m)), messages.join('\n'))
+  assert.equal(messages.length, 2, messages.join('\n'))
+})
+
+test('a page with a form from a route runs, and posts to it', async () => {
+  const html = await renderPageDocument(`page P
+
+form login from POST /api/signup
+
+template
+  <input bind:value="{{ login.email }}" />
+  <p>{{ login.errors.email ?? "ok" }}</p>
+`, {}, { language: { routeRules: ROUTE_RULES } })
+  const dom = new JSDOM(html, { runScripts: 'dangerously', url: 'http://localhost/' })
+  await new Promise((resolve) => dom.window.addEventListener('load', resolve))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const doc = dom.window.document
+  const input = doc.querySelector('input')
+  input.value = 'not-an-email'
+  input.dispatchEvent(new dom.window.Event('input'))
+  input.dispatchEvent(new dom.window.Event('focusout', { bubbles: true }))
+  assert.notEqual(doc.querySelector('p').textContent, 'ok')
+  input.value = 'ada@example.com'
+  input.dispatchEvent(new dom.window.Event('input'))
+  assert.equal(doc.querySelector('p').textContent, 'ok')
+  dom.window.close()
+})
