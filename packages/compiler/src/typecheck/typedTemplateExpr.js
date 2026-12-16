@@ -305,6 +305,10 @@ export function collectTemplateChecks(nodes, scope, out) {
         children.push({ kind: 'check', expr: typedTemplateExpr(node.key, innerScope), line: node.line, eventType: null, eventBase: null })
       }
       collectTemplateChecks(node.children, innerScope, children)
+      // `virtual 32`: a row height, in the outer scope.
+      if (node.virtual) {
+        out.push({ kind: 'check', expr: `((__rowHeight: number) => __rowHeight)(${typedTemplateExpr(node.virtual, scope)})`, line: node.line, eventType: null, eventBase: null })
+      }
       out.push({
         kind: 'each',
         itemName: node.itemName,

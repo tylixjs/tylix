@@ -92,8 +92,23 @@
       ]
     },
     "section-keyword": {
-      "match": "^(props|state|computed|watch|provide|inject|actions?|onMount|onDestroy|init|uses|needs|prefetch|background|permissions|meta|title|layout)\\b(?!\\s*[:(=,])",
-      "name": "keyword.control.section.tylix"
+      "patterns": [
+        {
+          "match": "^(form)[ \\t]+([A-Za-z_$][\\w$]*)(?=\\s*(?:\\{|$))",
+          "captures": {
+            "1": {
+              "name": "keyword.control.section.tylix"
+            },
+            "2": {
+              "name": "entity.name.type.form.tylix"
+            }
+          }
+        },
+        {
+          "match": "^(props|state|computed|watch|provide|inject|actions?|onMount|onDestroy|init|uses|needs|prefetch|background|permissions|meta|title|layout)\\b(?!\\s*[:(=,])",
+          "name": "keyword.control.section.tylix"
+        }
+      ]
     },
     "template-section": {
       "begin": "^(template)\\s*$",
@@ -197,6 +212,10 @@
           "name": "meta.block.tylix",
           "patterns": [
             {
+              "match": "(?<=\\s)(key|virtual)(?=\\s)",
+              "name": "keyword.control.block.tylix"
+            },
+            {
               "include": "#expression"
             }
           ]
@@ -265,7 +284,7 @@
           "include": "#interpolation"
         },
         {
-          "match": "\\b(bind|class|style):([\\w-]+)",
+          "match": "\\b(bind|class|style|transition|in|out|animate):([\\w-]+)",
           "captures": {
             "1": {
               "name": "keyword.other.directive.tylix"

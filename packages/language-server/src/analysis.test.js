@@ -220,3 +220,25 @@ template
   const symbols = documentSymbols(doc)
   assert.deepEqual(symbols.filter((s) => s.detail === 'inject' || s.detail === 'provide').map((s) => `${s.detail} ${s.name}`), ['provide current', 'inject tabs'])
 })
+
+test('form: a section, its fields and members complete after the form name, hover explains transitions', () => {
+  const text = `page Signup
+
+form signup
+  email: required, isEmail
+  age(number): min(13)
+
+template
+  <p>{{ signup. }}</p>
+  <p transition:fade>x</p>
+`
+  const doc = docFor(text.replace('{{ signup. }}', '{{ signup.valid }}'))
+  const items = completions({ ...doc, text }, after(text, 'signup.'), {})
+  for (const label of ['email', 'age', 'errors', 'valid', 'submit', 'reset']) assert.ok(labels(items).includes(label), label)
+  const symbols = documentSymbols(doc)
+  assert.ok(symbols.some((s) => s.detail === 'form' && s.name === 'signup'))
+  const sections = completions(doc, { line: 6, character: 0 }, {})
+  assert.ok(labels(sections).includes('form'))
+  const tip = hover(doc, after(text, '<p transi'), {})
+  assert.match(tip.contents.value, /fade/)
+})

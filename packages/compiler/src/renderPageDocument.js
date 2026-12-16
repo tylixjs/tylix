@@ -53,6 +53,17 @@ const HYDRATE_SOURCE = fs
   .readFileSync(path.join(__dirname, 'runtime', 'hydrate.js'), 'utf-8')
   .replace(/export\s+/g, '')
 
+// @tylix/shared/validation's rules, for `form` sections (formOf in
+// runtime/reactive.js): the same rules and messages as the API's, in a
+// scope of their own so their names don't become page globals.
+const VALIDATION_SOURCE = (() => {
+  const dir = path.dirname(fileURLToPath(import.meta.resolve('@tylix/shared/validation')))
+  const sources = ['rules.js', 'validate.js'].map((file) => fs.readFileSync(path.join(dir, file), 'utf-8'))
+  const names = sources.flatMap((source) => [...source.matchAll(/^export\s+(?:async\s+)?(?:function|const)\s+([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]))
+  const bodies = sources.map((source) => source.replace(/^\s*\/\/.*\n/gm, '').replace(/^export\s+/gm, ''))
+  return `var __tylixRules = (function () {\n${bodies.join('\n')}\nreturn { ${names.join(', ')} };\n})();`
+})()
+
 const PAGE_SOURCE = fs
   .readFileSync(path.join(__dirname, 'runtime', 'page.js'), 'utf-8')
   .replace(/export\s+/g, '')
@@ -97,6 +108,7 @@ function __tylixAttach(instance, node) {
 // Everything every page runs before its own code, in order.
 const RUNTIME_CODE = [
   RUNTIME_SOURCE,
+  VALIDATION_SOURCE,
   EXPOSE_HELPERS_SOURCE,
   CAPABILITY_SOURCE,
   HYDRATE_SOURCE,

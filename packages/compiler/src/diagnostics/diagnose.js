@@ -190,6 +190,9 @@ function collectSymbols(node, scriptLineBase) {
   for (const i of node.inject ?? []) {
     out.push({ kind: 'inject', name: i.name, detail: `inject ${i.name}${i.typeAnnotation ? `: ${i.typeAnnotation}` : ''}`, line: at(i.line) })
   }
+  for (const f of node.forms ?? []) {
+    out.push({ kind: 'form', name: f.name, detail: `form ${f.name} { ${f.fields.map((x) => x.name).join(', ')} }`, line: at(f.line), fields: f.fields.map((x) => ({ name: x.name, type: x.typeAnnotation ?? 'string' })) })
+  }
   for (const w of node.watch ?? []) {
     const name = w.path.join('.')
     out.push({ kind: 'watch', name, detail: `watch ${name}`, line: at(w.line) })

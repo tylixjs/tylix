@@ -141,3 +141,27 @@ interface TylixPwa {
 interface Window {
   __TYLIX_PWA__?: TylixPwa
 }
+
+// A `form` section's object (formOf in runtime/reactive.js): its fields,
+// typed from the section, and what the form adds.
+type TylixForm<T extends Record<string, unknown>> = T & {
+  // Each field's message, once the visitor left the field or tried to
+  // submit; a 422's message until the field changes.
+  readonly errors: { readonly [K in keyof T]: string | undefined }
+  // Every field passes its rules now.
+  readonly valid: boolean
+  readonly values: T
+  readonly dirty: boolean
+  readonly touched: { readonly [K in keyof T]?: boolean }
+  readonly submitting: boolean
+  readonly submitted: boolean
+  // A failure that isn't about one field (network, 500, ...).
+  readonly error: string | null
+  submit(
+    url: string,
+    options?: { method?: string; body?: unknown; headers?: Record<string, string>; timeout?: number; signal?: AbortSignal },
+  ): Promise<TylixApiResult>
+  reset(): void
+  validate(): boolean
+  setErrors(errors: Record<string, string | string[]>): void
+}

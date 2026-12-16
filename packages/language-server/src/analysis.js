@@ -9,11 +9,11 @@
 
 export const SECTION_KEYWORDS = {
   page: [
-    'title', 'layout', 'props', 'state', 'computed', 'watch', 'provide', 'inject', 'action', 'onMount',
+    'title', 'layout', 'props', 'state', 'computed', 'watch', 'provide', 'inject', 'form', 'action', 'onMount',
     'onDestroy', 'uses', 'needs', 'prefetch', 'background', 'permissions', 'meta',
     'template', 'style',
   ],
-  component: ['props', 'state', 'computed', 'watch', 'provide', 'inject', 'action', 'onMount', 'onDestroy', 'template', 'style'],
+  component: ['props', 'state', 'computed', 'watch', 'provide', 'inject', 'form', 'action', 'onMount', 'onDestroy', 'template', 'style'],
   capability: ['state', 'action', 'init'],
 }
 
@@ -40,8 +40,8 @@ export const KEYWORD_DOCS = {
   repeat: '`repeat n { ... }` — run the block n times.',
   from: '`for i from 1 to 10 { ... }` — counting loop, both ends included.',
   to: '`for i from 1 to 10 { ... }` — counting loop, both ends included.',
-  page: '`page Name` — a routed page. Sections: props, state, computed, watch, provide, inject, action, onMount, onDestroy, uses, needs, template, style…',
-  component: '`component Name` — a reusable component. Sections: props, state, computed, watch, provide, inject, action, onMount, onDestroy, template, style.',
+  page: '`page Name` — a routed page. Sections: props, state, computed, watch, provide, inject, form, action, onMount, onDestroy, uses, needs, template, style…',
+  component: '`component Name` — a reusable component. Sections: props, state, computed, watch, provide, inject, form, action, onMount, onDestroy, template, style.',
   capability: '`capability Name` — shared app state and actions, used from any page as `Name.member`. Sections: state, action, init.',
   props: 'Inputs passed by the parent: `name: Type` or `name?: Type`. Read them as `this.name`.',
   state: 'Reactive fields: `name: value` or `name(Type): value`. Assigning `this.name = …` re-renders.',
@@ -49,6 +49,10 @@ export const KEYWORD_DOCS = {
   watch: 'Runs code when a value changes (not on the first render): `query(value, old) { … }` or a path, `Auth.user { … }`. Browser only; stops when the component is removed.',
   provide: 'Values for the components below this one (in its template and in what it renders in its slots): `tabs: this`. Read with `inject`; stays reactive.',
   inject: 'A value provided by a component above this one: `tabs`, or `theme: "light"` with a default. Without a provider it is undefined (or the default).',
+  form: '`form signup` — fields with their rules, one per line: `email: required, isEmail`, `age(number) = 18: min(13)`. Bind them (`bind:value="{{ signup.email }}"`), show `signup.errors.email`, check `signup.valid`, send with `signup.submit("/api/signup")` (a 422 puts the server\'s messages on the fields). Rules from @tylix/shared/validation, the same messages as the API.',
+  transition: '`transition:fade` (or `fly`, `scale`, `slide`) plays when the {{#if}} branch or {{#each}} row the element is in appears and goes away; `in:` / `out:` for one direction. Options: `transition:fly="{{ { y: 20, duration: 150 } }}"`. Not on the first render or with reduced motion.',
+  animate: '`animate:flip` on an element of an {{#each}} row moves it smoothly to its new place when the list is reordered.',
+  virtual: '`{{#each row in rows key row.id virtual 32}}` renders only the rows in view (each row exactly 32 px tall) inside a scrolling parent, with spacers for the rest.',
   action: 'Methods, callable from the template (`onclick="{{ save() }}"`) and from other actions as `this.save()`.',
   onMount: 'Runs in the browser after the page mounts: `onMount async { … }`. A function it returns runs when the component is removed.',
   onDestroy: 'Runs when the {{#if}} or {{#each}} that rendered this component removes it: stop timers, listeners and subscriptions here.',
@@ -159,7 +163,7 @@ function eachVariablesAt(text, offset) {
 const KIND = { Method: 2, Function: 3, Field: 5, Variable: 6, Class: 7, Property: 10, Keyword: 14, Snippet: 15, Module: 9 }
 
 function memberItems(symbols) {
-  const kindOf = { state: KIND.Field, computed: KIND.Property, action: KIND.Method, prop: KIND.Property, inject: KIND.Property }
+  const kindOf = { state: KIND.Field, computed: KIND.Property, action: KIND.Method, prop: KIND.Property, inject: KIND.Property, form: KIND.Variable }
   return symbols
     .filter((s) => kindOf[s.kind])
     .map((s) => ({
@@ -167,6 +171,28 @@ function memberItems(symbols) {
       kind: kindOf[s.kind],
       detail: `(${s.kind}) ${s.detail}`,
     }))
+}
+
+// signup. -> its fields, then what every form has (formOf in the runtime).
+const FORM_MEMBER_DOCS = {
+  errors: ['Property', 'Each field\'s message: once the visitor left the field or tried to submit, or from a 422.'],
+  valid: ['Property', 'Every field passes its rules now.'],
+  values: ['Property', 'The fields\' values, as a plain object.'],
+  dirty: ['Property', 'A field differs from its starting value.'],
+  touched: ['Property', 'Fields the visitor has left.'],
+  submitting: ['Property', 'A submit is waiting for the server.'],
+  submitted: ['Property', 'Submit was tried (every message shows).'],
+  error: ['Property', 'A failure that isn\'t about one field.'],
+  submit: ['Method', 'submit(url, options?) — checks the fields, then sends them with useApi (POST unless options.method).'],
+  reset: ['Method', 'Back to the starting values, without messages.'],
+  validate: ['Method', 'Shows every message; true when all fields pass.'],
+  setErrors: ['Method', 'setErrors({ field: message }) — your own messages on fields.'],
+}
+function formItems(form) {
+  return [
+    ...(form.fields ?? []).map((f) => ({ label: f.name, kind: KIND.Field, detail: `(field) ${f.name}: ${f.type}` })),
+    ...Object.entries(FORM_MEMBER_DOCS).map(([label, [kind, documentation]]) => ({ label, kind: KIND[kind], detail: `(form) ${label}`, documentation })),
+  ]
 }
 
 function capabilityItems(project) {
@@ -200,6 +226,8 @@ export function completions(doc, position, project) {
   // Something.member
   if (qualifier) {
     if (qualifier === 'this') return memberItems(symbols)
+    const form = symbols.find((s) => s.kind === 'form' && s.name === qualifier)
+    if (form) return formItems(form)
     const cap = project?.capabilities?.get(qualifier)
     if (cap) return memberItems(cap.symbols)
     return []
@@ -353,7 +381,7 @@ function zeroRange() {
 // -------------------------------------------------------------- symbols
 
 // LSP SymbolKind numbers.
-const SYMBOL_KIND = { prop: 7, state: 8, computed: 7, watch: 24, provide: 7, inject: 7, action: 6, uses: 2, lifecycle: 12 }
+const SYMBOL_KIND = { prop: 7, state: 8, computed: 7, watch: 24, provide: 7, inject: 7, form: 19, action: 6, uses: 2, lifecycle: 12 }
 
 export function documentSymbols(doc) {
   return (doc.symbols ?? []).map((s) => {

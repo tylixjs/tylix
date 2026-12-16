@@ -50,6 +50,12 @@ const EACH_HEADER_RE =
 // brackets, parentheses, braces and strings starts the key expression.
 // Returns [listPart, keyPart, offsetOfKeyPart] or null when there is none.
 function splitEachKey(header) {
+  return splitEachClause(header, 'key')
+}
+
+// `... virtual 32` (after the list and any key): the last ` virtual `
+// outside brackets, parentheses, braces and strings.
+function splitEachClause(header, word) {
   let depth = 0
   let quote = null
   let found = -1
@@ -63,12 +69,13 @@ function splitEachKey(header) {
     if (c === '"' || c === "'" || c === '`') quote = c
     else if (c === '(' || c === '[' || c === '{') depth++
     else if (c === ')' || c === ']' || c === '}') depth--
-    else if (depth === 0 && /\s/.test(c) && header.startsWith('key', i + 1) && /\s/.test(header[i + 4] ?? '')) {
+    else if (depth === 0 && /\s/.test(c) && header.startsWith(word, i + 1) && (/\s/.test(header[i + 1 + word.length] ?? '') || (word === 'virtual' && i + 1 + word.length === header.length))) {
       found = i
     }
   }
   if (found === -1) return null
-  const keyStart = found + 4 + (header.slice(found + 4).length - header.slice(found + 4).trimStart().length)
+  const after = found + 1 + word.length
+  const keyStart = after + (header.slice(after).length - header.slice(after).trimStart().length)
   return [header.slice(0, found).trimEnd(), header.slice(keyStart).trimEnd(), keyStart]
 }
 
@@ -696,8 +703,19 @@ class TemplateParser {
       throw new Error("Unterminated {{#each}} header: missing '}}'")
     }
     const headerStart = this.pos
-    const header = this.source.slice(this.pos, end).trim()
+    let header = this.source.slice(this.pos, end).trim()
     this.pos = end + 2
+
+    // `virtual 32` comes last.
+    let virtual = null
+    const virtualClause = EACH_HEADER_RE.test(header) ? splitEachClause(header, 'virtual') : null
+    if (virtualClause && EACH_HEADER_RE.test(virtualClause[0])) {
+      if (virtualClause[1] === '') {
+        throw markAt(new Error('{{#each}} "virtual" needs the height of a row in pixels, like "virtual 32"'), blockStart, this.pos - blockStart)
+      }
+      virtual = this.parseExpr(virtualClause[1], headerStart + virtualClause[2])
+      header = virtualClause[0]
+    }
 
     // The key clause can only follow a full "item in items" header.
     const keyed = EACH_HEADER_RE.test(header) ? splitEachKey(header) : null
@@ -755,6 +773,7 @@ class TemplateParser {
         elseChildren,
         key,
       ),
+      ...(virtual ? { virtual } : {}),
       line,
     }
   }

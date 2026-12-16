@@ -91,6 +91,15 @@ const componentSource = rowsSource
 {{/each}}`,
   )
 
+// The same rows in a virtual list (rows 25 px tall, in a 600 px
+// scroller): only the rows in view are built. Measured on its own (see
+// VIRTUAL below), since the checks count every row.
+const virtualSource = rowsSource
+  .replace('page Rows', 'page RowsVirtual')
+  .replace('{{#each row in rows}}', '{{#each row in rows key row.id virtual 25}}')
+  .replace('<table>', '<div id="scroller" style="height: 600px; overflow-y: auto"><table>')
+  .replace('</table>', '</table></div>')
+
 const PAGES = {
   vanilla: async () => fs.readFileSync(path.join(pagesDir, 'vanilla.html'), 'utf8'),
   tyx: () => compile(rowsSource),
@@ -207,6 +216,16 @@ async function rowCount() {
   return page.evaluate(() => document.querySelectorAll('#tbody tr').length)
 }
 
+// ---- virtual list --------------------------------------------------------
+//
+// 10,000 rows built at once in the plain list, against a virtual list,
+// and scrolling the virtual one to its middle (the window moves and
+// rebuilds its rows).
+const VIRTUAL = only && !only.includes('tyx') ? [] : [
+  { name: 'create 10,000 rows, virtual', measure: click('runlots') },
+]
+if (VIRTUAL.length) html['tyx-virtual'] = (await compile(virtualSource)).replace('</head>', '<style>#tbody tr { height: 25px; }</style>\n</head>')
+
 const results = {}
 for (const name of pageNames) {
   results[name] = {}
@@ -253,6 +272,49 @@ for (const name of pageNames) {
     process.exitCode = 1
   }
   process.stdout.write(' done\n')
+}
+
+if (VIRTUAL.length) {
+  results.tyx ??= {}
+  process.stdout.write('tyx-virtual: ')
+  for (const op of VIRTUAL) {
+    const samples = []
+    for (let i = 0; i < runs; i++) {
+      await open('tyx-virtual')
+      await settle()
+      samples.push(await measure(op.measure))
+    }
+    results.tyx[op.name] = median(samples)
+    process.stdout.write('.')
+  }
+  const samples = []
+  for (let i = 0; i < runs; i++) {
+    await open('tyx-virtual')
+    await clickAll([click('runlots')])
+    await settle()
+    samples.push(
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const scroller = document.getElementById('scroller')
+            const start = performance.now()
+            scroller.scrollTop = 125000
+            // The window follows on the next frame; then layout.
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              document.body.offsetHeight
+              resolve(performance.now() - start)
+            }))
+          }),
+      ),
+    )
+  }
+  results.tyx['scroll a 10,000 row virtual list (2 frames)'] = median(samples)
+  const built = await rowCount()
+  if (built > 100) {
+    process.stdout.write(` checks failed: the virtual list built ${built} rows`)
+    process.exitCode = 1
+  }
+  process.stdout.write(` done (${built} rows built of 10,000)\n`)
 }
 
 await browser.close()

@@ -166,6 +166,15 @@ test('provide and inject are section keywords', () => {
   for (const kw of ['provide', 'inject']) assert.match(scopesOf(t, kw), /keyword\.control\.section\.tylix/, kw)
 })
 
+test('form sections, transitions and virtual lists', () => {
+  const t = tokenize('page P\n\nform signup\n  email: required, isEmail\n\ntemplate\n  {{#each r in rows key r.id virtual 32}}<p transition:fade in:fly animate:flip>{{ r }}</p>{{/each}}\n  <form></form>\n')
+  assert.match(scopesOf(t, 'form'), /keyword\.control\.section\.tylix/)
+  assert.match(scopesOf(t, 'signup'), /entity\.name\.type\.form\.tylix/)
+  for (const kw of ['key', 'virtual']) assert.match(scopesOf(t, kw), /keyword\.control\.block\.tylix/, kw)
+  for (const [kw, nth] of [['transition', 0], ['in', 1], ['animate', 0]]) assert.match(scopesOf(t, kw, nth), /keyword\.other\.directive\.tylix/, kw)
+  assert.doesNotMatch(scopesOf(t, 'form', 1), /keyword\.control\.section/, 'the <form> tag')
+})
+
 test('try blocks', () => {
   const t = tokenize('component C\n\ntemplate\n  {{#try}}<Chart />{{#catch error, retry}}<p>{{ error.message }}</p>{{/try}}\n')
   for (const kw of ['#try', '#catch', '/try']) assert.match(scopesOf(t, kw), /keyword\.control\.block\.tylix/, kw)

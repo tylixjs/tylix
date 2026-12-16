@@ -473,6 +473,28 @@ template
   and after a keyed reorder. Not on the first paint or hydration, not for
   `prefers-reduced-motion`, ignored on the server.
 - Check: runtime tests with a stub `animate`, Chromium check.
+- Done 2026-12-16:
+  - `__tylixTransition(el, kind, name, options)` registers with
+    `transitionScope`, which ifBlock (per branch) and eachBlock (per row)
+    set while building (`withTransitions`): local transitions. ifBlock
+    keeps the leaving branch's nodes in its range (a `leaving` set) until
+    `playOutros` resolves; eachBlock removes rows one by one once a row
+    has a leave animation or flip (`animated`), never by emptying the
+    range. Intros only after a block's first build. Built in: fade, fly,
+    scale, slide (keyframes from computed style, played backwards to
+    leave, `fill: forwards`). Skipped without `el.animate`, during
+    hydration, with reduced motion, and in virtual lists.
+  - `animate:flip`: rects of each row's flip elements before reconcile,
+    played as a transform after. A leaving single-element row in a list
+    with flips gets `position: absolute` where it stands (`fixPosition`).
+  - Codegen: `transition:`/`in:`/`out:`/`animate:` go to code (not the
+    cloned markup); unknown names, component tags, options without
+    `{{ }}` and `animate:flip` whose nearest block isn't an `{{#each}}`
+    (`blockKinds`) are compile errors.
+  - Checks: `codegen/transitions.test.js` (11, stubbed `animate`,
+    `matchMedia`, rects), SSR test (adopted with a transition on the
+    page), a Chromium run (enter/leave, flips, leaving row taken out of
+    the flow), grammar test.
 
 ### Virtual list (M)
 
@@ -490,6 +512,24 @@ template
 - SSR renders the first screenful. Find in page and screen readers only
   see rendered rows: say so in the docs.
 - Check: bench case "10,000 rows, virtual"; runtime tests for the window.
+- Done 2026-12-16:
+  - `eachBlock(..., { virtual: () => size, spacer })`; `virtualWindow`
+    makes two spacers at call time (same creation order on the server and
+    in the browser, so hydration claims them), and the rows sit between
+    them. The first window is ~1,000 px of rows + 5 (deterministic);
+    after a frame it finds the nearest scrolling ancestor (overflow-y
+    auto/scroll/overlay, else the page), and measures on scroll/resize
+    (one rAF per frame). Rows keep absolute indexes (`offset`).
+  - Parser: `virtual <expr>` after the list and any `key`; codegen picks
+    the spacer tag from the parent element (`markEachParents`: `tr` in
+    table sections, `li` in lists, else `div`). Typecheck: the height is
+    a number.
+  - Measured only fixed heights; measured heights stay a later step.
+  - Bench (`bench/client/run.mjs`, Chromium 158): create 10,000 rows
+    763 ms → 17.8 ms virtual (36 rows built); scrolling to the middle
+    settles within the 2 frames the measurement waits.
+  - Checks: `codegen/virtual.test.js` (6), the SSR test (a virtual table
+    adopted, first screenful sent), Chromium run.
 
 ### Typed forms (L)
 
@@ -516,6 +556,31 @@ template
   backend to export its schemas at build time.
 - Check: validation runs from the runtime file (size cost to measure),
   compiler tests, a 422 case on all backends.
+- Done 2026-12-16 (rules in the form; reading them from the route stays
+  open, as above):
+  - `form name` section (two words alone on a line; `form` stays a plain
+    name elsewhere); fields `name(Type) = start: rule, rule` with rules
+    on one line. `codegen/generateForms.js` turns rules into calls on the
+    rule set (`__r.minLength(8)`, `required("msg")` →
+    `withMessage`), checks names at compile time, and makes
+    `this.__forms = { name: formOf(this, "name", fields) }` + a getter.
+  - Runtime: `formOf` in reactive.js (values and status in reactive
+    stores; `errors` getters run `validate()` per field so `confirmed`
+    tracks the other field). The runtime file gains
+    `var __tylixRules = (function () { rules.js + validate.js })()`
+    read from `@tylix/shared` (new compiler dependency): 9.2 KB raw,
+    2.7 KB gzipped on a 47 KB gzipped runtime file.
+  - `bind:` on `x.field` (x not a loop variable) adds a focusout that
+    calls `x.__touch("field")` when x has it: errors show after leaving
+    the field or a submit attempt.
+  - The 422 shape is the one contract/http's `http.validation.*` cases
+    already pin on Node, Rust and Go; `codegen/forms.test.js` checks the
+    browser gives those cases' messages for the same values.
+  - Typecheck: `TylixForm<{ fields }>` in tylix-globals.d.ts; starting
+    values checked against field types. Language server: section,
+    hover, `signup.` completes fields and members, outline.
+  - Checks: `codegen/forms.test.js` (12, incl. a page running the real
+    runtime file in jsdom), SSR test, LS and grammar tests, Chromium run.
 
 ## Order
 
@@ -525,4 +590,27 @@ template
 4. T4 ✓: constant folding, template cloning, scoped CSS (`style
    scoped`, opt-in; default in 3.0).
 5. New features, smallest first: `watch` ✓, snippets ✓, context ✓, error
-   boundaries ✓, transitions, virtual list, typed forms.
+   boundaries ✓, transitions ✓, virtual list ✓, typed forms ✓.
+
+## Proposed next (2026-12-16, not started)
+
+Checked against the compiler: none of these exist yet. Smallest first.
+
+| Feature | Effort | What it gives |
+| --- | --- | --- |
+| Element refs: `bind:this="{{ input }}"` | S | Focus a field, draw on a canvas, measure an element, hand a node to a chart or map library. Today a page has to query the DOM by id. |
+| Element actions: `use:tooltip="{{ text }}"` | S | Reusable behavior on an element (click outside, autofocus, autosize, tooltips): a function `(el, value) => cleanup`, re-run when the value changes. |
+| `{{#key expr}}…{{/key}}` | S | Rebuild the content when a value changes (restart a component, replay an intro transition) without a fake `{{#if}}`. |
+| Dynamic title and head | S | `title "{{ post.title }} · Blog"` and per-page `<meta>` that follow state, on the server too (link previews). `title` takes a fixed string today. |
+| Persisted state: `draft(string): "" persist` | S | State kept in localStorage/sessionStorage across reloads (drafts, filters, a sidebar), restored without a server/browser mismatch. |
+| Portals: `<Portal to="body">` | S | Modals, menus and toasts that escape `overflow: hidden` and stacking contexts, still owned (and removed) by their block. |
+| Custom transitions | S | A function returning keyframes (`transition:{{ pop }}`), and `crossfade` for an element moving between two lists. |
+| Measured row heights in virtual lists | M | `virtual` without a number: rows of different heights, measured as they render. |
+| Forms from the route: `form signup from POST /api/signup` | M | The open decision above: rules written once, in the API. Needs each backend to export its schemas at build time (Node validators, Rust `#[derive(Validate)]`, Go tags). |
+| A `load` section | M | Typed data per page from the API (`posts: GET /api/posts`), rendered on the server, with `loading` / `error` / `refresh()`, instead of `onMount` + `useApi` or a capability. |
+| Component testing: `@tylix/compiler/testing` | M | `render(Component, props)` in jsdom with `click`, `type`, `await settled()`, for app tests (`tylix test`). |
+| i18n | L | Message files per locale, `{{ t("posts.count", { n }) }}` with plurals, the locale from the request on the server. |
+
+Recommendation: refs, actions and `{{#key}}` together (one small step,
+all template-level), then the `load` section, which removes the most
+`onMount` boilerplate across the starters, then forms from the route.

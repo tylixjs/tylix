@@ -324,6 +324,11 @@ export class Parser {
       } else if (this.isWordSection('provide')) {
         this.advance()
         page.provide = [...(page.provide ?? []), ...this.parseSectionBlock(this.parseStateEntry.bind(this))]
+      } else if (this.isFormSection()) {
+        const line = this.advance().line
+        const name = this.parseNameToken('Expected a form name after "form"')
+        const fields = this.parseSectionBlock(this.parseFormField.bind(this))
+        page.forms = [...(page.forms ?? []), { type: 'Form', name, fields, line }]
       } else if (this.isWordSection('inject')) {
         this.advance()
         page.inject = [...(page.inject ?? []), ...this.parseSectionBlock(this.parseInjectEntry.bind(this))]
@@ -453,10 +458,20 @@ export class Parser {
     return !next || next.type === TokenType.EOF || next.line > token.line || next.type === TokenType.LBRACE
   }
 
+  // `form signup`: the word and a name, alone on their line (or before `{`).
+  isFormSection() {
+    const token = this.peek()
+    if (token.type !== TokenType.IDENTIFIER || token.value !== 'form') return false
+    const name = this.tokens[this.pos + 1]
+    if (!name || name.type !== TokenType.IDENTIFIER || name.line !== token.line) return false
+    const next = this.tokens[this.pos + 2]
+    return !next || next.type === TokenType.EOF || next.line > token.line || next.type === TokenType.LBRACE
+  }
+
     isAtSectionBoundary(allowDeclarations = false) {
     const type = this.peek().type
     if (this.isSectionKeyword(type)) return true
-    if (this.isWordSection('provide') || this.isWordSection('inject')) return true
+    if (this.isWordSection('provide') || this.isWordSection('inject') || this.isFormSection()) return true
     if (allowDeclarations && this.isModuleDeclarationAhead()) return true
     if (this.isAmbiguousSectionKeyword(type)) {
       const next = this.tokens[this.pos + 1]
@@ -2498,6 +2513,33 @@ export class Parser {
     }
     const fallback = this.match(TokenType.COLON) ? this.parseAssignment() : null
     return { type: 'Inject', name, typeAnnotation, fallback, line: startLine }
+  }
+
+  // A `form` field: a name, an optional type, an optional starting value
+  // and its rules, on one line:
+  //   email: required, isEmail
+  //   age(number) = 18: min(13)
+  //   terms(boolean): required("Please accept the terms.")
+  parseFormField() {
+    const startLine = this.peek().line
+    const name = this.parseNameToken('Expected a form field name')
+    let typeAnnotation = null
+    if (this.match(TokenType.LPAREN)) {
+      typeAnnotation = this.parseTypeExpression()
+      this.expect(TokenType.RPAREN, "Expected ')' to close the field type")
+    }
+    const value = this.match(TokenType.EQUALS) ? this.parseAssignment() : null
+    const rules = []
+    if (this.match(TokenType.COLON)) {
+      rules.push(this.parseAssignment())
+      // More rules follow a comma on the same line; a comma at the end of
+      // the line just ends the field.
+      while (this.check(TokenType.COMMA) && this.tokens[this.pos + 1] && this.tokens[this.pos + 1].line === this.peek().line && this.tokens[this.pos + 1].type !== TokenType.RBRACE) {
+        this.advance()
+        rules.push(this.parseAssignment())
+      }
+    }
+    return { type: 'FormField', name, typeAnnotation, value, rules, line: startLine }
   }
 
   // A `watch` entry: a name or a path to it (`query`, `filters.status`,

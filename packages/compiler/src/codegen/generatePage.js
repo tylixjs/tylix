@@ -1,6 +1,7 @@
 import { generateMethod } from './generateMethod.js'
 import { generateExpression, generateParams } from './generateExpression.js'
 import { generateStatement } from './generateStatement.js'
+import { generateForms } from './generateForms.js'
 
 function statementSource(stmt) {
   return generateStatement(stmt)
@@ -23,6 +24,7 @@ function assertUniqueMembers(pageNode, className, capabilityNames) {
   for (const s of pageNode.state ?? []) claim(s.name, 'a state field')
   for (const c of pageNode.computed ?? []) claim(c.name, 'a computed')
   for (const i of pageNode.inject ?? []) claim(i.name, 'an injected value')
+  for (const f of pageNode.forms ?? []) claim(f.name, 'a form')
   for (const a of pageNode.actions ?? []) claim(a.name, 'an action')
   for (const n of capabilityNames) claim(n, 'a capability')
 }
@@ -144,6 +146,8 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
     seenProvides.add(p.name)
   }
 
+  const forms = generateForms(pageNode, className)
+
   const actionMethods = pageNode.actions
     .map((a) => generateMethod(a))
     .join('\n\n')
@@ -217,9 +221,9 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
 ${propInit}    this.__state = reactive({
 ${stateInit}
     });
-${backgroundResolution ? backgroundResolution + '\n' : ''}  }
+${forms.init}${backgroundResolution ? backgroundResolution + '\n' : ''}  }
 
-${[propAccessors, stateAccessors, usesAccessors, injectGetters, computedGetters, provideMethod, actionMethods, readyMethod, onMountMethod, onDestroyMethod].filter(Boolean).join('\n\n')}
+${[propAccessors, stateAccessors, usesAccessors, injectGetters, forms.getters, computedGetters, provideMethod, actionMethods, readyMethod, onMountMethod, onDestroyMethod].filter(Boolean).join('\n\n')}
 }`
 }
 
@@ -234,6 +238,7 @@ function generateWatches(pageNode, className, capabilityRefs) {
     ...(pageNode.state ?? []).map((s) => s.name),
     ...(pageNode.computed ?? []).map((c) => c.name),
     ...(pageNode.inject ?? []).map((i) => i.name),
+    ...(pageNode.forms ?? []).map((f) => f.name),
     ...capabilityRefs.map((c) => c.name),
   ])
   const actions = new Set((pageNode.actions ?? []).map((a) => a.name))

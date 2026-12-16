@@ -166,6 +166,8 @@ export function generateTemplate(nodes, options = {}) {
   followedRows = []
   snippetScopes = []
   cloning = options.clone !== false
+  blockKinds = []
+  markEachParents(nodes, null)
   const lines = []
   const rootScope = new Set()
   const rest = declareSnippets(nodes, lines, rootScope, false)
@@ -181,6 +183,23 @@ export function generateTemplate(nodes, options = {}) {
   rootVars.forEach((v) => lines.push(`${fragmentVar}.appendChild(${v});`))
   return { code: lines.join('\n'), rootVar: fragmentVar }
 }
+
+// A virtual {{#each}} needs spacers its parent element accepts: each one
+// learns the tag of the element around it (through other blocks).
+const BLOCK_CHILD_KEYS = ['children', 'elseChildren', 'pending', 'thenChildren', 'catchChildren']
+function markEachParents(nodes, parentTag) {
+  for (const node of nodes ?? []) {
+    if (node.type === 'Each') node.parentTag = parentTag
+    const inner = node.type === 'Element' ? (isComponentTag(node.tag) || node.tag === 'slot' ? null : node.tag) : parentTag
+    for (const key of BLOCK_CHILD_KEYS) if (Array.isArray(node[key])) markEachParents(node[key], inner)
+  }
+}
+
+const SPACER_TAGS = { table: 'tr', tbody: 'tr', thead: 'tr', tfoot: 'tr', ul: 'li', ol: 'li', menu: 'li' }
+
+// The kinds of the blocks around the code being compiled ('if', 'each',
+// ...), innermost last: animate:flip must sit in an {{#each}} row.
+let blockKinds = []
 
 function compileNode(node, lines, scope, inSvg = false) {
   if (node.type === 'Text') {
@@ -208,11 +227,11 @@ function compileNode(node, lines, scope, inSvg = false) {
   }
 
   if (node.type === 'If') {
-    return compileIf(node, lines, scope, inSvg)
+    return inBlock('if', () => compileIf(node, lines, scope, inSvg))
   }
 
   if (node.type === 'Each') {
-    return compileEach(node, lines, scope, inSvg)
+    return inBlock('each', () => compileEach(node, lines, scope, inSvg))
   }
 
   if (node.type === 'Element') {
@@ -220,7 +239,7 @@ function compileNode(node, lines, scope, inSvg = false) {
   }
 
   if (node.type === 'Await') {
-    return compileAwait(node, lines, scope, inSvg)
+    return inBlock('await', () => compileAwait(node, lines, scope, inSvg))
   }
 
   if (node.type === 'Render') {
@@ -228,7 +247,7 @@ function compileNode(node, lines, scope, inSvg = false) {
   }
 
   if (node.type === 'Try') {
-    return compileTry(node, lines, scope, inSvg)
+    return inBlock('try', () => compileTry(node, lines, scope, inSvg))
   }
 
   if (node.type === 'RawHtml') {
@@ -247,6 +266,15 @@ function compileNode(node, lines, scope, inSvg = false) {
   }
 
   throw new Error(`generateTemplate: unknown node type "${node.type}"`)
+}
+
+function inBlock(kind, compile) {
+  blockKinds.push(kind)
+  try {
+    return compile()
+  } finally {
+    blockKinds.pop()
+  }
 }
 
 // Renders node.children into a local fragment and returns the lines
@@ -565,14 +593,19 @@ function compileEach(node, lines, scope, inSvg = false) {
     if (follow) followedRows.pop()
   }
   lines.push(`  return __frag;`)
+  let extra = ''
+  if (node.virtual) {
+    const size = guard(generateTemplateExpression(node.virtual, scope), '40', '{{#each}} virtual row height', node.line)
+    extra = `, virtual: () => ${size}, spacer: ${JSON.stringify(SPACER_TAGS[node.parentTag] ?? 'div')}`
+  }
   if (node.elseChildren) {
-    lines.push(`}, { track: ${follow}, renderElse: () => {`)
+    lines.push(`}, { track: ${follow}${extra}, renderElse: () => {`)
     lines.push(`  const __frag = document.createDocumentFragment();`)
     emitBranch(lines, node.elseChildren, scope, inSvg, '  ')
     lines.push(`  return __frag;`)
     lines.push(`} });`)
   } else {
-    lines.push(`}, { track: ${follow} });`)
+    lines.push(`}, { track: ${follow}${extra} });`)
   }
 
   return containerVar
@@ -593,9 +626,9 @@ function compileElement(node, lines, scope, inSvg = false) {
       throw new Error(`<${node.tag}> lazy takes no value: write <${node.tag} lazy> (line ${lazyAttr.line})`)
     }
     for (const attr of node.attributes) {
-      if (/^(bind|class|style):/.test(attr.name) || /^on[A-Za-z]+\./.test(attr.name)) {
+      if (/^(bind|class|style|transition|in|out|animate):/.test(attr.name) || /^on[A-Za-z]+\./.test(attr.name)) {
         throw new Error(
-          `<${node.tag}> ${attr.name}: bind:, class:, style: and event modifiers only work on HTML elements, not components (line ${attr.line})`,
+          `<${node.tag}> ${attr.name}: bind:, class:, style:, transitions and event modifiers only work on HTML elements, not components; put it on an element inside the component (line ${attr.line})`,
         )
       }
     }
@@ -717,12 +750,38 @@ function compileAttributes(varName, node, attrs, lines, scope) {
     if (attr.name.startsWith('class:')) directives.classes.push(attr)
     else if (attr.name.startsWith('style:')) directives.styles.push(attr)
     else if (attr.name.startsWith('bind:')) directives.binds.push(attr)
+    else if (TRANSITION_ATTR.test(attr.name)) compileTransition(varName, node, attr, lines, scope)
     else if (attr.name === 'class' && attr.dynamic) classAttr = attr
     else if (attr.name === 'style' && attr.dynamic) styleAttr = attr
     else compileAttribute(varName, node.tag, attr, lines, scope)
   }
   compileClassAndStyle(varName, classAttr, styleAttr, directives, lines, scope)
   return directives.binds
+}
+
+// transition:fade, in:fly, out:slide (with options: transition:fade="{{
+// { duration: 150 } }}") and animate:flip: registered with the block the
+// element belongs to, which plays them (runtime/reactive.js).
+const TRANSITION_ATTR = /^(transition|in|out|animate):/
+const TRANSITION_NAMES = ['fade', 'fly', 'scale', 'slide']
+function compileTransition(elVar, node, attr, lines, scope) {
+  const [kind, name] = attr.name.split(':')
+  const where = `${attr.name} on <${node.tag}> (line ${attr.line})`
+  if (kind === 'animate') {
+    if (name !== 'flip') throw new Error(`${where}: the only animation is animate:flip`)
+    const inner = blockKinds.at(-1)
+    if (inner !== undefined && inner !== 'each') {
+      throw new Error(`${where}: animate:flip moves the rows of an {{#each}}, so it goes on an element of the row itself, not inside an {{#${inner}}}`)
+    }
+  } else if (!TRANSITION_NAMES.includes(name)) {
+    throw new Error(`${where}: unknown transition "${name}"; use ${TRANSITION_NAMES.join(', ')}`)
+  }
+  let options = 'null'
+  if (attr.dynamic) options = `() => (${generateTemplateExpression(attr.value, scope)})`
+  else if (attr.value !== true && attr.value !== '' && attr.value != null) {
+    throw new Error(`${where} takes its options as {{ }}, like ${attr.name}="{{ { duration: 150 } }}"`)
+  }
+  lines.push(`__tylixTransition(${elVar}, ${JSON.stringify(kind)}, ${JSON.stringify(name)}, ${options});`)
 }
 
 // Template cloning (codegen/staticMarkup.js): the element and what's
@@ -737,7 +796,7 @@ function compileCloned(node, lines, scope, inSvg) {
   if (!cloning) return null
   const directive = (prefix) => node.attributes.some((a) => a.name.startsWith(prefix))
   const attrMarkup = (attr, tag) => {
-    if (/^(class|style|bind):/.test(attr.name)) return null
+    if (/^(class|style|bind|transition|in|out|animate):/.test(attr.name)) return null
     const event = EVENT_WITH_MODIFIERS.exec(attr.name)
     if (event && (event[2] || EVENT_ATTR_PREFIX.test(attr.name))) return null
     if (!attr.dynamic) return ` ${attr.name}="${escapeAttr(String(attr.value))}"`
@@ -1064,6 +1123,13 @@ function compileBind(elVar, node, attr, lines, scope) {
   }
   const type = staticAttr('type')
   const multiple = node.attributes.some((a) => a.name === 'multiple')
+  // A field of a `form` (bind:value="{{ signup.email }}"): leaving the
+  // input marks it touched, which shows its message (formOf).
+  if (target.type === 'MemberExpression' && !target.computed && target.object.type === 'Identifier' && !scope.has(target.object.name)) {
+    const owner = generateTemplateExpression(target.object, scope)
+    const field = typeof target.property === 'string' ? target.property : target.property.name
+    lines.push(`${elVar}.addEventListener("focusout", () => { const __f = ${owner}; if (__f && typeof __f.__touch === "function") __f.__touch(${JSON.stringify(field)}); });`)
+  }
 
   if (prop === 'checked') {
     lines.push(`effect(() => { ${elVar}.checked = !!(${read}); });`)

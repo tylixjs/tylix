@@ -772,6 +772,53 @@ template
   assert.equal($('#failed'), null)
 })
 
+test('virtual lists, transitions and forms: the browser adopts what the server rendered', async () => {
+  const page = `
+page Mixed
+
+state
+  rows: Array.from({ length: 500 }, (_, i) => ({ id: i, name: "row " + i }))
+  open: true
+
+form login
+  email = "ada@": required, isEmail
+
+template
+  <div id="scroll" style="height: 200px; overflow-y: auto">
+    <table><tbody>{{#each r, i in rows key r.id virtual 25}}<tr><td>{{ i }} {{ r.name }}</td></tr>{{/each}}</tbody></table>
+  </div>
+  {{#if open}}<p id="note" transition:fade>note</p>{{/if}}
+  <input id="email" bind:value="{{ login.email }}" />
+  <p id="valid">{{ login.valid ? "ok" : "no" }}</p>
+`
+  const assets = await renderSharedAssets({ components: {}, capabilitiesDir: capsDir })
+  const html = await renderPageDocument(page, {}, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  const first = Math.ceil(1000 / 25) + 5
+  assert.equal((out.html.match(/<td>\d+ row \d+<\/td>/g) ?? []).length, first, 'the first screenful of rows')
+  assert.match(out.html, new RegExp(`<tr aria-hidden="true" style="height: ${(500 - first) * 25}px;?"><td colspan="1000"`))
+  assert.match(out.html, /<input id="email"[^>]*value="ada@"/)
+  const { w, $, logs } = await open(out.html, assets, (w) => {
+    w.document.addEventListener('DOMContentLoaded', () => {
+      w.__kept = { td: w.document.querySelector('tbody td:not([colspan])'), note: w.document.querySelector('#note') }
+    })
+  })
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => [e.adopted, e.reason]), [[true, undefined]])
+  assert.equal(w.__kept.td, $('tbody td:not([colspan])'))
+  assert.equal(w.__kept.td.textContent, '0 row 0')
+  assert.equal(w.__kept.note, $('#note'))
+  assert.equal($('#valid').textContent, 'no')
+  $('#email').value = 'ada@example.com'
+  $('#email').dispatchEvent(new w.Event('input'))
+  assert.equal($('#valid').textContent, 'ok')
+  assert.deepEqual(logs, [])
+})
+
 test('init runs again after adoption: browser-only state shows up then', async () => {
   const { html, assets, readAsset } = await build()
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })

@@ -81,6 +81,20 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null) {
     sink.pushLine(`  ${i.name}!: ${i.typeAnnotation ?? 'any'};`, i.line)
   }
 
+  // Each form, typed from its fields (a field without a type: from its
+  // starting value, else string).
+  for (const form of pageNode.forms ?? []) {
+    const fields = form.fields.map((f) => `${f.name}: ${f.typeAnnotation ?? (f.value ? 'any' : 'string')}`)
+    sink.pushLine(`  ${form.name}!: TylixForm<{ ${fields.join('; ')} }>;`, form.line)
+    // Starting values are checked against their field's type.
+    form.fields.forEach((f, k) => {
+      if (!f.value) return
+      sink.pushLine(`  __formValue_${form.name}_${k}()${f.typeAnnotation ? `: ${f.typeAnnotation}` : ''} {`, f.line)
+      emitStatementLines({ type: 'ReturnStatement', argument: f.value, line: f.line }, sink, '    ')
+      sink.pushLine(`  }`, null)
+    })
+  }
+
   // Each provided value, checked as the body of a getter.
   ;(pageNode.provide ?? []).forEach((p, k) => {
     sink.pushLine(``, null)

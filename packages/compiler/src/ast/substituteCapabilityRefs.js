@@ -272,6 +272,15 @@ export function substituteCapabilityRefs(pageNode) {
     })),
     provide: (pageNode.provide ?? []).map((e) => ({ ...e, value: rewriteExpr(e.value, capabilityNames) })),
     inject: (pageNode.inject ?? []).map((e) => ({ ...e, fallback: e.fallback ? rewriteExpr(e.fallback, capabilityNames) : null })),
+    forms: (pageNode.forms ?? []).map((form) => ({
+      ...form,
+      fields: form.fields.map((f) => ({
+        ...f,
+        value: f.value ? rewriteExpr(f.value, capabilityNames) : null,
+        // A rule's own name stays (it isn't a capability); its values are rewritten.
+        rules: f.rules.map((r) => (r.type === 'CallExpression' ? { ...r, args: r.args.map((a) => rewriteExpr(a, capabilityNames)) } : r)),
+      })),
+    })),
     watch: (pageNode.watch ?? []).map((w) => ({
       ...w,
       params: rewriteParams(w.params ?? [], capabilityNames),

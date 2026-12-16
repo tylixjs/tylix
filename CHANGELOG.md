@@ -73,6 +73,55 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: typed forms (`form` section)
+- A `form` section declares fields and their rules, one per line:
+  `email: required, isEmail`, `age(number) = 18: min(13)`,
+  `name: required("Tell us your name.")`. The rules are
+  `@tylix/shared/validation`'s, with the same messages, now part of the
+  runtime file (2.7 KB gzipped).
+- `bind:value="{{ signup.email }}"` binds a field. `signup.errors.email`
+  shows once the visitor has left the field or tried to submit, then
+  follows what they type; `signup.valid` says whether every field passes
+  now. `signup.submit(url, options)` sends nothing while a field fails,
+  otherwise posts the values with `useApi`: a 422's `errors` go on the
+  fields (until they change), any other failure in `signup.error`. Also
+  `values`, `dirty`, `touched`, `submitting`, `reset()`, `validate()`,
+  `setErrors()`.
+- A misspelled rule, a rule missing its value, `unique` (it needs the
+  database, so it stays on the server) or a `confirmed` without its
+  second field are compile errors. Fields are typed for the typechecker;
+  the language server completes them and the form's members after
+  `signup.`.
+- The rules are written in the form. Reading them from the API route
+  instead is a possible later step (each backend would export its
+  schemas at build time).
+
+### Native `.tyx` pages: virtual lists (`virtual 32`)
+- `{{#each row in rows key row.id virtual 32}}` builds only the rows in
+  view, plus a few, inside the nearest scrolling ancestor (or the page),
+  with spacers (`<tr>`, `<li>` or `<div>`, as the parent needs) for the
+  rest. Rows must be exactly that tall. The index is the row's place in
+  the whole list.
+- In the browser benchmark, building 10,000 rows takes 18 ms instead of
+  760 ms. With server rendering the server sends the first screenful and
+  the browser takes it over.
+
+### Native `.tyx` pages: transitions
+- `transition:fade` (or `fly`, `scale`, `slide`), `in:` and `out:` on an
+  element animate it when its `{{#if}}` branch or `{{#each}}` row appears
+  or goes away; the leaving element stays until its animation ends.
+  Options in `{{ }}`: `duration`, `delay`, `easing`, and `x`/`y` for
+  `fly`, `start` for `scale`. `animate:flip` moves reordered rows to
+  their new place, and takes a leaving row out of the flow so the rest
+  slide up.
+- Web Animations only (no CSS to ship). Transitions are local to their
+  block, and nothing plays on the first render, while the browser takes
+  over server HTML, for rows scrolling into a virtual list, or with
+  `prefers-reduced-motion`.
+- An unknown transition name, a transition on a component tag, or
+  `animate:flip` outside an `{{#each}}` row are compile errors. The VS
+  Code grammar highlights the directives, `key`, `virtual` and `form`.
+
 ### Native `.tyx` pages: error boundaries (`{{#try}}`)
 - `{{#try}}…{{#catch error, retry}}…{{/try}}`: when the content fails
   while it is built, later in an effect, or in a component's `needs` or

@@ -29,8 +29,15 @@ import {
   renderingAs,
   injectOf,
   tryBlock,
+  formOf,
+  __tylixTransition,
 } from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
+import * as validationRules from '@tylix/shared/validation'
+
+// A form's rules and requests here are the module's own (in a page they
+// are the runtime file's).
+const formWith = (instance, name, fields) => formOf(instance, name, fields, validationRules, useApi)
 
 /**
  * Compiles raw .tyx source into a mountable component descriptor.
@@ -82,8 +89,9 @@ export function compileComponent(
     'nextTick',
     'watchOf',
     'injectOf',
+    'formOf',
     `${helperSource}\nconst __Class = ${classSource};\nreturn { Class: __Class, helperValues: { ${exposed} } };`,
-  )(reactive, useApi, computedOf, nextTick, watchOf, injectOf)
+  )(reactive, useApi, computedOf, nextTick, watchOf, injectOf, formWith)
 
   const templateNodes = parseTemplate(template, language)
   const { code, rootVar } = generateTemplate(templateNodes)
@@ -113,9 +121,10 @@ export function compileComponent(
         '__tylixClone',
         'renderSnippet',
         'tryBlock',
+        '__tylixTransition',
         `${code}\nreturn ${rootVar};`,
       )
-      const node = renderingAs(instance, () => renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet, tryBlock))
+      const node = renderingAs(instance, () => renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet, tryBlock, __tylixTransition))
       return { node, instance, destroy: () => destroyInstance(instance) }
     },
   }

@@ -908,6 +908,167 @@ export function injectOf(instance, name, fallback, label) {
 
 // Called when the block that rendered a component removes it: stops its
 // computed values, runs the cleanup onMount returned and its onDestroy.
+// ---- forms ----
+//
+// A `form` section's object: its fields (form.email, bound with
+// bind:value), checked in the browser with @tylix/shared/validation's
+// rules, the same rules and messages as the API's.
+//   errors.<field>  the field's message: shown once the visitor has left
+//                   the field (bind: tells the form) or tried to submit,
+//                   then kept up to date as they type; a 422's message
+//                   for the field until it changes
+//   valid           every field passes, now
+//   submit(url, options)  marks every field, and when they pass posts
+//                   the values with useApi (options.method, ...); a 422's
+//                   `errors` go on the fields, any other failure in
+//                   form.error. Returns useApi's result.
+//   values, dirty, touched, submitting, submitted, error, reset(),
+//   validate() (shows every message; true when they all pass),
+//   setErrors({ field: message })
+// `rules` is the rule set (the runtime file's __tylixRules); `api` the
+// request function (useApi).
+export function formOf(
+  instance,
+  name,
+  fields,
+  rules = typeof __tylixRules !== 'undefined' ? __tylixRules : null,
+  api = typeof useApi === 'function' ? useApi : null,
+) {
+  const names = Object.keys(fields)
+  const schema = {}
+  for (const field of names) schema[field] = rules ? fields[field].rules(rules) : []
+  const start = () => {
+    const out = {}
+    for (const field of names) out[field] = fields[field].value()
+    return out
+  }
+  let initial = start()
+  const values = reactive({ ...initial })
+  const state = reactive({ touched: {}, server: {}, submitted: false, submitting: false, error: null })
+
+  // The field's message from its rules, or undefined.
+  const problem = (field) => {
+    if (!rules) return undefined
+    const result = rules.validate(values, { [field]: schema[field] })
+    return result.valid ? undefined : result.errors[field][0]
+  }
+  const shown = (field) => state.touched[field] || state.submitted
+
+  const errors = {}
+  for (const field of names) {
+    Object.defineProperty(errors, field, {
+      enumerable: true,
+      get() {
+        const server = state.server[field]
+        if (server) return server
+        return shown(field) ? problem(field) : undefined
+      },
+    })
+  }
+
+  const clearServer = (field) => {
+    if (!toRaw(state.server)[field]) return
+    const next = { ...toRaw(state.server) }
+    delete next[field]
+    state.server = next
+  }
+  const asMessages = (errs) => {
+    const out = {}
+    for (const key of Object.keys(errs || {})) {
+      const value = errs[key]
+      const message = Array.isArray(value) ? value[0] : value
+      if (message) out[key] = String(message)
+    }
+    return out
+  }
+  const same = (a, b) => Object.is(a, b) || (typeof a === 'object' && typeof b === 'object' && JSON.stringify(a) === JSON.stringify(b))
+  const snapshot = () => {
+    const out = {}
+    for (const field of names) out[field] = toRaw(values[field])
+    return out
+  }
+
+  const form = {}
+  for (const field of names) {
+    Object.defineProperty(form, field, {
+      enumerable: true,
+      get: () => values[field],
+      set: (value) => {
+        values[field] = value
+        clearServer(field)
+      },
+    })
+  }
+  Object.defineProperties(form, {
+    errors: { value: errors },
+    valid: { get: () => names.every((field) => !problem(field)) },
+    values: { get: snapshot },
+    dirty: { get: () => names.some((field) => !same(values[field], initial[field])) },
+    touched: { get: () => state.touched },
+    submitting: { get: () => state.submitting },
+    submitted: { get: () => state.submitted },
+    error: { get: () => state.error },
+    validate: {
+      value() {
+        state.submitted = true
+        return form.valid
+      },
+    },
+    setErrors: {
+      value(errs) {
+        const messages = asMessages(errs)
+        state.server = messages
+        const other = Object.keys(messages).filter((key) => !names.includes(key))
+        if (other.length) state.error = messages[other[0]]
+      },
+    },
+    reset: {
+      value() {
+        batch(() => {
+          initial = start()
+          for (const field of names) values[field] = initial[field]
+          state.touched = {}
+          state.server = {}
+          state.submitted = false
+          state.error = null
+        })
+      },
+    },
+    submit: {
+      async value(url, options = {}) {
+        if (!url) throw new Error(`form ${name}: submit needs the URL to send it to, like ${name}.submit("/api/${name}")`)
+        batch(() => {
+          state.submitted = true
+          state.error = null
+        })
+        if (!form.valid) return { ok: false, status: 0, data: null, error: 'The form has errors.', debug: null }
+        if (!api) throw new Error(`form ${name}: no useApi to send it with`)
+        state.submitting = true
+        let result
+        try {
+          result = await api(url, { ...options, method: options.method || 'POST', body: options.body ?? snapshot() })
+        } finally {
+          state.submitting = false
+        }
+        batch(() => {
+          const errs = result && result.data && result.data.errors
+          if (!result.ok && result.status === 422 && errs && typeof errs === 'object' && !Array.isArray(errs)) form.setErrors(errs)
+          else if (!result.ok) state.error = result.error
+          else state.server = {}
+        })
+        return result
+      },
+    },
+    // bind:value on a field calls this when the visitor leaves the input.
+    __touch: {
+      value(field) {
+        if (names.includes(field) && !toRaw(state.touched)[field]) state.touched = { ...toRaw(state.touched), [field]: true }
+      },
+    },
+  })
+  return form
+}
+
 export function destroyInstance(instance) {
   if (!instance || instance.__destroyed) return
   Object.defineProperty(instance, '__destroyed', { value: true, configurable: true })
@@ -1362,6 +1523,168 @@ function __tylixWhenSeen(targets, show) {
   return stop
 }
 
+// ---- transitions ----
+//
+// transition:fade, in:fly, out:slide and animate:flip on an element.
+// The element registers with the block it belongs to (the {{#if}} branch
+// or {{#each}} row being built, not one further out: transitions are
+// local), and the block plays them: the enter animation after it inserts
+// the content, the leave animation before it removes it (the nodes stay
+// on screen, out of the block's bookkeeping, until it ends). Nothing
+// plays on a block's first build, while the browser adopts server HTML,
+// on the server, without el.animate, or with prefers-reduced-motion.
+// Web Animations only: no CSS to ship.
+let transitionScope = null
+
+export function __tylixTransition(el, kind, name, options) {
+  if (transitionScope) transitionScope.push({ el, kind, name, options })
+}
+
+// Runs build() collecting the transitions of what it builds.
+function withTransitions(build) {
+  const list = []
+  const previous = transitionScope
+  transitionScope = list
+  try {
+    return [build(), list]
+  } finally {
+    transitionScope = previous
+  }
+}
+
+function motionAllowed(el) {
+  if (__tylixHydration || typeof el.animate !== 'function') return false
+  const view = el.ownerDocument && el.ownerDocument.defaultView
+  return !(view && typeof view.matchMedia === 'function' && view.matchMedia('(prefers-reduced-motion: reduce)').matches)
+}
+
+// Keyframes from hidden to shown; leaving plays them backwards.
+const TRANSITIONS = {
+  fade: (el, style) => [{ opacity: 0 }, { opacity: style.opacity }],
+  scale: (el, style, o) => [
+    { opacity: 0, transform: `scale(${o.start ?? 0.95})` },
+    { opacity: style.opacity, transform: style.transform === 'none' ? 'scale(1)' : style.transform },
+  ],
+  fly: (el, style, o) => [
+    { opacity: 0, transform: `translate(${o.x ?? 0}px, ${o.y ?? 8}px)` },
+    { opacity: style.opacity, transform: style.transform === 'none' ? 'translate(0, 0)' : style.transform },
+  ],
+  slide: (el, style) => {
+    const zero = { height: '0px', paddingTop: '0px', paddingBottom: '0px', marginTop: '0px', marginBottom: '0px', borderTopWidth: '0px', borderBottomWidth: '0px' }
+    const full = {}
+    for (const key of Object.keys(zero)) full[key] = style[key]
+    return [zero, full]
+  },
+}
+
+function optionsOf(entry) {
+  if (!entry.options) return {}
+  try {
+    return entry.options() || {}
+  } catch (err) {
+    console.error(`Tylix: error in the options of ${entry.kind}:${entry.name}:`, err)
+    return {}
+  }
+}
+
+// Plays one transition; the Animation, or null when nothing plays.
+function playTransition(entry, direction) {
+  const el = entry.el
+  if (!motionAllowed(el)) return null
+  const make = TRANSITIONS[entry.name]
+  if (!make) return null
+  const o = optionsOf(entry)
+  const view = el.ownerDocument.defaultView
+  const style = view.getComputedStyle(el)
+  let frames = make(el, style, o)
+  if (direction === 'out') frames = frames.slice().reverse()
+  let animation
+  try {
+    animation = el.animate(frames, {
+      duration: o.duration ?? 200,
+      delay: o.delay ?? 0,
+      easing: o.easing ?? (direction === 'in' ? 'cubic-bezier(0.2, 0, 0, 1)' : 'cubic-bezier(0.4, 0, 1, 1)'),
+      fill: direction === 'out' ? 'forwards' : 'backwards',
+    })
+  } catch (err) {
+    console.error(`Tylix: ${entry.kind}:${entry.name} could not play:`, err)
+    return null
+  }
+  if (entry.name === 'slide') {
+    const overflow = el.style.overflow
+    el.style.overflow = 'hidden'
+    const restore = () => {
+      el.style.overflow = overflow
+    }
+    animation.finished.then(restore, restore)
+  }
+  return animation
+}
+
+function playIntros(list) {
+  for (const entry of list) if (entry.kind === 'transition' || entry.kind === 'in') playTransition(entry, 'in')
+}
+
+// Plays the leave animations of `list`; calls done() once they have all
+// ended, or returns false (and never calls it) when none plays.
+function playOutros(list, done) {
+  const running = []
+  for (const entry of list) {
+    if (entry.kind !== 'transition' && entry.kind !== 'out') continue
+    const animation = playTransition(entry, 'out')
+    if (animation) running.push(animation.finished.catch(noopFn))
+  }
+  if (!running.length) return false
+  Promise.all(running).then(done)
+  return true
+}
+
+function nodesBetween(start, end) {
+  const nodes = []
+  for (let n = start.nextSibling; n && n !== end; n = n.nextSibling) nodes.push(n)
+  return nodes
+}
+
+function detach(nodes) {
+  for (const node of nodes) if (node.parentNode) node.parentNode.removeChild(node)
+}
+
+// animate:flip: where each row's element was before a reorder, and the
+// move from there to where it is now, played as a transform.
+function flipFrom(entry, before) {
+  const el = entry.el
+  if (!before || !el.isConnected || !motionAllowed(el)) return
+  const after = el.getBoundingClientRect()
+  const dx = before.left - after.left
+  const dy = before.top - after.top
+  if (!dx && !dy) return
+  const o = optionsOf(entry)
+  try {
+    el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' }], {
+      duration: o.duration ?? 250,
+      easing: o.easing ?? 'cubic-bezier(0.2, 0, 0, 1)',
+    })
+  } catch (err) {
+    console.error('Tylix: animate:flip could not play:', err)
+  }
+}
+
+// A leaving row in a list with animate:flip is taken out of the flow
+// where it stands, so the rows after it can move into its place while it
+// leaves.
+function fixPosition(el) {
+  const parent = el.offsetParent
+  if (!parent) return
+  const box = el.getBoundingClientRect()
+  const frame = parent.getBoundingClientRect()
+  const style = el.ownerDocument.defaultView.getComputedStyle(el)
+  el.style.position = 'absolute'
+  el.style.top = `${box.top - frame.top + parent.scrollTop - parseFloat(style.marginTop || 0)}px`
+  el.style.left = `${box.left - frame.left + parent.scrollLeft - parseFloat(style.marginLeft || 0)}px`
+  el.style.width = `${box.width}px`
+  el.style.height = `${box.height}px`
+}
+
 // {{#if}} / {{#else if}} / {{#else}}: choose() returns which branch shows
 // (-1 for none) and render(i) builds it. The branch is rebuilt only when
 // a different one is chosen, not every time something its condition
@@ -1379,18 +1702,39 @@ export function ifBlock(fx, start, end, choose, render) {
       trigger(holder, 'i', 'set')
     }
   })
+  // The transitions of the branch on screen, and the nodes of branches
+  // still playing their leave animation.
+  let shown = null
+  const leaving = new Set()
+  let built = false
   effect(() => {
     track(holder, 'i')
-    removeBetween(start, end)
+    if (shown && shown.length && built) {
+      const nodes = nodesBetween(start, end).filter((n) => !leaving.has(n))
+      for (const n of nodes) leaving.add(n)
+      const gone = () => {
+        detach(nodes)
+        for (const n of nodes) leaving.delete(n)
+      }
+      if (!playOutros(shown, gone)) gone()
+    } else if (leaving.size) {
+      detach(nodesBetween(start, end).filter((n) => !leaving.has(n)))
+    } else {
+      removeBetween(start, end)
+    }
     const self = activeEffect
     self.noTrack = true
     let frag
+    let list
     try {
-      frag = render(holder.i)
+      ;[frag, list] = withTransitions(() => render(holder.i))
     } finally {
       self.noTrack = false
     }
     if (frag && end.parentNode) end.parentNode.insertBefore(frag, end)
+    if (built && list.length) playIntros(list)
+    shown = list
+    built = true
   })
 }
 
@@ -1433,13 +1777,46 @@ export function renderSnippet(fx, getArgs, build) {
 // or an index variable, which shifts), the row re-renders its bindings
 // when they change: its code calls row.sync() to re-read them and uses
 // row.effect, which follows the row.
+//
+// options.virtual (`virtual 32`: a function returning the row height in
+// pixels) renders only the rows in view, plus a few, between two spacers
+// that stand for the rest (virtualWindow below). The rows then sit
+// between the spacers instead of the markers.
 export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {}) {
   const followRow = !!options.track
   const renderElse = options.renderElse || null
+  const virtual = options.virtual ? virtualWindow(start, end, options.virtual, options.spacer || 'div') : null
+  if (virtual) {
+    start = virtual.top
+    end = virtual.bottom
+  }
   let rows = []
   let elseRow = null
+  let built = false
+  // Set once a row has a leave animation or animate:flip: removing rows
+  // then goes row by row, never by emptying the range at once.
+  let animated = false
+  let flips = false
+
+  const rowNodes = (row) => {
+    const nodes = []
+    for (let node = row.first; node; node = node.nextSibling) {
+      nodes.push(node)
+      if (node === row.last) break
+    }
+    return nodes
+  }
 
   const removeRow = (row) => {
+    const list = row.transitions
+    if (list && list.length && built) {
+      const nodes = rowNodes(row)
+      if (flips && nodes.length === 1 && nodes[0].nodeType === 1 && list.some((e) => e.kind !== 'animate')) fixPosition(nodes[0])
+      row.dispose()
+      if (playOutros(list, () => detach(nodes))) return
+      detach(nodes)
+      return
+    }
     const parent = row.first.parentNode
     if (parent) {
       if (row.first === row.last) parent.removeChild(row.first)
@@ -1473,7 +1850,16 @@ export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {
   const build = (row, render) =>
     createRoot((disposeRow) => {
       row.dispose = disposeRow
-      const frag = render(row)
+      // Rows scrolled into a virtual list's window are not new: no
+      // transitions there.
+      const [frag, list] = virtual ? [render(row), null] : withTransitions(() => render(row))
+      if (list && list.length) {
+        row.transitions = list
+        for (const entry of list) {
+          if (entry.kind === 'animate') flips = true
+          if (entry.kind !== 'in') animated = true
+        }
+      }
       if (!frag.firstChild) frag.appendChild(start.ownerDocument.createTextNode(''))
       row.first = frag.firstChild
       row.last = frag.lastChild
@@ -1511,6 +1897,9 @@ export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {
     elseRow = null
   })
 
+  // Index of the first row shown (above 0 only in a virtual list).
+  let offset = 0
+
   fx(() => {
     let list
     try {
@@ -1520,15 +1909,38 @@ export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {
       console.error('Tylix: error in {{#each}} list:', err)
       list = []
     }
-    const keys = keyOf ? list.map(keyOf) : list
+    if (virtual) {
+      const [from, to] = virtual.range(list.length)
+      offset = from
+      list = list.slice(from, to)
+    }
+    const keys = keyOf ? list.map((item, i) => keyOf(item, i + offset)) : list
     const self = activeEffect
     self.noTrack = true
     try {
+      // animate:flip: where the rows are before they move.
+      const before = flips && built ? rows.map((row) => row.transitions && row.transitions.map((e) => (e.kind === 'animate' ? e.el.getBoundingClientRect() : null))) : null
+      const kept = before ? new Map(rows.map((row, k) => [row, before[k]])) : null
       batch(() => reconcile(list, keys))
+      if (kept) {
+        for (const row of rows) {
+          const rects = kept.get(row)
+          if (rects) row.transitions.forEach((entry, k) => entry.kind === 'animate' && flipFrom(entry, rects[k]))
+        }
+      }
     } finally {
       self.noTrack = false
     }
+    built = true
   })
+
+  const removeAll = () => {
+    if (animated) for (const row of rows) removeRow(row)
+    else {
+      removeBetween(start, end)
+      for (const row of rows) row.dispose()
+    }
+  }
 
   function reconcile(list, keys) {
     const parent = end.parentNode
@@ -1536,8 +1948,7 @@ export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {
 
     if (count === 0) {
       if (rows.length) {
-        removeBetween(start, end)
-        for (const row of rows) row.dispose()
+        removeAll()
         rows = []
       }
       if (renderElse && !elseRow) {
@@ -1572,10 +1983,8 @@ export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {
       }
     }
     // Rows whose key is gone.
-    if (reused === 0 && rows.length) {
-      removeBetween(start, end)
-      for (const row of rows) row.dispose()
-    } else {
+    if (reused === 0 && rows.length) removeAll()
+    else {
       for (const same of pool.values()) for (const row of same) removeRow(row)
     }
 
@@ -1583,16 +1992,17 @@ export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {
     if (reused === 0) {
       const frag = start.ownerDocument.createDocumentFragment()
       for (let i = 0; i < count; i++) {
-        const made = createRow(list[i], i, keys[i])
+        const made = createRow(list[i], i + offset, keys[i])
         next[i] = made.row
         frag.appendChild(made.frag)
       }
       rows = next
       if (parent) parent.insertBefore(frag, end)
+      if (built) for (const row of next) if (row.transitions) playIntros(row.transitions)
       return
     }
 
-    for (let i = 0; i < count; i++) if (next[i]) updateRow(next[i], list[i], i)
+    for (let i = 0; i < count; i++) if (next[i]) updateRow(next[i], list[i], i + offset)
 
     // Kept rows on the longest run already in order stay put; the others
     // move. New rows are built and inserted where they go.
@@ -1602,10 +2012,12 @@ export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {
     let before = end
     let pendingFrag = null
     let pendingFirst = null
+    const entering = []
     for (let i = count - 1; i >= 0; i--) {
       const row = next[i]
       if (!row) {
-        const made = createRow(list[i], i, keys[i])
+        const made = createRow(list[i], i + offset, keys[i])
+        if (made.row.transitions) entering.push(made.row)
         next[i] = made.row
         if (!pendingFrag) pendingFrag = start.ownerDocument.createDocumentFragment()
         pendingFrag.insertBefore(made.frag, pendingFrag.firstChild)
@@ -1622,6 +2034,109 @@ export function eachBlock(fx, start, end, getList, keyOf, renderRow, options = {
     }
     if (pendingFrag) parent.insertBefore(pendingFrag, before)
     rows = next
+    for (const row of entering) playIntros(row.transitions)
+  }
+}
+
+// The window of a virtual {{#each}}: two spacers (a <tr>, <li> or <div>,
+// as the list's parent needs) around the rows shown, sized for the rows
+// above and below. The first build shows the first ~1,000 pixels of rows,
+// the same on the server and in the browser; once the list is on screen
+// the window follows the nearest scrolling ancestor (or the page).
+const VIRTUAL_FIRST_PIXELS = 1000
+const VIRTUAL_OVERSCAN = 5
+
+function virtualWindow(start, end, sizeOf, spacerTag) {
+  const doc = start.ownerDocument
+  const makeSpacer = () => {
+    const el = doc.createElement(spacerTag)
+    el.setAttribute('aria-hidden', 'true')
+    if (spacerTag === 'tr') {
+      const cell = doc.createElement('td')
+      cell.setAttribute('colspan', '1000')
+      cell.setAttribute('style', 'padding: 0; border: 0')
+      el.appendChild(cell)
+    }
+    el.style.height = '0px'
+    if (spacerTag === 'li') el.style.listStyle = 'none'
+    return el
+  }
+  const top = makeSpacer()
+  const bottom = makeSpacer()
+  const holder = { v: 0 }
+  let from = 0
+  let to = -1
+  let count = 0
+  const size = () => {
+    const s = Number(sizeOf())
+    return s > 0 ? s : 40
+  }
+  if (start.parentNode) {
+    start.parentNode.insertBefore(top, start.nextSibling)
+    start.parentNode.insertBefore(bottom, end)
+  }
+
+  let scroller = null
+  let frame = 0
+  const measure = () => {
+    frame = 0
+    if (!top.isConnected) return
+    const s = size()
+    const view = doc.defaultView
+    const box = scroller ? scroller.getBoundingClientRect() : { top: 0 }
+    const height = scroller ? scroller.clientHeight : view.innerHeight
+    const y = box.top - top.getBoundingClientRect().top
+    const nextFrom = Math.max(0, Math.floor(y / s) - VIRTUAL_OVERSCAN)
+    const nextTo = Math.max(nextFrom, Math.ceil((y + height) / s) + VIRTUAL_OVERSCAN)
+    if (nextFrom !== from || nextTo !== to) {
+      from = nextFrom
+      to = nextTo
+      trigger(holder, 'v', 'set')
+    }
+  }
+  const later = () => {
+    if (!frame) frame = requestAnimationFrame(measure)
+  }
+  let target = null
+  const attach = () => {
+    if (!top.isConnected) return
+    const view = doc.defaultView
+    for (let el = top.parentElement; el && el !== doc.body && el !== doc.documentElement; el = el.parentElement) {
+      if (/(auto|scroll|overlay)/.test(view.getComputedStyle(el).overflowY)) {
+        scroller = el
+        break
+      }
+    }
+    target = scroller || view
+    target.addEventListener('scroll', later, { passive: true })
+    view.addEventListener('resize', later)
+    measure()
+  }
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(attach)
+  onCleanup(() => {
+    if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+    if (target) {
+      target.removeEventListener('scroll', later)
+      doc.defaultView.removeEventListener('resize', later)
+    }
+  })
+
+  return {
+    top,
+    bottom,
+    // The rows to show of a list of n: [from, to). Reading it follows
+    // the window.
+    range(n) {
+      track(holder, 'v')
+      count = n
+      const s = size()
+      const end = to < 0 ? Math.ceil(VIRTUAL_FIRST_PIXELS / s) + VIRTUAL_OVERSCAN : to
+      const first = Math.min(from, Math.max(0, n - (end - from)))
+      const last = Math.min(n, Math.max(end, first))
+      top.style.height = `${first * s}px`
+      bottom.style.height = `${(count - last) * s}px`
+      return [first, last]
+    },
   }
 }
 
