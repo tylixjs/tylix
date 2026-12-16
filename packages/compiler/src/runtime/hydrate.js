@@ -123,10 +123,39 @@ function __tylixDecode(value) {
 // fetch() GETs of a URL the server loaded get its answer, as many times
 // as the server asked for it, for the first ten seconds. Everything else
 // goes to the network.
+let __tylixAnswers = null
+let __tylixAnswersTaken = null
+
+// One of those answers, as useApi gives it ({ ok, status, data, error }),
+// for a `load` entry that starts from it (loadOf in reactive.js). As on
+// the server, where every load of a URL after the first starts from the
+// first one's answer, a URL is taken once and then shared.
+function __tylixTakeAnswer(key) {
+  if (__tylixAnswersTaken && __tylixAnswersTaken.has(key)) return __tylixAnswersTaken.get(key)
+  const hit = __tylixAnswers ? __tylixAnswers.get(key) : null
+  if (!hit || hit.count <= 0 || hit.status < 200 || hit.status > 599) return undefined
+  hit.count--
+  let data = null
+  try {
+    if (hit.body) data = JSON.parse(hit.body)
+  } catch (e) {}
+  const ok = hit.status >= 200 && hit.status < 300
+  const result = {
+    ok,
+    status: hit.status,
+    data,
+    error: ok ? null : (data && (data.error || data.message)) || 'Request failed (HTTP ' + hit.status + ')',
+  }
+  if (!__tylixAnswersTaken) __tylixAnswersTaken = new Map()
+  __tylixAnswersTaken.set(key, result)
+  return result
+}
+
 function __tylixServeLoads(loads) {
   if (!Array.isArray(loads) || loads.length === 0 || typeof window.fetch !== 'function') return
   const real = window.fetch
   const answers = new Map()
+  __tylixAnswers = answers
   for (const [key, status, type, body, count] of loads) {
     // Streamed {{#await}} blocks add their own calls of a URL.
     const before = answers.get(key)
@@ -152,6 +181,10 @@ function __tylixServeLoads(loads) {
   setTimeout(() => {
     if (window.fetch === served) window.fetch = real
     answers.clear()
+    if (__tylixAnswers === answers) {
+      __tylixAnswers = null
+      __tylixAnswersTaken = null
+    }
   }, 10000)
 }
 

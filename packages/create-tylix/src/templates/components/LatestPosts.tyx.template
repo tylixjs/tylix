@@ -2,9 +2,13 @@ component LatestPosts
 
 import { IconArrowRight } from "tylix-icons"
 
-state
-  posts: []
-  loading: true
+load
+  posts: GET "/api/public/posts"
+
+computed
+  latest() {
+    return (this.posts.data ?? []).slice(0, 3)
+  }
 
 action
   formatDate(value) {
@@ -12,15 +16,6 @@ action
       return ""
     }
     return new Date(value).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })
-  }
-
-onMount
-  async {
-    const result = await useApi("/api/public/posts")
-    if result.ok {
-      this.posts = result.data.slice(0, 3)
-    }
-    this.loading = false
   }
 
 template
@@ -36,13 +31,13 @@ template
         </a>
       </div>
 
-{{#if loading}}
+{{#if posts.loading}}
       <p class="text-sm text-muted">Loading…</p>
-{{#else if posts.length is 0}}
+{{#else if latest.length is 0}}
       <p class="text-sm text-muted">No posts yet. Sign in and create the first one.</p>
 {{#else}}
       <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
-{{#each p in posts}}
+{{#each p in latest}}
         <a href="{{ `/posts/${p.id}` }}" class="group flex flex-col overflow-hidden tx-panel hover:border-line-strong transition-colors">
 {{#if p.cover_image}}
           <img src="{{ p.cover_image }}" alt="" class="w-full aspect-video object-cover border-b border-line" />

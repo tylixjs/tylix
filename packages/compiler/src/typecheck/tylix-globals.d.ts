@@ -39,6 +39,19 @@ interface TylixApiResult {
   debug?: TylixDebugInfo | null
 }
 
+// A `load` entry: what the GET answered, kept up to date.
+interface TylixLoad<T = any> {
+  // The answer's JSON. On a failure, what the server sent (often null).
+  data: T
+  ok: boolean
+  status: number
+  error: string | null
+  // True while a load is under way (the first, for a component, or after
+  // refresh() or a change of URL); data keeps the last answer meanwhile.
+  loading: boolean
+  refresh(): Promise<void>
+}
+
 interface TylixChannel {
   send(data: unknown): void
   // Returns an unsubscribe function.

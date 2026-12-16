@@ -272,6 +272,7 @@ export function substituteCapabilityRefs(pageNode) {
     })),
     provide: (pageNode.provide ?? []).map((e) => ({ ...e, value: rewriteExpr(e.value, capabilityNames) })),
     inject: (pageNode.inject ?? []).map((e) => ({ ...e, fallback: e.fallback ? rewriteExpr(e.fallback, capabilityNames) : null })),
+    load: (pageNode.load ?? []).map((e) => ({ ...e, url: rewriteExpr(e.url, capabilityNames) })),
     forms: (pageNode.forms ?? []).map((form) => ({
       ...form,
       fields: form.fields.map((f) => ({

@@ -9,11 +9,11 @@
 
 export const SECTION_KEYWORDS = {
   page: [
-    'title', 'layout', 'props', 'state', 'computed', 'watch', 'provide', 'inject', 'form', 'action', 'onMount',
+    'title', 'layout', 'props', 'state', 'load', 'computed', 'watch', 'provide', 'inject', 'form', 'action', 'onMount',
     'onDestroy', 'uses', 'needs', 'prefetch', 'background', 'permissions', 'meta',
     'template', 'style',
   ],
-  component: ['props', 'state', 'computed', 'watch', 'provide', 'inject', 'form', 'action', 'onMount', 'onDestroy', 'template', 'style'],
+  component: ['props', 'state', 'load', 'computed', 'watch', 'provide', 'inject', 'form', 'action', 'onMount', 'onDestroy', 'template', 'style'],
   capability: ['state', 'action', 'init'],
 }
 
@@ -40,14 +40,15 @@ export const KEYWORD_DOCS = {
   repeat: '`repeat n { ... }` — run the block n times.',
   from: '`for i from 1 to 10 { ... }` — counting loop, both ends included.',
   to: '`for i from 1 to 10 { ... }` — counting loop, both ends included.',
-  page: '`page Name` — a routed page. Sections: props, state, computed, watch, provide, inject, form, action, onMount, onDestroy, uses, needs, template, style…',
-  component: '`component Name` — a reusable component. Sections: props, state, computed, watch, provide, inject, form, action, onMount, onDestroy, template, style.',
+  page: '`page Name` — a routed page. Sections: props, state, load, computed, watch, provide, inject, form, action, onMount, onDestroy, uses, needs, template, style…',
+  component: '`component Name` — a reusable component. Sections: props, state, load, computed, watch, provide, inject, form, action, onMount, onDestroy, template, style.',
   capability: '`capability Name` — shared app state and actions, used from any page as `Name.member`. Sections: state, action, init.',
   props: 'Inputs passed by the parent: `name: Type` or `name?: Type`. Read them as `this.name`.',
   state: 'Reactive fields: `name: value` or `name(Type): value`. Assigning `this.name = …` re-renders.',
   computed: 'Derived values, recomputed when the state they read changes: `name() { return … }`.',
   watch: 'Runs code when a value changes (not on the first render): `query(value, old) { … }` or a path, `Auth.user { … }`. Browser only; stops when the component is removed.',
   provide: 'Values for the components below this one (in its template and in what it renders in its slots): `tabs: this`. Read with `inject`; stays reactive.',
+  load: 'Data from the API: `posts: GET "/api/posts"`, `post(Post): GET \`/api/posts/${this.id}\``. Gives `data`, `ok`, `status`, `error`, `loading` and `refresh()`. A page waits for it before it renders (on the server too); it loads again when what the URL reads changes.',
   inject: 'A value provided by a component above this one: `tabs`, or `theme: "light"` with a default. Without a provider it is undefined (or the default).',
   form: '`form signup` — fields with their rules, one per line: `email: required, isEmail`, `age(number) = 18: min(13)`. Bind them (`bind:value="{{ signup.email }}"`), show `signup.errors.email`, check `signup.valid`, send with `signup.submit("/api/signup")` (a 422 puts the server\'s messages on the fields). Rules from @tylix/shared/validation, the same messages as the API.',
   transition: '`transition:fade` (or `fly`, `scale`, `slide`) plays when the {{#if}} branch or {{#each}} row the element is in appears and goes away; `in:` / `out:` for one direction. Options: `transition:fly="{{ { y: 20, duration: 150 } }}"`. Not on the first render or with reduced motion.',
@@ -165,7 +166,7 @@ function eachVariablesAt(text, offset) {
 const KIND = { Method: 2, Function: 3, Field: 5, Variable: 6, Class: 7, Property: 10, Keyword: 14, Snippet: 15, Module: 9 }
 
 function memberItems(symbols) {
-  const kindOf = { state: KIND.Field, computed: KIND.Property, action: KIND.Method, prop: KIND.Property, inject: KIND.Property, form: KIND.Variable }
+  const kindOf = { state: KIND.Field, computed: KIND.Property, action: KIND.Method, prop: KIND.Property, inject: KIND.Property, form: KIND.Variable, load: KIND.Variable }
   return symbols
     .filter((s) => kindOf[s.kind])
     .map((s) => ({
@@ -190,6 +191,19 @@ const FORM_MEMBER_DOCS = {
   validate: ['Method', 'Shows every message; true when all fields pass.'],
   setErrors: ['Method', 'setErrors({ field: message }) — your own messages on fields.'],
 }
+// posts. -> what every load entry has (loadOf in the runtime).
+const LOAD_MEMBER_DOCS = {
+  data: ['Property', 'The answer\'s JSON (on a failure, what the server sent, often null).'],
+  ok: ['Property', 'The answer was a 2xx.'],
+  status: ['Property', 'The HTTP status (0 when the server could not be reached, or nothing was loaded).'],
+  error: ['Property', 'The failure\'s message, or null.'],
+  loading: ['Property', 'A load is under way; data keeps the last answer meanwhile.'],
+  refresh: ['Method', 'refresh() — loads the URL again; resolves when the answer is in.'],
+}
+function loadItems() {
+  return Object.entries(LOAD_MEMBER_DOCS).map(([label, [kind, documentation]]) => ({ label, kind: KIND[kind], detail: `(load) ${label}`, documentation }))
+}
+
 function formItems(form) {
   return [
     ...(form.fields ?? []).map((f) => ({ label: f.name, kind: KIND.Field, detail: `(field) ${f.name}: ${f.type}` })),
@@ -231,6 +245,7 @@ export function completions(doc, position, project) {
     if (qualifier === 'this') return memberItems(symbols)
     const form = symbols.find((s) => s.kind === 'form' && s.name === qualifier)
     if (form) return formItems(form)
+    if (symbols.some((s) => s.kind === 'load' && s.name === qualifier)) return loadItems()
     const cap = project?.capabilities?.get(qualifier)
     if (cap) return memberItems(cap.symbols)
     return []
@@ -384,7 +399,7 @@ function zeroRange() {
 // -------------------------------------------------------------- symbols
 
 // LSP SymbolKind numbers.
-const SYMBOL_KIND = { prop: 7, state: 8, computed: 7, watch: 24, provide: 7, inject: 7, form: 19, action: 6, uses: 2, lifecycle: 12 }
+const SYMBOL_KIND = { prop: 7, state: 8, computed: 7, watch: 24, provide: 7, inject: 7, load: 13, form: 19, action: 6, uses: 2, lifecycle: 12 }
 
 export function documentSymbols(doc) {
   return (doc.symbols ?? []).map((s) => {

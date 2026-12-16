@@ -736,6 +736,149 @@ export function watchOf(instance, read, handler, label) {
   runner()
 }
 
+// ---- load ----
+//
+// A `load` entry: data a page or component GETs from the API, as
+// { data, ok, status, error, loading, refresh() }. A page awaits its loads
+// (in __ready, after `needs`) before it renders, so the first render has
+// the data, on the server too. A component renders at once (loading true),
+// then fills in. In the browser the URL is watched once the page is up:
+// when what it reads changes, the data is loaded again (an answer to an
+// older URL is dropped), and a URL of null, undefined or false loads
+// nothing.
+//
+// Server rendering renders the page twice (ssr/environment.js): the first
+// pass loads, the second must render from the same answers, at once. The
+// first pass keeps each answer by URL (loadAnswers), and the second
+// starts from it. The browser does the same with the answers the server
+// sent (__tylixTakeAnswer in hydrate.js), so the HTML is adopted as it is
+// and nothing is fetched twice.
+let loadAnswers = null
+
+function loadKey(url) {
+  try {
+    const base = typeof location !== 'undefined' && location && location.href ? location.href : 'http://localhost/'
+    const u = new URL(url, base)
+    return u.origin === new URL(base).origin ? u.pathname + u.search : u.href
+  } catch (e) {
+    return String(url)
+  }
+}
+
+// Each entry gets its own copy of the data: two loads of one URL share an
+// answer, not what they do to it.
+function answeredLoad(url) {
+  const key = loadKey(url)
+  let known
+  if (typeof __tylixServer !== 'undefined' && __tylixServer) known = loadAnswers ? loadAnswers.get(key) : undefined
+  else if (typeof __tylixTakeAnswer === 'function') known = __tylixTakeAnswer(key)
+  if (!known) return undefined
+  return { ...known, data: known.data == null ? known.data : JSON.parse(JSON.stringify(known.data)) }
+}
+
+export function loadOf(instance, name, url, request) {
+  const resource = reactive({ data: null, ok: false, status: 0, error: null, loading: false })
+  let seq = 0
+  let settled = false
+  let pending = null
+  let lastUrl
+  let controller = null
+  const server = typeof __tylixServer !== 'undefined' && __tylixServer
+  const label = 'load ' + name
+
+  const readUrl = () => {
+    try {
+      const value = url()
+      return value == null || value === false ? null : String(value)
+    } catch (err) {
+      console.error('Tylix: ' + label + ': working out its URL failed:', err)
+      devReport(err, label)
+      return { failed: err }
+    }
+  }
+  const fill = (result) =>
+    batch(() => {
+      resource.data = result.data === undefined ? null : result.data
+      resource.ok = Boolean(result.ok)
+      resource.status = result.status || 0
+      resource.error = result.ok ? null : result.error || 'Request failed (HTTP ' + result.status + ')'
+      resource.loading = false
+    })
+  const start = (target) => {
+    const mine = ++seq
+    lastUrl = target
+    if (controller) controller.abort()
+    controller = null
+    if (target === null || (target && target.failed)) {
+      settled = true
+      pending = null
+      fill(target ? { ok: false, status: 0, data: null, error: target.failed.message } : { ok: false, status: 0, data: null, error: null })
+      return Promise.resolve()
+    }
+    resource.loading = true
+    controller = !server && typeof AbortController !== 'undefined' ? new AbortController() : null
+    const run = Promise.resolve(request(target, controller ? { signal: controller.signal } : {})).then((result) => {
+      if (mine !== seq || instance.__destroyed) return
+      if (server) {
+        if (!loadAnswers) loadAnswers = new Map()
+        loadAnswers.set(loadKey(target), result)
+      }
+      settled = true
+      fill(result)
+    })
+    pending = run
+    return run
+  }
+
+  // A known answer fills it now, before the first render.
+  const first = untracked(readUrl)
+  lastUrl = first
+  if (first === null || (first && first.failed)) {
+    start(first)
+  } else {
+    const known = answeredLoad(first)
+    if (known) {
+      settled = true
+      fill(known)
+    } else {
+      resource.loading = true
+    }
+  }
+
+  Object.defineProperty(toRaw(resource), 'refresh', {
+    value: () => start(untracked(readUrl)),
+    enumerable: false,
+  })
+
+  let entries = instance.__loadEntries
+  if (!entries) {
+    entries = []
+    Object.defineProperty(instance, '__loadEntries', { value: entries, configurable: true })
+    Object.defineProperty(instance, '__loads', { value: {}, configurable: true })
+  }
+  instance.__loads[name] = resource
+  entries.push({
+    // __ready: the first load, unless an answer was known.
+    ready: () => (settled ? undefined : pending || start(untracked(readUrl))),
+    // In the browser, once the page is up: load again when the URL changes.
+    watch: () =>
+      watchOf(instance, readUrl, (target) => (target === lastUrl ? undefined : start(target)), label),
+  })
+  return resource
+}
+
+// Every load of the instance, in parallel (a page's __ready awaits it).
+export function loadsReady(instance) {
+  const entries = instance.__loadEntries
+  if (!entries) return undefined
+  return Promise.all(entries.map((e) => e.ready()))
+}
+
+export function loadsWatch(instance) {
+  const entries = instance.__loadEntries
+  if (entries) for (const e of entries) e.watch()
+}
+
 // ---- error boundaries ----
 //
 // {{#try}}…{{#catch error, retry}}…{{/try}}: renderTry() builds the

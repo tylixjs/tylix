@@ -81,6 +81,15 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null) {
     sink.pushLine(`  ${i.name}!: ${i.typeAnnotation ?? 'any'};`, i.line)
   }
 
+  // Each `load` entry: its data typed from the entry (else any), and its
+  // URL checked as the body of a method.
+  ;(pageNode.load ?? []).forEach((l, k) => {
+    sink.pushLine(`  ${l.name}!: TylixLoad<${l.typeAnnotation ?? 'any'}>;`, l.line)
+    sink.pushLine(`  __loadUrl${k}(): string | null | undefined | false {`, l.line)
+    emitStatementLines({ type: 'ReturnStatement', argument: l.url, line: l.line }, sink, '    ')
+    sink.pushLine(`  }`, null)
+  })
+
   // Each form, typed from its fields (a field without a type: from its
   // starting value, else string).
   for (const form of pageNode.forms ?? []) {

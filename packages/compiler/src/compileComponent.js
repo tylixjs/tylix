@@ -33,6 +33,9 @@ import {
   __tylixTransition,
   __tylixRef,
   __tylixUse,
+  loadOf,
+  loadsReady,
+  loadsWatch,
 } from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
 import * as validationRules from '@tylix/shared/validation'
@@ -92,8 +95,11 @@ export function compileComponent(
     'watchOf',
     'injectOf',
     'formOf',
+    'loadOf',
+    'loadsReady',
+    'loadsWatch',
     `${helperSource}\nconst __Class = ${classSource};\nreturn { Class: __Class, helperValues: { ${exposed} } };`,
-  )(reactive, useApi, computedOf, nextTick, watchOf, injectOf, formWith)
+  )(reactive, useApi, computedOf, nextTick, watchOf, injectOf, formWith, loadOf, loadsReady, loadsWatch)
 
   const templateNodes = parseTemplate(template, language)
   const { code, rootVar } = generateTemplate(templateNodes)

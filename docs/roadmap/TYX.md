@@ -594,8 +594,9 @@ template
 
 ## Proposed next (2026-12-16)
 
-Checked against the compiler. Smallest first. Refs, actions and `{{#key}}`
-are done (2026-12-16, below); the rest are not started.
+Checked against the compiler. Smallest first. Refs, actions, `{{#key}}`
+and the `load` section are done (2026-12-16, below); the rest are not
+started.
 
 | Feature | Effort | What it gives |
 | --- | --- | --- |
@@ -608,7 +609,8 @@ are done (2026-12-16, below); the rest are not started.
 | Custom transitions | S | A function returning keyframes (`transition:{{ pop }}`), and `crossfade` for an element moving between two lists. |
 | Measured row heights in virtual lists | M | `virtual` without a number: rows of different heights, measured as they render. |
 | Forms from the route: `form signup from POST /api/signup` | M | The open decision above: rules written once, in the API. Needs each backend to export its schemas at build time (Node validators, Rust `#[derive(Validate)]`, Go tags). |
-| A `load` section | M | Typed data per page from the API (`posts: GET /api/posts`), rendered on the server, with `loading` / `error` / `refresh()`, instead of `onMount` + `useApi` or a capability. |
+| ~~A `load` section~~ done | M | Typed data per page from the API (`posts: GET /api/posts`), rendered on the server, with `loading` / `error` / `refresh()`, instead of `onMount` + `useApi` or a capability. |
+| `load` options: `required`, `stream`, `every 30s` | S–M | `post: GET … required` answers the page with the load's 404/403 status and error page (on the server too); `stream` renders without waiting and streams the data like `{{#await}}`; `every 30s` polls while the page is visible. |
 | Component testing: `@tylix/compiler/testing` | M | `render(Component, props)` in jsdom with `click`, `type`, `await settled()`, for app tests (`tylix test`). |
 | i18n | L | Message files per locale, `{{ t("posts.count", { n }) }}` with plurals, the locale from the request on the server. |
 
@@ -643,5 +645,26 @@ Done 2026-12-16: dev error overlay with exact locations, frontend and backend.
   `StackTrace()`; placing it on the `return` line would need a wrapper at
   every return.
 
-Recommendation: the `load` section next, which removes the most
-`onMount` boilerplate across the starters, then forms from the route.
+Done 2026-12-16: the `load` section.
+- `load` entries (Parser parseLoadEntry; `load` is a word section like
+  `provide`, so `load()` stays a usable action name) compile to
+  `loadOf(this, name, () => url, useApi)` in the constructor, a getter,
+  `await loadsReady(this)` at the end of `__ready` (after needs and
+  prefetch) and `loadsWatch(this)` at the top of `__onMount`
+  (runtime/reactive.js).
+- Server rendering: the first pass keeps each answer by URL
+  (`loadAnswers`), the second pass and the browser start from it; the
+  browser takes it from the answers the server sent
+  (`__tylixTakeAnswer`, hydrate.js), once per URL, then shared, as on the
+  server. Each entry gets its own copy of the data.
+- The URL is watched with watchOf; stale answers are dropped (a sequence
+  number) and the request before is aborted.
+- Typed as `TylixLoad<T>`; language server sections, hover, outline and
+  member completion; grammar. Starter post page and LatestPosts use it.
+- Tests: codegen/load.test.js, an SSR adoption test.
+- Not done: a 404 from a page's load does not make the page answer 404
+  (the page shows its own not-found content with status 200); a "load
+  or 404" option is listed below.
+
+Recommendation: dynamic title and head next (small, and a loaded page
+wants `title "{{ post.data.title }}"`), then forms from the route.

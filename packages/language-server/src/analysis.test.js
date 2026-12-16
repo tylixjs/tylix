@@ -221,6 +221,26 @@ template
   assert.deepEqual(symbols.filter((s) => s.detail === 'inject' || s.detail === 'provide').map((s) => `${s.detail} ${s.name}`), ['provide current', 'inject tabs'])
 })
 
+test('load: a section, an outline entry, and members complete after its name', () => {
+  const text = `page Posts
+
+load
+  posts(Post[]): GET "/api/posts"
+
+template
+  <p>{{ posts. }}</p>
+`
+  const doc = docFor(text.replace('{{ posts. }}', '{{ posts.data }}'))
+  const items = completions({ ...doc, text }, after(text, 'posts.'), {})
+  for (const label of ['data', 'ok', 'status', 'error', 'loading', 'refresh']) assert.ok(labels(items).includes(label), label)
+  const symbols = documentSymbols(doc)
+  assert.ok(symbols.some((s) => s.detail === 'load' && s.name === 'posts'), JSON.stringify(symbols))
+  const sections = completions(doc, { line: 4, character: 0 }, {})
+  assert.ok(labels(sections).includes('load'))
+  const tip = hover(doc, after(text, '\nloa'), {})
+  assert.match(tip.contents.value, /refresh\(\)/)
+})
+
 test('form: a section, its fields and members complete after the form name, hover explains transitions', () => {
   const text = `page Signup
 

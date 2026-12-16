@@ -873,6 +873,69 @@ template
   assert.deepEqual(logs, [])
 })
 
+test('load: the server renders with the data, the browser adopts it without fetching, then follows the URL', async () => {
+  const page = `
+page Loads
+
+state
+  which: "posts"
+
+load
+  posts: GET "/api/posts"
+  other: GET \`/api/\${this.which}?from=page\`
+  nothing: GET null
+
+template
+  <ul>{{#each p in posts.data key p.id}}<li>{{ p.title }}</li>{{/each}}</ul>
+  <p id="other">{{ other.status }} {{ other.loading }} {{ other.data.length }}</p>
+  <p id="nothing">{{ nothing.loading }} {{ nothing.data }}</p>
+  <Count />
+  <button id="switch" onclick="{{ which = 'missing' }}">switch</button>
+`
+  const Count = `component Count
+
+load
+  posts: "/api/posts"
+
+template
+  <b id="count">{{ posts.loading ? "loading" : posts.data.length }}</b>
+`
+  const assets = await renderSharedAssets({ components: { Count }, capabilitiesDir: capsDir })
+  const html = await renderPageDocument(page, { Count }, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const calls = []
+  const loader = apiLoader(calls)
+  const out = await renderPageOnServer({
+    html,
+    url: '/',
+    load: (path) => (path === '/api/posts?from=page' ? loader('/api/posts') : loader(path)),
+    readAsset,
+  })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.match(out.html, /<li>One<\/li><li>Two<\/li>/, 'the page waited for its load')
+  assert.match(out.html, /<p id="other">200 false 2<\/p>/)
+  assert.match(out.html, /<p id="nothing">false <\/p>/, 'a null URL loads nothing')
+  assert.match(out.html, /<b id="count">2<\/b>/, 'the component rendered from the first pass')
+  const { w, $, logs } = await open(out.html, assets, (w) => {
+    w.document.addEventListener('DOMContentLoaded', () => {
+      w.__kept = { li: w.document.querySelector('li'), count: w.document.querySelector('#count') }
+    })
+  })
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => [e.adopted, e.reason]), [[true, undefined]])
+  assert.equal(w.__kept.li, $('li'))
+  assert.equal($('#count').textContent, '2')
+  assert.deepEqual(w.__fetches, [], 'nothing fetched again')
+  // A change of what the URL reads loads it again.
+  $('#switch').click()
+  await until(() => w.__fetches.length === 1)
+  assert.match(w.__fetches[0], /\/api\/missing\?from=page$/)
+  await until(() => $('#other').textContent === '200 false 1')
+  assert.deepEqual(logs, [])
+})
+
 test('init runs again after adoption: browser-only state shows up then', async () => {
   const { html, assets, readAsset } = await build()
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })

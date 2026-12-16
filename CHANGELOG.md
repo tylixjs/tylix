@@ -73,6 +73,22 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: a `load` section
+- `load` names the data a page or component shows: `posts: GET
+  "/api/posts"`, `post(Post): GET \`/api/posts/${this.id}\``. Each gives
+  `data`, `ok`, `status`, `error`, `loading` and `refresh()`, in
+  `useApi`'s shape.
+- A page waits for its loads (after `needs`, in parallel) before it
+  renders. With `ssr: true` they run on the server, the data is in the
+  HTML, and the browser starts from the server's answers without fetching
+  them again. A component renders at once and fills in (also in the HTML
+  with `ssr: true`).
+- When what the URL reads changes, the data is loaded again; an answer to
+  an older URL is dropped. A URL of `null` loads nothing.
+- Typed for the checker (`TylixLoad<T>`), with completion and hover in the
+  editor. The native starter's post page and latest posts use it instead
+  of `onMount` + `useApi`.
+
 ### Native `.tyx` pages: element refs, actions and `{{#key}}`
 - `bind:this="{{ search }}"` puts the element in a state field as it is
   built, and `null` back once it goes away. On a component it gives the

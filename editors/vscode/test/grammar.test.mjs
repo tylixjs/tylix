@@ -228,3 +228,21 @@ template
   assert.match(scopesOf(t, 'Charts.draw'), /entity\.other\.attribute-name/)
   assert.match(scopesOf(t, 'this'), /entity\.other\.attribute-name/)
 })
+
+test('load section', () => {
+  const t = tokenize(`page P
+
+load
+  posts: GET "/api/posts"
+
+action
+  load() {
+    return 1
+  }
+
+template
+  <p>{{ posts.data }}</p>
+`)
+  assert.match(scopesOf(t, 'load'), /keyword/)
+  assert.doesNotMatch(scopesOf(t, 'load', 1), /keyword\.control\.section/)
+})

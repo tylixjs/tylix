@@ -2,6 +2,7 @@ import { generateMethod } from './generateMethod.js'
 import { generateExpression, generateParams } from './generateExpression.js'
 import { generateStatement } from './generateStatement.js'
 import { generateForms } from './generateForms.js'
+import { scriptMarker } from './sourceMarkers.js'
 
 function statementSource(stmt) {
   return generateStatement(stmt)
@@ -25,6 +26,7 @@ function assertUniqueMembers(pageNode, className, capabilityNames) {
   for (const c of pageNode.computed ?? []) claim(c.name, 'a computed')
   for (const i of pageNode.inject ?? []) claim(i.name, 'an injected value')
   for (const f of pageNode.forms ?? []) claim(f.name, 'a form')
+  for (const l of pageNode.load ?? []) claim(l.name, 'loaded data')
   for (const a of pageNode.actions ?? []) claim(a.name, 'an action')
   for (const n of capabilityNames) claim(n, 'a capability')
 }
@@ -148,6 +150,16 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
 
   const forms = generateForms(pageNode, className)
 
+  // `load` entries (loadOf in runtime/reactive.js): made in the
+  // constructor, after state, so the URL can read props and state.
+  const loads = pageNode.load ?? []
+  const loadInit = loads
+    .map((l) => `    loadOf(this, ${JSON.stringify(l.name)}, () => (${scriptMarker(l.line)}${generateExpression(l.url)}), useApi);\n`)
+    .join('')
+  const loadGetters = loads
+    .map((l) => `  get ${l.name}() {\n    return this.__loads.${l.name};\n  }`)
+    .join('\n\n')
+
   const actionMethods = pageNode.actions
     .map((a) => generateMethod(a))
     .join('\n\n')
@@ -171,7 +183,7 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
     .map((b) => `    resolveCapability(${JSON.stringify(b.name)});`) // fire-and-forget, no await
     .join('\n')
 
-  const readyBody = [needsResolution, prefetchResolution]
+  const readyBody = [needsResolution, prefetchResolution, loads.length ? '    await loadsReady(this);' : '']
     .filter(Boolean)
     .join('\n')
 
@@ -193,6 +205,7 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
   // once needs are in and the page is on screen (or taken over from the
   // server render), so neither loading nor hydration fires them.
   const watchLines = generateWatches(pageNode, className, uniqueCapabilityRefs)
+  if (loads.length) watchLines.unshift('    loadsWatch(this);')
   const onMountMethod =
     (pageNode.onMount || watchLines.length) && target === 'client'
       ? (() => {
@@ -221,9 +234,9 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
 ${propInit}    this.__state = reactive({
 ${stateInit}
     });
-${forms.init}${backgroundResolution ? backgroundResolution + '\n' : ''}  }
+${forms.init}${loadInit}${backgroundResolution ? backgroundResolution + '\n' : ''}  }
 
-${[propAccessors, stateAccessors, usesAccessors, injectGetters, forms.getters, computedGetters, provideMethod, actionMethods, readyMethod, onMountMethod, onDestroyMethod].filter(Boolean).join('\n\n')}
+${[propAccessors, stateAccessors, usesAccessors, injectGetters, forms.getters, loadGetters, computedGetters, provideMethod, actionMethods, readyMethod, onMountMethod, onDestroyMethod].filter(Boolean).join('\n\n')}
 }`
 }
 

@@ -5,11 +5,8 @@ title "Post"
 props
   id: string
 
-state
-  post: null
-  loading: true
-  gone: false
-  error: ""
+load
+  post: GET `/api/public/posts/${this.id}`
 
 action
   formatDate(value) {
@@ -20,17 +17,8 @@ action
   }
 
 onMount
-  async {
-    const result = await useApi(`/api/public/posts/${this.id}`)
-    if result.ok {
-      this.post = result.data
-      document.title = result.data.title
-    } else if result.status is 404 {
-      this.gone = true
-    } else {
-      this.error = result.error ?? "Couldn't load this post."
-    }
-    this.loading = false
+  if this.post.ok {
+    document.title = this.post.data.title
   }
 
 template
@@ -39,21 +27,19 @@ template
       &larr; All posts
     </a>
 
-{{#if loading}}
-    <p class="text-sm text-muted">Loading…</p>
-{{#else if gone}}
+{{#if post.status is 404}}
     <h1 class="text-3xl font-semibold tracking-tight mb-3">Post not found</h1>
     <p class="text-muted">It may have been removed, or the link is wrong.</p>
-{{#else if error}}
+{{#else if post.error}}
     <div role="alert" class="rounded-lg border border-coral/40 bg-coral/10 px-4 py-3">
-      <p class="text-sm text-coral">{{ error }}</p>
+      <p class="text-sm text-coral">{{ post.error }}</p>
     </div>
-{{#else if post}}
-    <p class="text-xs text-muted mb-4">{{ formatDate(post.created_at) }} · {{ post.author }}</p>
-    <h1 class="text-4xl font-semibold tracking-tight mb-8 leading-tight">{{ post.title }}</h1>
-{{#if post.cover_image}}
-    <img src="{{ post.cover_image }}" alt="" class="w-full aspect-video object-cover tx-panel mb-8" />
+{{#else if post.data}}
+    <p class="text-xs text-muted mb-4">{{ formatDate(post.data.created_at) }} · {{ post.data.author }}</p>
+    <h1 class="text-4xl font-semibold tracking-tight mb-8 leading-tight">{{ post.data.title }}</h1>
+{{#if post.data.cover_image}}
+    <img src="{{ post.data.cover_image }}" alt="" class="w-full aspect-video object-cover tx-panel mb-8" />
 {{/if}}
-    <div class="text-soft leading-relaxed whitespace-pre-wrap">{{ post.body }}</div>
+    <div class="text-soft leading-relaxed whitespace-pre-wrap">{{ post.data.body }}</div>
 {{/if}}
   </article>

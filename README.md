@@ -178,6 +178,10 @@ What `.tyx` pages and components have:
   boundaries with a `retry()`), `{{#key}}` to start content over when a
   value changes, and `{{#snippet}}` / `{{@render}}` for markup written once
   and used several times.
+* **Loading data**: `load` with `posts: GET "/api/posts"` gives `data`,
+  `error`, `loading` and `refresh()`. Pages wait for it (on the server
+  with SSR, and the browser doesn't fetch it again), and it loads again
+  when what its URL reads changes.
 * **Refs and actions**: `bind:this` for the element itself (focus, canvas,
   measuring), and `use:tooltip="{{ text }}"` for behaviour you attach to
   any element, with a cleanup when it goes away.
@@ -797,7 +801,7 @@ Each folder has a README saying what goes there and which command makes it.
 * Maintenance mode (`tylix off`, `tylix on`)
 * Rust backend ([RFC 0001](rfcs/0001-rust-backend.md)) and Go backend ([RFC 0002](rfcs/0002-go-and-java-backends.md)), as previews
 * React, Vue, Svelte and Angular on Rust and Go, with server rendering ([RFC 0003](rfcs/0003-hosted-frontends-on-every-backend.md))
-* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}` (on `main`, next release)
+* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}`, `load` (on `main`, next release)
 * A dev error overlay that places frontend and backend (Node, Rust, Go) errors on their exact file and line (on `main`, next release)
 
 ## In progress

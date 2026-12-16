@@ -329,6 +329,9 @@ export class Parser {
         const name = this.parseNameToken('Expected a form name after "form"')
         const fields = this.parseSectionBlock(this.parseFormField.bind(this))
         page.forms = [...(page.forms ?? []), { type: 'Form', name, fields, line }]
+      } else if (this.isWordSection('load')) {
+        this.advance()
+        page.load = [...(page.load ?? []), ...this.parseSectionBlock(this.parseLoadEntry.bind(this))]
       } else if (this.isWordSection('inject')) {
         this.advance()
         page.inject = [...(page.inject ?? []), ...this.parseSectionBlock(this.parseInjectEntry.bind(this))]
@@ -471,7 +474,7 @@ export class Parser {
     isAtSectionBoundary(allowDeclarations = false) {
     const type = this.peek().type
     if (this.isSectionKeyword(type)) return true
-    if (this.isWordSection('provide') || this.isWordSection('inject') || this.isFormSection()) return true
+    if (this.isWordSection('provide') || this.isWordSection('inject') || this.isWordSection('load') || this.isFormSection()) return true
     if (allowDeclarations && this.isModuleDeclarationAhead()) return true
     if (this.isAmbiguousSectionKeyword(type)) {
       const next = this.tokens[this.pos + 1]
@@ -2513,6 +2516,32 @@ export class Parser {
     }
     const fallback = this.match(TokenType.COLON) ? this.parseAssignment() : null
     return { type: 'Inject', name, typeAnnotation, fallback, line: startLine }
+  }
+
+  // A `load` entry: a name, an optional type for its data, and the URL to
+  // GET, any expression (a string, or a template literal reading props and
+  // state), optionally after the word GET:
+  //   posts: GET "/api/posts"
+  //   post(Post): GET `/api/posts/${this.id}`
+  parseLoadEntry() {
+    const startLine = this.peek().line
+    const name = this.parseNameToken('Expected a name for the loaded data')
+    let typeAnnotation = null
+    if (this.match(TokenType.LPAREN)) {
+      typeAnnotation = this.parseTypeExpression()
+      this.expect(TokenType.RPAREN, "Expected ')' to close the load type")
+    }
+    this.expect(TokenType.COLON, `load ${name}: expected ':' and the URL to load (line ${startLine})`)
+    const word = this.peek()
+    const next = this.tokens[this.pos + 1]
+    if (word.type === TokenType.IDENTIFIER && /^[A-Z]+$/.test(word.value) && next && next.line === word.line && next.type !== TokenType.DOT && next.type !== TokenType.LPAREN && next.type !== TokenType.LBRACKET) {
+      if (word.value !== 'GET') {
+        throw new Error(`load ${name} (line ${startLine}): load only reads data, with GET. Send a ${word.value} from an action with useApi.`)
+      }
+      this.advance()
+    }
+    const url = this.parseAssignment()
+    return { type: 'Load', name, typeAnnotation, url, line: startLine }
   }
 
   // A `form` field: a name, an optional type, an optional starting value
