@@ -73,6 +73,22 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: dynamic title and `head` tags
+- `title "{{ post.data.title }} · Blog"`: a title with `{{ }}` parts follows
+  the page, like its template.
+- A `head` section adds `<meta>` and `<link>` tags to the document head,
+  with `{{ }}`, `{{#if}}` and `{{#each}}`, kept up to date. They're
+  replaced on client navigation, so a page leaves no tags behind.
+- With `ssr: true` the server puts the title and the tags in the HTML (link
+  previews, search engines). The top of such a page still goes out before
+  its data, up to `<title>`, with hints to fetch its stylesheets and
+  scripts.
+- Without server rendering the document has the title's own text and the
+  tags without `{{ }}` until the page renders.
+- Checked by the type checker, `tylix check` and the editor (completion,
+  hover, highlighting). The starter's post page uses them instead of
+  setting `document.title` in `onMount`.
+
 ### Native `.tyx` pages: a `load` section
 - `load` names the data a page or component shows: `posts: GET
   "/api/posts"`, `post(Post): GET \`/api/posts/${this.id}\``. Each gives

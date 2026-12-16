@@ -12,6 +12,7 @@ import { Parser } from './parser/Parser.js'
 import { normalizeLanguageOptions } from './parser/languageOptions.js'
 import { generatePage } from './codegen/generatePage.js'
 import { generateTemplate } from './codegen/generateTemplate.js'
+import { HEAD_START, HEAD_END, checkHeadNodes, headFunction, isDynamicTitle, staticHeadHtml, titleFallback, titleFunction } from './codegen/generateHead.js'
 import { scopeAttribute, scopeCss, scopeTemplate } from './codegen/scopeStyle.js'
 import { generateCapability } from './codegen/generateCapability.js'
 import {
@@ -552,6 +553,7 @@ async function renderDocument(
     styleMode,
     scriptStartLine,
     templateStartLine,
+    head: headSection,
   } = parsePageFile(source)
 
   const pageNode = substituteCapabilityRefs(
@@ -572,6 +574,19 @@ async function renderDocument(
     source,
   )
   const { code, rootVar } = withSourceMarkers(sourceMarkers ? pageName : null, markerLines, () => generateTemplate(templateNodes))
+
+  // A title with {{ }} parts and the `head` section (codegen/generateHead.js).
+  const dynamicTitle = isDynamicTitle(pageNode.title)
+  const titleDef = dynamicTitle ? titleFunction(pageNode.title, scriptStartLine + pageNode.titleLine - 1) : 'null'
+  let headNodes = null
+  if (headSection && headSection.source) {
+    headNodes = parseTemplateWithLineOffset(headSection.source, headSection.startLine, language)
+    checkHeadNodes(headNodes)
+  }
+  const headDef = headNodes
+    ? withSourceMarkers(sourceMarkers ? pageName : null, { script: scriptStartLine, template: headSection.startLine }, () => headFunction(headNodes))
+    : 'null'
+  const headRegion = dynamicTitle || headNodes ? `${HEAD_START}${headNodes ? staticHeadHtml(headNodes) : ''}${HEAD_END}` : ''
 
   const headTags = await loadHeadTags(headFile)
   const shell = await loadShell(shellFile)
@@ -694,6 +709,8 @@ __tylixPage({
   enforced: ${permissionsEnforced === true},
   layout: ${layoutDef},
   loading: ${loadingDef},
+  title: ${titleDef},
+  head: ${headDef},
   components(components) {
 ${childRegistrations}
   },
@@ -786,8 +803,8 @@ ${pageBefore}`
   </script>`
 
   const values = {
-    title: escapeHtml(pageNode.title ?? pageName),
-    head: [channelsPortScript, themeScript, styleLinks, extraHead, headTags, styleTag]
+    title: escapeHtml(dynamicTitle ? titleFallback(pageNode.title, pageName) : pageNode.title ?? pageName),
+    head: [headRegion, channelsPortScript, themeScript, styleLinks, extraHead, headTags, styleTag]
       .filter((part) => part && part.length > 0)
       .join('\n  '),
   }

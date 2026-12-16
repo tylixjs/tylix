@@ -8,7 +8,7 @@
 //     template literals and comments are skipped while tracking depth.
 //   - after the template starts: only `style` is looked for (the
 //     template body is HTML, where quotes and braces mean nothing).
-const SECTION_RE = /^(uses|state|computed|action|template|style)(?![\w$])/
+const SECTION_RE = /^(uses|state|computed|action|head|template|style)(?![\w$])/
 
 export function findSectionBoundaries(source) {
   const boundaries = []
@@ -43,6 +43,11 @@ export function findSectionBoundaries(source) {
           next === ':' || next === '(' || next === '=' || next === ','
         const allowed = inTemplate ? keyword === 'style' : depth === 0
         if (!isFieldName && allowed) {
+          // `head` counts only alone on its line, at the start of it.
+          if (keyword === 'head' && (!/^[ \t]*(\r?\n|$)/.test(source.slice(j)) || (i > 0 && source[i - 1] !== '\n'))) {
+            i += keyword.length
+            continue
+          }
           const boundary = { keyword, start: i, contentStart: i + keyword.length }
           if (keyword === 'style') readStyleMode(source, boundary)
           boundaries.push(boundary)
@@ -149,7 +154,37 @@ export function parsePageFile(source) {
       .sort((a, c) => a - c)[0] ?? afterPageDeclaration.length
 
   const scriptEnd = Math.min(...contentBoundaries.map((b) => b.start))
-  const rawScriptSource = afterPageDeclaration.slice(0, scriptEnd)
+  // The `head` section (markup, before the template): its lines run until
+  // the next line that starts with a word, and are blanked out of the
+  // script, which keeps its line numbers.
+  const headBoundary = boundaries.find((b) => b.keyword === 'head' && b.start < scriptEnd)
+  let rawScriptSource = afterPageDeclaration.slice(0, scriptEnd)
+  let head = null
+  if (headBoundary) {
+    if (boundaries.filter((b) => b.keyword === 'head').length > 1) throw new Error('A page has one "head" section.')
+    const lineEnd = afterPageDeclaration.indexOf('\n', headBoundary.contentStart)
+    let end = lineEnd === -1 ? scriptEnd : lineEnd + 1
+    while (end < scriptEnd) {
+      const next = afterPageDeclaration.indexOf('\n', end)
+      const line = afterPageDeclaration.slice(end, next === -1 ? scriptEnd : next)
+      if (/^[A-Za-z_$]/.test(line)) break
+      end = next === -1 ? scriptEnd : next + 1
+    }
+    end = Math.min(end, scriptEnd)
+    const rawHead = afterPageDeclaration.slice(headBoundary.contentStart, end)
+    const headLead = rawHead.length - rawHead.trimStart().length
+    const absoluteHead = pageMatch.index + pageMatch[0].length + headBoundary.contentStart + headLead
+    head = {
+      source: rawHead.trim(),
+      startLine: source.slice(0, absoluteHead).split('\n').length,
+      offset: absoluteHead,
+    }
+    const blank = (text) => text.replace(/[^\n]/g, ' ')
+    rawScriptSource =
+      rawScriptSource.slice(0, headBoundary.start) +
+      blank(rawScriptSource.slice(headBoundary.start, end)) +
+      rawScriptSource.slice(end)
+  }
   const scriptSource = rawScriptSource.trim()
 
   const leadingWhitespaceLength =
@@ -192,6 +227,8 @@ export function parsePageFile(source) {
     script: scriptSource,
     template,
     style,
+    // The `head` section: { source, startLine, offset }, or null.
+    head,
     // 'scoped' with `style scoped`, else 'global'.
     styleMode: styleModeOf(styleBoundary),
     scriptStartLine,

@@ -24,6 +24,7 @@ import { parseTemplate } from '../parser/parseTemplate.js'
 import { normalizeLanguageOptions } from '../parser/languageOptions.js'
 import { extractImports } from '../imports/extractImports.js'
 import { typecheckPage } from '../typecheckPage.js'
+import { checkHeadNodes } from '../codegen/generateHead.js'
 import { generateParams } from '../codegen/generateExpression.js'
 
 const HEADER_RE = /^\s*(page|component|capability)\s+([A-Za-z_$][A-Za-z0-9_$]*)/
@@ -331,6 +332,15 @@ export function diagnoseTyx(source, options = {}) {
       result.diagnostics.push(
         sectionError(clean, err, parts.templateOffset, 'syntax'),
       )
+    }
+  }
+
+  // The `head` section: markup like the template, <meta> and <link> only.
+  if (parts.head && parts.head.source) {
+    try {
+      checkHeadNodes(parseTemplate(parts.head.source, language))
+    } catch (err) {
+      result.diagnostics.push(sectionError(clean, err, parts.head.offset, 'syntax'))
     }
   }
 

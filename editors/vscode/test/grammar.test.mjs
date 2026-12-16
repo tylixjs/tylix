@@ -246,3 +246,23 @@ template
   assert.match(scopesOf(t, 'load'), /keyword/)
   assert.doesNotMatch(scopesOf(t, 'load', 1), /keyword\.control\.section/)
 })
+
+test('head section and a title with {{ }}', () => {
+  const t = tokenize(`page P
+
+title "{{ post.title }} · Blog"
+
+head
+  <meta name="description" content="{{ post.excerpt }}">
+
+state
+  post: null
+
+template
+  <p>x</p>
+`)
+  assert.match(scopesOf(t, 'head'), /keyword\.control\.section/)
+  assert.match(scopesOf(t, 'meta'), /entity\.name\.tag/)
+  assert.match(scopesOf(t, 'post', 0), /interpolation|meta\.embedded|variable/)
+  assert.match(scopesOf(t, 'state'), /keyword/)
+})

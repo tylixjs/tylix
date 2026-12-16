@@ -936,6 +936,48 @@ template
   assert.deepEqual(logs, [])
 })
 
+test('title and head: the server renders them into the document, after holding back the head', async () => {
+  const page = `
+page Article
+
+title "{{ post.data ? post.data[0].title : 'none' }} · Blog"
+
+head
+  <meta name="description" content="{{ post.data ? post.data.length + ' posts' : '' }}">
+  <meta property="og:type" content="article">
+
+load
+  post: GET "/api/posts"
+
+template
+  <h1>{{ post.data[0].title }}</h1>
+`
+  const assets = await renderSharedAssets({ components: {}, capabilitiesDir: capsDir })
+  const html = await renderPageDocument(page, {}, {
+    stylesheets: ['/app.css'], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  })
+  assert.match(html, /<title>Blog<\/title>/)
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const parts = []
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset, onPart: (text) => parts.push(text) })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.doesNotMatch(parts[0], /<title>/, 'the title waits for the render')
+  assert.match(parts[0], /<meta charset="UTF-8">/)
+  assert.match(parts[0], /<link rel="preload" href="\/app.css" as="style">/, 'and the stylesheets')
+  assert.match(parts[0], /rel="preload" href="[^"]+" as="script"/, 'the script hints still go early')
+  assert.match(out.html, /<title>One · Blog<\/title>/)
+  assert.match(out.html, /<!--\$h--><meta name="description" content="2 posts"><meta property="og:type" content="article"><!--\/\$h-->/)
+  assert.equal((out.html.match(/<title>/g) || []).length, 1)
+  const { w, logs } = await open(out.html, assets)
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => [e.adopted, e.reason]), [[true, undefined]])
+  assert.equal(w.document.title, 'One · Blog')
+  assert.equal(w.document.head.querySelectorAll('meta[property="og:type"]').length, 1, 'the server\'s tags were replaced, not doubled')
+  assert.equal(w.document.head.querySelector('meta[name="description"]').getAttribute('content'), '2 posts')
+  assert.deepEqual(w.__fetches, [])
+  assert.deepEqual(logs.filter((l) => !/Could not load link: "http:\/\/localhost\/app\.css"/.test(l)), [])
+})
+
 test('init runs again after adoption: browser-only state shows up then', async () => {
   const { html, assets, readAsset } = await build()
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })

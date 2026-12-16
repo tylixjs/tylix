@@ -9,7 +9,7 @@
 
 export const SECTION_KEYWORDS = {
   page: [
-    'title', 'layout', 'props', 'state', 'load', 'computed', 'watch', 'provide', 'inject', 'form', 'action', 'onMount',
+    'title', 'head', 'layout', 'props', 'state', 'load', 'computed', 'watch', 'provide', 'inject', 'form', 'action', 'onMount',
     'onDestroy', 'uses', 'needs', 'prefetch', 'background', 'permissions', 'meta',
     'template', 'style',
   ],
@@ -48,6 +48,8 @@ export const KEYWORD_DOCS = {
   computed: 'Derived values, recomputed when the state they read changes: `name() { return … }`.',
   watch: 'Runs code when a value changes (not on the first render): `query(value, old) { … }` or a path, `Auth.user { … }`. Browser only; stops when the component is removed.',
   provide: 'Values for the components below this one (in its template and in what it renders in its slots): `tabs: this`. Read with `inject`; stays reactive.',
+  title: 'The document title: `title "Dashboard"`, or with {{ }} parts that follow the page: `title "{{ post.data.title }} · Blog"` (set on the server too, with server rendering).',
+  head: 'Tags for the document head, kept up to date: `<meta name="description" content="{{ post.data.excerpt }}">`, `<link rel="canonical" href="…">`, in {{#if}} / {{#each}} too. Only <meta> and <link>. With server rendering they are in the HTML (link previews, search engines).',
   load: 'Data from the API: `posts: GET "/api/posts"`, `post(Post): GET \`/api/posts/${this.id}\``. Gives `data`, `ok`, `status`, `error`, `loading` and `refresh()`. A page waits for it before it renders (on the server too); it loads again when what the URL reads changes.',
   inject: 'A value provided by a component above this one: `tabs`, or `theme: "light"` with a default. Without a provider it is undefined (or the default).',
   form: '`form signup` — fields with their rules, one per line: `email: required, isEmail`, `age(number) = 18: min(13)`. Bind them (`bind:value="{{ signup.email }}"`), show `signup.errors.email`, check `signup.valid`, send with `signup.submit("/api/signup")` (a 422 puts the server\'s messages on the fields). Rules from @tylix/shared/validation, the same messages as the API.',

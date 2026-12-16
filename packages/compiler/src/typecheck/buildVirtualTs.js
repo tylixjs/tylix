@@ -39,7 +39,10 @@ function emitChecks(checks, sink, indent) {
   }
 }
 
-export function buildVirtualPageTs(pageNode, className, templateNodes = null) {
+// extra: { headNodes, titleNodes } -- the `head` section's markup and the
+// title's {{ }} parts, checked like the template (their lines count from
+// the head section and from the script).
+export function buildVirtualPageTs(pageNode, className, templateNodes = null, extra = {}) {
   const lines = []
   const lineMap = []
   const sink = {
@@ -179,6 +182,17 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null) {
       emitChecks(checks, templateSink, '    ')
       sink.pushLine(`  }`, null)
     }
+  }
+
+  for (const [nodes, section, method] of [[extra.headNodes, 'head', '__head'], [extra.titleNodes, 'script', '__title']]) {
+    if (!nodes || nodes.length === 0) continue
+    const checks = []
+    collectTemplateChecks(nodes, new Set(), checks)
+    if (checks.length === 0) continue
+    sink.pushLine(``, null)
+    sink.pushLine(`  ${method}() {`, null)
+    emitChecks(checks, { pushLine: (text, line) => sink.pushLine(text, line, section) }, '    ')
+    sink.pushLine(`  }`, null)
   }
 
   sink.pushLine(`}`, null)

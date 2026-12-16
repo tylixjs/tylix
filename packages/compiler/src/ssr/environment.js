@@ -385,6 +385,11 @@ function __tylixAwaitHost() {
   return host
 }
 
+function __tylixHeadEnds() {
+  const region = __tylixHeadRegion()
+  return [region.start, region.end]
+}
+
 export async function __tylixServerRender(env, settle) {
   const def = __tylixServerDef
   if (!def) throw new Error('The page script did not describe a page.')
@@ -457,6 +462,12 @@ export async function __tylixServerRender(env, settle) {
   const failed = Object.fromEntries(__tylixTryServer)
   __tylixTryServer = null
   const out = serializeChildren(env.app)
+  // The title and head tags (__tylixMountHead in runtime/page.js), after
+  // the page's nodes, so their numbering is the browser's.
+  const disposeHead = __tylixMountHead(def, instance)
+  const head = disposeHead
+    ? { title: def.title ? document.title : null, html: def.head ? serializeRange(...__tylixHeadEnds()) : null }
+    : null
   // From here on a block that renders again is sent again.
   awaits.streaming = true
 
@@ -525,8 +536,12 @@ export async function __tylixServerRender(env, settle) {
     states,
     loads,
     title: document.title,
+    head,
     awaiting: awaits.pending.size > 0,
     next,
-    discard: () => __tylixDiscard(built),
+    discard: () => {
+      if (disposeHead) disposeHead()
+      __tylixDiscard(built)
+    },
   }
 }

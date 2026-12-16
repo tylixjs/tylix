@@ -37,6 +37,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { loadingScreenHtml } from '../loadingScreen.js'
+import { HEAD_START, HEAD_END } from '../codegen/generateHead.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const stripExports = (source) => source.replace(/^export\s+/gm, '')
@@ -125,12 +126,51 @@ const escapeAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;
 // script below it, so the browser fetches the stylesheets and scripts while
 // the server waits for the page's data. `resumeAt` is where the original
 // document goes on after the head. null when it isn't a .tyx page.
+//
+// A page whose title or head tags follow its data (a title with {{ }}, a
+// `head` section: the document has <!--$h--> in its head) can't send its
+// title early: the head then stops before <title> (or before <!--$h-->),
+// and `cut` says so; the rest goes out with the page (withHead below).
 export function documentHead(html, page = readPageDocument(html)) {
   if (!page) return null
   const screenAt = page.app - LOADING_SCREEN.length
   const resumeAt = screenAt >= 0 && html.startsWith(LOADING_SCREEN, screenAt) ? screenAt : page.app
   const hints = page.assets.map((src) => `<link rel="preload" href="${escapeAttr(src)}" as="script">\n  `).join('')
+  const region = html.lastIndexOf(HEAD_START, page.app)
+  if (region !== -1) {
+    const title = html.lastIndexOf('<title>', region)
+    const cut = title !== -1 ? title : region
+    // The stylesheets below the cut are fetched early too.
+    const headEnd = html.indexOf('</head>', cut)
+    const held = html.slice(cut, headEnd === -1 ? page.app : headEnd)
+    const styles = [...held.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)]
+      .map((m) => `<link rel="preload" href="${m[1]}" as="style">\n  `)
+      .join('')
+    return { head: html.slice(0, cut) + styles + hints, resumeAt: cut, cut, end: resumeAt }
+  }
   return { head: html.slice(0, resumeAt) + hints, resumeAt }
+}
+
+const escapeText = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+// The held-back part of the head (`part`, from <title> or <!--$h--> on),
+// with the page's title and head tags as the server rendered them.
+function withHead(part, rendered) {
+  if (!rendered) return part
+  let out = part
+  if (rendered.title != null) {
+    const open = out.indexOf('<title>')
+    const close = open === -1 ? -1 : out.indexOf('</title>', open)
+    const title = `<title>${escapeText(rendered.title)}</title>`
+    if (close !== -1) out = out.slice(0, open) + title + out.slice(close + '</title>'.length)
+    else out = out.replace(HEAD_START, title + '\n  ' + HEAD_START)
+  }
+  if (rendered.html != null) {
+    const start = out.indexOf(HEAD_START)
+    const end = start === -1 ? -1 : out.indexOf(HEAD_END, start)
+    if (end !== -1) out = out.slice(0, start + HEAD_START.length) + rendered.html + out.slice(end)
+  }
+  return out
 }
 
 // JSON inside <script>: <, > and & escaped, so no value can end the tag.
@@ -244,7 +284,8 @@ export async function renderPageOnServer({
       warn,
     }
     emit(
-      `<div id="app">${result.html}</div>\n  <script>window.__TYLIX_PAGE_SSR__=${scriptJson(payload)}</script>` +
+      (head.cut !== undefined ? withHead(html.slice(head.cut, head.end), result.head) : '') +
+        `<div id="app">${result.html}</div>\n  <script>window.__TYLIX_PAGE_SSR__=${scriptJson(payload)}</script>` +
         html.slice(page.app + APP_DIV.length, page.end),
       page.end,
     )

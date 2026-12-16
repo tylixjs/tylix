@@ -350,6 +350,7 @@ export class Parser {
         this.advance()
         page.onDestroy = { ...this.parseOnMountBody('onDestroy'), line: startLine }
       } else if (this.match(TokenType.TITLE)) {
+        page.titleLine = this.tokens[this.pos - 1].line
         page.title = this.expect(
           TokenType.STRING,
           "Expected a string after 'title'",

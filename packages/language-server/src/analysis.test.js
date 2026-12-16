@@ -221,6 +221,25 @@ template
   assert.deepEqual(symbols.filter((s) => s.detail === 'inject' || s.detail === 'provide').map((s) => `${s.detail} ${s.name}`), ['provide current', 'inject tabs'])
 })
 
+test('head and title: a section, and hover explains both', () => {
+  const text = `page Post
+
+title "{{ post.title }} · Blog"
+
+head
+  <meta name="description" content="x">
+
+template
+  <p>x</p>
+`
+  const doc = docFor(text)
+  const sections = completions(doc, { line: 7, character: 0 }, {})
+  assert.ok(labels(sections).includes('head'))
+  assert.match(hover(doc, after(text, '\nhea'), {}).contents.value, /meta/)
+  assert.match(hover(doc, after(text, '\ntitl'), {}).contents.value, /\{\{ \}\}/)
+  assert.deepEqual(diagnoseTyx(text).diagnostics, [])
+})
+
 test('load: a section, an outline entry, and members complete after its name', () => {
   const text = `page Posts
 

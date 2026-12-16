@@ -409,3 +409,39 @@ test('the devtools hear about page changes, full loads and destroyed instances',
   const reload = events().find((e) => e.type === 'reload')
   assert.match(reload.reason, /another app file/)
 })
+
+test('title and head tags follow client navigation: set by each page, removed with it', async () => {
+  const { assets, options } = await app()
+  const Tagged = `
+page Tagged
+
+title "{{ name }} · Site"
+
+head
+  <meta name="description" content="About {{ name }}">
+
+state
+  name: "Ada"
+
+template
+  <section id="tagged">{{ name }}</section>
+`
+  const pages = {
+    '/a': await renderPageDocument(Tagged, { Badge }, options),
+    '/b': await renderPageDocument(PageB, { Badge }, { ...options, props: { id: '7' } }),
+  }
+  const { dom, errors } = await open(pages['/a'], { assets, pages })
+  const doc = dom.window.document
+  const description = () => Array.from(doc.head.querySelectorAll('meta[name="description"]'), (m) => m.getAttribute('content'))
+  assert.equal(doc.title, 'Ada · Site')
+  assert.deepEqual(description(), ['About Ada'])
+  click(dom, '#to-b')
+  await until(() => doc.querySelector('#b'))
+  assert.equal(doc.title, 'Page B')
+  assert.deepEqual(description(), [], 'the last page\'s tags went with it')
+  click(dom, '#to-a')
+  await until(() => doc.querySelector('#tagged'))
+  assert.equal(doc.title, 'Ada · Site')
+  assert.deepEqual(description(), ['About Ada'])
+  assert.deepEqual(errors, [])
+})

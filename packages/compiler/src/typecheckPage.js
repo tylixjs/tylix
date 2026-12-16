@@ -3,6 +3,7 @@ import { parseTemplate } from './parser/parseTemplate.js'
 import { Lexer } from './lexer/Lexer.js'
 import { Parser } from './parser/Parser.js'
 import { normalizeLanguageOptions } from './parser/languageOptions.js'
+import { isDynamicTitle, titleParts } from './codegen/generateHead.js'
 import {
   buildVirtualPageTs,
   mapVirtualLine,
@@ -45,7 +46,7 @@ export function typecheckPage(
   }
   const language = normalizeLanguageOptions(languageOption ?? {})
 
-  const { pageName, script, template, scriptStartLine, templateStartLine } =
+  const { pageName, script, template, scriptStartLine, templateStartLine, head } =
     parsePageFile(source)
 
   const pageNode = substituteCapabilityRefs(
@@ -57,16 +58,24 @@ export function typecheckPage(
   const templateNodes =
     template.trim().length > 0 ? parseTemplate(template, language) : null
 
+  // The `head` section and a title's {{ }} parts are checked like the template.
+  const headNodes = head && head.source ? parseTemplate(head.source, language) : null
+  const titleNodes = isDynamicTitle(pageNode.title)
+    ? titleParts(pageNode.title, pageNode.titleLine)
+        .filter((p) => p.expr)
+        .map((p) => ({ type: 'Interpolation', expression: p.expr, line: pageNode.titleLine }))
+    : null
   const { source: virtualSource, lineMap } = buildVirtualPageTs(
     pageNode,
     pageName,
     templateNodes,
+    { headNodes, titleNodes },
   )
   const diagnostics = typecheckSource(virtualSource, apiHelpersSource)
 
   return diagnostics.map((d) => {
     const { line, section } = mapVirtualLine(lineMap, d.virtualLine)
-    const startLine = section === 'template' ? templateStartLine : scriptStartLine
+    const startLine = section === 'template' ? templateStartLine : section === 'head' ? head.startLine : scriptStartLine
     return { message: d.message, line: line + startLine - 1, section }
   })
 }

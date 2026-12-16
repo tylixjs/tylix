@@ -116,7 +116,7 @@ async function __tylixShowPage(def, nav) {
       if (previous) __tylixLeave(previous, true)
       app.replaceChildren(layout ? layout.node : pageRoot)
     }
-    __tylixCurrent = { instance, disposePage, layout }
+    __tylixCurrent = { instance, disposePage, layout, disposeHead: __tylixMountHead(def, instance), headTags: Boolean(def.head) }
     if (nav) nav.shown()
   }
   if (nav && def.viewTransitions && __tylixCanTransition()) {
@@ -195,6 +195,65 @@ function __tylixRenderLayout(layoutDef, instance, components) {
 // The page and its layout, rendered in one synchronous step, the same way
 // on the server (its second pass) and in the browser adopting the
 // server's nodes, so both create the same nodes in the same order.
+// ---- title and head ----
+//
+// A title with {{ }} parts and the `head` section's tags
+// (codegen/generateHead.js): set when the page renders and kept up to
+// date until it goes. The tags go between <!--$h--> and <!--/$h--> in
+// <head>, replacing what is there: the document's fixed tags, the
+// server's render, the last page's. Returns what ends it, or null.
+function __tylixHeadRegion() {
+  const head = document.head
+  let start = null
+  let end = null
+  for (let n = head.firstChild; n; n = n.nextSibling) {
+    if (n.nodeType !== 8) continue
+    if (n.data === '$h') start = n
+    else if (n.data === '/$h') end = n
+  }
+  if (!start || !end || start.parentNode !== end.parentNode) {
+    start = document.createComment('$h')
+    end = document.createComment('/$h')
+    head.appendChild(start)
+    head.appendChild(end)
+  }
+  return { start, end }
+}
+
+function __tylixClearHead(region) {
+  while (region.start.nextSibling && region.start.nextSibling !== region.end) region.start.nextSibling.remove()
+}
+
+function __tylixMountHead(def, instance) {
+  if (!def.title && !def.head) return null
+  let dispose = null
+  createRoot((d) => {
+    dispose = d
+    if (def.title) {
+      effect(() => {
+        document.title = def.title(instance)
+      })
+    }
+    if (def.head) {
+      const region = __tylixHeadRegion()
+      __tylixClearHead(region)
+      region.end.parentNode.insertBefore(def.head(document, instance), region.end)
+    }
+  })
+  return dispose
+}
+
+// The page goes: its head tags too (the next page may have none).
+function __tylixUnmountHead(current) {
+  if (!current || !current.disposeHead) return
+  try {
+    current.disposeHead()
+    if (current.headTags) __tylixClearHead(__tylixHeadRegion())
+  } catch (err) {
+    console.error('Tylix: removing the head tags failed:', err)
+  }
+}
+
 function __tylixBuild(def, instance, components) {
   let disposePage = null
   const pageRoot = createRoot((dispose) => {
@@ -260,7 +319,13 @@ async function __tylixShowServerPage(def, ssr) {
   __tylixAwaitRecords = null
   __tylixIslandOrders = null
   __tylixReport({ type: 'hydrate', url: location.href, page: def.name, adopted: !problem, reason: problem || undefined })
-  __tylixCurrent = { instance, disposePage: built.disposePage, layout: built.layout }
+  __tylixCurrent = {
+    instance,
+    disposePage: built.disposePage,
+    layout: built.layout,
+    disposeHead: __tylixMountHead(def, instance),
+    headTags: Boolean(def.head),
+  }
   __tylixStartDeferredInits()
 
   const layout = built.layout
@@ -301,6 +366,7 @@ async function __tylixShowServerPage(def, ssr) {
 // The page goes away: its effects stop, its components and the page
 // itself run onDestroy. `layoutToo` when the next page has another layout.
 function __tylixLeave(previous, layoutToo) {
+  __tylixUnmountHead(previous)
   try {
     previous.disposePage()
     destroyInstance(previous.instance)

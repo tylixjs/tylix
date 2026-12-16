@@ -5,6 +5,7 @@
  */
 export function PageNode({
   title = null,
+  titleLine = 0,
   layout = null,
   needs = [],
   props = [],
@@ -28,6 +29,7 @@ export function PageNode({
   return {
     type: 'Page',
     title,
+    titleLine,
     layout,
     needs,
     props,

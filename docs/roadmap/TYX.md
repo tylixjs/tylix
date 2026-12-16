@@ -594,16 +594,16 @@ template
 
 ## Proposed next (2026-12-16)
 
-Checked against the compiler. Smallest first. Refs, actions, `{{#key}}`
-and the `load` section are done (2026-12-16, below); the rest are not
-started.
+Checked against the compiler. Smallest first. Refs, actions, `{{#key}}`,
+the `load` section and dynamic title and head are done (2026-12-16,
+below); the rest are not started.
 
 | Feature | Effort | What it gives |
 | --- | --- | --- |
 | ~~Element refs: `bind:this="{{ input }}"`~~ done | S | Focus a field, draw on a canvas, measure an element, hand a node to a chart or map library. Today a page has to query the DOM by id. |
 | ~~Element actions: `use:tooltip="{{ text }}"`~~ done | S | Reusable behavior on an element (click outside, autofocus, autosize, tooltips): a function `(el, value) => cleanup`, re-run when the value changes. |
 | ~~`{{#key expr}}…{{/key}}`~~ done | S | Rebuild the content when a value changes (restart a component, replay an intro transition) without a fake `{{#if}}`. |
-| Dynamic title and head | S | `title "{{ post.title }} · Blog"` and per-page `<meta>` that follow state, on the server too (link previews). `title` takes a fixed string today. |
+| ~~Dynamic title and head~~ done | S | `title "{{ post.title }} · Blog"` and per-page `<meta>` that follow state, on the server too (link previews). `title` takes a fixed string today. |
 | Persisted state: `draft(string): "" persist` | S | State kept in localStorage/sessionStorage across reloads (drafts, filters, a sidebar), restored without a server/browser mismatch. |
 | Portals: `<Portal to="body">` | S | Modals, menus and toasts that escape `overflow: hidden` and stacking contexts, still owned (and removed) by their block. |
 | Custom transitions | S | A function returning keyframes (`transition:{{ pop }}`), and `crossfade` for an element moving between two lists. |
@@ -666,5 +666,26 @@ Done 2026-12-16: the `load` section.
   (the page shows its own not-found content with status 200); a "load
   or 404" option is listed below.
 
-Recommendation: dynamic title and head next (small, and a loaded page
-wants `title "{{ post.data.title }}"`), then forms from the route.
+Done 2026-12-16: dynamic title and head.
+- `title "..."` with `{{ }}` parts and a `head` section (markup, before the
+  template; parsePageFile cuts it out of the script and blanks it, so
+  script lines stay). codegen/generateHead.js: titleFunction (guarded
+  parts), checkHeadNodes (<meta>/<link> only, in if/each), headFunction
+  (generateTemplate), staticHeadHtml, titleFallback.
+- The document's head gets `<!--$h-->` + the head's fixed tags +
+  `<!--/$h-->`, and the title's own text (else the last string in its
+  `{{ }}`, else the page name). `__tylixMountHead` (runtime/page.js) sets
+  the title in an effect and renders the tags into the region: on first
+  load, after adoption and in the navigation commit; `__tylixLeave`
+  clears them.
+- Server: environment.js mounts the head after `#app` is serialized and
+  returns `head: { title, html }`; renderOnServer's documentHead cuts the
+  early part before `<title>` (adding preload hints for the held-back
+  stylesheets), and `withHead` fills the title and region in the part
+  sent with the page. Pages without the region stream as before
+  (contract/http unchanged).
+- The old `meta` section (key value pairs) is still parsed and unused.
+- Tests: codegen/head.test.js, an SSR test, a navigation test.
+
+Recommendation: `load` `required` next (a 404 load answers the page with
+404 and the error page), then forms from the route.
