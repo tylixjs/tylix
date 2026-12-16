@@ -2,7 +2,7 @@
 
 All Tylix packages share one version number and are released together.
 
-## Unreleased
+## 2.6.0
 
 ### Native `.tyx` pages: keyed lists, batched updates, cached computed values
 - `{{#each}}` keeps the row of every item still in the list: adding,

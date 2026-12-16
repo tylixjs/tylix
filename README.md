@@ -37,7 +37,7 @@ first feature. With Tylix they already work together.
 
 ---
 
-**Status: stable (2.5).** Tylix follows [semantic versioning](https://semver.org):
+**Status: stable (2.6).** Tylix follows [semantic versioning](https://semver.org):
 2.x releases add features and fix bugs without breaking your app; anything
 that would break it waits for 3.0. See the [changelog](CHANGELOG.md), and
 [Upgrading from 1.x](#upgrading-from-1x).
@@ -230,7 +230,7 @@ Keyed lists, server rendering, client navigation, lazy components, scoped
 styles, `watch`, snippets, `provide` / `inject`, `{{#try}}`, virtual
 lists, forms, transitions, refs, actions, `{{#key}}`, `load`, dynamic
 title and head, persisted state, portals, custom transitions, translations
-and component tests are on `main` and ship in the next release.
+and component tests are new in 2.6.
 See [docs/roadmap/TYX.md](docs/roadmap/TYX.md) for how each was built.
 
 ## React, Vue, Svelte and Angular
@@ -824,8 +824,8 @@ Each folder has a README saying what goes there and which command makes it.
 * Maintenance mode (`tylix off`, `tylix on`)
 * Rust backend ([RFC 0001](rfcs/0001-rust-backend.md)) and Go backend ([RFC 0002](rfcs/0002-go-and-java-backends.md))
 * React, Vue, Svelte and Angular on Rust and Go, with server rendering ([RFC 0003](rfcs/0003-hosted-frontends-on-every-backend.md))
-* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}`, `load` (`required`, `stream`, `every`), dynamic title and head, persisted state, portals, custom transitions and `crossfade`, forms from the route, measured virtual rows, translations, component tests with `render()` (on `main`, next release)
-* A dev error overlay that places frontend and backend (Node, Rust, Go) errors on their exact file and line (on `main`, next release)
+* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}`, `load` (`required`, `stream`, `every`), dynamic title and head, persisted state, portals, custom transitions and `crossfade`, forms from the route, measured virtual rows, translations, component tests with `render()` (2.6)
+* A dev error overlay that places frontend and backend (Node, Rust, Go) errors on their exact file and line (2.6)
 
 ## In progress
 
