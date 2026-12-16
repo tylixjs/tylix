@@ -11,6 +11,9 @@ import { ConnectionManager } from '@tylix/orm'
 import { createApp } from './server/createApp.js'
 import { createInProcessRequest } from './frontend/session.js'
 
+// render(): component and page tests in jsdom (testing/render.js).
+export { render, respond } from './testing/render.js'
+
 // request(method, url, { body, as, headers }) for a built app.
 // `as` is a user id or an object with an id: the request carries a
 // short-lived access token for that user, signed with the app's secret,

@@ -612,8 +612,8 @@ options are done (2026-12-16, below); the rest are not started.
 | ~~Forms from the route: `form signup from POST /api/signup`~~ done | M | The open decision above: rules written once, in the API. Needs each backend to export its schemas at build time (Node validators, Rust `#[derive(Validate)]`, Go tags). |
 | ~~A `load` section~~ done | M | Typed data per page from the API (`posts: GET /api/posts`), rendered on the server, with `loading` / `error` / `refresh()`, instead of `onMount` + `useApi` or a capability. |
 | ~~`load` options: `required`, `stream`, `every 30s`~~ done | S–M | ~~`post: GET … required` answers the page with the load's status and error page (on the server too)~~; `stream` renders without waiting and streams the data like `{{#await}}`; `every 30s` polls while the page is visible. |
-| Component testing: `@tylix/compiler/testing` | M | `render(Component, props)` in jsdom with `click`, `type`, `await settled()`, for app tests (`tylix test`). |
-| i18n | L | Message files per locale, `{{ t("posts.count", { n }) }}` with plurals, the locale from the request on the server. |
+| ~~Component testing: `@tylix/compiler/testing`~~ done (as `@tylix/cli/testing`) | M | `render(Component, props)` in jsdom with `click`, `type`, `await settled()`, for app tests (`tylix test`). |
+| ~~i18n~~ done | L | Message files per locale, `{{ t("posts.count", { n }) }}` with plurals, the locale from the request on the server. |
 
 Done 2026-12-16: refs, actions and `{{#key}}`.
 - `bind:this` goes through __tylixRef, and `use:` through __tylixUse, both in
@@ -822,7 +822,50 @@ Done 2026-12-16: measured row heights.
   rows with no jump and no gap, a list hidden at first measured once
   shown.
 
-Left (2026-12-16): component testing (M), i18n (L).
+Done 2026-12-16: component testing.
+- `render()` lives in `@tylix/cli/testing` (cli/src/testing/render.js),
+  not `@tylix/compiler/testing`: it needs the app's layout (components,
+  capabilities, useApi helpers, tylix.config, route rules), which the CLI
+  already reads, and the CLI already hosts createTestClient. jsdom is a
+  CLI dependency. No `tylix test`: apps run `node --test` / their runner.
+- A component is wrapped in a generated page (`page TylixTest`) whose
+  state is `window.__tylixTestProps`; setProps() replaces that state. Pages
+  go through assemblePage. The document is renderPageDocument's, inline,
+  without loading screen or bar.
+- In jsdom: fetch is answered by the test's routes ("METHOD /path/:p"),
+  else 404 and `unanswered`; a pending counter and timer ticks make
+  settled(). navigateTo() checks `window.__tylixTestNavigate`
+  (runtime/page.js) and unhandled link clicks are recorded. matchMedia and
+  scroll APIs are stubbed. Instances come from the devtools hook.
+- create-tylix writes tests/components.test for Node-backend native apps.
+- Checks: cli/src/testing/render.test.js (9 cases), the generated test in a
+  scratch app, create-tylix tests.
 
-Recommendation: component testing next (`@tylix/compiler/testing`), then
-i18n.
+Done 2026-12-16: i18n.
+- runtime/i18n.js: `t`, `setLocale`, `getLocale` are attached to instances
+  like the permission helpers (never over an own member) and are bare
+  globals in scripts (tylix-globals.d.ts). The locale is picked lazily: the
+  SSR payload's (hydrate.js hands it over with __tylixI18nAdopt before it
+  clears the payload), the tylix_locale cookie, navigator.languages (exact,
+  then same language), the default. setLocale triggers one reactive holder
+  every t() tracks, so the switch is one update.
+- Messages are flattened by the CLI (cli/src/server/i18n.js, mtime-cached)
+  and set up with `__tylixI18nSetup(json)` at the top of the shared app
+  asset (or inline). pageRenderSettings exposes them as an `i18n` getter,
+  so dev follows edits and the bundle fingerprint includes them.
+- SSR: renderOnServer takes the whole Accept-Language (q-sorted into
+  navigator.languages) and `locale` (the cookie, `^[A-Za-z0-9-]{1,35}$`),
+  sets document.cookie in the environment, and writes the locale used into
+  the payload. Node passes them from pageSsr; Rust and Go read the cookie
+  and send `locale` in the render message (contract/pages/render.md).
+  `<html lang>` is set by the browser, not by the render (the head streams
+  before the render starts).
+- tylix check: literal t("key") calls against the default locale (errors),
+  file errors, and gaps per locale (warnings).
+- Checks: compiler runtime/i18n.test.js (jsdom and SSR adoption), cli
+  i18n/check/pageSsr tests (bundle and compiled), Rust and Go cookie tests,
+  the HTTP contract's ssr.i18n-language/ssr.i18n-cookie on all 5 targets,
+  and Chromium under tylix dev (switch without reload, cookie, lang, a
+  message edit reloading the page).
+
+Left (2026-12-16): none from this table.

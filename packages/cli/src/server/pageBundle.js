@@ -21,6 +21,7 @@ import { resolveStylesheets } from './assetVersion.js'
 import { hasAppPermissions } from './permissions.js'
 import { assemblePage, discoverPages, loadApiHelpers, loadComponents, pickNotFound } from './pageSources.js'
 import { withRouteRules } from './routeRules.js'
+import { loadTranslations } from './i18n.js'
 
 export const BUNDLE_DIR = path.join('.tylix', 'pages')
 export const BUNDLE_VERSION = 2
@@ -42,7 +43,7 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.tylix'])
 // both get them from here, so a bundle is only used when it was compiled
 // exactly the way the server would compile the page itself.
 export async function pageRenderSettings(baseDir, config, { extraHead = '' } = {}) {
-  return {
+  const settings = {
     // With app/types/api.rules.json, for `form … from` (routeRules.js).
     language: withRouteRules(config.compiler, baseDir),
     loadingBar: config.loadingBar !== false,
@@ -59,6 +60,13 @@ export async function pageRenderSettings(baseDir, config, { extraHead = '' } = {
     permissionsEnforced: await hasAppPermissions(baseDir),
     extraHead,
   }
+  // app/lang/<locale>.json (i18n.js), read again when a file changes, so
+  // dev follows edits without a restart.
+  Object.defineProperty(settings, 'i18n', {
+    enumerable: true,
+    get: () => loadTranslations(baseDir, config.i18n) ?? undefined,
+  })
+  return settings
 }
 
 function navigationSettings(value) {
@@ -272,6 +280,7 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
       apiHelpers,
       capabilitiesDir: options.capabilitiesDir,
       language,
+      i18n: options.i18n,
     })
     options.assets = assets
     const assetFiles = {}

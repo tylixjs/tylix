@@ -51,6 +51,10 @@ const NOT_FOUND_SOURCE = fs
   .readFileSync(path.join(__dirname, 'runtime', 'notFound.js'), 'utf-8')
   .replace(/export\s+/g, '')
 
+const I18N_SOURCE = fs
+  .readFileSync(path.join(__dirname, 'runtime', 'i18n.js'), 'utf-8')
+  .replace(/export\s+/g, '')
+
 const HYDRATE_SOURCE = fs
   .readFileSync(path.join(__dirname, 'runtime', 'hydrate.js'), 'utf-8')
   .replace(/export\s+/g, '')
@@ -94,6 +98,12 @@ function __tylixExpose(instance, cls, meta) {
       if (!(name in instance)) instance[name] = __tylixPermissionHelpers[name];
     }
   }
+  // t(), setLocale(), getLocale() for templates (runtime/i18n.js), the same way.
+  if (typeof __tylixI18nHelpers !== "undefined") {
+    for (var helper of Object.keys(__tylixI18nHelpers)) {
+      if (!(helper in instance)) instance[helper] = __tylixI18nHelpers[helper];
+    }
+  }
   var hook = __tylixHook();
   if (hook && hook.register) {
     try { hook.register(instance, meta || { kind: "component", name: cls && cls.name }, __tylixRuntime); } catch (e) {}
@@ -110,6 +120,7 @@ function __tylixAttach(instance, node) {
 // Everything every page runs before its own code, in order.
 const RUNTIME_CODE = [
   RUNTIME_SOURCE,
+  I18N_SOURCE,
   VALIDATION_SOURCE,
   EXPOSE_HELPERS_SOURCE,
   CAPABILITY_SOURCE,
@@ -122,6 +133,13 @@ const RUNTIME_CODE = [
   PAGE_SOURCE,
 ].join('\n\n')
 const RUNTIME_HASH = crypto.createHash('sha256').update(RUNTIME_CODE).digest('hex').slice(0, 12)
+
+// The app's translations, set up before any page code runs.
+function i18nSetup(i18n) {
+  if (!i18n || !Array.isArray(i18n.locales) || i18n.locales.length === 0) return ''
+  const config = { default: i18n.default ?? i18n.locales[0], locales: i18n.locales, messages: i18n.messages ?? {}, warn: i18n.warn === true }
+  return `__tylixI18nSetup(${JSON.stringify(config).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')});`
+}
 
 function escapeHtml(text) {
   return String(text)
@@ -547,6 +565,10 @@ async function renderDocument(
     // dev server can turn a browser stack frame into a .tyx line
     // (codegen/sourceMarkers.js).
     sourceMarkers = false,
+    // Translations (runtime/i18n.js): { default, locales, messages:
+    // { en: { "posts.title": "Posts", ... } }, warn }. With `assets` they
+    // are in the app file instead (renderSharedAssets' `i18n`).
+    i18n = null,
   } = {},
   // The page's props as JavaScript: their JSON, or PROPS_SLOT.
   propsCode = '{}',
@@ -757,6 +779,8 @@ ${code}
     scriptBefore = `${requiredLoads ? HOLD_HEAD : ''}
 ${RUNTIME_CODE}
 
+${i18nSetup(i18n)}
+
 ${capabilityDefinitions}
 
 ${apiHelpers}
@@ -958,6 +982,8 @@ export const ASSETS_PATH = '/_tylix/assets/'
 export async function renderSharedAssets({
   components = {},
   apiHelpers = '',
+  // Translations, as renderPageDocument's `i18n`.
+  i18n = null,
   capabilitiesDir = path.join(process.cwd(), 'app', 'capabilities'),
   language: languageOption = {},
   // Dev only: source markers, so the dev server can place browser errors.
@@ -974,7 +1000,9 @@ export async function renderSharedAssets({
     { name: 'app/useApi helpers', code: apiHelpers },
     ...compiled.map((c, i) => ({ name: `component <${names[i]}>`, code: c.classSource })),
   ])
-  const appCode = `${capabilityDefinitions}
+  const appCode = `${i18nSetup(i18n)}
+
+${capabilityDefinitions}
 
 ${apiHelpers}
 

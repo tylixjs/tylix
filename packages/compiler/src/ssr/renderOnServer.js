@@ -183,6 +183,20 @@ export function scriptJson(value) {
     .replace(/\u2029/g, '\\u2029')
 }
 
+// "fr-CA,fr;q=0.8,en;q=0.5" -> ["fr-CA", "fr", "en"], best first.
+function acceptedLanguages(header) {
+  return String(header || '')
+    .split(',')
+    .map((part, i) => {
+      const [tag, ...params] = part.trim().split(';')
+      const q = params.map((p) => /^\s*q=([\d.]+)/.exec(p)).find(Boolean)
+      return { tag: tag.trim(), q: q ? Number(q[1]) : 1, i }
+    })
+    .filter((l) => l.tag && l.tag !== '*' && /^[A-Za-z0-9-]{1,35}$/.test(l.tag) && l.q > 0)
+    .sort((a, b) => b.q - a.q || a.i - b.i)
+    .map((l) => l.tag)
+}
+
 export async function renderPageOnServer({
   html,
   url,
@@ -192,7 +206,11 @@ export async function renderPageOnServer({
   timeoutMs = 2000,
   maxLoads = 32,
   userAgent = '',
+  // The request's Accept-Language: the whole header ("fr-CA,fr;q=0.8,en;q=0.5")
+  // or its first language.
   language = '',
+  // The visitor's tylix_locale cookie (setLocale), for t().
+  locale = '',
   logger = console,
   warn = false,
   onPart = null,
@@ -223,7 +241,9 @@ export async function renderPageOnServer({
     url,
     origin,
     userAgent,
-    language,
+    language: acceptedLanguages(language)[0] ?? '',
+    languages: acceptedLanguages(language),
+    locale: typeof locale === 'string' && /^[A-Za-z0-9-]{1,35}$/.test(locale) ? locale : '',
     maxLoads,
     load,
     setTimeout: (fn, ms) => {
@@ -289,6 +309,9 @@ export async function renderPageOnServer({
       loads: result.loads,
       warn,
     }
+    // The locale t() rendered with: the browser takes the page over in it.
+    const renderedLocale = vm.runInContext('typeof __tylixRenderedLocale === "function" ? __tylixRenderedLocale() : null', context)
+    if (renderedLocale) payload.locale = renderedLocale
     emit(
       (headSent ? '' : head.head) +
         (head.cut !== undefined ? withHead(html.slice(head.cut, head.end), result.head) : '') +

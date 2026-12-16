@@ -297,7 +297,12 @@ impl Inner {
         };
         let scheme = if self.config.trust_proxy && header("x-forwarded-proto") == Some("https") { "https" } else { "http" };
         let origin = header("host").map(|host| format!("{scheme}://{host}")).unwrap_or_else(|| "http://localhost".into());
-        let visitor = (header("user-agent").unwrap_or("").to_string(), header("accept-language").unwrap_or("").to_string());
+        let visitor = (
+            header("user-agent").unwrap_or("").to_string(),
+            header("accept-language").unwrap_or("").to_string(),
+            // setLocale() in a page keeps the visitor's choice here, for t().
+            locale_cookie(header("cookie").unwrap_or("")),
+        );
         let document = Bytes::from(html);
         let (part_tx, mut part_rx) = tokio::sync::mpsc::unbounded_channel::<PagePart>();
         // Its own task: the render goes on while the top is being sent.
@@ -305,7 +310,7 @@ impl Inner {
             let (renderer, url, document) = (renderer.clone(), info.url.clone(), document.clone());
             async move {
                 renderer
-                    .render_page(&url, &origin, (&visitor.0, &visitor.1), &document, &load, Some(part_tx))
+                    .render_page(&url, &origin, (&visitor.0, &visitor.1, &visitor.2), &document, &load, Some(part_tx))
                     .await
             }
         });
@@ -1538,5 +1543,29 @@ async fn shutdown_signal() {
     tokio::select! {
         () = ctrl_c => {},
         () = terminate => {},
+    }
+}
+
+/// The `tylix_locale` cookie (a page's `setLocale()`), for the render
+/// worker: letters, digits and `-` only, at most 35 characters.
+fn locale_cookie(header: &str) -> String {
+    header
+        .split(';')
+        .filter_map(|pair| pair.trim().strip_prefix("tylix_locale="))
+        .next()
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 35 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        .unwrap_or("")
+        .to_string()
+}
+
+#[cfg(test)]
+mod locale_cookie_tests {
+    #[test]
+    fn reads_only_a_plain_locale() {
+        assert_eq!(super::locale_cookie("a=1; tylix_locale=fr-CA; b=2"), "fr-CA");
+        assert_eq!(super::locale_cookie("tylix_locale=<script>"), "");
+        assert_eq!(super::locale_cookie("session=x"), "");
     }
 }

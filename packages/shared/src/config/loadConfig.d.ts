@@ -211,6 +211,13 @@ export interface UserConfig {
      * `init`, not `onMount`. Rust and Go render through a Node worker.
      */
     ssr?: boolean;
+    /**
+     * .tyx pages: translations in app/lang/<locale>.json, used with t().
+     * `default` is the locale others fall back to (default: "en" when there
+     * is en.json, else the first file); `locales` limits and orders them
+     * (default: every file).
+     */
+    i18n?: { default?: string; locales?: string[] };
     store?: Partial<StoreConfig>;
     database?: Partial<DatabaseConfig>;
     auth?: Partial<AuthConfig> & Record<string, unknown>;

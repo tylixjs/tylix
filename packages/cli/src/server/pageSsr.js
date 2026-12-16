@@ -104,7 +104,8 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
       readAsset,
       timeoutMs,
       userAgent: req.headers?.['user-agent'] ?? '',
-      language: String(req.headers?.['accept-language'] ?? '').split(',')[0].trim(),
+      language: String(req.headers?.['accept-language'] ?? ''),
+      locale: localeCookie(req.headers?.cookie),
       warn: !production,
       onPart,
     })
@@ -120,5 +121,16 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
     // A compiler from before streaming never calls onPart.
     if (streamed) return result.rest
     return result.rendered ? result.html : html
+  }
+}
+
+// The tylix_locale cookie (setLocale() in a page), for t() on the server.
+export function localeCookie(header) {
+  const match = /(?:^|;\s*)tylix_locale=([^;]*)/.exec(String(header ?? ''))
+  if (!match) return ''
+  try {
+    return decodeURIComponent(match[1]).slice(0, 35)
+  } catch {
+    return ''
   }
 }

@@ -56,6 +56,14 @@ test('never replaces files that already exist', () =>
     assert.equal(await read(dir, 'README.md'), 'my readme')
   }))
 
+test('a native .tyx app gets a component test with render(); a hosted frontend does not', () =>
+  inTempDir(async (dir) => {
+    await writeBackendStructure({ projectName: 'app1', frontend: 'tylix', language: 'typescript', authEnabled: true })
+    assert.match(await read(dir, 'tests/components.test.ts'), /import \{ render \} from '@tylix\/cli\/testing'/)
+    await writeBackendStructure({ projectName: 'app2', frontend: 'react', language: 'javascript', authEnabled: true })
+    await assert.rejects(fs.access(path.join(dir, 'app2', 'tests', 'components.test.js')), { code: 'ENOENT' })
+  }))
+
 test('backend: rust leaves out the Node API folders and tests, and the README points at server/', () =>
   inTempDir(async (dir) => {
     await writeBackendStructure({ projectName: 'app1', frontend: 'tylix', language: 'typescript', authEnabled: true, backend: 'rust' })

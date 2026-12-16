@@ -407,7 +407,7 @@ export function registerBundleRoutes(router, bundle, { ssr = null, compiler = nu
 export async function registerPageRoutes(
   router,
   baseDir,
-  { hotReloadCompiler, production, compilerOptions, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, navigation = false, viewTransitions = false, events, backend = null, ssr = null },
+  { hotReloadCompiler, production, compilerOptions, i18n: i18nOption = null, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, navigation = false, viewTransitions = false, events, backend = null, ssr = null },
 ) {
   const pagesDir = path.join(baseDir, 'app', 'pages')
   if (!(await pathExists(pagesDir))) {
@@ -572,6 +572,12 @@ export async function registerPageRoutes(
   // keeps working until it reloads.
   let assetsCache = null // { generation, compiler, promise }
   const servedAssets = new Map() // URL path -> { identity, br, gzip }, compressed on first request
+  // The translations (app/lang), with warnings for missing ones in dev.
+  const currentI18n = () => {
+    const value = typeof i18nOption === 'function' ? i18nOption() : i18nOption
+    return value ? { ...value, warn: !production } : null
+  }
+
   function sharedAssetsFor(compiler, loaded, apiHelpers) {
     if (assetsCache && assetsCache.generation === generation && assetsCache.compiler === compiler) {
       return assetsCache.promise
@@ -582,6 +588,7 @@ export async function registerPageRoutes(
         apiHelpers,
         capabilitiesDir: path.join(baseDir, 'app', 'capabilities'),
         language: compilerOptions,
+        i18n: currentI18n(),
         // Dev: markers the error overlay places browser errors with.
         sourceMarkers: !production,
       })
@@ -1068,6 +1075,8 @@ export async function createApp(
           hotReloadCompiler,
           production,
           compilerOptions: settings.language,
+          // Read on each use: dev follows edits to app/lang.
+          i18n: () => settings.i18n,
           loadingBar: settings.loadingBar,
           channelsPort: settings.channelsPort,
           permissionsEnforced: settings.permissionsEnforced,

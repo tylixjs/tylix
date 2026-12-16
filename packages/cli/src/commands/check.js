@@ -14,6 +14,7 @@ import path from 'node:path'
 import { detectLanguage, loadConfig, exists as pathExists } from '@tylix/shared'
 import { stripModuleSyntax } from '../server/stripModuleSyntax.js'
 import { withRouteRules } from '../server/routeRules.js'
+import { loadTranslations, messageKeysUsed, translationGaps, LANG_DIR } from '../server/i18n.js'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.tylix'])
 
@@ -50,13 +51,14 @@ async function projectSettings(baseDir) {
   const language = await detectLanguage(baseDir)
   let compiler = withRouteRules({}, baseDir)
   let configError = null
+  let config = null
   try {
-    const config = await loadConfig(baseDir, language)
+    config = await loadConfig(baseDir, language)
     compiler = withRouteRules(config?.compiler, baseDir)
   } catch (err) {
     configError = err
   }
-  return { language, compiler, configError }
+  return { language, compiler, configError, config }
 }
 
 /**
@@ -79,8 +81,19 @@ export async function runCheck({
   for (const root of roots) await walkTyx(root, files)
   files.sort()
 
+  // app/lang: a file that doesn't load is an error; t("key") with a key
+  // the default locale lacks is one too, in the .tyx file that uses it.
+  let translations = null
+  let i18nError = null
+  try {
+    translations = loadTranslations(baseDir, settings.config?.i18n)
+  } catch (err) {
+    i18nError = err.message
+  }
+  const known = translations ? translations.messages[translations.default] : null
+
   const results = []
-  let errorCount = 0
+  let errorCount = i18nError ? 1 : 0
   let checked = 0
   for (const file of files) {
     const source = await fs.readFile(file, 'utf-8')
@@ -90,11 +103,34 @@ export async function runCheck({
       apiHelpersSource,
     })
     if (kind === 'other') continue
+    if (known) {
+      for (const use of messageKeysUsed(source)) {
+        if (use.key in known) continue
+        diagnostics.push({
+          line: use.line,
+          column: use.column,
+          endLine: use.line,
+          endColumn: use.column + use.key.length,
+          offset: use.offset,
+          length: use.key.length,
+          severity: 'error',
+          message: `No message "${use.key}" in ${LANG_DIR}/${translations.default}.json`,
+          origin: 'i18n',
+        })
+      }
+    }
     checked++
     errorCount += diagnostics.length
     results.push({ file, source, kind, diagnostics })
   }
-  return { files: results, errorCount, checked, typecheck: doTypecheck, settings }
+  return {
+    files: results,
+    errorCount,
+    checked,
+    typecheck: doTypecheck,
+    settings,
+    i18n: { error: i18nError, gaps: translationGaps(translations) },
+  }
 }
 
 // The compiled backend's linter (cargo check, go vet), or null when the app has
@@ -111,6 +147,17 @@ export async function runBackendLint({ baseDir = process.cwd() } = {}) {
   if (!driver?.lint || !driver.present(baseDir)) return null
   const result = await driver.lint(baseDir)
   return { label: driver.label, command: driver.lintCommand, dir: driver.dir(baseDir), ...result }
+}
+
+// Warnings, not errors: a missing message shows the default locale's.
+function gapLines(gaps) {
+  const list = (keys) => keys.slice(0, 5).join(', ') + (keys.length > 5 ? `, and ${keys.length - 5} more` : '')
+  const lines = []
+  for (const { locale, missing, extra } of gaps) {
+    if (missing.length) lines.push(`${locale}.json lacks ${missing.length} message(s), shown from the default: ${list(missing)}`)
+    if (extra.length) lines.push(`${locale}.json has ${extra.length} message(s) the default lacks, never used as a fallback: ${list(extra)}`)
+  }
+  return lines
 }
 
 function escapeGithub(text) {
@@ -147,6 +194,7 @@ export async function check(args = []) {
       out.push({ file: rel(file), line, column, endLine, endColumn, message, origin })
     }
     if (lint && !lint.ok && lint.diagnostics.length === 0) out.push({ file: null, message: lint.output.trim(), origin: lint.command })
+    if (result.i18n.error) out.push({ file: LANG_DIR, message: result.i18n.error, origin: 'i18n' })
     console.log(JSON.stringify(out, null, 2))
   } else if (format === 'github') {
     for (const f of result.files) {
@@ -160,6 +208,8 @@ export async function check(args = []) {
       console.log(`::error file=${rel(d.file)},line=${d.line},col=${d.column},title=${lint.command}::${escapeGithub(d.message)}`)
     }
     if (lint && !lint.ok && lint.diagnostics.length === 0) console.log(`::error title=${lint.command}::${escapeGithub(lint.output.trim())}`)
+    if (result.i18n.error) console.log(`::error title=tylix i18n::${escapeGithub(result.i18n.error)}`)
+    for (const line of gapLines(result.i18n.gaps)) console.log(`::warning title=tylix i18n::${escapeGithub(line)}`)
   } else {
     if (result.settings.configError) {
       console.log(`⚠ Could not load the project config (${result.settings.configError.message}); checking with default compiler options.`)
@@ -176,15 +226,23 @@ export async function check(args = []) {
         )
       }
     }
+    if (result.i18n.error) console.log(`\n✘ ${LANG_DIR}\n  ${result.i18n.error}`)
+    const gaps = gapLines(result.i18n.gaps)
+    if (gaps.length) {
+      console.log(`\n⚠ ${LANG_DIR}`)
+      for (const line of gaps) console.log(`  ${line}`)
+    }
     const bad = result.files.filter((f) => f.diagnostics.length > 0).length
     const what = result.typecheck ? 'parsed and typechecked' : 'parsed'
-    if (result.errorCount === 0) {
-      console.log(`✔ ${result.checked} .tyx file(s) ${what}, no problems.`)
+    const tyxProblems = result.errorCount - (result.i18n.error ? 1 : 0)
+    if (tyxProblems === 0) {
+      console.log(`${result.i18n.error ? '\n' : ''}✔ ${result.checked} .tyx file(s) ${what}, no problems.`)
     } else {
       console.log(
-        `\n${result.errorCount} problem(s) in ${bad} of ${result.checked} .tyx file(s) (${what}).`,
+        `\n${tyxProblems} problem(s) in ${bad} of ${result.checked} .tyx file(s) (${what}).`,
       )
     }
+    if (result.i18n.error) console.log(`1 problem in ${LANG_DIR}/.`)
     if (lint) {
       if (lint.ok) {
         console.log(`✔ ${lint.label} backend: ${lint.command}, no problems.`)

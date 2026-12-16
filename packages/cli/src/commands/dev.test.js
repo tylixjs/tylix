@@ -20,6 +20,8 @@ test('frontend files anywhere under app/ never restart the server', () => {
     app('useApi', 'posts.ts'),
     app('frontend', 'pages', 'Home.tsx'),
     app('views', 'pages', 'Home.tsx'),
+    app('lang', 'fr.json'),
+    app('types', 'api.rules.json'),
   ]) {
     assert.equal(isFrontendChange(base, file), true, file)
   }

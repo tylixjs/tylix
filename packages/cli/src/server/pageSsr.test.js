@@ -157,3 +157,42 @@ test('pages are rendered on the server, from the bundle and compiled alike', asy
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('translations: the server renders in the visitor\'s locale, from the bundle and compiled alike', async () => {
+  const dir = await makeApp()
+  try {
+    await fs.mkdir(path.join(dir, 'app/lang'), { recursive: true })
+    await fs.writeFile(path.join(dir, 'app/lang/en.json'), JSON.stringify({ hi: 'Hello' }))
+    await fs.writeFile(path.join(dir, 'app/lang/fr.json'), JSON.stringify({ hi: 'Bonjour' }))
+    await fs.writeFile(path.join(dir, 'app/pages/Hi.tyx'), 'page Hi\n\ntemplate\n  <h1 id="hi">{{ t("hi") }}</h1>\n')
+    const settings = await pageRenderSettings(dir, { ssr: true })
+    assert.deepEqual(settings.i18n.locales, ['en', 'fr'])
+    await buildPageBundle(dir, { settings })
+    const loaded = await loadPageBundle(dir, { settings })
+    assert.equal(loaded.status, 'ok')
+
+    const bundleRouter = apiRouter()
+    registerBundleRoutes(bundleRouter, loaded.bundle, { ssr: createPageSsr(bundleRouter, { production: true }), compiler })
+    const compiledRouter = apiRouter()
+    await registerPageRoutes(compiledRouter, dir, {
+      production: true,
+      compilerOptions: settings.language,
+      ...settings,
+      ssr: createPageSsr(compiledRouter, { production: true }),
+    })
+    for (const router of [bundleRouter, compiledRouter]) {
+      const fr = await get(router, '/hi', { 'accept-language': 'fr-CA,fr;q=0.9,en;q=0.5' })
+      assert.match(fr.body, /<h1 id="hi">Bonjour<\/h1>/)
+      assert.match(fr.body, /"locale":"fr"/)
+      const chosen = await get(router, '/hi', { 'accept-language': 'fr', cookie: 'tylix_locale=en' })
+      assert.match(chosen.body, /<h1 id="hi">Hello<\/h1>/)
+      assert.match((await get(router, '/hi')).body, /<h1 id="hi">Hello<\/h1>/)
+    }
+
+    // A changed message file makes the bundle stale.
+    await fs.writeFile(path.join(dir, 'app/lang/fr.json'), JSON.stringify({ hi: 'Salut' }))
+    assert.equal((await loadPageBundle(dir, { settings })).status, 'stale')
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

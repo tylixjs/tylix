@@ -73,6 +73,50 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: translations
+- Messages per language in `app/lang/<locale>.json`, used with
+  `{{ t("cart.title") }}` in pages, layouts, components and actions.
+  Nested objects give dotted keys.
+- Plural messages: `{ "=0": "Empty", "one": "{count} item", "other":
+  "{count} items" }`, picked with the locale's plural rules. `{name}` is
+  replaced by a value; numbers and dates are formatted for the locale.
+- The locale is the visitor's choice (`setLocale("fr")`, kept in the
+  `tylix_locale` cookie), else their browser's languages (`fr-CA` finds
+  `fr`), else the default. `<html lang>` follows it. `setLocale()`
+  switches every `t()` without a reload; `getLocale()` reads the locale.
+- A missing message falls back to the default locale, then to the key.
+  `tylix dev` warns about each one once in the console.
+- `i18n: { default, locales }` in `tylix.config` sets the default locale,
+  and limits and orders the locales.
+- Server rendering uses the cookie, else `Accept-Language` by its
+  q-values, on Node, Rust and Go. The browser takes over the page in the
+  same locale. The render worker's message gains `locale`, and `language`
+  is now the whole header (`navigator.languages` sees every language).
+- `tylix check` reports `t("...")` keys missing from the default locale,
+  and message files that don't load. It warns about messages a locale
+  lacks.
+- `tylix dev` no longer restarts the server when a message file or
+  `app/types/api.rules.json` changes. The page reloads with the change.
+
+### Component and page tests: `render()`
+- `import { render, respond } from "@tylix/cli/testing"` compiles a .tyx
+  component or page as `tylix dev` does and runs it in jsdom. It uses the
+  app's components, capabilities, `useApi` helpers and compiler options.
+- `props`, `slot`, `setProps()`, and `view.instance` for the component's
+  state and actions. `click`, `type`, `select`, `check`, `blur`, `submit`
+  and `fire` each wait until the page settles. `get`, `find`, `getAll`,
+  `getByText`, `text` and `html` read the DOM.
+- The test answers the API: `api: { "GET /api/posts/:id": (req) => ...,
+  "POST /api/posts": respond(422, {...}) }`. Unanswered requests get a
+  404 and are listed in `view.unanswered`. `view.requests` records every
+  request with its body.
+- `navigateTo()` and links are recorded in `view.navigations` instead of
+  leaving the page. `storage` seeds `localStorage`. `locale` picks a
+  translation. An error the page logs fails the test unless
+  `allowErrors` is set.
+- New Node-backend apps with native pages get `tests/components.test`.
+- jsdom is now a dependency of `@tylix/cli`.
+
 ### Native `.tyx` pages: virtual lists with rows of different heights
 - `{{#each m in messages key m.id virtual}}`, without a number, measures
   each row once it is on the page (and again when it resizes), for

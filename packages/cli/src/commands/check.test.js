@@ -82,3 +82,29 @@ test('runBackendLint: nothing to lint without a compiled backend', async () => {
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('runCheck reports translation keys the default locale lacks, and gaps', async () => {
+  const dir = await project({
+    'app/lang/en.json': JSON.stringify({ posts: { title: 'Posts', count: { one: '{count} post', other: '{count} posts' } } }),
+    'app/lang/fr.json': JSON.stringify({ posts: { title: 'Articles' }, extra: 'x' }),
+    'app/pages/Index.tyx':
+      'page Home\n\ntemplate\n  <h1>{{ t("posts.title") }}</h1>\n  <p>{{ t("posts.count", { count: 2 }) }} {{ t(\'posts.nope\') }}</p>\n',
+  })
+  try {
+    const result = await runCheck({ baseDir: dir })
+    assert.equal(result.errorCount, 1)
+    const [d] = result.files[0].diagnostics
+    assert.equal(d.origin, 'i18n')
+    assert.equal(d.message, 'No message "posts.nope" in app/lang/en.json')
+    assert.deepEqual([d.line, d.column, d.endColumn], [5, 49, 59])
+    assert.deepEqual(result.i18n.gaps, [{ locale: 'fr', missing: ['posts.count'], extra: ['extra'] }])
+    assert.equal(result.i18n.error, null)
+
+    await fs.writeFile(path.join(dir, 'app/lang/fr.json'), '{ nope')
+    const broken = await runCheck({ baseDir: dir })
+    assert.match(broken.i18n.error, /fr\.json: not valid JSON/)
+    assert.equal(broken.errorCount, 1)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

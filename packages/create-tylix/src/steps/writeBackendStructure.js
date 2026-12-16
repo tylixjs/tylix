@@ -73,7 +73,7 @@ const GUIDES = {
   ],
   tests: [
     'Tests',
-    'API tests with Node\'s built-in test runner. createTestClient() from @tylix/cli/testing calls your routes in-process, as a guest or as any user (client.get(url, { as: user })), with no server running.',
+    'Tests with Node\'s built-in test runner. createTestClient() from @tylix/cli/testing calls your routes in-process, as a guest or as any user (client.get(url, { as: user })), with no server running. render() from the same module runs a .tyx component or page in jsdom, with the API answered by the test.',
     'npm test',
   ],
 }
@@ -376,5 +376,27 @@ export async function writeBackendStructure(config) {
       apiTest({ authEnabled: config.authEnabled, posts: config.authEnabled, ts: isTs }),
     )
   }
+  // Native .tyx pages: a component test with render() (jsdom).
+  if (!rust && config.frontend === 'tylix') {
+    await write(`tests/components.test.${ext}`, componentTest())
+  }
   await write('README.md', readme(config, ext))
+}
+
+function componentTest() {
+  return `import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { render } from '@tylix/cli/testing'
+
+// render() compiles a component (or a page) as tylix dev does and runs it
+// in jsdom: click, type and read the DOM. API calls are answered by the
+// test: render(file, { api: { 'GET /api/posts': [...] } }).
+
+test('the footer links to the account pages only when there are accounts', async () => {
+  const view = await render('app/pages/components/SiteFooter.tyx', { props: { showPosts: false, showAccount: true } })
+  assert.ok(view.find('a[href="/register"]'))
+  await view.setProps({ showAccount: false })
+  assert.equal(view.find('a[href="/register"]'), null)
+})
+`
 }

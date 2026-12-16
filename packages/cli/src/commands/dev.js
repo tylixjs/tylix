@@ -34,7 +34,8 @@ const execFileAsync = promisify(execFile)
 
 // Folders under app/ that only the browser cares about. A change here
 // rebuilds Tailwind and reloads the page; it never restarts the server.
-const FRONTEND_DIRS = ['pages', 'useApi']
+// app/lang holds translations, read again when they change.
+const FRONTEND_DIRS = ['pages', 'useApi', 'lang']
 
 // app/views holds a hosted frontend (React, ...). Vite hot-reloads it,
 // so a change there never restarts the server either.
@@ -223,6 +224,9 @@ export function isFrontendChange(baseDir, file) {
   // server itself when routes change, which used to restart it twice.
   if (file.endsWith('.d.ts')) return true
   const relative = path.relative(path.join(baseDir, 'app'), file)
+  // The rules `form … from` reads, re-read when they change; the server
+  // writes them at startup, which used to restart it once more.
+  if (relative === path.join('types', 'api.rules.json')) return true
   if (FRONTEND_ROOT_FILES.includes(relative)) return true
   const topFolder = relative.split(path.sep)[0]
   return FRONTEND_DIRS.includes(topFolder) || HOSTED_FRONTEND_DIRS.includes(topFolder)

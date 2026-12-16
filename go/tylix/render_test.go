@@ -342,3 +342,21 @@ func TestReadyDegradedAndMetricsWithoutNode(t *testing.T) {
 		t.Fatalf("ready workers %d", n)
 	}
 }
+
+func TestLocaleCookie(t *testing.T) {
+	for header, want := range map[string]string{
+		"a=1; tylix_locale=pt-BR; b=2": "pt-BR",
+		"tylix_locale=fr":              "fr",
+		"my_tylix_locale=fr":           "",
+		`tylix_locale="><script>`:      "",
+		"":                             "",
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		if header != "" {
+			r.Header.Set("Cookie", header)
+		}
+		if got := localeCookie(r); got != want {
+			t.Errorf("localeCookie(%q) = %q, want %q", header, got, want)
+		}
+	}
+}

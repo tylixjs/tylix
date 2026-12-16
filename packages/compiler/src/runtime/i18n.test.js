@@ -1,0 +1,247 @@
+// t(), setLocale() and getLocale() (runtime/i18n.js): in the browser
+// (jsdom), and through a server render the browser takes over.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import jsdom from 'jsdom'
+import { renderPageDocument, renderSharedAssets, ASSETS_PATH } from '../renderPageDocument.js'
+import { renderPageOnServer } from '../ssr/renderOnServer.js'
+
+const { JSDOM, requestInterceptor, VirtualConsole } = jsdom
+const missing = '/nonexistent'
+
+const I18N = {
+  default: 'en',
+  locales: ['en', 'fr', 'pt-BR'],
+  messages: {
+    en: {
+      title: 'Posts',
+      only: 'Only in English',
+      hello: 'Hello {name}, you have {total} points',
+      count: { '=0': 'No posts', one: '{count} post', other: '{count} posts' },
+    },
+    fr: {
+      title: 'Articles',
+      hello: 'Bonjour {name}, vous avez {total} points',
+      count: { '=0': 'Aucun article', one: '{count} article', other: '{count} articles' },
+    },
+    'pt-BR': { title: 'Postagens' },
+  },
+}
+
+const Page = `
+page Home
+
+state
+  n: 0
+
+template
+  <section>
+    <h1 id="title">{{ t("title") }}</h1>
+    <p id="count">{{ t("count", { count: n }) }}</p>
+    <p id="hello">{{ t("hello", { name: "Ann", total: 1234.5 }) }}</p>
+    <p id="only">{{ t("only") }}</p>
+    <p id="unknown">{{ t("no.such.key") }}</p>
+    <p id="locale">{{ getLocale() }}</p>
+    <button id="more" onclick="{{ n = n + 1 }}">+</button>
+    <button id="fr" onclick="{{ setLocale('fr') }}">fr</button>
+  </section>
+`
+
+async function build(source = Page, i18n = I18N) {
+  const assets = await renderSharedAssets({ components: {}, capabilitiesDir: missing, i18n })
+  const html = await renderPageDocument(source, {}, {
+    stylesheets: [],
+    capabilitiesDir: missing,
+    headFile: missing,
+    shellFile: missing,
+    loadingFile: missing,
+    assets,
+  })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  return { assets, html, readAsset }
+}
+
+async function open(html, assets, { languages = ['en-US'], cookie = '' } = {}) {
+  const files = new Map([
+    [ASSETS_PATH + assets.runtime.file, assets.runtime.code],
+    [ASSETS_PATH + assets.app.file, assets.app.code],
+  ])
+  const logs = []
+  const virtualConsole = new VirtualConsole()
+  virtualConsole.on('jsdomError', (e) => logs.push('jsdomError ' + e.message))
+  for (const level of ['error', 'warn']) virtualConsole.on(level, (...a) => logs.push(level + ' ' + a.join(' ')))
+  const dom = new JSDOM(html, {
+    runScripts: 'dangerously',
+    url: 'http://localhost/',
+    pretendToBeVisual: true,
+    virtualConsole,
+    resources: {
+      interceptors: [
+        requestInterceptor((request) => {
+          const code = files.get(new URL(request.url).pathname)
+          return code === undefined ? new Response('', { status: 404 }) : new Response(code, { headers: { 'Content-Type': 'text/javascript' } })
+        }),
+      ],
+    },
+    beforeParse(w) {
+      w.matchMedia = () => ({ matches: false })
+      Object.defineProperty(w.navigator, 'languages', { get: () => languages })
+      Object.defineProperty(w.navigator, 'language', { get: () => languages[0] })
+      if (cookie) w.document.cookie = cookie
+      w.__events = []
+      w.__TYLIX_DEVTOOLS_HOOK__ = { register() {}, attach() {}, unregister() {}, navigation: (e) => w.__events.push(e) }
+    },
+  })
+  await until(() => dom.window.document.querySelector('#title'))
+  await new Promise((r) => setTimeout(r, 30))
+  const $ = (s) => dom.window.document.querySelector(s)
+  return { dom, logs, w: dom.window, $, text: (s) => $(s).textContent }
+}
+
+async function until(check, ms = 3000) {
+  const start = Date.now()
+  while (!check()) {
+    if (Date.now() - start > ms) throw new Error('timed out waiting')
+    await new Promise((r) => setTimeout(r, 5))
+  }
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 20))
+
+test('t() picks the browser language, plural forms, values, and falls back', async () => {
+  const { html, assets } = await build()
+  const { w, text, $, logs } = await open(html, assets, { languages: ['de-DE', 'fr-CA', 'en'] })
+  // de is not offered, fr-CA finds fr.
+  assert.equal(text('#locale'), 'fr')
+  assert.equal(w.document.documentElement.lang, 'fr')
+  assert.equal(text('#title'), 'Articles')
+  assert.equal(text('#count'), 'Aucun article')
+  // Numbers are formatted for the locale (a narrow no-break space in fr).
+  assert.match(text('#hello'), /^Bonjour Ann, vous avez 1\s234,5 points$/)
+  // Missing in fr: the English message, then the key itself.
+  assert.equal(text('#only'), 'Only in English')
+  assert.equal(text('#unknown'), 'no.such.key')
+  // Warnings are for dev only (i18n.warn).
+  assert.deepEqual(logs, [])
+
+  $('#more').click()
+  await tick()
+  assert.equal(text('#count'), '1 article')
+  $('#more').click()
+  await tick()
+  assert.equal(text('#count'), '2 articles')
+})
+
+test('setLocale() switches every t() without a reload and keeps the choice in a cookie', async () => {
+  const { html, assets } = await build()
+  const { w, text, $ } = await open(html, assets, { languages: ['en-GB'] })
+  assert.equal(text('#locale'), 'en')
+  assert.equal(text('#title'), 'Posts')
+  const seen = []
+  w.addEventListener('tylix:locale', (e) => seen.push(e.detail.locale))
+  $('#fr').click()
+  await tick()
+  assert.equal(text('#title'), 'Articles')
+  assert.equal(text('#locale'), 'fr')
+  assert.equal(w.document.documentElement.lang, 'fr')
+  assert.deepEqual(seen, ['fr'])
+  assert.match(w.document.cookie, /tylix_locale=fr/)
+  // The cookie wins over the browser's languages on the next visit.
+  const again = await open(html, assets, { languages: ['en-GB'], cookie: 'tylix_locale=pt-br' })
+  assert.equal(again.text('#locale'), 'pt-BR')
+  assert.equal(again.text('#title'), 'Postagens')
+  assert.equal(again.text('#count'), 'No posts')
+})
+
+test('setLocale() refuses a locale the app does not have; without translations t() returns the key', async () => {
+  const picky = `
+page Picky
+
+state
+  error: ""
+
+action
+  pick(name) {
+    try {
+      setLocale(name)
+    } catch (err) {
+      this.error = err.message
+    }
+  }
+
+template
+  <h1 id="title">{{ t("title") }}</h1>
+  <p id="error">{{ error }}</p>
+  <button id="xx" onclick="{{ pick('xx') }}">xx</button>
+`
+  const { html, assets } = await build(picky)
+  const { $, text } = await open(html, assets)
+  $('#xx').click()
+  await tick()
+  assert.equal(text('#error'), 'setLocale: "xx" is not one of the app\'s locales (en, fr, pt-BR)')
+  assert.equal(text('#title'), 'Posts')
+
+  const bare = await build(Page, null)
+  const plain = await open(bare.html, bare.assets, { languages: ['fr'] })
+  assert.equal(plain.text('#title'), 'title')
+  assert.equal(plain.text('#count'), 'count')
+  assert.equal(plain.text('#locale'), 'en')
+  assert.equal(plain.w.document.documentElement.lang, '')
+})
+
+test('a page member named t is not replaced by the helper', async () => {
+  const own = `
+page Own
+
+action
+  t(key) {
+    return "own " + key
+  }
+
+template
+  <h1 id="title">{{ t("title") }}</h1>
+`
+  const { html, assets } = await build(own)
+  const { text } = await open(html, assets)
+  assert.equal(text('#title'), 'own title')
+})
+
+test('dev warns once for each message that is missing', async () => {
+  const { html, assets } = await build(Page, { ...I18N, warn: true })
+  const { logs } = await open(html, assets, { languages: ['fr'] })
+  assert.deepEqual(logs.sort(), [
+    'warn [tylix] t("no.such.key"): no such message in app/lang/en.json',
+    'warn [tylix] t("only"): no "fr" translation; using "en"',
+  ])
+})
+
+test('the server renders in the cookie locale, else Accept-Language, and the browser keeps it', async () => {
+  const { html, assets, readAsset } = await build()
+  const load = async () => ({ status: 404, type: 'application/json', body: '{}' })
+  const payloadOf = (out) => JSON.parse(out.html.match(/window\.__TYLIX_PAGE_SSR__=(.*?)<\/script>/)[1])
+
+  const fr = await renderPageOnServer({ html, url: '/', load, readAsset, language: 'de-DE,de;q=0.9,fr;q=0.8,en;q=0.5' })
+  assert.equal(fr.rendered, true, String(fr.error))
+  assert.match(fr.html, /<h1 id="title">Articles<\/h1>/)
+  assert.equal(payloadOf(fr).locale, 'fr')
+
+  // q-values decide, not the order they are written in.
+  const en = await renderPageOnServer({ html, url: '/', load, readAsset, language: 'fr;q=0.2, en;q=0.9' })
+  assert.match(en.html, /<h1 id="title">Posts<\/h1>/)
+
+  const cookie = await renderPageOnServer({ html, url: '/', load, readAsset, language: 'fr', locale: 'pt-BR' })
+  assert.match(cookie.html, /<h1 id="title">Postagens<\/h1>/)
+  assert.equal(payloadOf(cookie).locale, 'pt-BR')
+
+  // A cookie that is not a locale name is ignored.
+  const junk = await renderPageOnServer({ html, url: '/', load, readAsset, language: 'fr', locale: '"><script>' })
+  assert.match(junk.html, /<h1 id="title">Articles<\/h1>/)
+
+  // The browser adopts the render in its locale, whatever its own
+  // languages, so nothing changes under the visitor.
+  const { text, logs } = await open(fr.html, assets, { languages: ['en-US'] })
+  assert.equal(text('#title'), 'Articles')
+  assert.equal(text('#locale'), 'fr')
+  assert.deepEqual(logs, [])
+})

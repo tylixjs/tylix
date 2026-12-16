@@ -866,13 +866,13 @@ func (p *renderPool) render(ctx context.Context, url string, session, errObj *or
 // in document where it goes on after that part). Only a worker that sent no
 // part (an older one) gives the whole document. onPart is called on the
 // render's goroutine, before renderPage returns.
-func (p *renderPool) renderPage(ctx context.Context, url, origin, userAgent, language string, document []byte, load func(url string) (int, []byte), onPart func(head []byte, resume int)) (out renderOutcome) {
+func (p *renderPool) renderPage(ctx context.Context, url, origin, userAgent, language, locale string, document []byte, load func(url string) (int, []byte), onPart func(head []byte, resume int)) (out renderOutcome) {
 	p.startMonitor()
 	started := time.Now()
 	defer func() { p.record(out, time.Since(started)) }()
 	ctx, cancel := context.WithTimeout(ctx, p.opts.timeout)
 	defer cancel()
-	request := ordered.New("url", url, "origin", origin, "userAgent", userAgent, "language", language, "stream", onPart != nil)
+	request := ordered.New("url", url, "origin", origin, "userAgent", userAgent, "language", language, "locale", locale, "stream", onPart != nil)
 	out, err := p.exchange(ctx, request, document, true, load, onPart)
 	if err != nil {
 		if ctx.Err() != nil {

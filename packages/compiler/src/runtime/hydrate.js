@@ -38,6 +38,8 @@ function __tylixTakeSsr(def) {
   const ssr = window.__TYLIX_PAGE_SSR__
   if (!ssr) return null
   window.__TYLIX_PAGE_SSR__ = undefined
+  // The locale t() rendered with (runtime/i18n.js), so the text stays.
+  if (ssr.locale && typeof __tylixI18nAdopt === 'function') __tylixI18nAdopt(ssr.locale)
   return ssr.page === def.name ? ssr : null
 }
 

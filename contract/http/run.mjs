@@ -843,6 +843,10 @@ const SSR_FILES = {
   'app/pages/Streamed.tyx':
     'page Streamed\n\ntitle "Streamed"\n\nload\n  slow: "/api/conformance/slow" stream\n\ntemplate\n  <p id="streamed">{{ slow.loading ? "loading" : "loaded" }}</p>\n',
   'app/pages/Visitor.tyx': 'page Visitor\n\ntitle "Visitor"\n\ntemplate\n  <p id="visitor">{{ navigator.language }} {{ navigator.userAgent }}</p>\n',
+  // Translations: the visitor's tylix_locale cookie, else Accept-Language.
+  'app/lang/en.json': '{ "greeting": "Hello", "items": { "one": "{count} item", "other": "{count} items" } }\n',
+  'app/lang/fr.json': '{ "greeting": "Bonjour", "items": { "one": "{count} article", "other": "{count} articles" } }\n',
+  'app/pages/Translated.tyx': 'page Translated\n\ntitle "Translated"\n\ntemplate\n  <p id="translated">{{ t("greeting") }}, {{ t("items", { count: 2 }) }}</p>\n',
 }
 
 function prepareSsr(dir) {
@@ -951,6 +955,23 @@ const SSR_CASES = [
     req: { path: '/visitor', headers: { ...NAV, 'accept-language': 'fr-CA,fr;q=0.8', 'user-agent': 'Conformance/1.0' } },
     expect(r) {
       page(r, { contains: ['<p id="visitor">fr-CA Conformance/1.0</p>'] })
+    },
+  },
+  {
+    // t() renders in the visitor's language: Accept-Language by its
+    // q-values, and the tylix_locale cookie (setLocale) above it; the
+    // browser takes the page over in that locale.
+    id: 'ssr.i18n-language',
+    req: { path: '/translated', headers: { ...NAV, 'accept-language': 'de;q=0.9, fr-CA;q=0.95, en;q=0.1' } },
+    expect(r) {
+      page(r, { contains: ['<p id="translated">Bonjour, 2 articles</p>', '"locale":"fr"'] })
+    },
+  },
+  {
+    id: 'ssr.i18n-cookie',
+    req: { path: '/translated', headers: { ...NAV, 'accept-language': 'fr', cookie: 'tylix_locale=en' } },
+    expect(r) {
+      page(r, { contains: ['<p id="translated">Hello, 2 items</p>', '"locale":"en"'] })
     },
   },
   {

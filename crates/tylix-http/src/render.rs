@@ -781,7 +781,7 @@ impl RenderPool {
         &self,
         url: &str,
         origin: &str,
-        (user_agent, language): (&str, &str),
+        (user_agent, language, locale): (&str, &str, &str),
         document: &[u8],
         load: &(dyn Fn(String) -> LoadFuture + Send + Sync),
         parts: Option<mpsc::UnboundedSender<PagePart>>,
@@ -790,7 +790,7 @@ impl RenderPool {
         let timeout = self.opts.timeout;
         let started = Instant::now();
         let request = json!({ "render": {
-            "url": url, "origin": origin, "userAgent": user_agent, "language": language, "stream": parts.is_some()
+            "url": url, "origin": origin, "userAgent": user_agent, "language": language, "locale": locale, "stream": parts.is_some()
         } });
         let outcome = match tokio::time::timeout(timeout, self.exchange(request, document, true, load, parts)).await {
             Ok(Ok(outcome)) => outcome,

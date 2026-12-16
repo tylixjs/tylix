@@ -755,7 +755,7 @@ func (s *server) serverRenderPage(html []byte, info *RequestInfo, r *http.Reques
 	parts := make(chan pagePart, 72)
 	outcomes := make(chan renderOutcome, 1)
 	go func() {
-		outcomes <- s.pageRenderer.renderPage(r.Context(), info.URL, origin, r.UserAgent(), r.Header.Get("Accept-Language"), html, load,
+		outcomes <- s.pageRenderer.renderPage(r.Context(), info.URL, origin, r.UserAgent(), r.Header.Get("Accept-Language"), localeCookie(r), html, load,
 			func(head []byte, resume int) { parts <- pagePart{head, resume} })
 	}()
 	// What follows the top: the rendered rest, or the plain document from
@@ -1210,4 +1210,19 @@ func (a *App) Run() {
 		fmt.Fprintln(os.Stderr, "✘ Failed to start:", err)
 		os.Exit(1)
 	}
+}
+
+// localeCookie is the tylix_locale cookie (a page's setLocale()), for the
+// render worker: letters, digits and "-" only, at most 35 characters.
+func localeCookie(r *http.Request) string {
+	c, err := r.Cookie("tylix_locale")
+	if err != nil || c.Value == "" || len(c.Value) > 35 {
+		return ""
+	}
+	for _, b := range []byte(c.Value) {
+		if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-') {
+			return ""
+		}
+	}
+	return c.Value
 }

@@ -688,6 +688,11 @@ function __tylixAnnounce(title) {
 // replaces the current history entry instead of adding one.
 export function navigateTo(href, options = {}) {
   const url = new URL(href, location.href)
+  // render() in @tylix/cli/testing records navigations instead.
+  if (typeof window.__tylixTestNavigate === 'function') {
+    window.__tylixTestNavigate(url.href, options)
+    return
+  }
   if (!__tylixNav.installed || url.origin !== location.origin) {
     if (options.replace) location.replace(url.href)
     else location.assign(url.href)

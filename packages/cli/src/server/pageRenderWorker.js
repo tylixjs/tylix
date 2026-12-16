@@ -83,7 +83,7 @@ async function main() {
   // offset in the document the backend sent where it goes on after that
   // part, should the render fail. `done.html` is then only what follows the
   // last part.
-  async function start(id, { url, origin, userAgent, language, stream }, document) {
+  async function start(id, { url, origin, userAgent, language, locale, stream }, document) {
     const state = { loads: new Map(), seq: 0, cancelled: false }
     renders.set(id, state)
     const ask = (target) => {
@@ -123,7 +123,8 @@ async function main() {
       url,
       origin: origin || 'http://localhost',
       userAgent: userAgent ?? '',
-      language: String(language ?? '').split(',')[0].trim(),
+      language: String(language ?? ''),
+      locale: typeof locale === 'string' ? locale : '',
       load,
       readAsset,
       timeoutMs,

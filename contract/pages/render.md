@@ -34,7 +34,7 @@ The working folder is the app folder.
 // with the request's props already in its slot
 { "id": 7, "render": { "url": "/posts?page=2", "origin": "https://example.com",
                        "userAgent": "Mozilla/5.0 ...", "language": "fr-CA,fr;q=0.8",
-                       "stream": true } }
+                       "locale": "fr", "stream": true } }
 
 // worker → backend, with "stream": the next piece of the document, as soon
 // as it is ready; the body is its bytes
@@ -64,8 +64,15 @@ The working folder is the app folder.
   the scheme and `Host` of the request (`https` when the backend trusts a
   proxy that sent `X-Forwarded-Proto: https`). The page sees them as
   `location`. `userAgent` and `language` are the request's `User-Agent`
-  and `Accept-Language` (empty when absent); the page sees them as
-  `navigator.userAgent` and `navigator.language` (the first language).
+  and whole `Accept-Language` header (empty when absent); the page sees
+  them as `navigator.userAgent`, `navigator.language` (the language with
+  the highest q-value) and `navigator.languages` (all of them, by q-value).
+- `locale` (optional, empty when absent) is the request's `tylix_locale`
+  cookie, the language the visitor picked with `setLocale()`, sent only
+  when it is 1–35 ASCII letters, digits and `-`. `t()` renders in it when
+  the app has that locale, else in the best match for `language`, else in
+  the default; the document's `__TYLIX_PAGE_SSR__` carries the locale used,
+  and the browser keeps it.
 - `done.html` is the whole document, ready to send; after `part`s, only
   what follows the last one.
 - `stream` (optional, default false) asks for the document in pieces, each

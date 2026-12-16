@@ -114,6 +114,14 @@ declare function nextTick(): Promise<void>
 // navigation is on (`navigation: 'client'` in tylix.config).
 declare function navigateTo(href: string, options?: { replace?: boolean }): void
 
+// Translations from app/lang/<locale>.json (i18n in tylix.config).
+// `t('cart.items', { count: 3 })` picks the plural form for 3 and fills
+// {count}; a missing key falls back to the default locale, then the key.
+declare function t(key: string, values?: Record<string, unknown>): string
+// Switches the language without a reload and remembers it in a cookie.
+declare function setLocale(locale: string): string
+declare function getLocale(): string
+
 // What `tylix:beforenavigate` and `tylix:navigate` carry (client
 // navigation). `trigger`: a link click, back/forward, or navigateTo().
 interface TylixNavigationDetail {
