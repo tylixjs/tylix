@@ -376,6 +376,34 @@ template
 - `inject` of something nobody provides is `undefined`, with a dev
   warning.
 - Check: runtime tests incl. slots and `{{#each}}` rows, SSR + hydration.
+- Done 2026-12-16:
+  - Runtime (reactive.js): `renderingInstance`; every effect stores the
+    one it was created under and restores it while it runs (so content an
+    `{{#if}}`/`{{#each}}`/lazy block builds later knows its parent).
+    `renderingAs(instance, build)` sets `instance.__parent` (the
+    rendering instance, `null` at the top) and builds; component mount,
+    page render and layout render are wrapped in it. `injectOf(instance,
+    name, fallback, label)` walks `__parent` for `__provides(name)`,
+    caches the reader per instance, warns once per component and name.
+    Microbench: 20,000 effects re-run in ~12 ms either way (no cost from
+    the extra save/restore).
+  - `provide` entries parse like state (`name(Type): expr`) and become
+    `__provides(name)` returning `() => expr`, read on every access, so
+    a primitive (`theme: this.mode`) stays reactive. `inject` entries:
+    `name`, `name(Type)`, `name: default`; getters calling `injectOf`.
+    `provide`/`inject` are not lexer keywords: a section only when the
+    word is alone on its line (or before `{`), so variables keep the
+    names.
+  - Page and layout are roots: the page renders before its layout is
+    chosen (and a kept layout outlives pages), so a page doesn't inject
+    from its layout. Capabilities cover app-wide values.
+  - Typecheck: `inject` members typed, `provide` values checked as
+    getter bodies. Language server: sections, hover, completion, outline.
+    Grammar + indent.
+  - Checks: `codegen/context.test.js` (parser, runtime, class, Tabs/Tab
+    page in jsdom with rows and branches added later, a nested provider,
+    a missing provider, typecheck), SSR test (server and browser agree,
+    lazy island finds its provider), language-server and grammar tests.
 
 ### Error boundaries (M)
 
@@ -469,5 +497,5 @@ template
 3. T3 ✓.
 4. T4 ✓: constant folding, template cloning, scoped CSS (`style
    scoped`, opt-in; default in 3.0).
-5. New features, smallest first: `watch` ✓, snippets ✓, context, error
+5. New features, smallest first: `watch` ✓, snippets ✓, context ✓, error
    boundaries, transitions, virtual list, typed forms.

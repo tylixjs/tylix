@@ -626,9 +626,11 @@ ${loadingCompiled.code}
       return __tylixExpose(new ${layoutCompiled.className}(), ${layoutCompiled.className}, { kind: "layout", name: "Layout" });
     },
     render(document, instance, components) {
+      return renderingAs(instance, () => {
 ${layoutCompiled.code}
       __tylixAttach(instance, ${layoutCompiled.rootVar});
       return ${layoutCompiled.rootVar};
+      });
     },
   }`
   }
@@ -668,9 +670,11 @@ __tylixPage({
 ${childRegistrations}
   },
   render(document, instance, components) {
+    return renderingAs(instance, () => {
 ${code}
     __tylixAttach(instance, ${rootVar});
     return ${rootVar};
+    });
   },
   create() {
     return __tylixExpose(new ${pageName}(`
@@ -817,10 +821,11 @@ function registrationCode(children) {
       // row, the page) destroys it when it removes it: onDestroy, the
       // cleanup onMount returned, its computed values.
       onCleanup(() => destroyInstance(instance));
-      const node = (function (document, instance) {
+      // Components it mounts get it as their parent (provide / inject).
+      const node = renderingAs(instance, () => (function (document, instance) {
 ${childCode}
         return ${childRootVar};
-      })(document, instance);
+      })(document, instance));
       __tylixAttach(instance, node);
       // needs/prefetch first, then onMount, same order as pages.
       // Runs a microtask later, after the caller has attached the node,

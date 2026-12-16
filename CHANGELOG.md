@@ -73,6 +73,20 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: `provide` and `inject`
+- A component can `provide` values (`tabs: this`) to the components it
+  renders, including the content it renders in its slots, and those
+  `inject` them (`tabs`, or `size: "m"` with a default). The nearest
+  provider wins. Provided values stay reactive. Components added later by
+  an `{{#if}}`, an `{{#each}}` or a lazy component find their provider
+  too, in the browser and on the server.
+- Injecting a name nothing provides gives `undefined` and one console
+  warning (none with a default). Pages and layouts are where the chain
+  starts: a page doesn't see what its layout provides.
+- The typechecker knows `inject` types and checks provided values; the
+  language server completes injected names, lists both in the outline and
+  explains them on hover.
+
 ### Native `.tyx` pages: template snippets
 - `{{#snippet row(user)}}…{{/snippet}}` declares a piece of template with
   parameters; `{{@render row(u)}}` renders it. A snippet can be rendered

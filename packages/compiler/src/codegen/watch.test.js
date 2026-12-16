@@ -159,7 +159,7 @@ onMount {
 
 test('a watch on something that is not a prop, state, computed or capability is a compile error', () => {
   const compile = (src) => generatePage(substituteCapabilityRefs(parse(src)), 'P')
-  assert.throws(() => compile('watch\n  nope {\n    x = 1\n  }\n'), /watch nope \(line 2\): "nope" is not a prop, state field, computed or capability/)
+  assert.throws(() => compile('watch\n  nope {\n    x = 1\n  }\n'), /watch nope \(line 2\): "nope" is not a prop, state field, computed, injected value or capability/)
   assert.throws(() => compile('action\n  go() {\n    return 1\n  }\nwatch\n  go {\n    x = 1\n  }\n'), /"go" is an action/)
   // Props, computed values and capabilities are fine.
   compile('props\n  id: string\ncomputed\n  big() {\n    return 1\n  }\nuses Auth\nwatch\n  id {\n  }\n  big {\n  }\n  Auth.user {\n  }\n')

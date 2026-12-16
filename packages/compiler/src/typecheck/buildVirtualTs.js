@@ -77,6 +77,18 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null) {
     sink.pushLine(`  ${s.name}!: ${s.typeAnnotation ?? 'any'};`, s.line)
   }
 
+  for (const i of pageNode.inject ?? []) {
+    sink.pushLine(`  ${i.name}!: ${i.typeAnnotation ?? 'any'};`, i.line)
+  }
+
+  // Each provided value, checked as the body of a getter.
+  ;(pageNode.provide ?? []).forEach((p, k) => {
+    sink.pushLine(``, null)
+    sink.pushLine(`  __provide${k}()${p.typeAnnotation ? `: ${p.typeAnnotation}` : ''} {`, p.line)
+    emitStatementLines({ type: 'ReturnStatement', argument: p.value, line: p.line }, sink, '    ')
+    sink.pushLine(`  }`, null)
+  })
+
   for (const c of pageNode.computed) {
     sink.pushLine(``, null)
     sink.pushLine(

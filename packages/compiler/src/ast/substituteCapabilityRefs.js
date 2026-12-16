@@ -270,6 +270,8 @@ export function substituteCapabilityRefs(pageNode) {
       params: rewriteParams(c.params ?? [], capabilityNames),
       body: rewriteList(c.body, capabilityNames),
     })),
+    provide: (pageNode.provide ?? []).map((e) => ({ ...e, value: rewriteExpr(e.value, capabilityNames) })),
+    inject: (pageNode.inject ?? []).map((e) => ({ ...e, fallback: e.fallback ? rewriteExpr(e.fallback, capabilityNames) : null })),
     watch: (pageNode.watch ?? []).map((w) => ({
       ...w,
       params: rewriteParams(w.params ?? [], capabilityNames),

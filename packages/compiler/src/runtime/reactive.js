@@ -33,6 +33,11 @@
  */
 
 let activeEffect = null
+// The component instance whose template is being built (or whose block is
+// building content again): the parent of components mounted now. Each
+// effect remembers the one it was made under, so content built later by
+// an {{#if}}, {{#each}} or lazy block gets the right parent too.
+let renderingInstance = null
 const targetMap = new WeakMap()
 
 // target -> proxy, so re-reading the same nested object returns the
@@ -539,13 +544,17 @@ function createEffect(fn, detached) {
     if (!wrapped.active) return
     cleanup(wrapped)
     const previousEffect = activeEffect
+    const previousInstance = renderingInstance
     activeEffect = wrapped
+    renderingInstance = wrapped.instance
     try {
       return fn()
     } finally {
       activeEffect = previousEffect
+      renderingInstance = previousInstance
     }
   }
+  wrapped.instance = renderingInstance
   wrapped.id = nextOwnerId++
   wrapped.active = true
   wrapped.deps = []
@@ -711,6 +720,55 @@ export function watchOf(instance, read, handler, label) {
   }, true)
   watches.push(runner)
   runner()
+}
+
+// ---- context (provide / inject) ----
+//
+// renderingAs(instance, build) builds an instance's template: components
+// mounted meanwhile get it as their parent (instance.__parent). A page and
+// a layout are roots. `inject x` reads the nearest ancestor that has
+// `provide x`: its getter runs on every read, so a provided value stays
+// reactive.
+export function renderingAs(instance, build) {
+  if (instance.__parent === undefined) {
+    Object.defineProperty(instance, '__parent', { value: renderingInstance, configurable: true, writable: true })
+  }
+  const previous = renderingInstance
+  renderingInstance = instance
+  try {
+    return build()
+  } finally {
+    renderingInstance = previous
+  }
+}
+
+const NOT_PROVIDED = () => undefined
+const warnedInjects = new Set()
+
+export function injectOf(instance, name, fallback, label) {
+  // Read before the parent is known (a state initial value): start from
+  // whatever is being rendered, without remembering the answer.
+  const known = instance.__parent !== undefined
+  let found = known && instance.__injects ? instance.__injects[name] : undefined
+  if (found === undefined) {
+    found = NOT_PROVIDED
+    for (let p = known ? instance.__parent : renderingInstance; p; p = p.__parent) {
+      const read = typeof p.__provides === 'function' ? p.__provides(name) : null
+      if (read) {
+        found = read
+        break
+      }
+    }
+    if (known) {
+      if (!instance.__injects) Object.defineProperty(instance, '__injects', { value: {}, configurable: true })
+      instance.__injects[name] = found
+    }
+    if (found === NOT_PROVIDED && fallback === undefined && known && !warnedInjects.has(label + '\0' + name)) {
+      warnedInjects.add(label + '\0' + name)
+      console.warn(`Tylix: ${label} injects "${name}", but nothing above it provides it.`)
+    }
+  }
+  return found === NOT_PROVIDED ? (fallback === undefined ? undefined : fallback()) : found()
 }
 
 // ---- component lifecycle ----

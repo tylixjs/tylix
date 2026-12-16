@@ -648,6 +648,67 @@ template
   assert.deepEqual(logs, [])
 })
 
+test('provide / inject: the server and the browser find the same provider, lazy islands included', async () => {
+  const Tabs = `
+component Tabs
+
+state
+  active: "b"
+
+provide
+  tabs: this
+
+template
+  <div class="tabs"><slot /></div>
+`
+  const Tab = `
+component Tab
+
+props
+  name: string
+
+inject
+  tabs
+
+template
+  <button class="{{ tabs.active === name ? 'on' : 'off' }}" onclick="{{ tabs.active = name }}">{{ name }}</button>
+`
+  const page = `
+page Context
+
+template
+  <main id="context"><Tabs><Tab name="a" /><Tab name="b" /><Tab lazy name="c" /></Tabs></main>
+`
+  const components = { Tabs, Tab }
+  const assets = await renderSharedAssets({ components, capabilitiesDir: capsDir })
+  const html = await renderPageDocument(page, components, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.match(out.html, /<button class="off">a<\/button><button class="on">b<\/button><!--lazy--><!--\$i:0--><button class="off">c<\/button>/)
+  const { w, $, logs } = await open(out.html, assets, (w) => {
+    w.document.addEventListener('DOMContentLoaded', () => {
+      w.__kept = w.document.querySelector('.tabs button')
+    })
+  })
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => e.adopted), [true])
+  assert.equal(w.__kept, $('.tabs button'))
+  const buttons = () => [...$('#app').querySelectorAll('.tabs button')].map((b) => `${b.textContent}:${b.className}`)
+  $('.tabs button').click()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(buttons(), ['a:on', 'b:off', 'c:off'])
+  // The lazy tab (adopted at once here: jsdom has no IntersectionObserver)
+  // finds Tabs too.
+  const c = [...$('#app').querySelectorAll('.tabs button')].find((b) => b.textContent === 'c')
+  c.click()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(buttons(), ['a:off', 'b:off', 'c:on'])
+  assert.deepEqual(logs, [])
+})
+
 test('init runs again after adoption: browser-only state shows up then', async () => {
   const { html, assets, readAsset } = await build()
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })

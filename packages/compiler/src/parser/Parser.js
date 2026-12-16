@@ -321,6 +321,12 @@ export class Parser {
         page.state = this.parseSectionBlock(this.parseStateEntry.bind(this))
       } else if (this.match(TokenType.COMPUTED)) {
         page.computed = this.parseSectionBlock(this.parseMethod.bind(this))
+      } else if (this.isWordSection('provide')) {
+        this.advance()
+        page.provide = [...(page.provide ?? []), ...this.parseSectionBlock(this.parseStateEntry.bind(this))]
+      } else if (this.isWordSection('inject')) {
+        this.advance()
+        page.inject = [...(page.inject ?? []), ...this.parseSectionBlock(this.parseInjectEntry.bind(this))]
       } else if (this.match(TokenType.WATCH)) {
         page.watch = [...(page.watch ?? []), ...this.parseSectionBlock(this.parseWatchEntry.bind(this))]
       } else if (this.match(TokenType.USES)) {
@@ -438,9 +444,19 @@ export class Parser {
     )
   }
 
+  // `provide` / `inject` are plain names everywhere else, so they start a
+  // section only alone on their line (or followed by `{`).
+  isWordSection(word) {
+    const token = this.peek()
+    if (token.type !== TokenType.IDENTIFIER || token.value !== word) return false
+    const next = this.tokens[this.pos + 1]
+    return !next || next.type === TokenType.EOF || next.line > token.line || next.type === TokenType.LBRACE
+  }
+
     isAtSectionBoundary(allowDeclarations = false) {
     const type = this.peek().type
     if (this.isSectionKeyword(type)) return true
+    if (this.isWordSection('provide') || this.isWordSection('inject')) return true
     if (allowDeclarations && this.isModuleDeclarationAhead()) return true
     if (this.isAmbiguousSectionKeyword(type)) {
       const next = this.tokens[this.pos + 1]
@@ -2468,6 +2484,20 @@ export class Parser {
     }
     this.expect(TokenType.RPAREN, "Expected ')' to close a parameter list")
     return params.join(', ')
+  }
+
+  // An `inject` entry: `name`, `name(Type)`, and either with a default,
+  // `name: "light"`, used when nothing above provides it.
+  parseInjectEntry() {
+    const startLine = this.peek().line
+    const name = this.parseNameToken('Expected a name to inject')
+    let typeAnnotation = null
+    if (this.match(TokenType.LPAREN)) {
+      typeAnnotation = this.parseTypeExpression()
+      this.expect(TokenType.RPAREN, "Expected ')' to close the inject type")
+    }
+    const fallback = this.match(TokenType.COLON) ? this.parseAssignment() : null
+    return { type: 'Inject', name, typeAnnotation, fallback, line: startLine }
   }
 
   // A `watch` entry: a name or a path to it (`query`, `filters.status`,

@@ -9,11 +9,11 @@
 
 export const SECTION_KEYWORDS = {
   page: [
-    'title', 'layout', 'props', 'state', 'computed', 'watch', 'action', 'onMount',
+    'title', 'layout', 'props', 'state', 'computed', 'watch', 'provide', 'inject', 'action', 'onMount',
     'onDestroy', 'uses', 'needs', 'prefetch', 'background', 'permissions', 'meta',
     'template', 'style',
   ],
-  component: ['props', 'state', 'computed', 'watch', 'action', 'onMount', 'onDestroy', 'template', 'style'],
+  component: ['props', 'state', 'computed', 'watch', 'provide', 'inject', 'action', 'onMount', 'onDestroy', 'template', 'style'],
   capability: ['state', 'action', 'init'],
 }
 
@@ -40,13 +40,15 @@ export const KEYWORD_DOCS = {
   repeat: '`repeat n { ... }` — run the block n times.',
   from: '`for i from 1 to 10 { ... }` — counting loop, both ends included.',
   to: '`for i from 1 to 10 { ... }` — counting loop, both ends included.',
-  page: '`page Name` — a routed page. Sections: props, state, computed, watch, action, onMount, onDestroy, uses, needs, template, style…',
-  component: '`component Name` — a reusable component. Sections: props, state, computed, watch, action, onMount, onDestroy, template, style.',
+  page: '`page Name` — a routed page. Sections: props, state, computed, watch, provide, inject, action, onMount, onDestroy, uses, needs, template, style…',
+  component: '`component Name` — a reusable component. Sections: props, state, computed, watch, provide, inject, action, onMount, onDestroy, template, style.',
   capability: '`capability Name` — shared app state and actions, used from any page as `Name.member`. Sections: state, action, init.',
   props: 'Inputs passed by the parent: `name: Type` or `name?: Type`. Read them as `this.name`.',
   state: 'Reactive fields: `name: value` or `name(Type): value`. Assigning `this.name = …` re-renders.',
   computed: 'Derived values, recomputed when the state they read changes: `name() { return … }`.',
   watch: 'Runs code when a value changes (not on the first render): `query(value, old) { … }` or a path, `Auth.user { … }`. Browser only; stops when the component is removed.',
+  provide: 'Values for the components below this one (in its template and in what it renders in its slots): `tabs: this`. Read with `inject`; stays reactive.',
+  inject: 'A value provided by a component above this one: `tabs`, or `theme: "light"` with a default. Without a provider it is undefined (or the default).',
   action: 'Methods, callable from the template (`onclick="{{ save() }}"`) and from other actions as `this.save()`.',
   onMount: 'Runs in the browser after the page mounts: `onMount async { … }`. A function it returns runs when the component is removed.',
   onDestroy: 'Runs when the {{#if}} or {{#each}} that rendered this component removes it: stop timers, listeners and subscriptions here.',
@@ -156,7 +158,7 @@ function eachVariablesAt(text, offset) {
 const KIND = { Method: 2, Function: 3, Field: 5, Variable: 6, Class: 7, Property: 10, Keyword: 14, Snippet: 15, Module: 9 }
 
 function memberItems(symbols) {
-  const kindOf = { state: KIND.Field, computed: KIND.Property, action: KIND.Method, prop: KIND.Property }
+  const kindOf = { state: KIND.Field, computed: KIND.Property, action: KIND.Method, prop: KIND.Property, inject: KIND.Property }
   return symbols
     .filter((s) => kindOf[s.kind])
     .map((s) => ({
@@ -263,7 +265,7 @@ export function hover(doc, position, project) {
     return sym ? { ...symbolHover(sym, `Defined in capability **${qualifier}**`), range } : null
   }
 
-  const sym = (doc.symbols ?? []).find((s) => s.name === word && s.kind !== 'lifecycle' && s.kind !== 'watch')
+  const sym = (doc.symbols ?? []).find((s) => s.name === word && s.kind !== 'lifecycle' && s.kind !== 'watch' && s.kind !== 'provide')
   if (sym) return { ...symbolHover(sym, `Line ${sym.line}`), range }
 
   const cap = project?.capabilities?.get(word)
@@ -332,7 +334,7 @@ export function definition(doc, position, project) {
     return sym ? { uri: cap.file, range: nameRange(cap.text, sym.line, word) } : null
   }
 
-  const sym = (doc.symbols ?? []).find((s) => s.name === word && s.kind !== 'lifecycle' && s.kind !== 'watch')
+  const sym = (doc.symbols ?? []).find((s) => s.name === word && s.kind !== 'lifecycle' && s.kind !== 'watch' && s.kind !== 'provide')
   if (sym) return { uri: 'self', range: nameRange(text, sym.line, word) }
 
   const cap = project?.capabilities?.get(word)
@@ -349,7 +351,7 @@ function zeroRange() {
 // -------------------------------------------------------------- symbols
 
 // LSP SymbolKind numbers.
-const SYMBOL_KIND = { prop: 7, state: 8, computed: 7, watch: 24, action: 6, uses: 2, lifecycle: 12 }
+const SYMBOL_KIND = { prop: 7, state: 8, computed: 7, watch: 24, provide: 7, inject: 7, action: 6, uses: 2, lifecycle: 12 }
 
 export function documentSymbols(doc) {
   return (doc.symbols ?? []).map((s) => {

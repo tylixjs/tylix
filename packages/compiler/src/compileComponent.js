@@ -26,6 +26,8 @@ import {
   __tylixFail,
   __tylixClone,
   renderSnippet,
+  renderingAs,
+  injectOf,
 } from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
 
@@ -78,8 +80,9 @@ export function compileComponent(
     'computedOf',
     'nextTick',
     'watchOf',
+    'injectOf',
     `${helperSource}\nconst __Class = ${classSource};\nreturn { Class: __Class, helperValues: { ${exposed} } };`,
-  )(reactive, useApi, computedOf, nextTick, watchOf)
+  )(reactive, useApi, computedOf, nextTick, watchOf, injectOf)
 
   const templateNodes = parseTemplate(template, language)
   const { code, rootVar } = generateTemplate(templateNodes)
@@ -110,7 +113,7 @@ export function compileComponent(
         'renderSnippet',
         `${code}\nreturn ${rootVar};`,
       )
-      const node = renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet)
+      const node = renderingAs(instance, () => renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet))
       return { node, instance, destroy: () => destroyInstance(instance) }
     },
   }

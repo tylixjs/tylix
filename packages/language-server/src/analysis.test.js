@@ -195,3 +195,28 @@ template
   // `query` still goes to the state field.
   assert.equal(definition(doc, { line: 11, character: 8 }).range.start.line, 3)
 })
+
+test('inject: completes as a member and in the outline; provide is listed too', () => {
+  const text = `component Tab
+
+provide
+  current: this
+
+inject
+  tabs
+
+action
+  go() {
+    this.
+  }
+
+template
+  <p>x</p>
+`
+  const doc = docFor(text.replace('    this.\n', '    return 1\n'))
+  const items = completions({ ...doc, text }, after(text, 'this.'), {})
+  assert.ok(labels(items).includes('tabs'))
+  assert.ok(!labels(items).includes('current'), 'provided names are not members')
+  const symbols = documentSymbols(doc)
+  assert.deepEqual(symbols.filter((s) => s.detail === 'inject' || s.detail === 'provide').map((s) => `${s.detail} ${s.name}`), ['provide current', 'inject tabs'])
+})

@@ -22,6 +22,7 @@ function assertUniqueMembers(pageNode, className, capabilityNames) {
   for (const p of pageNode.props ?? []) claim(p.name, 'a prop')
   for (const s of pageNode.state ?? []) claim(s.name, 'a state field')
   for (const c of pageNode.computed ?? []) claim(c.name, 'a computed')
+  for (const i of pageNode.inject ?? []) claim(i.name, 'an injected value')
   for (const a of pageNode.actions ?? []) claim(a.name, 'an action')
   for (const n of capabilityNames) claim(n, 'a capability')
 }
@@ -122,6 +123,27 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
     })
     .join('\n\n')
 
+  // inject: getters that read the nearest ancestor's provide (injectOf in
+  // runtime/reactive.js). provide: __provides(name) gives a reader of
+  // the value, run on every read so it stays reactive.
+  const label = className.replace(/^__[SC]\d+_/, '')
+  const injectGetters = (pageNode.inject ?? [])
+    .map((i) => {
+      const fallback = i.fallback ? `() => (${generateExpression(i.fallback)})` : 'undefined'
+      return `  get ${i.name}() {\n    return injectOf(this, ${JSON.stringify(i.name)}, ${fallback}, ${JSON.stringify(label)});\n  }`
+    })
+    .join('\n\n')
+  const provideMethod = (pageNode.provide ?? []).length
+    ? `  __provides(name) {\n    switch (name) {\n${pageNode.provide
+        .map((p) => `      case ${JSON.stringify(p.name)}: return () => (${generateExpression(p.value)});`)
+        .join('\n')}\n    }\n    return null;\n  }`
+    : ''
+  const seenProvides = new Set()
+  for (const p of pageNode.provide ?? []) {
+    if (seenProvides.has(p.name)) throw new Error(`${className}: "${p.name}" is provided twice`)
+    seenProvides.add(p.name)
+  }
+
   const actionMethods = pageNode.actions
     .map((a) => generateMethod(a))
     .join('\n\n')
@@ -197,7 +219,7 @@ ${stateInit}
     });
 ${backgroundResolution ? backgroundResolution + '\n' : ''}  }
 
-${[propAccessors, stateAccessors, usesAccessors, computedGetters, actionMethods, readyMethod, onMountMethod, onDestroyMethod].filter(Boolean).join('\n\n')}
+${[propAccessors, stateAccessors, usesAccessors, injectGetters, computedGetters, provideMethod, actionMethods, readyMethod, onMountMethod, onDestroyMethod].filter(Boolean).join('\n\n')}
 }`
 }
 
@@ -211,6 +233,7 @@ function generateWatches(pageNode, className, capabilityRefs) {
     ...(pageNode.props ?? []).map((p) => p.name),
     ...(pageNode.state ?? []).map((s) => s.name),
     ...(pageNode.computed ?? []).map((c) => c.name),
+    ...(pageNode.inject ?? []).map((i) => i.name),
     ...capabilityRefs.map((c) => c.name),
   ])
   const actions = new Set((pageNode.actions ?? []).map((a) => a.name))
@@ -220,7 +243,7 @@ function generateWatches(pageNode, className, capabilityRefs) {
     if (!watchable.has(head)) {
       const why = actions.has(head)
         ? `"${head}" is an action; watch a prop, state field, computed or capability`
-        : `"${head}" is not a prop, state field, computed or capability this file uses`
+        : `"${head}" is not a prop, state field, computed, injected value or capability this file uses`
       throw new Error(`${className}: watch ${label} (line ${w.line}): ${why}`)
     }
     const read = `this.${w.path.join('?.')}`

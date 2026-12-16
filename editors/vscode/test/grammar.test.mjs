@@ -161,6 +161,11 @@ test('watch is a section keyword, and still a field name', () => {
   assert.doesNotMatch(scopesOf(t, 'watch', 0), /keyword\.control\.section/)
 })
 
+test('provide and inject are section keywords', () => {
+  const t = tokenize('component C\n\nprovide\n  tabs: this\n\ninject\n  theme: "light"\n')
+  for (const kw of ['provide', 'inject']) assert.match(scopesOf(t, kw), /keyword\.control\.section\.tylix/, kw)
+})
+
 test('snippet and render blocks', () => {
   const t = tokenize('component C\n\ntemplate\n  {{#snippet row(user)}}<li>{{ user.name }}</li>{{/snippet}}\n  {{@render row(item)}}\n')
   for (const kw of ['#snippet', '/snippet', '@render']) assert.match(scopesOf(t, kw), /keyword\.control\.block\.tylix/, kw)
