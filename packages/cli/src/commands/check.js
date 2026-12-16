@@ -15,6 +15,7 @@ import { detectLanguage, loadConfig, exists as pathExists } from '@tylix/shared'
 import { stripModuleSyntax } from '../server/stripModuleSyntax.js'
 import { withRouteRules } from '../server/routeRules.js'
 import { loadTranslations, messageKeysUsed, translationGaps, LANG_DIR } from '../server/i18n.js'
+import { pageRouteTable } from '../server/pageRoutes.js'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.tylix'])
 
@@ -123,7 +124,33 @@ export async function runCheck({
     errorCount += diagnostics.length
     results.push({ file, source, kind, diagnostics })
   }
+
+  // The page route table (contract/router): a route ID used twice or a bad
+  // `id` in meta is an error in the page; a page that can never be shown is
+  // a warning. Pages that don't parse are reported above already.
+  const routeWarnings = []
+  if (paths.length === 0) {
+    try {
+      const table = await pageRouteTable(baseDir, { language: settings.compiler })
+      for (const p of table.problems) {
+        if (p.code === 'page-error') continue
+        if (p.severity !== 'error') {
+          routeWarnings.push(p)
+          continue
+        }
+        const entry = results.find((r) => path.relative(baseDir, r.file).split(path.sep).join('/') === p.file)
+        if (!entry) continue
+        const offset = entry.source.split('\n').slice(0, p.line - 1).reduce((n, l) => n + l.length + 1, 0) + p.column - 1
+        entry.diagnostics.push({ line: p.line, column: p.column, endLine: p.line, endColumn: p.column + 1, offset, length: 1, severity: 'error', message: p.message, origin: 'routes' })
+        errorCount++
+      }
+    } catch {
+      // A pages folder that can't be read is reported by the files above.
+    }
+  }
+
   return {
+    routeWarnings,
     files: results,
     errorCount,
     checked,
@@ -195,6 +222,7 @@ export async function check(args = []) {
     }
     if (lint && !lint.ok && lint.diagnostics.length === 0) out.push({ file: null, message: lint.output.trim(), origin: lint.command })
     if (result.i18n.error) out.push({ file: LANG_DIR, message: result.i18n.error, origin: 'i18n' })
+    for (const w of result.routeWarnings) out.push({ file: w.file, line: w.line, column: w.column, severity: 'warning', message: w.message, origin: 'routes' })
     console.log(JSON.stringify(out, null, 2))
   } else if (format === 'github') {
     for (const f of result.files) {
@@ -210,6 +238,7 @@ export async function check(args = []) {
     if (lint && !lint.ok && lint.diagnostics.length === 0) console.log(`::error title=${lint.command}::${escapeGithub(lint.output.trim())}`)
     if (result.i18n.error) console.log(`::error title=tylix i18n::${escapeGithub(result.i18n.error)}`)
     for (const line of gapLines(result.i18n.gaps)) console.log(`::warning title=tylix i18n::${escapeGithub(line)}`)
+    for (const w of result.routeWarnings) console.log(`::warning file=${w.file},line=${w.line},col=${w.column},title=tylix routes::${escapeGithub(w.message)}`)
   } else {
     if (result.settings.configError) {
       console.log(`⚠ Could not load the project config (${result.settings.configError.message}); checking with default compiler options.`)
@@ -231,6 +260,10 @@ export async function check(args = []) {
     if (gaps.length) {
       console.log(`\n⚠ ${LANG_DIR}`)
       for (const line of gaps) console.log(`  ${line}`)
+    }
+    if (result.routeWarnings.length) {
+      console.log('\n⚠ Page routes')
+      for (const w of result.routeWarnings) console.log(`  ${w.file}:${w.line}:${w.column}: ${w.message}`)
     }
     const bad = result.files.filter((f) => f.diagnostics.length > 0).length
     const what = result.typecheck ? 'parsed and typechecked' : 'parsed'

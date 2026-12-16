@@ -1,0 +1,450 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "id": "dashboard",
+      "path": "/dashboard",
+      "params": [],
+      "page": "Dashboard.tyx",
+      "source": "app/pages/Dashboard.tyx",
+      "layouts": [
+        "_layout.tyx"
+      ],
+      "title": "Dashboard",
+      "meta": {
+        "transition": "fade"
+      },
+      "permissions": [
+        "posts.view"
+      ],
+      "needs": [
+        "Auth"
+      ],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "home",
+      "path": "/home",
+      "params": [],
+      "page": "Home.tyx",
+      "source": "app/pages/Home.tyx",
+      "layouts": [
+        "_layout.tyx"
+      ],
+      "title": "Tylix",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "login",
+      "path": "/login",
+      "params": [],
+      "page": "Login.tyx",
+      "source": "app/pages/Login.tyx",
+      "layouts": [
+        "_layout.tyx"
+      ],
+      "title": "Log in",
+      "meta": {},
+      "permissions": [],
+      "needs": [
+        "Auth"
+      ],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "register",
+      "path": "/register",
+      "params": [],
+      "page": "Register.tyx",
+      "source": "app/pages/Register.tyx",
+      "layouts": [
+        "_layout.tyx"
+      ],
+      "title": "Create account",
+      "meta": {},
+      "permissions": [],
+      "needs": [
+        "Auth"
+      ],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "dashboard.mail",
+      "path": "/dashboard/mail",
+      "params": [],
+      "page": "dashboard/Mail.tyx",
+      "source": "app/pages/dashboard/Mail.tyx",
+      "layouts": [
+        "_layout.tyx"
+      ],
+      "title": null,
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "forgot-password",
+      "path": "/forgot-password",
+      "params": [],
+      "page": "forgot-password.tyx",
+      "source": "app/pages/forgot-password.tyx",
+      "layouts": [
+        "_layout.tyx"
+      ],
+      "title": "Forgot password",
+      "meta": {},
+      "permissions": [],
+      "needs": [
+        "Auth"
+      ],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "posts.index",
+      "path": "/posts",
+      "params": [],
+      "page": "posts/Index.tyx",
+      "source": "app/pages/posts/Index.tyx",
+      "layouts": [
+        "_layout.tyx"
+      ],
+      "title": "Posts",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "reset-password",
+      "path": "/reset-password",
+      "params": [],
+      "page": "reset-password.tyx",
+      "source": "app/pages/reset-password.tyx",
+      "layouts": [
+        "_layout.tyx"
+      ],
+      "title": "Reset password",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "posts.$id",
+      "path": "/posts/:id",
+      "params": [
+        "id"
+      ],
+      "page": "posts/[id].tyx",
+      "source": "app/pages/posts/[id].tyx",
+      "layouts": [
+        "_layout.tyx"
+      ],
+      "title": "{{ post.ok ? post.data.title : 'Post' }}",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "home",
+      "path": "/",
+      "params": [],
+      "page": "Home.tyx",
+      "source": "app/pages/Home.tyx",
+      "layouts": [
+        "_layout.tyx"
+      ],
+      "title": "Tylix",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file",
+      "alias": "home"
+    }
+  ],
+  "api": [
+    {
+      "method": "POST",
+      "path": "/api/register",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/login",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/refresh",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/logout",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/verify-email",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/forgot-password",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/reset-password",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/me",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/resend-verification",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/sessions",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/auth/sessions/:id",
+      "params": [
+        "id"
+      ],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/logout-all",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/change-password",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/providers",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/oauth/:provider",
+      "params": [
+        "provider"
+      ],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/oauth/:provider/callback",
+      "params": [
+        "provider"
+      ],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/hello",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/posts",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/posts/:id",
+      "params": [
+        "id"
+      ],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/posts",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/posts/:id",
+      "params": [
+        "id"
+      ],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/posts/:id",
+      "params": [
+        "id"
+      ],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/public/posts",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/public/posts/:id",
+      "params": [
+        "id"
+      ],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/uploads",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/product",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/product",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/product/:id",
+      "params": [
+        "id"
+      ],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/product/:id",
+      "params": [
+        "id"
+      ],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/product/:id",
+      "params": [
+        "id"
+      ],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/stats",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    }
+  ]
+}

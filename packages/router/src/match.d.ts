@@ -27,6 +27,8 @@ export interface RouteProblem {
   code: 'path-type' | 'path-absolute' | 'empty-param' | 'duplicate-param' | 'duplicate-id' | 'unreachable'
   severity: 'error' | 'warning'
   message: string
+  /** duplicate-id and unreachable: the index of the earlier route. */
+  other?: number
 }
 export function validateRoutes(routes: RouteDefinition[]): RouteProblem[]
 
@@ -66,3 +68,28 @@ export function pageRoute(file: string): string
 export function pageRouteId(file: string): string
 /** Folder pages in discovery order -> match order: fewer params first, then discovery order. */
 export function rankPages<R extends { path: string }>(pages: R[]): R[]
+
+/** A redirect: `from` a pattern, `to` a same-origin path pattern using `from`'s params. */
+export interface Redirect {
+  from: string
+  to: string
+  /** 301, 302, 303, 307 or 308; 302 when left out. */
+  status?: number
+}
+export const REDIRECT_STATUSES: number[]
+export const DEFAULT_REDIRECT_STATUS: 302
+export interface RedirectProblem {
+  index: number
+  code: 'path-type' | 'path-absolute' | 'empty-param' | 'duplicate-param' | 'unreachable' | 'to-path' | 'to-param' | 'status' | 'loop' | 'chain'
+  severity: 'error' | 'warning'
+  message: string
+  other?: number
+}
+export function validateRedirects(redirects: Redirect[]): RedirectProblem[]
+export interface Redirects {
+  readonly redirects: Redirect[]
+  /** The earliest redirect whose `from` fits, with the Location to send (the request's query string kept), or null. */
+  match(pathname: string, search?: string): { redirect: Redirect; status: number; location: string } | null
+}
+/** Throws a RouterError when validateRedirects finds errors. */
+export function createRedirects(redirects: Redirect[]): Redirects

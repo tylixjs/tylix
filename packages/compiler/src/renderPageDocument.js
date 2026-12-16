@@ -74,6 +74,20 @@ const PAGE_SOURCE = fs
   .readFileSync(path.join(__dirname, 'runtime', 'page.js'), 'utf-8')
   .replace(/export\s+/g, '')
 
+// Client navigation: one engine per runtime file (navigation.engine). The
+// classic one is T2's; the router one is @tylix/router/native, in a scope
+// of its own, plus the file that renders .tyx pages for it.
+const NAVIGATION_SOURCES = {
+  classic: fs.readFileSync(path.join(__dirname, 'runtime', 'navigationClassic.js'), 'utf-8').replace(/export\s+/g, ''),
+  router: `var __tylixRouterNative = (function () {
+${fs.readFileSync(fileURLToPath(import.meta.resolve('@tylix/router/native')), 'utf-8').replace(/^export\s+/gm, '')}
+return { createNavigator: createNavigator, NAVIGATION_STATUSES: NAVIGATION_STATUSES };
+})();
+
+${fs.readFileSync(path.join(__dirname, 'runtime', 'navigationRouter.js'), 'utf-8').replace(/export\s+/g, '')}`,
+}
+export const NAVIGATION_ENGINES = Object.keys(NAVIGATION_SOURCES)
+
 // Attaches a class's module-level helpers (see withHelpers) to a fresh
 // instance, so templates can call them: a bare `formatPrice(x)` in a
 // template compiles to `instance.formatPrice(x)`.
@@ -104,6 +118,10 @@ function __tylixExpose(instance, cls, meta) {
       if (!(helper in instance)) instance[helper] = __tylixI18nHelpers[helper];
     }
   }
+  // router, with the router navigation engine (runtime/navigationRouter.js).
+  if (typeof __tylixRouterHelpers !== "undefined" && !("router" in instance)) {
+    instance.router = __tylixRouterHelpers.router;
+  }
   var hook = __tylixHook();
   if (hook && hook.register) {
     try { hook.register(instance, meta || { kind: "component", name: cls && cls.name }, __tylixRuntime); } catch (e) {}
@@ -117,8 +135,9 @@ function __tylixAttach(instance, node) {
   }
 }`
 
-// Everything every page runs before its own code, in order.
-const RUNTIME_CODE = [
+// Everything every page runs before its own code, in order, for each
+// navigation engine.
+const runtimeCode = (engine) => [
   RUNTIME_SOURCE,
   I18N_SOURCE,
   VALIDATION_SOURCE,
@@ -131,8 +150,22 @@ const RUNTIME_CODE = [
   PERMISSIONS_SOURCE,
   USE_CHANNEL_SOURCE,
   PAGE_SOURCE,
+  NAVIGATION_SOURCES[engine],
 ].join('\n\n')
-const RUNTIME_HASH = crypto.createHash('sha256').update(RUNTIME_CODE).digest('hex').slice(0, 12)
+const RUNTIMES = Object.fromEntries(
+  NAVIGATION_ENGINES.map((engine) => {
+    const code = runtimeCode(engine)
+    return [engine, { code, hash: crypto.createHash('sha256').update(code).digest('hex').slice(0, 12) }]
+  }),
+)
+// The inline runtime (a page without shared assets never navigates).
+const RUNTIME_CODE = RUNTIMES.classic.code
+
+function runtimeFor(engine) {
+  const runtime = RUNTIMES[engine ?? 'classic']
+  if (!runtime) throw new Error(`navigation.engine must be ${NAVIGATION_ENGINES.map((e) => `"${e}"`).join(' or ')}, got ${JSON.stringify(engine)}`)
+  return runtime
+}
 
 // The app's translations, set up before any page code runs.
 function i18nSetup(i18n) {
@@ -1004,14 +1037,18 @@ export async function renderSharedAssets({
   language: languageOption = {},
   // Dev only: source markers, so the dev server can place browser errors.
   sourceMarkers = false,
+  // navigation.engine: which client navigation the runtime file carries,
+  // 'classic' (the default) or 'router' (@tylix/router/native).
+  navigationEngine = 'classic',
 } = {}) {
+  const runtime = runtimeFor(navigationEngine)
   const language = normalizeLanguageOptions(languageOption ?? {})
   const capabilityDefinitions = await loadCapabilityDefinitions(capabilitiesDir, language)
   const names = Object.keys(components)
   const compiled = compileChildren(components, sharedClassName, language, sourceMarkers)
   const registrations = registrationCode(names.map((name, i) => ({ name, compiled: compiled[i] })))
   checkSegments([
-    { name: 'runtime', code: RUNTIME_CODE },
+    { name: 'runtime', code: runtime.code },
     { name: 'capability definitions', code: capabilityDefinitions },
     { name: 'app/useApi helpers', code: apiHelpers },
     ...compiled.map((c, i) => ({ name: `component <${names[i]}>`, code: c.classSource })),
@@ -1037,7 +1074,7 @@ ${registrations}
   }
   const appHash = shortHash(appCode)
   return {
-    runtime: { file: `runtime.${RUNTIME_HASH}.js`, hash: RUNTIME_HASH, code: RUNTIME_CODE },
+    runtime: { file: `runtime.${runtime.hash}.js`, hash: runtime.hash, code: runtime.code },
     app: { file: `app.${appHash}.js`, hash: appHash, code: appCode },
     components: { ...components },
   }

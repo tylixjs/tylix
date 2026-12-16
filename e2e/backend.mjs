@@ -272,6 +272,28 @@ try {
     }
   })
 
+  // The route table (contract/router/manifest.md): pages from app/pages, API
+  // routes from the backend's TYLIX_DESCRIBE. Golden per backend
+  // (TYLIX_UPDATE_GOLDEN=1 rewrites it); the pages are the same on both.
+  await report.step(`tylix routes lists the pages and the ${P.label} API routes`, async () => {
+    const out = path.join(APP, '.tylix', 'routes.json')
+    const code = await run(process.execPath, [CLI, 'routes:export', '--out', out])
+    check(code === 0, `routes:export failed (see ${LOG})`)
+    const text = fs.readFileSync(out, 'utf8')
+    const manifest = JSON.parse(text)
+    check(manifest.api.some((r) => r.method === 'GET' && r.path === '/api/hello' && r.source === BACKEND), `no GET /api/hello from ${BACKEND} in ${out}`)
+    const golden = path.join(ROOT, 'contract', 'router', 'golden', `starter.${BACKEND}.json`)
+    if (process.env.TYLIX_UPDATE_GOLDEN) fs.writeFileSync(golden, text)
+    check(fs.existsSync(golden) && fs.readFileSync(golden, 'utf8') === text, `${out} differs from ${path.relative(ROOT, golden)} (TYLIX_UPDATE_GOLDEN=1 to accept it)`)
+    const otherBackend = BACKEND === 'rust' ? 'go' : 'rust'
+    const other = path.join(ROOT, 'contract', 'router', 'golden', `starter.${otherBackend}.json`)
+    if (fs.existsSync(other)) {
+      check(JSON.stringify(JSON.parse(fs.readFileSync(other, 'utf8')).pages) === JSON.stringify(manifest.pages), `the pages differ from starter.${otherBackend}.json`)
+    }
+    const checked = await run(process.execPath, [CLI, 'routes:check', '--compare'])
+    check(checked === 0, `routes:check --compare failed (see ${LOG})`)
+  })
+
   if (P.check) {
     await report.step(`tylix check runs ${P.check} on server/`, async () => {
       const code = await run(process.execPath, [CLI, 'check'])

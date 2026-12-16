@@ -20,6 +20,113 @@ All Tylix packages share one version number and are released together.
   - a bad `%` escape in a param is a 400.
 - `@tylix/core`'s server router now matches through it, at the same speed.
 
+### New: `tylix routes` and friends
+- `tylix routes` lists every route of the app in the order it is matched:
+  the API routes, then redirects, then the pages, with their method, path, route ID, auth
+  and source file. It works with the Node, Rust and Go backends (a Rust or
+  Go backend's routes come from its own build). `--pages`, `--api` and
+  `--json` narrow it down.
+- `tylix routes:check` finds route problems, with file, line and column:
+  - two pages with the same route ID;
+  - a page that can never be shown, because an earlier page or a `GET` API
+    route takes all its URLs (`/a/:id` before `/a/:slug`);
+  - an API route that an earlier one hides.
+  `--format=github` prints annotations for CI. `--compare` checks that the
+  new router matches sampled URLs exactly as pages are served today.
+- `tylix routes:explain /posts/7` says which route answers a URL, its
+  params, layout and guards, which later routes it beats, and, when nothing
+  matches, which not-found page is shown.
+- `tylix routes:graph` draws the pages by layout (`--format=mermaid` or
+  `dot` too). `tylix routes:export` writes the route manifest as JSON
+  (`contract/router/manifest.md`).
+- A page can name its route: `meta` / `id "posts.show"`. Otherwise the ID
+  comes from the file (`posts/[id].tyx` is `posts.$id`).
+- `tylix check` now reports duplicate and malformed route IDs in the page,
+  and pages that can never be shown as warnings. `tylix doctor` has a
+  "page routes" line.
+- The page bundle's `pages` entries now also carry each route's ID, source,
+  layout, title, meta, permissions, needs and prefetch, and the manifest a
+  `buildId`. Servers that don't read them are unaffected (still format 2).
+
+### New: redirects, on every backend
+- `router.redirects` in tylix.config sends old URLs on before any page
+  renders, on Node, Rust and Go alike:
+  ```js
+  router: {
+    redirects: [
+      { from: '/old-posts/:id', to: 'posts.$id', status: 301 },
+      { from: '/legacy', to: '/about' },
+    ],
+  }
+  ```
+  `to` is a path on the same site or a page route ID. Params are carried
+  over by name and the query string is kept. The status is 302 unless you
+  give 301, 303, 307 or 308. Redirects answer `GET` and `HEAD` after the
+  API routes and before the pages.
+- `tylix make:redirect /old /new [--status=301]` adds one to tylix.config,
+  after checking it.
+- `tylix routes`, `routes:check` and `routes:explain` show redirects. Errors
+  include a `to` with a param that `from` doesn't have, an unknown route ID
+  and a loop. Chains and redirects that an API route or an earlier redirect
+  hides are warnings. A redirect with an error stops `tylix build`.
+- A `to` can never send a visitor to another site: characters such as `\`
+  are percent-encoded in the `Location` header.
+- Hosted frontends (React, Vue, Svelte, Angular) don't get redirects yet.
+  They come with their router adapters.
+
+### New: Rust and Go routers
+- The Rust crate `tylix-router` and the Go package `go.tylix.dev/router` match
+  routes exactly as `@tylix/router` does, with only the standard library.
+  All three pass the same 136 contract vectors (`node contract/router/run.mjs`).
+- Rust and Go page matching now goes through them: a route tree, instead
+  of a scan of every page in order. Nothing changes for apps: the HTTP
+  contract passes unchanged on all five targets.
+
+### New: the router's navigation engine for `.tyx` pages (opt-in)
+- `navigation: { mode: 'client', engine: 'router' }` moves client
+  navigation to `@tylix/router/native`, the engine every Tylix frontend
+  will share. Links, back and forward, prefetch, View Transitions,
+  `tylix:beforenavigate` and `tylix:navigate` work as before. It adds:
+  - `navigateTo()` and `router.navigate()` resolve to `{ status }`: one of
+    `completed`, `redirected`, `cancelled`, `blocked`, `superseded`,
+    `failed` or `reloaded`;
+  - a newer navigation supersedes one in flight and aborts its request;
+  - leave guards: `onMount { return router.block(() => this.dirty) }`
+    blocks links and `navigateTo`, moves back and forward back, and asks
+    before the tab closes;
+  - focus moves to the new page (its `[autofocus]` element or first
+    heading), and the title is still announced;
+  - `tylix:navigateerror` with `{ url, from, trigger, error }` when a
+    request or a page fails;
+  - `router.state` (`idle` or `loading`, `to`, `from`) for templates, and
+    `router.navigate({ to, transition: false })` to skip a View Transition.
+- When things go wrong (router engine):
+  - after a deploy, `tylix:updateavailable` fires before the page loads in
+    full from the new build;
+  - when the server answers 503 (maintenance) or the browser is offline,
+    `tylix:navigateerror` carries `status`, `retryAfter` and `offline`.
+    Cancel it to keep the visitor on the page and show your own notice.
+    Otherwise the URL loads normally;
+  - hovering links no longer prefetches with Save-Data on or on a 2G
+    connection, and at most 20 prefetched pages are kept.
+- Pages with a `permissions` block now navigate without a reload: the
+  server checks the visitor first, on Node, Rust and Go. A visitor who
+  isn't signed in goes to `/login?next=…`, after one try to refresh the
+  session. A visitor without the permission sees the forbidden screen at
+  the page's address. A normal page load is unchanged.
+- With `ssr: true`, a navigation also asks `GET /_tylix/nav?url=…` for the
+  next page's data. The server renders the page for the visitor and sends
+  back what it loaded, while the page itself downloads, so the browser
+  doesn't make those calls again. Served by Node, Rust and Go.
+- `"classic"` stays the default in 2.x. The runtime file carries one
+  engine or the other. With the router engine it is 3.5 KB larger gzipped
+  (62.3 KB).
+
+### Fix: new Rust apps compile again
+- A Rust app created now failed to build: `tylix-macros` used a `syn`
+  feature that only other crates happened to turn on, and current
+  `serde_derive` no longer does. It now builds on its own.
+
 ### Fix: server-rendered pages carry the visitor's `<html lang>`
 - With translations and `ssr: true`, the HTML now arrives with
   `<html lang="fr">` for a French visitor, on Node, Rust and Go. It used

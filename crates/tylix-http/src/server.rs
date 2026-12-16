@@ -276,33 +276,8 @@ impl Inner {
         if navigation_fetch || info.method != Method::GET {
             return page(Body::from(html));
         }
-        let load = {
-            let (in_process, info, headers) = (self.in_process.clone(), info.clone(), headers.clone());
-            let assets = self.page_assets.clone();
-            move |url: String| -> LoadFuture {
-                let (in_process, info, headers, assets) = (in_process.clone(), info.clone(), headers.clone(), assets.clone());
-                Box::pin(async move {
-                    if url.starts_with("/_tylix/assets/") {
-                        return match assets.get(&url) {
-                            Some(bytes) => (200, bytes.to_vec()),
-                            None => (404, Vec::new()),
-                        };
-                    }
-                    match in_process_get(&in_process, &info, &headers, &url, &PAGE_VISITOR).await {
-                        Some((status, body)) => (status.as_u16(), body),
-                        None => (500, br#"{"error":"Server error"}"#.to_vec()),
-                    }
-                })
-            }
-        };
-        let scheme = if self.config.trust_proxy && header("x-forwarded-proto") == Some("https") { "https" } else { "http" };
-        let origin = header("host").map(|host| format!("{scheme}://{host}")).unwrap_or_else(|| "http://localhost".into());
-        let visitor = (
-            header("user-agent").unwrap_or("").to_string(),
-            header("accept-language").unwrap_or("").to_string(),
-            // setLocale() in a page keeps the visitor's choice here, for t().
-            locale_cookie(header("cookie").unwrap_or("")),
-        );
+        let load = self.page_loader(info, headers);
+        let (origin, visitor) = self.page_visitor(headers);
         let document = Bytes::from(html);
         let (part_tx, mut part_rx) = tokio::sync::mpsc::unbounded_channel::<PagePart>();
         // Its own task: the render goes on while the top is being sent.
@@ -367,6 +342,89 @@ impl Inner {
             .insert(HeaderName::from_static("x-accel-buffering"), HeaderValue::from_static("no"));
         res.extensions_mut().insert(Streamed);
         res
+    }
+
+    // What a page render worker's `load` calls: the app's own routes,
+    // in-process, as the visitor of `headers`, and the shared assets.
+    fn page_loader(&self, info: &RequestInfo, headers: &HeaderMap) -> impl Fn(String) -> LoadFuture + Send + Sync + 'static {
+        let (in_process, info, headers) = (self.in_process.clone(), info.clone(), headers.clone());
+        let assets = self.page_assets.clone();
+        move |url: String| -> LoadFuture {
+            let (in_process, info, headers, assets) = (in_process.clone(), info.clone(), headers.clone(), assets.clone());
+            Box::pin(async move {
+                if url.starts_with("/_tylix/assets/") {
+                    return match assets.get(&url) {
+                        Some(bytes) => (200, bytes.to_vec()),
+                        None => (404, Vec::new()),
+                    };
+                }
+                match in_process_get(&in_process, &info, &headers, &url, &PAGE_VISITOR).await {
+                    Some((status, body)) => (status.as_u16(), body),
+                    None => (500, br#"{"error":"Server error"}"#.to_vec()),
+                }
+            })
+        }
+    }
+
+    // The origin a page renders at, and its visitor: user agent,
+    // Accept-Language and the tylix_locale cookie.
+    fn page_visitor(&self, headers: &HeaderMap) -> (String, (String, String, String)) {
+        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+        let scheme = if self.config.trust_proxy && header("x-forwarded-proto") == Some("https") { "https" } else { "http" };
+        let origin = header("host").map(|host| format!("{scheme}://{host}")).unwrap_or_else(|| "http://localhost".into());
+        let visitor = (
+            header("user-agent").unwrap_or("").to_string(),
+            header("accept-language").unwrap_or("").to_string(),
+            // setLocale() in a page keeps the visitor's choice here, for t().
+            locale_cookie(header("cookie").unwrap_or("")),
+        );
+        (origin, visitor)
+    }
+
+    // GET /_tylix/nav?url=<path> (contract/pages/navigation-data.md): with
+    // `ssr`, the page at `url` rendered for this visitor, keeping only
+    // { page, loads }. Not a page: 404; no data: 204.
+    async fn navigation_data(&self, renderer: &Arc<RenderPool>, info: &RequestInfo, headers: &HeaderMap) -> Response {
+        let finish = |mut res: Response| {
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            res
+        };
+        let not_found = || finish(json_response(StatusCode::NOT_FOUND, json!({ "error": "Not found" })));
+        let query = info.url.find('?').map_or("", |at| &info.url[at + 1..]);
+        let target = tylix_router::parse_query(query)
+            .into_iter()
+            .find(|(key, _)| key == "url")
+            .and_then(|(_, values)| values.into_iter().next())
+            .filter(|t| t.starts_with('/') && !t.starts_with("//") && !t.chars().any(|c| c == '\\' || c.is_whitespace()));
+        let Some(target) = target else {
+            return finish(json_response(StatusCode::BAD_REQUEST, json!({ "error": "url must be a path on this site." })));
+        };
+        let path = target.split('?').next().unwrap_or("/");
+        let Some(pages) = &self.pages else { return not_found() };
+        // A redirect answers that URL first, as for a request.
+        if pages.redirect_for(path, "").is_some() {
+            return not_found();
+        }
+        let Ok(Some(page)) = pages.match_page(path) else { return not_found() };
+        let Some(html) = self.render_page(&page.file, &page.props, info) else { return not_found() };
+        let load = self.page_loader(info, headers);
+        let (origin, visitor) = self.page_visitor(headers);
+        let outcome = renderer
+            .render_page(&target, &origin, (&visitor.0, &visitor.1, &visitor.2), &html, &load, None)
+            .await;
+        let data = match outcome {
+            RenderOutcome::Page { html, .. } => payload_data(&html),
+            _ => None,
+        };
+        match data {
+            Some(data) => finish(json_response(StatusCode::OK, data)),
+            None => {
+                let mut res = Response::new(Body::empty());
+                *res.status_mut() = StatusCode::NO_CONTENT;
+                finish(res)
+            }
+        }
     }
 
     // The app's errors/<status> page with the six error props, or None.
@@ -697,10 +755,43 @@ impl Inner {
             if let Some(res) = self.pwa_file(&info.path) {
                 return res;
             }
+            // /_tylix/nav: a page's data for client navigation, with `ssr`.
+            if info.path == "/_tylix/nav" {
+                if let Some(renderer) = &self.page_renderer {
+                    return self.navigation_data(renderer, info, headers).await;
+                }
+            }
+            // router.redirects (contract/router): before pages, the query
+            // string kept.
+            if let Some(pages) = &self.pages {
+                let search = info.url.find('?').map_or("", |at| &info.url[at..]);
+                if let Some((status, location)) = pages.redirect_for(&info.path, search) {
+                    let mut res = Response::new(Body::empty());
+                    *res.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::FOUND);
+                    if let Ok(location) = HeaderValue::from_str(&location) {
+                        res.headers_mut().insert(header::LOCATION, location);
+                    }
+                    return res;
+                }
+            }
             if let Some(pages) = &self.pages {
                 match pages.match_page(&info.path) {
                     Err(_) => return failure_response(Failure::BadRequest),
                     Ok(Some(page)) => {
+                        // The page's `permissions` block, on client
+                        // navigation (contract/pages/guards.md).
+                        if !page.permissions.is_empty()
+                            && pages.manifest().permissions_enforced
+                            && headers.contains_key("x-tylix-navigation")
+                        {
+                            let session = page_session(&self.in_process, info, headers).await;
+                            if let Some((status, body)) = tylix_pages::guard::check(&session, &page.permissions, &info.url) {
+                                let mut res = json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN), body);
+                                res.headers_mut()
+                                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                                return res;
+                            }
+                        }
                         return match self.render_page(&page.file, &page.props, info) {
                             Some(html) => match &self.page_renderer {
                                 Some(renderer) => self.server_render_page(renderer, html, info, headers).await,
@@ -978,6 +1069,31 @@ async fn session_user(cell: &OnceLock<InProcess>, info: &RequestInfo, headers: &
         return None;
     }
     serde_json::from_slice::<Value>(&body).ok().filter(Value::is_object)
+}
+
+// { page, loads } from a server-rendered document's payload
+// (window.__TYLIX_PAGE_SSR__), or None; as Node's payloadData.
+fn payload_data(html: &str) -> Option<Value> {
+    const MARK: &str = "<script>window.__TYLIX_PAGE_SSR__=";
+    let start = html.find(MARK)? + MARK.len();
+    let end = start + html[start..].find("</script>")?;
+    let payload: Value = serde_json::from_str(&html[start..end]).ok()?;
+    let loads = payload.get("loads").filter(|l| l.is_array()).cloned().unwrap_or_else(|| json!([]));
+    Some(json!({ "page": payload.get("page").cloned().unwrap_or(Value::Null), "loads": loads }))
+}
+
+// The visitor's session for a page guard: the app's own GET /api/me,
+// in-process with the request's credentials.
+async fn page_session(cell: &OnceLock<InProcess>, info: &RequestInfo, headers: &HeaderMap) -> tylix_pages::guard::Session {
+    use tylix_pages::guard::Session;
+    match in_process_get(cell, info, headers, "/api/me", &VISITOR).await {
+        Some((StatusCode::OK, body)) => serde_json::from_slice::<Value>(&body)
+            .ok()
+            .filter(Value::is_object)
+            .map_or(Session::Unknown, Session::User),
+        Some((StatusCode::UNAUTHORIZED, _)) => Session::SignedOut,
+        _ => Session::Unknown,
+    }
 }
 
 // The standard hosted-frontend document (contract/frontend/README.md,

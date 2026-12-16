@@ -445,6 +445,18 @@ export async function doctor() {
       )
       return `${pages.length} .tyx page(s)`
     })
+    // The page route table (contract/router): IDs, and pages that can
+    // never be shown. `tylix routes:check` lists every problem.
+    await check('page routes', async () => {
+      const { pageRouteTable } = await import('../server/pageRoutes.js')
+      const { withRouteRules } = await import('../server/routeRules.js')
+      const { routes, problems } = await pageRouteTable(baseDir, { language: withRouteRules(config?.compiler, baseDir) })
+      const errors = problems.filter((p) => p.severity === 'error')
+      const first = (list) => `${list[0].file}:${list[0].line}: ${list[0].message}${list.length > 1 ? ` (and ${list.length - 1} more: run "tylix routes:check")` : ''}`
+      if (errors.length) throw new Error(first(errors))
+      if (problems.length) return warn(first(problems))
+      return `${routes.length} route(s), no conflicts`
+    })
   } else {
     const frontendDir = resolveViewsDir(baseDir)
     let adapter = null

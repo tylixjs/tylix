@@ -42,6 +42,25 @@ pub struct Manifest {
     /// run the same `compiler`.
     #[serde(default)]
     pub built_with: BuiltWith,
+    /// `router.redirects` from tylix.config, route IDs already turned into
+    /// paths (contract/router/README.md, "Redirects"). Bundles built after
+    /// 2.6.0.
+    #[serde(default)]
+    pub redirects: Vec<RedirectEntry>,
+    /// The app has roles and permissions (app/permissions): a page's
+    /// `permissions` block is checked on client navigation
+    /// (contract/pages/guards.md). Bundles built after 2.6.0.
+    #[serde(default)]
+    pub permissions_enforced: bool,
+}
+
+/// A redirect: `to` uses `from`'s params; `status` is 302 when absent.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RedirectEntry {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub status: Option<u16>,
 }
 
 /// `builtWith`: the package versions that built the bundle.
@@ -60,6 +79,9 @@ pub struct PageEntry {
     pub file: String,
     #[serde(default)]
     pub params: Vec<String>,
+    /// The page's `permissions` block (contract/router/manifest.md).
+    #[serde(default)]
+    pub permissions: Vec<String>,
 }
 
 /// A `_not-found` page and the folder it covers.

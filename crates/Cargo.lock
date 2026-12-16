@@ -3001,6 +3001,7 @@ dependencies = [
  "tylix-auth",
  "tylix-core",
  "tylix-pages",
+ "tylix-router",
  "uuid",
 ]
 
@@ -3039,7 +3040,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tylix-router",
  "zstd",
+]
+
+[[package]]
+name = "tylix-router"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

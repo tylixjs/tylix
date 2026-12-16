@@ -65,6 +65,7 @@
     "@tylix/mail": "^2.6.0",
     "@tylix/orm": "^2.6.0",
     "@tylix/pwa": "^2.6.0",
+    "@tylix/router": "^2.6.0",
     "@tylix/shared": "^2.6.0",
     "jsdom": "^29.1.1"
   }

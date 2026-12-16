@@ -40,6 +40,7 @@
     "test": "node --test src/*.test.js src/**/*.test.js"
   },
   "dependencies": {
+    "@tylix/router": "^2.6.0",
     "@tylix/shared": "^2.6.0",
     "typescript": "^5.9.3"
   },

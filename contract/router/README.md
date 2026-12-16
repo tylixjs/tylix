@@ -6,10 +6,14 @@ Every implementation must give the answers in `vectors.json`:
 
 - `@tylix/router/match`
 - `@tylix/core`'s server `Router`
-- The Rust and Go page matchers (to be wired to the vectors in RT3)
+- The Rust crate `tylix-router` and the Go package `go.tylix.dev/router`, which the Rust and Go page servers match through (RT3)
 - The framework adapters (RT6)
 
+`node contract/router/run.mjs` (`--only node,rust,go`) runs every implementation against every case; `cargo test -p tylix-router` and `go test ./router` check the same.
+
 `scripts/router-vectors.mjs` writes that file. The expected answers are written in the script by hand, and the script fails if the JS matcher disagrees with any of them. `npm run test:contract` runs it with `--check`.
+
+The route manifest that `tylix routes` prints and the page bundle carries is in [manifest.md](manifest.md) (step RT2).
 
 These rules describe what Node, Rust and Go already did before the router existed: no app changes behavior. Once released, they are permanent (gate RG2). Anything new, such as redirecting `/posts/` to `/posts`, comes as an explicit, opt-in addition.
 
@@ -91,4 +95,19 @@ This is the order the CLI writes into the page bundle and registers in the serve
 | `duplicate-id` | error | two routes with the same `id` (reported on the later one) |
 | `unreachable` | warning | an earlier route matches every path this one does |
 
-`createMatcher` refuses a table with errors and allows warnings, as folder apps have always been allowed to have them. `tylix routes:check` will report warnings (RT2).
+`duplicate-id` and `unreachable` also carry `other`: the index of the earlier route. The vectors check `index` and `code` only.
+
+`createMatcher` refuses a table with errors and allows warnings, as folder apps have always been allowed to have them. `tylix routes:check` reports the warnings ([manifest.md](manifest.md), "Problems").
+
+## Redirects (`redirects`)
+
+`router.redirects` in `tylix.config`: an ordered table of `{ from, to, status }`. A server applies it to `GET` and `HEAD` requests that no API route took, **before** pages.
+
+- `from` is a pattern, matched by the rules above: the earliest redirect whose `from` fits wins.
+- `to` is a path pattern on the same site: it starts with `/`, not `//`, and has no `\`, `?` or `#`. Every `:name` in it must be a param of `from`. A route ID (`posts.$id`) is turned into its page's path by the CLI, so servers only see paths.
+- `status` is 301, 302, 303, 307 or 308; 302 when absent.
+- The answer has that status, an empty body and `Location`: `to` with each `:name` replaced by the segment `from` took for it, **as written** (still percent-encoded; a bad escape is no error here), followed by the request's query string. In that text, every byte outside `A-Z a-z 0-9 - . _ ~ ! $ & ' ( ) * + , ; = : @ %` (plus `/` and `?` in the query string) is percent-encoded, so a `\` can never turn the path into `//host`.
+
+The vectors give a table and request targets (a path and a query string), each with the expected `{ status, location }` or `null`. `contract/http` checks the same on the fixture app (`http.redirects.*`), byte for byte on every backend.
+
+Checked by the CLI, never by servers (`tylix routes:check`, `tylix build`): `to-path`, `to-param`, `status`, `loop` (it leads back to itself) and `unknown-id` are errors; `unreachable`, `chain` (it leads to another redirect), `shadowed-by-redirect` (a page it hides) and `redirect-shadowed-by-api` are warnings. A server leaves out a redirect it can't use safely.

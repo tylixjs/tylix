@@ -1,0 +1,234 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "id": "about",
+      "path": "/about",
+      "params": [],
+      "page": "About.tyx",
+      "source": "app/pages/About.tyx",
+      "layouts": [],
+      "title": "About",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "home",
+      "path": "/home",
+      "params": [],
+      "page": "Home.tyx",
+      "source": "app/pages/Home.tyx",
+      "layouts": [],
+      "title": "Home",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "marker",
+      "path": "/marker",
+      "params": [],
+      "page": "Marker.tyx",
+      "source": "app/pages/Marker.tyx",
+      "layouts": [],
+      "title": "Marker",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "docs.index",
+      "path": "/docs",
+      "params": [],
+      "page": "docs/Index.tyx",
+      "source": "app/pages/docs/Index.tyx",
+      "layouts": [],
+      "title": "Docs",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "posts.index",
+      "path": "/posts",
+      "params": [],
+      "page": "posts/Index.tyx",
+      "source": "app/pages/posts/Index.tyx",
+      "layouts": [],
+      "title": "Posts",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "posts.new",
+      "path": "/posts/new",
+      "params": [],
+      "page": "posts/new.tyx",
+      "source": "app/pages/posts/new.tyx",
+      "layouts": [],
+      "title": "New post",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "posts.$id",
+      "path": "/posts/:id",
+      "params": [
+        "id"
+      ],
+      "page": "posts/[id].tyx",
+      "source": "app/pages/posts/[id].tyx",
+      "layouts": [],
+      "title": "Post",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "teams.$team.members.$id",
+      "path": "/teams/:team/members/:id",
+      "params": [
+        "team",
+        "id"
+      ],
+      "page": "teams/[team]/members/[id].tyx",
+      "source": "app/pages/teams/[team]/members/[id].tyx",
+      "layouts": [],
+      "title": "Member",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file"
+    },
+    {
+      "id": "home",
+      "path": "/",
+      "params": [],
+      "page": "Home.tyx",
+      "source": "app/pages/Home.tyx",
+      "layouts": [],
+      "title": "Home",
+      "meta": {},
+      "permissions": [],
+      "needs": [],
+      "prefetch": [],
+      "idFrom": "file",
+      "alias": "home"
+    }
+  ],
+  "redirects": [
+    {
+      "from": "/old-posts/:id",
+      "to": "/posts/:id",
+      "status": 301,
+      "target": "posts.$id"
+    },
+    {
+      "from": "/legacy",
+      "to": "/about",
+      "status": 302
+    },
+    {
+      "from": "/go/:to",
+      "to": "/:to",
+      "status": 308
+    },
+    {
+      "from": "/conformance/:name",
+      "to": "/docs",
+      "status": 307
+    }
+  ],
+  "api": [
+    {
+      "method": "GET",
+      "path": "/conformance/forbidden",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "GET",
+      "path": "/conformance/maintenance",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "GET",
+      "path": "/conformance/boom",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conformance/echo",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conformance/signup",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/conformance/big",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/conformance/small",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/conformance/slow",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/conformance/stuck",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    }
+  ]
+}

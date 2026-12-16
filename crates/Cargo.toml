@@ -2,7 +2,7 @@
 # pass the contract in ../contract before it is used by an app.
 [workspace]
 resolver = "3"
-members = ["tylix-auth", "tylix-core", "tylix-pages", "tylix-http", "tylix-db", "tylix-macros", "tylix-mail", "tylix"]
+members = ["tylix-auth", "tylix-core", "tylix-router", "tylix-pages", "tylix-http", "tylix-db", "tylix-macros", "tylix-mail", "tylix"]
 
 [workspace.package]
 version = "0.1.0"
@@ -43,6 +43,7 @@ aes-gcm = "0.10"
 regex = "1"
 sha1 = "0.10"
 tylix-core = { path = "tylix-core" }
+tylix-router = { path = "tylix-router" }
 tylix-pages = { path = "tylix-pages" }
 tylix-http = { path = "tylix-http" }
 tylix-auth = { path = "tylix-auth" }

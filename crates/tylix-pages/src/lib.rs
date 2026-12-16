@@ -17,6 +17,7 @@
 
 mod assets;
 mod bundle;
+pub mod guard;
 mod manifest;
 pub mod pack;
 mod props;

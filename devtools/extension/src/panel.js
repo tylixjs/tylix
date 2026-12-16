@@ -130,7 +130,7 @@
   // an 'island' event the same for a lazy component once it was seen. An
   // 'error' event is a {{#try}} block that caught an error and shows its
   // catch content.
-  const NAV_LABELS = { navigate: 'swap', prefetch: 'prefetch', reload: 'full load', cancelled: 'cancelled', error: 'caught error' }
+  const NAV_LABELS = { navigate: 'swap', prefetch: 'prefetch', reload: 'full load', cancelled: 'cancelled', blocked: 'blocked by a guard', failed: 'failed, page kept', error: 'caught error' }
   const kindOf = (e) =>
     e.type === 'hydrate' ? (e.adopted ? 'server HTML kept' : 'rendered again')
       : e.type === 'island' ? (e.adopted ? 'lazy, HTML kept' : 'lazy, rendered again')

@@ -11,6 +11,11 @@
 
 import { RouteTree } from '@tylix/router/match'
 
+// A final handler marked with this gets its params as written (still
+// percent-encoded) instead of decoded: redirects pass them on unchanged,
+// as every backend does (contract/router, "Redirects").
+export const RAW_PARAMS = Symbol.for('tylix.rawParams')
+
 function compose(fns) {
   if (fns.length === 1) {
     const [only] = fns
@@ -68,6 +73,7 @@ export class Router {
       order: this.routes.length,
       routeMiddleware: handlers.slice(0, -1),
       finalHandler: handlers[handlers.length - 1],
+      raw: handlers[handlers.length - 1]?.[RAW_PARAMS] === true,
       chain: null,
       chainVersion: -1,
     }
@@ -138,7 +144,7 @@ export class Router {
     // turns that into a 400.
     const params = {}
     found.route.keys.forEach((key, i) => {
-      params[key] = decodeURIComponent(found.values[i])
+      params[key] = found.route.raw ? found.values[i] : decodeURIComponent(found.values[i])
     })
     return { handler: this.chainOf(found.route), params, route: found.route }
   }

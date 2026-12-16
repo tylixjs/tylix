@@ -312,13 +312,15 @@ export function rankPages(pages) {
 //   error    duplicate-param  a param name used twice in one path
 //   error    duplicate-id     two routes with the same id
 //   warning  unreachable      an earlier route matches every path this one does
+// duplicate-id and unreachable also carry `other`: the index of the earlier
+// route.
 export function validateRoutes(routes) {
   const problems = []
   const ids = new Map()
   // The routes so far, to find one that covers the next.
   const earlier = new RouteTree()
   routes.forEach((route, index) => {
-    const add = (code, severity, message) => problems.push({ index, code, severity, message })
+    const add = (code, severity, message, other) => problems.push(other === undefined ? { index, code, severity, message } : { index, code, severity, message, other })
     const path = route?.path
     if (typeof path !== 'string') {
       add('path-type', 'error', 'has no path')
@@ -333,12 +335,12 @@ export function validateRoutes(routes) {
       seen.add(name)
     }
     if (route.id != null) {
-      if (ids.has(route.id)) add('duplicate-id', 'error', `id "${route.id}" is also routes[${ids.get(route.id)}]`)
+      if (ids.has(route.id)) add('duplicate-id', 'error', `id "${route.id}" is also routes[${ids.get(route.id)}]`, ids.get(route.id))
       else ids.set(route.id, index)
     }
     const cover = coveringEntry(earlier.root, path.split('/'), 0)
     if (cover) {
-      add('unreachable', 'warning', `path "${path}" can never match: routes[${cover.value}] ("${routes[cover.value].path}") comes first and matches every path it does`)
+      add('unreachable', 'warning', `path "${path}" can never match: routes[${cover.value}] ("${routes[cover.value].path}") comes first and matches every path it does`, cover.value)
     }
     earlier.add(path, index, index)
   })
@@ -363,4 +365,106 @@ function coveringEntry(node, segments, i) {
     if (viaParam && (!best || viaParam.order < best.order)) best = viaParam
   }
   return best
+}
+
+// ---- redirects ----
+//
+// [{ from, to, status }], earliest first. `from` is a pattern; `to` is a
+// same-origin path pattern whose params all come from `from` (the CLI
+// turns a route ID into its path before a server sees it). Servers apply
+// them to GET and HEAD requests no API route took, before pages
+// (contract/router/README.md, "Redirects").
+//
+//   const redirects = createRedirects([{ from: '/old/:id', to: '/posts/:id', status: 301 }])
+//   redirects.match('/old/7', '?x=1')   // { redirect, status: 301, location: '/posts/7?x=1' }
+
+export const REDIRECT_STATUSES = [301, 302, 303, 307, 308]
+// Temporary unless the table says otherwise: a permanent redirect made by
+// mistake stays in browsers' caches.
+export const DEFAULT_REDIRECT_STATUS = 302
+
+// Characters kept as they are in a Location built from the request: the
+// URL "pchar" set (RFC 3986) and "%", so escapes pass through unchanged.
+// Anything else (a "\", which browsers read as "/", spaces, non-ASCII,
+// quotes) is percent-encoded, so a redirect can never point off-site.
+const LOCATION_SAFE = /[A-Za-z0-9\-._~!$&'()*+,;=:@%]/
+const LOCATION_SAFE_SEARCH = /[A-Za-z0-9\-._~!$&'()*+,;=:@%/?]/
+
+function encodeOutside(text, safe) {
+  let out = ''
+  for (const ch of text) {
+    if (safe.test(ch)) out += ch
+    else for (const byte of new TextEncoder().encode(ch)) out += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`
+  }
+  return out
+}
+
+// [{ index, code, severity, message }] for a redirect table:
+//   error    path-type, path-absolute, empty-param, duplicate-param   in `from`
+//   error    to-path       `to` is not a same-origin path ("/..." but not "//...", no "\", "?" or "#")
+//   error    to-param      `to` uses a param `from` doesn't have
+//   error    status        not one of REDIRECT_STATUSES
+//   error    loop          the redirect leads back to itself
+//   warning  unreachable   an earlier `from` matches every path this one does
+//   warning  chain         it leads to another redirect (two hops)
+export function validateRedirects(redirects) {
+  const problems = validateRoutes(redirects.map((r) => ({ path: r?.from }))).map((p) => ({ ...p, message: p.message.replace(/^path/, 'from') }))
+  const valid = new Set(redirects.map((_, i) => i).filter((i) => !problems.some((p) => p.index === i && p.severity === 'error')))
+  redirects.forEach((r, index) => {
+    const add = (code, severity, message) => problems.push({ index, code, severity, message })
+    const to = r?.to
+    if (typeof to !== 'string' || !to.startsWith('/') || to.startsWith('//') || /[\\?#]/.test(to)) {
+      add('to-path', 'error', `to ${JSON.stringify(to)} must be a path on this site ("/..."), or a page's route ID`)
+      valid.delete(index)
+      return
+    }
+    if (r.status !== undefined && !REDIRECT_STATUSES.includes(r.status)) {
+      add('status', 'error', `status ${JSON.stringify(r.status)} must be one of ${REDIRECT_STATUSES.join(', ')}`)
+    }
+    if (!valid.has(index)) return
+    const have = new Set(paramNames(r.from))
+    const unknown = paramNames(to).filter((n) => !have.has(n))
+    if (unknown.length) {
+      add('to-param', 'error', `to "${to}" uses ${unknown.map((n) => `:${n}`).join(', ')}, which from "${r.from}" doesn't have`)
+      valid.delete(index)
+    }
+  })
+  // Follow each redirect once, with "1" for every param.
+  const table = new RouteTree()
+  for (const i of valid) table.add(redirects[i].from, i, i)
+  for (const index of valid) {
+    const r = redirects[index]
+    const target = r.to.split('/').map((s) => (s.startsWith(':') ? '1' : s)).join('/')
+    const next = table.find(target)
+    if (!next) continue
+    if (next.value === index) problems.push({ index, code: 'loop', severity: 'error', message: `"${r.from}" redirects to "${r.to}", which it matches again` })
+    else problems.push({ index, code: 'chain', severity: 'warning', message: `"${r.from}" redirects to "${r.to}", which redirects again ("${redirects[next.value].from}"): point it at the final address` })
+  }
+  return problems.sort((a, b) => a.index - b.index)
+}
+
+// Throws a RouterError when the table has errors (validateRedirects).
+export function createRedirects(redirects) {
+  if (!Array.isArray(redirects)) throw new TypeError('createRedirects(redirects): redirects must be an array')
+  const errors = validateRedirects(redirects).filter((p) => p.severity === 'error')
+  if (errors.length) throw new RouterError(errors)
+  const tree = new RouteTree()
+  redirects.forEach((redirect, i) => tree.add(redirect.from, { redirect, names: paramNames(redirect.from) }, i))
+  return {
+    redirects,
+    // { redirect, status, location } | null. `search` is the request's
+    // query string, with or without its "?".
+    match(pathname, search = '') {
+      const found = tree.find(pathname)
+      if (!found) return null
+      const { redirect, names } = found.value
+      const raw = new Map(names.map((name, i) => [name, found.values[i]]))
+      const path = redirect.to
+        .split('/')
+        .map((s) => (s.startsWith(':') ? encodeOutside(raw.get(s.slice(1)), LOCATION_SAFE) : s))
+        .join('/')
+      const query = typeof search === 'string' && search !== '' && search !== '?' ? encodeOutside(search.startsWith('?') ? search : `?${search}`, LOCATION_SAFE_SEARCH) : ''
+      return { redirect, status: redirect.status ?? DEFAULT_REDIRECT_STATUS, location: path + query }
+    },
+  }
 }

@@ -3,6 +3,8 @@ package pages
 import (
 	"encoding/json"
 	"fmt"
+
+	"go.tylix.dev/router"
 )
 
 // BundleVersion is the newest bundle format version this package reads.
@@ -33,6 +35,15 @@ type Manifest struct {
 	// BuiltWith is the package versions that built the bundle: a page
 	// render worker must run the same compiler.
 	BuiltWith BuiltWith `json:"builtWith"`
+	// Redirects are router.redirects from tylix.config, route IDs already
+	// turned into paths (contract/router/README.md, "Redirects"). Bundles
+	// built after 2.6.0.
+	Redirects []router.Redirect `json:"redirects"`
+	// PermissionsEnforced: the app has roles and permissions
+	// (app/permissions), so a page's `permissions` block is checked on
+	// client navigation (contract/pages/guards.md). Bundles built after
+	// 2.6.0.
+	PermissionsEnforced bool `json:"permissionsEnforced"`
 }
 
 // BuiltWith is the manifest's builtWith.
@@ -46,6 +57,9 @@ type PageEntry struct {
 	Route  string   `json:"route"`
 	File   string   `json:"file"`
 	Params []string `json:"params"`
+	// Permissions is the page's `permissions` block
+	// (contract/router/manifest.md).
+	Permissions []string `json:"permissions"`
 }
 
 // NotFoundEntry is a _not-found page and the folder it covers.

@@ -33,11 +33,16 @@
 let __tylixServer = false
 
 // The value of window.__TYLIX_PAGE_SSR__ for this page, once.
+// True once a page came rendered by the server: the app has `ssr`, so
+// /_tylix/nav serves page data for client navigation (navigationRouter.js).
+let __tylixServerRendered = false
+
 function __tylixTakeSsr(def) {
   if (typeof window === 'undefined') return null
   const ssr = window.__TYLIX_PAGE_SSR__
   if (!ssr) return null
   window.__TYLIX_PAGE_SSR__ = undefined
+  __tylixServerRendered = true
   // The locale t() rendered with (runtime/i18n.js), so the text stays.
   if (ssr.locale && typeof __tylixI18nAdopt === 'function') __tylixI18nAdopt(ssr.locale)
   return ssr.page === def.name ? ssr : null

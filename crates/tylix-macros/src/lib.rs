@@ -321,7 +321,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
         Data::Union(u) => {
             return Err(syn::Error::new_spanned(
-                u.union_token,
+                &u.union_token,
                 "derive(Api) doesn't support unions",
             ));
         }

@@ -51,7 +51,9 @@ import {
   pickNotFound,
 } from './pageSources.js'
 import { ASSETS_PATH, compressAsset, loadPageBundle, pageRenderSettings, sharedComponents } from './pageBundle.js'
-import { createPageSsr, endPage, streamPart } from './pageSsr.js'
+import { pageRouteTable, registerRedirects, resolveRedirects } from './pageRoutes.js'
+import { createPageSsr, endPage, navigationTarget, streamPart } from './pageSsr.js'
+import { createPageGuard, isNavigationFetch, sendGuardAnswer } from './pageGuard.js'
 
 export { errorPageCandidates, isErrorPageFile } from './pageSources.js'
 import {
@@ -311,6 +313,31 @@ function renderProductionErrorPage(requestId) {
 }
 
 
+// GET /_tylix/nav?url=<path>: the page at `url` rendered on the server for
+// this visitor, keeping only { page, loads } (contract/pages/
+// navigation-data.md). Not a page: 404; no data: 204.
+async function sendNavigationData(req, res, router, pages, ssr) {
+  res.setHeader('Cache-Control', 'private, no-cache')
+  const target = navigationTarget(new URL(String(req.url), 'http://localhost').searchParams.get('url'))
+  if (!target) return res.status(400).json({ error: 'url must be a path on this site.' })
+  let match = null
+  try {
+    match = router.match('GET', target)
+  } catch {
+    match = null
+  }
+  const source = match && pages?.pageSources?.get(match.route?.finalHandler)
+  const renderPageOnServer = pages?.renderPageOnServer?.()
+  if (!source || !renderPageOnServer) return res.status(404).json({ error: 'Not found' })
+  const html = await source(match.params)
+  const data = html ? await ssr.navigationData(req, html, target, { renderPageOnServer, readAsset: pages.readAsset }) : null
+  if (!data) {
+    res.status(204)
+    return res.end()
+  }
+  return res.json(data)
+}
+
 // The props an error page receives (declare the ones it uses):
 //   status: number, code: string, title: string, message: string,
 //   requestId: string, path: string
@@ -347,11 +374,27 @@ function sendAsset(req, res, versions) {
   res.end(body)
 }
 
+// router.redirects for a server without a bundle (dev): route IDs turned
+// into paths. A redirect with a mistake is left out, with a warning
+// (`tylix routes:check` and `tylix build` refuse them).
+async function appRedirects(baseDir, settings) {
+  const list = settings.redirects
+  if (!list?.length) return []
+  const usesIds = list.some((r) => typeof r?.to === 'string' && !r.to.startsWith('/'))
+  const pages = usesIds ? (await pageRouteTable(baseDir, { language: settings.language })).routes : []
+  const { redirects, problems } = resolveRedirects(list, pages)
+  for (const p of problems) if (p.severity === 'error') warnOnce(`[tylix] router.redirects: ${p.message}. It is left out.`)
+  return redirects
+}
+
 // Production pages from the bundle `tylix build` wrote (.tylix/pages, see
 // pageBundle.js): the routes, not-found pages and error pages
 // registerPageRoutes() would serve, already compiled, so a request only
 // puts its props into the page.
 export function registerBundleRoutes(router, bundle, { ssr = null, compiler = null } = {}) {
+  // A page's `permissions` block, checked on client navigation
+  // (pageGuard.js) when the app has roles and permissions.
+  const guard = bundle.manifest.permissionsEnforced ? createPageGuard(router) : null
   const sendHtml = (res, status, html) => {
     res.status(status)
     res.setHeader('Content-Type', 'text/html')
@@ -362,8 +405,14 @@ export function registerBundleRoutes(router, bundle, { ssr = null, compiler = nu
 
   const readAsset = (src) => bundle.asset(src)?.identity?.toString('utf8') ?? null
   const routes = []
+  // Each page's document by its route handler, for /_tylix/nav.
+  const pageSources = new Map()
   for (const page of bundle.pages) {
-    router.get(page.route, async (req, res) => {
+    const handler = async (req, res) => {
+      if (guard && page.permissions?.length && isNavigationFetch(req)) {
+        const stopped = await guard(req, page.permissions)
+        if (stopped) return sendGuardAnswer(res, stopped)
+      }
       let html = await bundle.render(page.file, req.params)
       if (ssr && compiler) {
         // A rendered page can hold the visitor's own data.
@@ -377,7 +426,9 @@ export function registerBundleRoutes(router, bundle, { ssr = null, compiler = nu
         return
       }
       sendHtml(res, 200, html)
-    })
+    }
+    router.get(page.route, handler)
+    pageSources.set(handler, (params) => bundle.render(page.file, params))
     // Home.tyx at "/" is the second route of the same page.
     if (!(page.route === '/' && page.file === 'Home.html')) routes.push(page.route)
   }
@@ -400,14 +451,22 @@ export function registerBundleRoutes(router, bundle, { ssr = null, compiler = nu
     return true
   }
 
-  return { routes, renderNotFound, renderAppErrorPage, fromBundle: true }
+  return {
+    routes,
+    renderNotFound,
+    renderAppErrorPage,
+    fromBundle: true,
+    pageSources,
+    readAsset,
+    renderPageOnServer: () => compiler?.renderPageOnServer ?? null,
+  }
 }
 
 // Exported for tests (pageBundle.test.js compares it with the bundle).
 export async function registerPageRoutes(
   router,
   baseDir,
-  { hotReloadCompiler, production, compilerOptions, i18n: i18nOption = null, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, navigation = false, viewTransitions = false, events, backend = null, ssr = null },
+  { hotReloadCompiler, production, compilerOptions, i18n: i18nOption = null, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, navigation = false, viewTransitions = false, navigationEngine = 'classic', events, backend = null, ssr = null },
 ) {
   const pagesDir = path.join(baseDir, 'app', 'pages')
   if (!(await pathExists(pagesDir))) {
@@ -447,6 +506,27 @@ export async function registerPageRoutes(
   }
 
   const discovered = await discoverPages(pagesDir)
+
+  // A page's `permissions` block, checked on client navigation
+  // (pageGuard.js) when the app has roles and permissions. Read from the
+  // file when asked, so dev follows edits.
+  const guard = permissionsEnforced ? createPageGuard(router) : null
+  const permissionsCache = new Map() // file -> { mtimeMs, permissions }
+  async function pagePermissions(filePath) {
+    const { mtimeMs } = await fs.stat(filePath)
+    const cached = permissionsCache.get(filePath)
+    if (cached && cached.mtimeMs === mtimeMs) return cached.permissions
+    const { describePage, extractImports } = await import('@tylix/compiler')
+    let permissions = []
+    try {
+      const raw = await fs.readFile(filePath, 'utf-8')
+      permissions = describePage(extractImports(raw).source, { language: compilerOptions }).permissions
+    } catch {
+      // A page that doesn't parse renders its error page anyway.
+    }
+    permissionsCache.set(filePath, { mtimeMs, permissions })
+    return permissions
+  }
 
   const staticCompiler = hotReloadCompiler
     ? null
@@ -591,6 +671,7 @@ export async function registerPageRoutes(
         i18n: currentI18n(),
         // Dev: markers the error overlay places browser errors with.
         sourceMarkers: !production,
+        navigationEngine,
       })
       .then((assets) => {
         for (const asset of [assets.runtime, assets.app]) {
@@ -763,8 +844,14 @@ export async function registerPageRoutes(
   // discoverPages() lists them in registration order (the first match
   // wins), with Home.tyx again at "/" last.
   const registered = []
+  // Each page's document by its route handler, for /_tylix/nav.
+  const pageSources = new Map()
   for (const { filePath, routePath } of discovered.pages) {
-    router.get(routePath, async (req, res) => {
+    const handler = async (req, res) => {
+      if (guard && isNavigationFetch(req)) {
+        const stopped = await guard(req, await pagePermissions(filePath))
+        if (stopped) return sendGuardAnswer(res, stopped)
+      }
       res.setHeader('Content-Type', 'text/html')
       let { html, ok } = await renderFileSafely(filePath, req.params, { requestId: req.id, path: req.url })
       if (!ok) res.status(500)
@@ -778,6 +865,11 @@ export async function registerPageRoutes(
         })
       }
       endPage(res, html)
+    }
+    router.get(routePath, handler)
+    pageSources.set(handler, async (params) => {
+      const { html, ok } = await renderFileSafely(filePath, params, {})
+      return ok ? html : null
     })
     if (routePath !== '/' || filePath !== discovered.homeFile) registered.push(routePath)
   }
@@ -870,6 +962,9 @@ export async function registerPageRoutes(
     renderAppErrorPage,
     generatedSource,
     close: () => typechecker?.close(),
+    pageSources,
+    readAsset: (src) => servedAssets.get(src)?.identity?.toString('utf8') ?? null,
+    renderPageOnServer: () => latestCompiler?.renderPageOnServer ?? null,
   }
 }
 
@@ -1070,7 +1165,14 @@ export async function createApp(
         )
       }
     }
+    // router.redirects (contract/router): after the API routes, before
+    // pages. From the bundle in production; dev resolves them here.
+    registerRedirects(router, bundle ? (bundle.manifest.redirects ?? []) : await appRedirects(baseDir, settings))
     const ssr = settings.ssr ? createPageSsr(router, { production }) : null
+    // /_tylix/nav (contract/pages/navigation-data.md): with `ssr`, a page's
+    // data for client navigation. Before the pages, so no page route
+    // takes the path.
+    if (ssr) router.get('/_tylix/nav', (req, res) => sendNavigationData(req, res, router, pages, ssr))
     pages = bundle
       ? registerBundleRoutes(router, bundle, { ssr, compiler: ssr ? await import('@tylix/compiler') : null })
       : await registerPageRoutes(router, baseDir, {
@@ -1087,6 +1189,7 @@ export async function createApp(
           loadingScreen: settings.loadingScreen,
           navigation: settings.navigation,
           viewTransitions: settings.viewTransitions,
+          navigationEngine: settings.navigationEngine,
           events,
           backend,
         })

@@ -201,9 +201,16 @@ export interface UserConfig {
      * without a reload; a layout both pages share stays mounted. "document"
      * (the default): every link loads the page. The object form adds
      * `viewTransitions: true`: the swap animates with the View Transitions
-     * API (style it with ::view-transition-* CSS).
+     * API (style it with ::view-transition-* CSS). `engine: "router"`
+     * uses the Tylix router's navigation engine (@tylix/router/native):
+     * navigateTo() resolves to a status, `router.block()` guards, focus
+     * moves to the new page, and `tylix:navigateerror`. "classic" (the
+     * default in 2.x) is the engine from before.
      */
-    navigation?: "client" | "document" | { mode: "client" | "document"; viewTransitions?: boolean };
+    navigation?:
+      | "client"
+      | "document"
+      | { mode: "client" | "document"; viewTransitions?: boolean; engine?: "classic" | "router" };
     /**
      * .tyx pages: render each page's HTML on the server, so it shows before
      * the scripts run and crawlers see it; the browser then takes over that
@@ -211,6 +218,17 @@ export interface UserConfig {
      * `init`, not `onMount`. Rust and Go render through a Node worker.
      */
     ssr?: boolean;
+    /** The Tylix router (contract/router). */
+    router?: {
+        /**
+         * Applied on every backend to GET and HEAD requests no API route
+         * took, before pages; the query string is kept. `to` is a path on
+         * this site ("/posts/:id", params from `from` by name) or a page's
+         * route ID ("posts.$id"). `status` is 302 unless given: 301 or 308
+         * for a permanent move. `tylix make:redirect` adds one.
+         */
+        redirects?: Array<{ from: string; to: string; status?: 301 | 302 | 303 | 307 | 308 }>;
+    };
     /**
      * .tyx pages: translations in app/lang/<locale>.json, used with t().
      * `default` is the locale others fall back to (default: "en" when there

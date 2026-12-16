@@ -152,6 +152,13 @@ const fixtureFile = (rel) => fs.readFileSync(path.join(fixture, 'public', rel))
 // response is compared with Node's: 'full', 'status' (only status and
 // content-type, for bodies with timings), or a function normalizing the body.
 
+// router.redirects in the fixture's tylix.config (contract/router).
+const redirect = (r, status, location) => {
+  eq(r.status, status, 'status')
+  eq(r.headers.location, location, 'location')
+  eq(r.body.length, 0, 'body length')
+}
+
 const errorProps = (status, title, message, requestId, p) =>
   JSON.stringify({ status, code: String(status), title, message, requestId, path: p })
 const NOT_FOUND_MESSAGE = "The page you're looking for doesn't exist or has been moved."
@@ -204,6 +211,15 @@ const CASES = [
     },
   },
   { id: 'http.pages.bad-escape-json', req: { path: '/posts/%E0%A4%A' }, expect: (r) => json(r, 400, { error: 'Bad request' }) },
+  { id: 'http.redirects.route-id', req: { path: '/old-posts/42?tab=x&y=%ZZ', headers: HTML }, expect: (r) => redirect(r, 301, '/posts/42?tab=x&y=%ZZ') },
+  { id: 'http.redirects.default-status', req: { path: '/legacy' }, expect: (r) => redirect(r, 302, '/about') },
+  { id: 'http.redirects.raw-params', req: { path: '/old-posts/%E0%A4%A' }, expect: (r) => redirect(r, 301, '/posts/%E0%A4%A') },
+  { id: 'http.redirects.stays-on-site', req: { path: '/go/%2F%2Fevil.example' }, expect: (r) => redirect(r, 308, '/%2F%2Fevil.example') },
+  { id: 'http.redirects.head', req: { method: 'HEAD', path: '/legacy' }, expect: (r) => redirect(r, 302, '/about') },
+  { id: 'http.redirects.api-first', req: { path: '/conformance/forbidden' }, expect: (r) => eq(r.status, 403, 'status') },
+  { id: 'http.redirects.after-api', req: { path: '/conformance/elsewhere' }, expect: (r) => redirect(r, 307, '/docs') },
+  { id: 'http.redirects.get-only', req: { method: 'POST', path: '/legacy', headers: HTML, body: '' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+  { id: 'http.redirects.trailing-slash', req: { path: '/legacy/', headers: HTML }, expect: (r) => page(r, { status: 404, contains: ['<title>Not found</title>'] }) },
 
   // Not found
   { id: 'http.not-found.folder', req: { path: '/docs/nope', headers: NAV }, expect: (r) => page(r, { status: 404, contains: ['<title>No such doc</title>'], props: '{}' }) },
@@ -1008,6 +1024,65 @@ const SSR_CASES = [
       const pageAt = at('<p id="streamed">')
       const answerAt = at('__tylixAwaitArrived')
       check(pageAt !== undefined && answerAt !== undefined && answerAt - pageAt >= 250, `the page arrives before the answer (${pageAt}, ${answerAt})`)
+    },
+  },
+  // /_tylix/nav (contract/pages/navigation-data.md): a page's data for
+  // client navigation, from a server render, for this visitor.
+  {
+    id: 'ssr.nav-data',
+    req: { path: '/_tylix/nav?url=%2Frendered', headers: { accept: 'application/json' } },
+    expect(r) {
+      eq(r.status, 200, 'status')
+      eq(r.headers['content-type'], 'application/json', 'content-type')
+      eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
+      const data = r.json()
+      eq(Object.keys(data), ['page', 'loads'], 'fields')
+      eq(data.page, 'Rendered', 'page')
+      eq(data.loads.map(([key, status, type]) => [key, status, type]), [
+        ['/api/conformance/small', 200, 'application/json'],
+        ['/api/conformance/big', 200, 'application/json'],
+      ], 'loads')
+      eq(JSON.parse(data.loads[0][3]), { ok: true }, 'the answer itself')
+    },
+  },
+  {
+    id: 'ssr.nav-data-query',
+    req: { path: '/_tylix/nav?url=%2Floaded%3Fa%3D1' },
+    expect(r) {
+      eq(r.status, 200, 'status')
+      eq(r.json().page, 'Loaded', 'page')
+      eq(r.json().loads.map(([key]) => key), ['/api/conformance/small'], 'loads')
+    },
+  },
+  {
+    id: 'ssr.nav-data-no-data',
+    req: { path: '/_tylix/nav?url=%2Frequired' },
+    expect(r) {
+      eq(r.status, 204, 'status')
+      eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
+      eq(r.body.length, 0, 'body length')
+    },
+  },
+  {
+    id: 'ssr.nav-data-not-a-page',
+    req: { path: '/_tylix/nav?url=%2Fnowhere%2Fat%2Fall' },
+    expect(r) {
+      json(r, 404, { error: 'Not found' })
+      eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
+    },
+  },
+  {
+    id: 'ssr.nav-data-off-site',
+    req: { path: '/_tylix/nav?url=%2F%2Fevil.example%2Fx' },
+    expect(r) {
+      json(r, 400, { error: 'url must be a path on this site.' })
+    },
+  },
+  {
+    id: 'ssr.nav-data-no-url',
+    req: { path: '/_tylix/nav' },
+    expect(r) {
+      json(r, 400, { error: 'url must be a path on this site.' })
     },
   },
   {

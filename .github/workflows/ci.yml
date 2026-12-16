@@ -65,6 +65,9 @@ jobs:
       # contract/auth: sign-up, sessions, and both servers on one database).
       - run: npm ci
       - run: node contract/http/run.mjs --only rust,rust-pack
+      # contract/router (ROUTER.md, RT3): the tylix-router crate gives every
+      # vector's answer (cargo test runs it too).
+      - run: node contract/router/run.mjs --only rust
       - run: node contract/auth/run.mjs --only rust
       # contract/subsystems: cache, queue, mail and channels shared by both.
       - run: node contract/subsystems/run.mjs --only rust
@@ -110,6 +113,9 @@ jobs:
       - run: npm ci
         working-directory: .
       - run: node contract/http/run.mjs --only go,go-pack
+      # contract/router (ROUTER.md, RT3): the router package gives every
+      # vector's answer (go test runs it too).
+      - run: node contract/router/run.mjs --only go
         working-directory: .
       # contract/auth: Node and Go on one SQLite database (the server
       # databases: go-databases).

@@ -51,13 +51,18 @@ every platform.
   "version": 2,
   "builtWith": { "compiler": "2.1.2", "cli": "2.1.2" },
   "fingerprint": "9f2c...",
+  "buildId": "9f2c4e1a7b3d5c60",
   "slot": "/*__TYLIX_PROPS__*/{}",
   "ssr": false,
   "stylesheets": ["/tailwind.css?v=3f9a1c2b7e"],
   "pages": [
     { "route": "/home", "file": "Home.html", "params": [] },
     { "route": "/posts", "file": "posts/Index.html", "params": [] },
-    { "route": "/posts/:id", "file": "posts/[id].html", "params": ["id"] },
+    {
+      "route": "/posts/:id", "file": "posts/[id].html", "params": ["id"],
+      "id": "posts.$id", "source": "app/pages/posts/[id].tyx", "layouts": ["_layout.tyx"],
+      "meta": {}, "permissions": [], "needs": [], "prefetch": ["Posts.latest"]
+    },
     { "route": "/", "file": "Home.html", "params": [] }
   ],
   "notFound": [
@@ -85,13 +90,16 @@ every platform.
 |---|---|
 | `version` | Format version. A server refuses a version it doesn't know. Version 2 added `assets`; a server that reads version 2 also reads version 1 (no `assets`, everything inline in each page). |
 | `slot` | The text at each file's slot (below). |
-| `pages` | Every page route, **in priority order**. `params` are the route's `:name` segments in order. |
+| `pages` | Every page route, **in priority order**. `params` are the route's `:name` segments in order. Bundles built after 2.6.0 also describe each route: `id`, `source`, `layouts`, `title` (when the page has one), `meta`, `permissions`, `needs`, `prefetch`, and `alias` on the second entry of a page served at two paths (`Home.tyx` at `/`). They are defined in `contract/router/manifest.md`. A server needs none of them to serve pages and ignores fields it doesn't know. |
+| `permissionsEnforced` | `true` when the app has roles and permissions (`app/permissions`). Then a navigation fetch for a page with `permissions` is checked first ([guards.md](guards.md)). Bundles built after 2.6.0; absent means false. |
 | `notFound` | Every `_not-found` page and the folder it covers. A prefix segment `:name` came from a `[name]` folder. |
 | `errors` | Error pages by status (`"404"`) or family (`"4xx"`, `"5xx"`). |
 | `files` | Every HTML file once, with the **byte offset** of its slot and the source it was compiled from. One file can serve several routes (`Home.html` serves `/home` and `/`). |
 | `assets` | The shared script files, by the URL path they are served at (below): the `file`, and optional `br` and `gzip` copies of it. |
 | `ssr` | `true` with `ssr: true` in `tylix.config`: pages are rendered on the server (below). Absent or `false` otherwise. |
 | `builtWith`, `fingerprint`, `inputs`, `extraInputs`, `stylesheets` | Freshness, for servers that run next to the sources (below). |
+| `redirects` | `router.redirects`, route IDs turned into paths: `[{ "from", "to", "status" }]`. Apply them to `GET` and `HEAD` before pages, as `contract/router/README.md` ("Redirects") says. Absent when there are none (bundles built after 2.6.0). |
+| `buildId` | Names the build: the first 16 characters of `fingerprint`, so the same sources and settings give the same ID (bundles built after 2.6.0). |
 
 ## The props slot
 
@@ -138,7 +146,7 @@ whatever its headers (`contract/http`: `http.pages.any-get`). Not-found and
 error pages go only to browser navigations: `Sec-Fetch-Mode: navigate`,
 `Sec-Fetch-Dest: document`, or, without those headers, an `Accept` header
 containing `text/html`. API routes (`/api/...`) and the app's own routes
-are matched first; the bundle's routes come after them.
+are matched first; then `redirects`; the bundle's routes come after them.
 
 **Pages.** Strip the query string. Split the raw path (still
 percent-encoded) on `/`. A route matches when it has the same number of
@@ -209,3 +217,8 @@ answer, and swaps the page in place. It only does so when the answer is
 current page; anything else is loaded normally. A server needs nothing
 more than the rules above: pages for any `GET`, and anything else (a
 `404`, an error) as it would answer a script.
+
+## Client navigation
+
+- [guards.md](guards.md): how a server checks a page's `permissions` block when client navigation asks for the page.
+- [navigation-data.md](navigation-data.md): `/_tylix/nav`, a page's data for client navigation when the app has `ssr`.

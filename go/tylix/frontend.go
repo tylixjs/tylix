@@ -398,6 +398,21 @@ func (s *server) inProcessGet(r *http.Request, info *RequestInfo, url string, fo
 	return res.status, res.body
 }
 
+// pageSession is the visitor's session for a page guard: the app's own
+// GET /api/me, in-process with the request's credentials.
+func (s *server) pageSession(r *http.Request, info *RequestInfo) (pages.SessionState, *ordered.Object) {
+	status, body := s.inProcessGet(r, info, "/api/me", visitorHeaders)
+	switch status {
+	case http.StatusOK:
+		if user, err := ordered.DecodeObject(body); err == nil && user != nil {
+			return pages.SessionUser, user
+		}
+	case http.StatusUnauthorized:
+		return pages.SessionSignedOut, nil
+	}
+	return pages.SessionUnknown, nil
+}
+
 // sessionUser runs the app's own GET /api/me in-process with the page
 // request's credentials: its body when it answers 200 with an object.
 func (s *server) sessionUser(r *http.Request, info *RequestInfo) any {

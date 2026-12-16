@@ -1,6 +1,6 @@
 # Tylix Router: end-to-end plan
 
-Status: RT0 and RT1 done (2026-12-16, unreleased); RT2 next. Effort scale: S (days), M (1-2 weeks), L (3-6 weeks), XL (6+ weeks).
+Status: RT0 to RT5 done (2026-12-16, unreleased); RT6 next. Effort scale: S (days), M (1-2 weeks), L (3-6 weeks), XL (6+ weeks).
 Step IDs use the prefix RT so they do not collide with R0-R6 (Rust), G0-G6 (Go), F0-F5 (hosted frontends) or T1-T4 (native pages).
 Names and API examples: `docs/roadmap/ROUTER-API.md`.
 
@@ -10,7 +10,11 @@ Names and API examples: `docs/roadmap/ROUTER-API.md`.
 |---|---|
 | RT0 | **Done 2026-12-16.** RFC 0004 written. Audit, dependency inventory and baselines below. `packages/router` is in the workspaces and the release (22 packages). Repo scripts: `test:contract` (now including the router vectors), `test:contract:router`, `test:deps`, `bench:router`; CI runs the vectors and the dependency check. Not done: the Angular spike, moved to the start of RT6 (the recommendation is in RFC 0004). |
 | RT1 | **Done 2026-12-16.** Contract version 1 (`contract/router/README.md` plus 86 vectors); `@tylix/router/match`; core's `Router` matches through `RouteTree` and passes the vectors; seeded differential fuzzers. The rules pin what Node, Rust and Go already did, so nothing changes for apps. |
-| RT2 to RT11 | Not started. |
+| RT2 | **Done 2026-12-16.** The route manifest (`contract/router/manifest.md`): page route IDs (from the file, or `meta` / `id "..."`), path, params, layout chain, title, meta, permissions, needs, prefetch and source, plus the API routes. The page bundle's `pages` entries carry the page fields and the manifest a `buildId`, added to format 2 (RG3, below). Commands: `tylix routes` (`--pages`, `--api`, `--json`), `routes:check` (file, line and column; `--format=github`; `--compare`), `routes:explain`, `routes:graph` (text, mermaid, dot), `routes:export`. `tylix check` reports route ID errors in the page and unreachable pages as warnings; `tylix doctor` has a "page routes" line. Goldens: `contract/router/golden/` for Node (the HTTP fixture) and the Rust and Go starters (`e2e/backend.mjs`). |
+| RT3 | **Done 2026-12-16.** The Rust crate `tylix-router` and the Go package `go.tylix.dev/router`, standard library only, pass every vector. Rust and Go page matching goes through them (a route tree instead of a scan in order). Redirects: `router.redirects` in tylix.config, answered before any page on Node, Rust and Go (9 new HTTP contract cases, all five targets), `tylix make:redirect`, and redirects in `tylix routes`, `routes:check`, `routes:explain` and the manifest. `contract/router/run.mjs` runs the vectors on Node, Rust and Go (136 each); CI runs it in the Rust and Go jobs. |
+| RT4 | **Done 2026-12-16.** `@tylix/router/native` (`createNavigator`) runs client navigation; `navigation: { mode: 'client', engine: 'router' }` turns it on for `.tyx` pages, `"classic"` stays the default. The classic engine moved unchanged to `runtime/navigationClassic.js`; the two share page.js's fetch, read and swap helpers. All 14 navigation tests run on both engines, plus 5 for the router engine. Size: the router runtime is 62.3 KB gzip (+5.9% on the RT0 baseline; the classic one is 59.3 KB, +0.9%, from comments). |
+| RT5 | **Done 2026-12-16.** RG4 decided by the user: guarded pages navigate without a reload, checked by the server. Guards (`contract/pages/guards.md`): a navigation fetch for a page with `permissions` is checked against the visitor's `/api/me` `access` on Node, Rust and Go. A 401 `guard: login` with `redirect` sends the visitor to the login page in place (after one `/api/auth/refresh`); a 403 `guard: forbidden` shows the forbidden screen at the page's address. Both happen without a reload. Proven by `auth.pages` in the auth contract (signed out, bad token, allowed, forbidden, wildcard, document load unchanged) on all three backends. Route data (`contract/pages/navigation-data.md`): with `ssr`, `GET /_tylix/nav?url=` answers `{ page, loads }` from a server render on all five HTTP targets; the engine fetches it next to the page and serves the page's GETs from it. Resilience: deploy skew (`tylix:updateavailable`), 503 and offline (cancelable `tylix:navigateerror`), a bounded prefetch cache, Save-Data and 2G backoff. Size: the router runtime is 62.8 KB gzip (+6.8% on the RT0 baseline, inside the 10% budget; classic 58.3 KB). |
+| RT6 to RT11 | Not started. |
 
 **Gates.** RG1 and RG2 were taken as recommended, pending review (RFC 0004, "Decisions"):
 - Names as in ROUTER-API.md.
@@ -19,6 +23,38 @@ Names and API examples: `docs/roadmap/ROUTER-API.md`.
 - A bad escape is a result, never an exception.
 
 RG8 (Angular) and RG10 (tool dependencies) have recommendations and are not closed.
+
+RG3 was taken as recommended, pending review: the new fields were added to bundle format 2, with no format 3. The Rust and Go readers ignore fields they don't know (serde's default; `encoding/json`), and the HTTP contract passes unchanged on all five targets.
+
+**RT2 notes**
+- **`TYLIX_DESCRIBE` was not extended.** Pages come from `app/pages` whatever the backend, so the CLI reads them itself; a Rust or Go backend's API routes already come from its description. A running server reads the page fields from the bundle. `tylix routes` therefore works the same on Node, Rust and Go.
+- **The frontend manifest (`.tylix/frontend/manifest.json`) is unchanged.** Hosted frontends route in their own code until RT6, so Tylix has no page table for them yet. It gets one in RT6.
+- **Layouts don't nest yet**, so `layouts` holds the nearest `_layout.tyx` only (RT8 nests them).
+- **API routes have no IDs yet**: `tylix routes` shows `-`. API route IDs come with the typed routes (RT7).
+- `validateRoutes` problems now carry `other`, the earlier route's index, so a message can name both files.
+
+**RT3 notes**
+- **Redirect semantics.** `to` is a same-origin path pattern or a page route ID, which the CLI resolves to a path. The default status is 302; 301, 302, 303, 307 and 308 are allowed. Redirects answer `GET` and `HEAD`, after the API routes and before the pages. The `Location` is `to` with the params substituted raw (still percent-encoded, so a bad escape is no error) plus the request's query string. Bytes outside `A-Z a-z 0-9 - . _ ~ ! $ & ' ( ) * + , ; = : @ %` (and `/`, plus `?` in the query) are percent-encoded, so `\` can't make `//host`.
+- **Validation codes.** Errors: `to-path`, `to-param`, `status`, `loop`, `unknown-id`, plus the `from` path errors. Warnings: `unreachable`, `chain`, `shadowed-by-redirect`, `redirect-shadowed-by-api`. The vectors gained a `redirects` module (18 cases).
+- **Hosted frontends get redirects in RT6.** They have no page bundle, so there is nothing for the server to read them from yet.
+- On Node, core's `Router` gained a `RAW_PARAMS` marker, so a redirect's params stay raw there too. Without it, a bad escape gave Node a 400 where Rust and Go redirected.
+
+**RT4 notes**
+- **Engine and host.** `createNavigator(host)` owns everything around the swap: which clicks it takes, history entries (scroll position and their place in history), prefetch, superseding with `AbortController`, guards, events, the View Transition, scroll, focus and the announcement. The host fetches, prepares (or gives a reason to load normally) and shows. RT6's adapters are other hosts.
+- **The file is inlined.** `native.js` imports nothing, so the compiler puts it in the runtime file in a scope of its own (a test in `packages/router` keeps it that way). The runtime file carries one engine, so `navigation.engine` changes its hash, and a bundle built for the other engine is stale.
+- **Statuses.** `completed`, `redirected`, `cancelled`, `blocked`, `superseded`, `failed`, plus `reloaded`, which the API list didn't have: the engine handed the URL to a normal load (another build, not a Tylix page, a failed request). RT5 replaces most of those reloads.
+- **Guards.** `router.block(when)`. Back and forward can't be cancelled by `tylix:beforenavigate` (kept byte-compatible: `cancelable` is false), but a guard moves the address back with `history.go()`, using the entry's place in history. An entry Tylix didn't create (`tylixIndex` missing) isn't guarded.
+- **Focus.** After the swap and before `onMount`: the hash target, else the page's `[autofocus]` element or first `h1`, else its container (the layout's slot), with `tabindex="-1"` where needed.
+- **Not yet.** Route IDs in `router.navigate({ to: 'posts.$id', params })` (RT7: the browser has no page table yet), `router.params` and `router.data` (RT5), and `.tyx` language-server types for `router` (RT9).
+- **Batching.** `router.state` changes in one `batch()`, so a template reading it updates once per change.
+
+**RT5 notes**
+- **RG4: yes, with the server check.** The server checks only navigation fetches, so document loads behave as before (the page checks in the browser). The check runs before the page is sent. It fails closed: when `/api/me` can't answer, the result is a 500 and no page. The classic engine reads the guard answers as "not a page" and loads the URL, as it always did for guarded pages.
+- **The guard asks `/api/me` in-process** instead of verifying tokens itself, so it uses the same session rules (cookies, revoked sessions, refresh) and the same `access` snapshot the browser's `can()` reads, on every backend. The manifest gained `permissionsEnforced` and page entries already carry `permissions` (RT2), still format 2.
+- **`/_tylix/nav` needs `ssr`.** It is a server render that keeps only the payload's `loads`, so it runs where render workers run. Capability states are left out, since capabilities keep their state across navigation. It is `private, no-cache` (the visitor's own data) and not shared-cacheable; the page guard doesn't apply, because the API routes protect the data.
+- **The build ID is the asset hashes.** A page document already names its runtime and app files, whose names change only with their contents, so a mismatch is a deploy since the page loaded. That works in dev and on every backend with no server change. The bundle's `buildId` stays for tooling.
+- **`tylix:navigateerror` became cancelable for request failures** (not for a page that failed to mount: the address already changed). Unreleased, so nothing breaks.
+- **Not changed:** `{{#await}}` already streams in a client-rendered page, and cancellation and superseding came with RT4.
 
 **Baselines (RT0, Node 22, one laptop, median of 5 to 7 runs, about 10% noise)**
 - **Runtime size.** The shared runtime file is 202.8 KB raw, 58.8 KB gzip and 50.0 KB brotli. `runtime/page.js` (client navigation) is 26.0 KB raw and 7.8 KB gzip. Budget for RT4: the router engine may not grow the runtime's gzip size by more than 10%.
@@ -360,7 +396,7 @@ Deferred: per-route code chunks. T2 measured the saving as small; revisit for ap
    - Svelte uses its own router in `@tylix/svelte` (`route`, `navigate`, `matchPath`). It accepts a trailing slash and `*` splats, which the servers don't; RT6 aligns it.
    - `tylix-docs` and the deployer are native `.tyx` apps and use the runtime's own navigation, with no routing library.
 2. **Do native pages support catch-all segments?** No. `[name]` is the only dynamic segment, and catch-alls are left out of contract version 1 (RT8).
-3. **Does the `meta` page section exist?** Yes. It holds `key: value` literal entries (strings, numbers, durations, booleans). It is parsed but codegen doesn't use it yet. Route ID overrides will use `meta` / `id: "..."` (wired in RT2).
+3. **Does the `meta` page section exist?** Yes. It holds `key value` literal entries, one per line (strings, numbers, durations, booleans). Codegen doesn't use it. Route ID overrides use it: `meta` / `id "posts.show"` (wired in RT2).
 4. **Which devDependencies of the editor, DevTools and `bench/` can be removed?**
    - DevTools has none.
    - The editor has `@vscode/vsce`, `esbuild`, `vscode-languageclient`, `vscode-oniguruma` and `vscode-textmate`. The language server has `vscode-languageserver` and `vscode-languageserver-textdocument`.

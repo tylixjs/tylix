@@ -39,6 +39,8 @@ const RUST_FIXTURES = {
   subsystems: { crate: 'tylix', example: 'subsystems_conformance' },
   // contract/frontend: auth and the starter's posts routes.
   frontend: { crate: 'tylix', example: 'frontend_conformance' },
+  // contract/router: the tylix-router crate's answers to the vectors.
+  router: { crate: 'tylix-router', example: 'router_conformance' },
 }
 
 const rustExample = (name) => path.join(root, 'crates', 'target', 'debug', 'examples', name)
@@ -53,6 +55,7 @@ const GO_FIXTURES = {
   auth: './internal/cmd/auth-conformance',
   subsystems: './internal/cmd/subsystems-conformance',
   frontend: './internal/cmd/frontend-conformance',
+  router: './internal/cmd/router-conformance',
 }
 
 function goBuild(pkg, name) {
@@ -70,7 +73,7 @@ export const BACKENDS = {
     // (rfcs/0003 F2) has its own fixture (auth and the starter's posts
     // routes); "frontend-ssr" (F3) adds the server-rendered builds,
     // through the render worker.
-    modules: ['http', 'auth', 'subsystems', 'describe', 'frontend', 'frontend-ssr'],
+    modules: ['http', 'auth', 'subsystems', 'describe', 'frontend', 'frontend-ssr', 'router'],
     // Builds the module's fixture server and returns its path.
     fixture(module) {
       const spec = RUST_FIXTURES[module]
@@ -90,8 +93,9 @@ export const BACKENDS = {
     label: 'Go',
     // G1 (2026-12-08): http; G2: auth; G3: describe (on the auth
     // fixture); G5: subsystems; F2: frontend (auth and the starter's
-    // posts routes); F3: frontend-ssr (through the render worker).
-    modules: ['http', 'auth', 'subsystems', 'describe', 'frontend', 'frontend-ssr'],
+    // posts routes); F3: frontend-ssr (through the render worker); RT3:
+    // router.
+    modules: ['http', 'auth', 'subsystems', 'describe', 'frontend', 'frontend-ssr', 'router'],
     fixture(module) {
       const pkg = GO_FIXTURES[module]
       if (!pkg) throw new Error(`The Go backend has no fixture for contract/${module} yet.`)

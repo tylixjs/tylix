@@ -1,0 +1,280 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { apiRouteEntries, apiRouteProblems, pageRouteTable } from '../server/pageRoutes.js'
+import { collectRoutes, compareRoutes, explainRoute, fits, routeGraph, routeManifest, routeRows, sampleUrls } from './routes.js'
+import { runCheck } from './check.js'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
+
+async function project(files) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-routes-'))
+  await fs.writeFile(path.join(dir, 'package.json'), '{"type":"module"}')
+  for (const [rel, text] of Object.entries(files)) {
+    const file = path.join(dir, rel)
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, text)
+  }
+  return dir
+}
+
+const page = (name, sections = '') => `page ${name}\n${sections}template\n  <p>${name}</p>\n`
+
+const APP = {
+  'app/pages/Home.tyx': page('Home', 'title "Home"\n'),
+  'app/pages/About.tyx': page('About'),
+  'app/pages/_layout.tyx': 'page Layout\ntemplate\n  <main><slot /></main>\n',
+  'app/pages/_not-found.tyx': page('Missing'),
+  'app/pages/errors/404.tyx': page('NotFound'),
+  'app/pages/components/Card.tyx': 'component Card\ntemplate\n  <p>card</p>\n',
+  'app/pages/posts/Index.tyx': page('Posts'),
+  'app/pages/posts/new.tyx': page('NewPost', 'needs\n    Auth\npermissions\n    posts.create\n'),
+  'app/pages/posts/[id].tyx': page('Post', 'prefetch\n    Posts.latest\nmeta\n    id "posts.show"\n    transition "fade"\n'),
+  'app/pages/admin/_layout.tyx': 'page AdminLayout\ntemplate\n  <section><slot /></section>\n',
+  'app/pages/admin/users/[id]/Edit.tyx': page('EditUser'),
+}
+
+test('pageRouteTable: ids, paths, order, layouts, meta, the Home alias', async () => {
+  const dir = await project(APP)
+  try {
+    const { routes, problems } = await pageRouteTable(dir)
+    assert.deepEqual(problems, [])
+    assert.deepEqual(
+      routes.map((r) => [r.id, r.path, r.source, r.layouts.join(','), r.alias ?? '']),
+      [
+        ['about', '/about', 'app/pages/About.tyx', '_layout.tyx', ''],
+        ['home', '/home', 'app/pages/Home.tyx', '_layout.tyx', ''],
+        ['posts.index', '/posts', 'app/pages/posts/Index.tyx', '_layout.tyx', ''],
+        ['posts.new', '/posts/new', 'app/pages/posts/new.tyx', '_layout.tyx', ''],
+        ['admin.users.$id.edit', '/admin/users/:id/edit', 'app/pages/admin/users/[id]/Edit.tyx', 'admin/_layout.tyx', ''],
+        ['posts.show', '/posts/:id', 'app/pages/posts/[id].tyx', '_layout.tyx', ''],
+        ['home', '/', 'app/pages/Home.tyx', '_layout.tyx', 'home'],
+      ],
+    )
+    const show = routes.find((r) => r.id === 'posts.show')
+    assert.equal(show.idFrom, 'meta')
+    assert.deepEqual(show.meta, { id: 'posts.show', transition: 'fade' })
+    assert.deepEqual(show.prefetch, ['Posts.latest'])
+    assert.deepEqual([show.line, show.column], [5, 5])
+    const create = routes.find((r) => r.id === 'posts.new')
+    assert.deepEqual([create.needs, create.permissions], [['Auth'], ['posts.create']])
+    assert.equal(routes[1].title, 'Home')
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('pageRouteTable: duplicate and bad ids, unreachable pages', async () => {
+  const dir = await project({
+    'app/pages/a/[id].tyx': page('A'),
+    'app/pages/a/[slug].tyx': page('B'),
+    'app/pages/Contact.tyx': page('Contact', 'meta\n    id "about"\n'),
+    'app/pages/About.tyx': page('About'),
+    'app/pages/Odd.tyx': page('Odd', 'meta\n    id "no spaces"\n'),
+  })
+  try {
+    const { problems } = await pageRouteTable(dir)
+    const brief = problems.map((p) => `${p.code} ${p.file}:${p.line}:${p.column}`).sort()
+    assert.deepEqual(brief, [
+      'bad-id app/pages/Odd.tyx:3:5',
+      'duplicate-id app/pages/Contact.tyx:3:5',
+      'unreachable app/pages/a/[slug].tyx:1:1',
+    ])
+    const unreachable = problems.find((p) => p.code === 'unreachable')
+    assert.equal(unreachable.severity, 'warning')
+    assert.match(unreachable.message, /\/a\/:slug .* is never shown: \/a\/:id \(app\/pages\/a\/\[id\]\.tyx\) comes first/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('apiRouteProblems: pages behind API routes, API routes behind each other', () => {
+  const api = apiRouteEntries([
+    { method: 'GET', pattern: '/api/:thing', auth: false, source: 'routes' },
+    { method: 'GET', pattern: '/api/posts', auth: true, source: 'routes' },
+    { method: 'POST', pattern: '/api/posts', auth: true, source: 'routes' },
+  ])
+  const pages = [{ path: '/api/help', source: 'app/pages/api/Help.tyx', line: 1, column: 1 }, { path: '/about', source: 'app/pages/About.tyx', line: 1, column: 1 }]
+  const problems = apiRouteProblems(api, pages)
+  assert.deepEqual(problems.map((p) => p.code), ['shadowed-by-api', 'api-unreachable'])
+  assert.match(problems[0].message, /GET \/api\/:thing is matched before pages/)
+  assert.match(problems[1].message, /GET \/api\/posts \(routes\) is never reached/)
+})
+
+test('routes:check --compare: classic and router agree on the sample app', async () => {
+  const dir = await project(APP)
+  try {
+    const { routes } = await pageRouteTable(dir)
+    const result = await compareRoutes(dir, routes)
+    assert.deepEqual(result.differences, [])
+    assert.equal(result.routes, 7)
+    assert.ok(result.urls > 20)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('fits and sampleUrls follow contract/pages', () => {
+  assert.equal(fits('/posts/:id', '/posts/7'), true)
+  assert.equal(fits('/posts/:id', '/posts/'), false)
+  assert.equal(fits('/posts', '/Posts'), false)
+  assert.equal(fits('/', '/'), true)
+  const urls = sampleUrls(['/', '/posts', '/posts/:id'])
+  for (const url of ['/', '/posts', '/posts/', '/POSTS', '/posts/x1']) assert.ok(urls.includes(url), url)
+})
+
+test('explainRoute: the winner, what it beats, a bad escape, the not-found page', async () => {
+  const dir = await project(APP)
+  try {
+    const { routes } = await pageRouteTable(dir)
+    const api = apiRouteEntries([{ method: 'GET', pattern: '/about', auth: false, source: 'routes' }])
+    const e = await explainRoute(dir, '/posts/new?x=1', { pages: routes, api: [] })
+    assert.equal(e.matched.id, 'posts.new')
+    assert.deepEqual(e.alsoFits.map((r) => r.id), ['posts.show'])
+    assert.deepEqual(e.params, {})
+    const bad = await explainRoute(dir, '/posts/%zz', { pages: routes, api: [] })
+    assert.equal(bad.error, 'bad-escape')
+    const none = await explainRoute(dir, '/nope/deeper', { pages: routes, api: [] })
+    assert.equal(none.matched, null)
+    assert.equal(none.notFound, 'app/pages/_not-found.tyx')
+    const shadowed = await explainRoute(dir, '/about', { pages: routes, api })
+    assert.equal(shadowed.matched.type, 'api')
+    assert.deepEqual(shadowed.alsoFits.map((r) => r.id), ['about'])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('routeGraph and routeRows', async () => {
+  const dir = await project(APP)
+  try {
+    const { routes } = await pageRouteTable(dir)
+    const text = routeGraph(routes)
+    assert.match(text, /^_layout\.tyx\n├─ \/about/)
+    assert.match(text, /admin\/_layout\.tyx\n└─ \/admin\/users\/:id\/edit {2}admin\.users\.\$id\.edit/)
+    assert.match(routeGraph(routes, 'mermaid'), /^flowchart LR/)
+    assert.match(routeGraph(routes, 'dot'), /^digraph routes \{/)
+    const rows = routeRows({ pages: routes, api: apiRouteEntries([{ method: 'POST', pattern: '/api/posts', auth: true, permissions: ['posts.create'], source: 'rust' }]) })
+    assert.deepEqual(rows[0], ['api', 'POST', '/api/posts', '-', 'posts.create', 'server/ (Rust)'])
+    assert.deepEqual(rows.at(-1), ['page', 'GET', '/', 'home', 'no', 'app/pages/Home.tyx (also /home)'])
+    assert.deepEqual(rows.find((r) => r[3] === 'posts.new'), ['page', 'GET', '/posts/new', 'posts.new', 'posts.create', 'app/pages/posts/new.tyx'])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('tylix check reports route ID errors in the page and unreachable pages as warnings', async () => {
+  const dir = await project({
+    'app/pages/About.tyx': page('About'),
+    'app/pages/Contact.tyx': page('Contact', 'meta\n    id "about"\n'),
+    'app/pages/a/[id].tyx': page('A'),
+    'app/pages/a/[slug].tyx': page('B'),
+  })
+  try {
+    const result = await runCheck({ baseDir: dir })
+    assert.equal(result.errorCount, 1)
+    const contact = result.files.find((f) => f.file.endsWith('Contact.tyx'))
+    assert.deepEqual(contact.diagnostics.map((d) => [d.line, d.column, d.origin]), [[3, 5, 'routes']])
+    assert.deepEqual(result.routeWarnings.map((w) => w.code), ['unreachable'])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+// The Node golden: contract/http's fixture app, API routes included.
+// TYLIX_UPDATE_GOLDEN=1 rewrites it.
+test('golden: tylix routes --json on the contract/http fixture (Node)', async () => {
+  const fixture = path.join(ROOT, 'contract', 'http', 'fixture')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-routes-golden-'))
+  const cwd = process.cwd()
+  try {
+    await fs.cp(fixture, dir, { recursive: true })
+    await fs.symlink(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'), 'dir')
+    process.chdir(dir)
+    const manifest = routeManifest(await collectRoutes(dir))
+    const golden = path.join(ROOT, 'contract', 'router', 'golden', 'http-fixture.node.json')
+    const text = JSON.stringify(manifest, null, 2) + '\n'
+    if (process.env.TYLIX_UPDATE_GOLDEN) await fs.writeFile(golden, text)
+    assert.equal(text, await fs.readFile(golden, 'utf8'))
+  } finally {
+    process.chdir(cwd)
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('resolveRedirects: route IDs become paths, mistakes are reported', async () => {
+  const { resolveRedirects, redirectProblems } = await import('../server/pageRoutes.js')
+  const pages = [
+    { id: 'posts.show', path: '/posts/:id', source: 'app/pages/posts/[id].tyx', line: 1, column: 1 },
+    { id: 'legacy', path: '/legacy', source: 'app/pages/Legacy.tyx', line: 1, column: 1 },
+  ]
+  const { redirects, problems } = resolveRedirects(
+    [
+      { from: '/old/:id', to: 'posts.show', status: 301 },
+      { from: '/legacy', to: '/posts/1' },
+      { from: '/a', to: 'nope' },
+      { from: '/b', to: 'https://evil.example' },
+      { from: '/c/:x', to: '/d/:y' },
+      { from: '/e', to: '/e' },
+    ],
+    pages,
+  )
+  assert.deepEqual(redirects, [
+    { from: '/old/:id', to: '/posts/:id', status: 301, target: 'posts.show' },
+    { from: '/legacy', to: '/posts/1', status: 302, target: '/posts/1' },
+  ])
+  assert.deepEqual(problems.map((p) => `${p.index} ${p.code}`), ['2 unknown-id', '3 to-path', '4 to-param', '5 loop'])
+  const shadow = redirectProblems(redirects, pages, [{ method: 'GET', path: '/old/:id' }])
+  assert.deepEqual(shadow.map((p) => p.code), ['redirect-shadowed-by-api', 'shadowed-by-redirect'])
+})
+
+test('explainRoute: a redirect, with its raw params and Location', async () => {
+  const dir = await project(APP)
+  try {
+    const { routes } = await pageRouteTable(dir)
+    const redirects = [{ type: 'redirect', method: 'GET', from: '/old/:id', to: '/posts/:id', status: 301, target: 'posts.show' }]
+    const e = await explainRoute(dir, '/old/%zz?x=1', { pages: routes, api: [], redirects })
+    assert.equal(e.matched.type, 'redirect')
+    assert.equal(e.error, null)
+    assert.deepEqual(e.params, { id: '%zz' })
+    assert.deepEqual(e.redirect, { status: 301, location: '/posts/%zz?x=1' })
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('make:redirect adds to router.redirects, and refuses a wrong one', async () => {
+  const { addRedirectToConfig, makeRedirect } = await import('./makeRedirect.js')
+  assert.equal(
+    addRedirectToConfig('export default {\n  router: {\n    redirects: [\n      { from: "/a", to: "/b" }\n    ],\n  },\n}\n', { from: '/c', to: 'x.y', status: 301 }),
+    'export default {\n  router: {\n    redirects: [\n      { from: "/a", to: "/b" },\n      { from: "/c", to: "x.y", status: 301 },\n    ],\n  },\n}\n',
+  )
+  const dir = await project({ ...APP, 'tylix.config.js': 'export default {\n}\n' })
+  const cwd = process.cwd()
+  const log = console.log
+  const error = console.error
+  const out = []
+  console.log = console.error = (...a) => out.push(a.join(' '))
+  try {
+    process.chdir(dir)
+    await makeRedirect(['/old/:id', 'posts.show', '--status=301'])
+    await makeRedirect(['/x', 'missing.page'])
+    await makeRedirect(['/old/:id', '/elsewhere'])
+    const text = await fs.readFile(path.join(dir, 'tylix.config.js'), 'utf8')
+    assert.match(text, /redirects: \[\n {6}\{ from: "\/old\/:id", to: "posts\.show", status: 301 \},\n {4}\]/)
+    assert.doesNotMatch(text, /missing\.page|elsewhere/)
+    assert.match(out.join('\n'), /no page has the route ID "missing\.page"/)
+    assert.match(out.join('\n'), /already has a redirect from "\/old\/:id"/)
+    const config = (await import(`${path.join(dir, 'tylix.config.js')}?t=${Date.now()}`)).default
+    assert.deepEqual(config.router.redirects, [{ from: '/old/:id', to: 'posts.show', status: 301 }])
+  } finally {
+    console.log = log
+    console.error = error
+    process.exitCode = 0
+    process.chdir(cwd)
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

@@ -111,8 +111,33 @@ declare function notFound(): void
 declare function nextTick(): Promise<void>
 
 // Goes to another page as a link would: without a reload when client
-// navigation is on (`navigation: 'client'` in tylix.config).
-declare function navigateTo(href: string, options?: { replace?: boolean }): void
+// navigation is on (`navigation: 'client'` in tylix.config). With the
+// router engine (`navigation.engine: 'router'`) it resolves to a status;
+// the classic engine returns nothing.
+declare function navigateTo(href: string, options?: { replace?: boolean; transition?: boolean }): void | Promise<TylixNavigationResult>
+
+// How a navigation ended (the router engine).
+interface TylixNavigationResult {
+  status: 'completed' | 'redirected' | 'cancelled' | 'blocked' | 'superseded' | 'failed' | 'reloaded'
+  url: string
+  reason?: string
+  error?: unknown
+  /** A blocked navigation: try it again past the guards. */
+  retry?: () => Promise<TylixNavigationResult>
+}
+
+// The router, with `navigation: { mode: 'client', engine: 'router' }`
+// (@tylix/router/native). Undefined with the classic engine.
+declare const router: {
+  navigate(to: string | { to: string; replace?: boolean; transition?: boolean }, options?: { replace?: boolean; transition?: boolean }): Promise<TylixNavigationResult>
+  back(): void
+  forward(): void
+  go(delta: number): void
+  prefetch(href: string): void
+  /** A leave guard: blocks navigations while `when` returns true. Returns what removes it. */
+  block(when?: (info: { url: string | null; from: string; trigger: string }) => unknown): () => void
+  readonly state: { status: 'idle' | 'loading'; to: string | null; from: string | null }
+}
 
 // Translations from app/lang/<locale>.json (i18n in tylix.config).
 // `t('cart.items', { count: 3 })` picks the plural form for 3 and fills

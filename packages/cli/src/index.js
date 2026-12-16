@@ -50,6 +50,7 @@ const makeIcon = lazy('./commands/makeIcon.js', 'makeIcon')
 const maintenanceOff = lazy('./commands/maintenance.js', 'maintenanceOff')
 const maintenanceOn = lazy('./commands/maintenance.js', 'maintenanceOn')
 const makeErrorPage = lazy('./commands/makeErrorPage.js', 'makeErrorPage')
+const makeRedirect = lazy('./commands/makeRedirect.js', 'makeRedirect')
 const makeService = lazy('./commands/makeService.js', 'makeService')
 const makeMail = lazy('./commands/makeMail.js', 'makeMail')
 const makePdf = lazy('./commands/makeDocument.js', 'makePdf')
@@ -64,6 +65,11 @@ const logClear = lazy('./commands/logs.js', 'logClear')
 const listPlugins = lazy('./commands/plugins.js', 'listPlugins')
 const runPluginCommand = lazy('./commands/plugins.js', 'runPluginCommand')
 const routesTypes = lazy('./commands/routesTypes.js', 'routesTypes')
+const routesList = lazy('./commands/routes.js', 'routes')
+const routesCheck = lazy('./commands/routes.js', 'routesCheck')
+const routesExplain = lazy('./commands/routes.js', 'routesExplain')
+const routesGraph = lazy('./commands/routes.js', 'routesGraph')
+const routesExport = lazy('./commands/routes.js', 'routesExport')
 const exportStatic = lazy('./commands/exportStatic.js', 'exportStatic')
 const deployInit = lazy('./commands/deployInit.js', 'deployInit')
 const makePermissions = lazy('./commands/makePermissions.js', 'makePermissions')
@@ -199,6 +205,21 @@ async function main() {
     return
   }
 
+  // The route table: pages and API routes (contract/router/manifest.md).
+  const routeCommands = { routes: routesList, 'routes:check': routesCheck, 'routes:explain': routesExplain, 'routes:graph': routesGraph, 'routes:export': routesExport }
+  if (Object.hasOwn(routeCommands, command)) {
+    try {
+      await routeCommands[command](rest)
+    } catch (err) {
+      console.error(`\n✘ ${err.message}\n`)
+      process.exit(1)
+    }
+    // A Node app's handles (database pools, timers) don't keep it running;
+    // what was printed goes out first (a pipe can be asynchronous).
+    await new Promise((resolve) => process.stdout.write('', resolve))
+    process.exit(process.exitCode ?? 0)
+  }
+
   if (command === 'plugins') {
     await listPlugins()
     return
@@ -250,6 +271,11 @@ async function main() {
 
   if (command === 'db:seed') {
     await dbSeed({ only: flagValue(rest, 'class') ?? null })
+    return
+  }
+
+  if (command === 'make:redirect') {
+    await makeRedirect(rest)
     return
   }
 
@@ -555,7 +581,7 @@ async function main() {
     console.error(`Unknown command: ${command}`)
     if (pluginCommands.length) console.error(`Plugin commands: ${pluginCommands.join(', ')}`)
     console.error(
-      `Available commands: dev, build, start, check, off, on, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, make:icon, make:error-page, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, queue:prune, make:queue-retries, make:queue-index, channels:work, log:tail, log:clear, routes:types, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, test, ${Object.keys(COMMANDS).join(', ')}`,
+      `Available commands: dev, build, start, check, off, on, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, make:icon, make:error-page, make:redirect, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, queue:prune, make:queue-retries, make:queue-index, channels:work, log:tail, log:clear, routes, routes:check, routes:explain, routes:graph, routes:export, routes:types, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, test, ${Object.keys(COMMANDS).join(', ')}`,
     )
     process.exit(1)
   }

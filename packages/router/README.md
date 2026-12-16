@@ -2,7 +2,7 @@
 
 **Preview.** The Tylix router: one routing model for native `.tyx` pages, React, Vue, Svelte and Angular, on the Node, Rust and Go backends. The plan is in [docs/roadmap/ROUTER.md](../../docs/roadmap/ROUTER.md).
 
-This first release has the matcher. Navigation, the framework adapters and route data come in later steps.
+It has the matcher, redirects and the client navigation engine. The framework adapters and route data come in later steps.
 
 - Zero dependencies.
 - The matching rules are a contract with shared vectors, in [contract/router](../../contract/router). Every backend must pass them.
@@ -33,3 +33,23 @@ Also exported:
 - `rankPages` puts folder pages in matching order.
 - `validateRoutes` reports problems in a route table.
 - `RouteTree` is the low-level tree that the matcher and core's server router use.
+- `validateRedirects` and `createRedirects` check and answer `router.redirects` (from tylix.config): `createRedirects(list).match('/old/7', '?a=1')` gives `{ status, location }`.
+
+## Navigation: `@tylix/router/native`
+
+The engine behind client navigation: links, history, scroll restoration, prefetch, View Transitions (skipped with reduced motion), leave guards, superseding, focus and the title announcement. `.tyx` pages use it with `navigation: { mode: 'client', engine: 'router' }` in tylix.config. The framework adapters will use it in later steps.
+
+```js
+import { createNavigator } from '@tylix/router/native'
+
+const navigator = createNavigator({
+  fetch: (href, { signal }) => fetch(href, { signal }).then((res) => res.text()),
+  prepare: (html, url) => ({ url: url.href, show: async (nav) => { await nav.commit(() => render(html), true); nav.shown(); return true } }),
+})
+navigator.install()
+
+const result = await navigator.navigate('/posts/7')   // { status: 'completed', url }
+const unblock = navigator.block(() => form.dirty)    // a leave guard
+```
+
+`navigate()` resolves to one of `completed`, `redirected`, `cancelled`, `blocked`, `superseded`, `failed` or `reloaded`. Window gets `tylix:beforenavigate`, `tylix:navigate` and `tylix:navigateerror`.

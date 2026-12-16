@@ -1,5 +1,7 @@
 use serde_json::Value;
 
+use tylix_router::{Match, RouteDef, Router, Severity, validate_routes};
+
 use crate::manifest::{NotFoundEntry, PageEntry};
 use crate::props::Props;
 use crate::uri::decode_uri_component;
@@ -11,71 +13,59 @@ pub struct PageMatch {
     pub file: String,
     /// The route params, percent-decoded, in route order.
     pub props: Props,
+    /// The page's `permissions` block: checked on client navigation when
+    /// the app has roles and permissions ([`crate::guard`]).
+    pub permissions: Vec<String>,
 }
 
 /// A route matched but one of its params has a bad `%` escape: `400`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouteError;
 
+/// The page routes, matched by `tylix-router` (contract/router): the
+/// earliest route that fits wins, segments compared raw and
+/// case-sensitively, a `:param` takes any non-empty segment.
 #[derive(Debug, Clone)]
-enum Segment {
-    Static(String),
-    Param(String),
+pub(crate) struct CompiledRoutes {
+    router: Router,
+    /// The manifest entry of each route in the router.
+    entries: Vec<PageEntry>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct CompiledRoute {
-    entry: PageEntry,
-    segments: Vec<Segment>,
-}
-
-pub(crate) fn compile_routes(pages: &[PageEntry]) -> Vec<CompiledRoute> {
-    pages
+pub(crate) fn compile_routes(pages: &[PageEntry]) -> CompiledRoutes {
+    // A route the contract calls an error (a bundle `tylix build` didn't
+    // write) is left out rather than refusing the whole bundle.
+    let problems = validate_routes(&pages.iter().map(|p| RouteDef::new(p.route.clone())).collect::<Vec<_>>());
+    let entries: Vec<PageEntry> = pages
         .iter()
-        .map(|entry| CompiledRoute {
-            entry: entry.clone(),
-            segments: entry
-                .route
-                .split('/')
-                .map(|s| match s.strip_prefix(':') {
-                    Some(name) => Segment::Param(name.to_string()),
-                    None => Segment::Static(s.to_string()),
-                })
-                .collect(),
-        })
-        .collect()
+        .enumerate()
+        .filter(|(i, _)| !problems.iter().any(|p| p.index == *i && p.severity == Severity::Error))
+        .map(|(_, p)| p.clone())
+        .collect();
+    let router = Router::new(entries.iter().map(|e| e.route.clone())).unwrap_or_default();
+    CompiledRoutes { router, entries }
 }
 
 /// The first page route that matches `path` (query string already
-/// removed). Segments are compared raw (still percent-encoded) and
-/// case-sensitively; a `:param` takes any non-empty segment.
-pub(crate) fn match_page(routes: &[CompiledRoute], path: &str) -> Result<Option<PageMatch>, RouteError> {
-    let parts: Vec<&str> = path.split('/').collect();
-    for route in routes {
-        if route.segments.len() != parts.len() {
-            continue;
-        }
-        let fits = route.segments.iter().zip(&parts).all(|(seg, part)| match seg {
-            Segment::Static(s) => s == part,
-            Segment::Param(_) => !part.is_empty(),
-        });
-        if !fits {
-            continue;
-        }
-        let mut props = Props::new();
-        for (seg, part) in route.segments.iter().zip(&parts) {
-            if let Segment::Param(name) = seg {
-                let value = decode_uri_component(part).map_err(|_| RouteError)?;
-                props.insert(name.clone(), Value::String(value));
+/// removed), with its params percent-decoded; `Err` for a bad escape.
+pub(crate) fn match_page(routes: &CompiledRoutes, path: &str) -> Result<Option<PageMatch>, RouteError> {
+    match routes.router.find(path) {
+        None => Ok(None),
+        Some(Match::BadEscape { .. }) => Err(RouteError),
+        Some(Match::Found { index, params }) => {
+            let entry = &routes.entries[index];
+            let mut props = Props::new();
+            for (name, value) in params {
+                props.insert(name, Value::String(value));
             }
+            Ok(Some(PageMatch {
+                route: entry.route.clone(),
+                file: entry.file.clone(),
+                props,
+                permissions: entry.permissions.clone(),
+            }))
         }
-        return Ok(Some(PageMatch {
-            route: route.entry.route.clone(),
-            file: route.entry.file.clone(),
-            props,
-        }));
     }
-    Ok(None)
 }
 
 #[derive(Debug, Clone)]
@@ -142,6 +132,7 @@ mod tests {
             route: route.into(),
             file: file.into(),
             params,
+            permissions: Vec::new(),
         }
     }
 

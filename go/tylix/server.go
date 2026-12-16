@@ -18,12 +18,14 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"go.tylix.dev/channels"
 	"go.tylix.dev/documents"
 	"go.tylix.dev/env"
 	"go.tylix.dev/ordered"
 	"go.tylix.dev/pages"
+	"go.tylix.dev/router"
 )
 
 // DefaultMode is the mode (NODE_ENV) when neither the shell nor .env sets
@@ -717,6 +719,117 @@ func (s *server) renderFailure(info *RequestInfo, r *http.Request, f *failure) *
 // data; then the page, and each {{#await}} block as it settles, each as it
 // comes. The rest follows when the render is done, or the plain document
 // from where the last part ended when it fails.
+// pageLoader is what a page render worker's load calls: the app's own
+// routes, in-process, as the visitor of r, and the shared assets.
+func (s *server) pageLoader(r *http.Request, info *RequestInfo) func(url string) (int, []byte) {
+	return func(url string) (int, []byte) {
+		if strings.HasPrefix(url, assetsPath) {
+			data, _, err := s.pages.Asset(url, "")
+			if err != nil || data == nil {
+				return 404, nil
+			}
+			return 200, data
+		}
+		return s.inProcessGet(r, info, url, pageVisitorHeaders)
+	}
+}
+
+// pageOrigin is the origin a page renders at.
+func (s *server) pageOrigin(r *http.Request) string {
+	scheme := "http"
+	if s.config.TrustProxy && r.Header.Get("X-Forwarded-Proto") == "https" {
+		scheme = "https"
+	}
+	if r.Host == "" {
+		return "http://localhost"
+	}
+	return scheme + "://" + r.Host
+}
+
+// navigationData answers GET /_tylix/nav?url=<path>
+// (contract/pages/navigation-data.md): with ssr, the page at url rendered
+// for this visitor, keeping only { page, loads }. Not a page: 404; no
+// data: 204.
+func (s *server) navigationData(info *RequestInfo, r *http.Request) *response {
+	finish := func(res *response) *response {
+		res.header.Set("Cache-Control", "private, no-cache")
+		return res
+	}
+	notFound := func() *response { return finish(jsonResponse(404, ordered.New("error", "Not found"))) }
+	search := ""
+	if at := strings.IndexByte(info.URL, '?'); at >= 0 {
+		search = info.URL[at:]
+	}
+	target := ""
+	for _, q := range router.ParseQuery(search) {
+		if q.Key == "url" && len(q.Values) > 0 {
+			target = q.Values[0]
+			break
+		}
+	}
+	if !navigationTarget(target) {
+		return finish(jsonResponse(400, ordered.New("error", "url must be a path on this site.")))
+	}
+	path, _, _ := strings.Cut(target, "?")
+	// A redirect answers that URL first, as for a request.
+	if _, _, ok := s.pages.RedirectFor(path, ""); ok {
+		return notFound()
+	}
+	page, err := s.pages.MatchPage(path)
+	if err != nil || page == nil {
+		return notFound()
+	}
+	html := s.renderPage(page.File, page.Props, info)
+	if html == nil {
+		return notFound()
+	}
+	out := s.pageRenderer.renderPage(r.Context(), target, s.pageOrigin(r), r.UserAgent(), r.Header.Get("Accept-Language"), localeCookie(r), html, s.pageLoader(r, info), nil)
+	if out.page {
+		if data := payloadData(out.html); data != nil {
+			return finish(jsonResponse(200, data))
+		}
+	}
+	return finish(&response{status: 204, header: http.Header{}})
+}
+
+// navigationTarget: a /_tylix/nav url is a path on this site.
+func navigationTarget(target string) bool {
+	if !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") {
+		return false
+	}
+	for _, c := range target {
+		if c == 92 || unicode.IsSpace(c) {
+			return false
+		}
+	}
+	return true
+}
+
+// payloadData is { page, loads } from a server-rendered document's payload
+// (window.__TYLIX_PAGE_SSR__), or nil; as Node's payloadData.
+func payloadData(html string) *ordered.Object {
+	const mark = "<script>window.__TYLIX_PAGE_SSR__="
+	start := strings.Index(html, mark)
+	if start < 0 {
+		return nil
+	}
+	start += len(mark)
+	end := strings.Index(html[start:], "</script>")
+	if end < 0 {
+		return nil
+	}
+	payload, err := ordered.DecodeObject([]byte(html[start : start+end]))
+	if err != nil || payload == nil {
+		return nil
+	}
+	pageName, _ := payload.Get("page")
+	loads, _ := payload.Get("loads")
+	if _, ok := loads.([]any); !ok {
+		loads = []any{}
+	}
+	return ordered.New("page", pageName, "loads", loads)
+}
+
 func (s *server) serverRenderPage(html []byte, info *RequestInfo, r *http.Request) *response {
 	page := func(body []byte) *response {
 		res := htmlResponse(200, "text/html", body)
@@ -728,24 +841,8 @@ func (s *server) serverRenderPage(html []byte, info *RequestInfo, r *http.Reques
 	if navigationFetch || r.Method != http.MethodGet {
 		return page(html)
 	}
-	load := func(url string) (int, []byte) {
-		if strings.HasPrefix(url, assetsPath) {
-			data, _, err := s.pages.Asset(url, "")
-			if err != nil || data == nil {
-				return 404, nil
-			}
-			return 200, data
-		}
-		return s.inProcessGet(r, info, url, pageVisitorHeaders)
-	}
-	scheme := "http"
-	if s.config.TrustProxy && r.Header.Get("X-Forwarded-Proto") == "https" {
-		scheme = "https"
-	}
-	origin := "http://localhost"
-	if r.Host != "" {
-		origin = scheme + "://" + r.Host
-	}
+	load := s.pageLoader(r, info)
+	origin := s.pageOrigin(r)
 	type pagePart struct {
 		head   []byte
 		resume int
@@ -986,12 +1083,37 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 		if res := s.pwaFile(info.Path); res != nil {
 			return res
 		}
+		// router.redirects (contract/router): before pages, the query string
+		// kept.
+		// /_tylix/nav: a page's data for client navigation, with ssr.
+		if info.Path == "/_tylix/nav" && s.pages != nil && s.pageRenderer != nil {
+			return s.navigationData(info, r)
+		}
+		if s.pages != nil {
+			search := ""
+			if at := strings.IndexByte(info.URL, '?'); at >= 0 {
+				search = info.URL[at:]
+			}
+			if status, location, ok := s.pages.RedirectFor(info.Path, search); ok {
+				return &response{status: status, header: http.Header{"Location": {location}}}
+			}
+		}
 		if s.pages != nil {
 			page, err := s.pages.MatchPage(info.Path)
 			if err != nil {
 				return failureResponse(&failure{badRequest: true})
 			}
 			if page != nil {
+				// The page's `permissions` block, on client navigation
+				// (contract/pages/guards.md).
+				if len(page.Permissions) > 0 && s.pages.Manifest().PermissionsEnforced && r.Header.Get("X-Tylix-Navigation") != "" {
+					state, user := s.pageSession(r, info)
+					if status, body, ok := pages.GuardCheck(state, user, page.Permissions, info.URL); !ok {
+						res := jsonResponse(status, body)
+						res.header.Set("Cache-Control", "no-store")
+						return res
+					}
+				}
 				html := s.renderPage(page.File, page.Props, info)
 				if html == nil {
 					return failureResponse(&failure{internal: "page " + page.File + " failed to render"})

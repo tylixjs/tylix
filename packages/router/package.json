@@ -1,7 +1,7 @@
 {
   "name": "@tylix/router",
   "version": "2.6.0",
-  "description": "The Tylix router (preview): one path matcher for every Tylix backend and frontend, with route IDs, path building and location parsing, and no dependencies.",
+  "description": "The Tylix router (preview): one path matcher for every Tylix backend and frontend, with route IDs, path building, location parsing and a client navigation engine, and no dependencies.",
   "license": "MIT",
   "author": "Mbiyrukzz",
   "type": "module",
@@ -35,6 +35,10 @@
     "./match": {
       "types": "./src/match.d.ts",
       "default": "./src/match.js"
+    },
+    "./native": {
+      "types": "./src/native.d.ts",
+      "default": "./src/native.js"
     }
   },
   "files": [

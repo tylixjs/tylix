@@ -119,8 +119,8 @@ const POSTS = [
   { id: 2, title: 'Two' },
 ]
 
-async function build(source = Home, { props = { who: 'Ann' }, layout = Layout } = {}) {
-  const assets = await renderSharedAssets({ components: { Card }, capabilitiesDir: capsDir })
+async function build(source = Home, { props = { who: 'Ann' }, layout = Layout, navigationEngine } = {}) {
+  const assets = await renderSharedAssets({ components: { Card }, capabilitiesDir: capsDir, navigationEngine })
   const html = await renderPageDocument(source, { Card }, {
     stylesheets: [],
     capabilitiesDir: capsDir,
@@ -224,6 +224,24 @@ test('the server renders the page and its layout, with what the browser needs', 
   assert.deepEqual(payload.states.Posts.at, { $: 'd', v: 86400000 })
   assert.deepEqual(payload.loads, [['/api/posts', 200, 'application/json', JSON.stringify(POSTS), 1]])
   assert.ok(Array.isArray(payload.order) && payload.order.length % 2 === 0)
+})
+
+test('the router navigation engine renders on the server and adopts the same way', async () => {
+  const classic = await build()
+  const router = await build(Home, { navigationEngine: 'router' })
+  assert.notEqual(router.assets.runtime.file, classic.assets.runtime.file)
+  const render = async ({ html, readAsset }) => {
+    const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+    assert.equal(out.rendered, true, String(out.error))
+    return out.html
+  }
+  const page = await render(router)
+  const strip = (doc) => doc.replaceAll(/runtime\.[0-9a-f]{12}\.js/g, 'runtime.js')
+  assert.equal(strip(page), strip(await render(classic)))
+  const { w, logs } = await open(page, router.assets)
+  assert.equal(w.__events.find((e) => e.type === 'hydrate').adopted, true)
+  assert.equal(typeof w.router.navigate, 'function')
+  assert.deepEqual(logs, [])
 })
 
 test('streaming: the head goes out before the render, with preload hints for the shared scripts, then the page, then {{#await}} blocks', async () => {

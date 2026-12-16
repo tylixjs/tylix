@@ -6,6 +6,7 @@ import (
 
 	"go.tylix.dev/internal/jsstr"
 	"go.tylix.dev/ordered"
+	"go.tylix.dev/router"
 )
 
 // ErrBadParam is returned when a route matched but one of its params has a
@@ -18,66 +19,65 @@ type Match struct {
 	File  string
 	// Props are the route params, percent-decoded, in route order.
 	Props *ordered.Object
+	// Permissions is the page's `permissions` block: checked on client
+	// navigation when the app has roles and permissions (GuardCheck).
+	Permissions []string
 }
 
-type segment struct {
-	text  string
-	param bool
+// compiledRoutes are the page routes, matched by the router package
+// (contract/router): the earliest route that fits wins, segments compared
+// raw and case-sensitively, a :param takes any non-empty segment.
+type compiledRoutes struct {
+	router  *router.Router
+	entries []PageEntry
 }
 
-type compiledRoute struct {
-	entry    PageEntry
-	segments []segment
-}
-
-func compileRoutes(pages []PageEntry) []compiledRoute {
-	routes := make([]compiledRoute, 0, len(pages))
-	for _, entry := range pages {
-		var segs []segment
-		for _, s := range strings.Split(entry.Route, "/") {
-			if name, ok := strings.CutPrefix(s, ":"); ok {
-				segs = append(segs, segment{name, true})
-			} else {
-				segs = append(segs, segment{s, false})
-			}
-		}
-		routes = append(routes, compiledRoute{entry, segs})
+func compileRoutes(pages []PageEntry) compiledRoutes {
+	// A route the contract calls an error (a bundle tylix build didn't
+	// write) is left out rather than refusing the whole bundle.
+	routes := make([]router.Route, len(pages))
+	for i := range pages {
+		routes[i] = router.Route{Path: &pages[i].Route}
 	}
-	return routes
+	bad := map[int]bool{}
+	for _, p := range router.Validate(routes) {
+		if p.Severity == router.SeverityError {
+			bad[p.Index] = true
+		}
+	}
+	var entries []PageEntry
+	var patterns []string
+	for i, page := range pages {
+		if !bad[i] {
+			entries = append(entries, page)
+			patterns = append(patterns, page.Route)
+		}
+	}
+	r, err := router.New(patterns...)
+	if err != nil {
+		r, _ = router.New()
+		entries = nil
+	}
+	return compiledRoutes{r, entries}
 }
 
 // matchPage is the first page route that matches path (query string
-// already removed). Segments are compared raw (still percent-encoded) and
-// case-sensitively; a :param takes any non-empty segment.
-func matchPage(routes []compiledRoute, path string) (*Match, error) {
-	parts := strings.Split(path, "/")
-	for _, route := range routes {
-		if len(route.segments) != len(parts) {
-			continue
-		}
-		fits := true
-		for i, seg := range route.segments {
-			if seg.param && parts[i] == "" || !seg.param && seg.text != parts[i] {
-				fits = false
-				break
-			}
-		}
-		if !fits {
-			continue
-		}
-		props := &ordered.Object{}
-		for i, seg := range route.segments {
-			if seg.param {
-				value, err := DecodeURIComponent(parts[i])
-				if err != nil {
-					return nil, ErrBadParam
-				}
-				props.Set(seg.text, value)
-			}
-		}
-		return &Match{Route: route.entry.Route, File: route.entry.File, Props: props}, nil
+// already removed), with its params percent-decoded; ErrBadParam for a bad
+// escape.
+func matchPage(routes compiledRoutes, path string) (*Match, error) {
+	m := routes.router.Find(path)
+	if m == nil {
+		return nil, nil
 	}
-	return nil, nil
+	if m.BadEscape {
+		return nil, ErrBadParam
+	}
+	entry := routes.entries[m.Index]
+	props := &ordered.Object{}
+	for _, p := range m.Params {
+		props.Set(p.Name, p.Value)
+	}
+	return &Match{Route: entry.Route, File: entry.File, Props: props, Permissions: entry.Permissions}, nil
 }
 
 type compiledNotFound struct {

@@ -23,6 +23,7 @@ import {
   parseLocation,
   rankPages,
   validateRoutes,
+  createRedirects,
 } from '../packages/router/src/match.js'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -245,6 +246,41 @@ const VALIDATION = [
   [[{ path: '/a/:x' }, { path: '/a/' }], []],
 ]
 
+// [name, redirects, [[request target, { status, location } | null]]]. The
+// target is what a server sees: a path and its query string (no hash).
+const REDIRECTS = [
+  ['a fixed path, the default status', [{ from: '/old', to: '/new' }], [
+    ['/old', { status: 302, location: '/new' }],
+    ['/old?x=1&y=a+b', { status: 302, location: '/new?x=1&y=a+b' }],
+    ['/old?', { status: 302, location: '/new' }],
+    ['/old/', null],
+    ['/OLD', null],
+    ['/older', null],
+  ]],
+  ['params carry over raw, by name, in any order', [{ from: '/u/:user/p/:post', to: '/posts/:post/by/:user', status: 301 }], [
+    ['/u/ann/p/7', { status: 301, location: '/posts/7/by/ann' }],
+    ['/u/a%20b/p/%E0%A4%A', { status: 301, location: '/posts/%E0%A4%A/by/a%20b' }],
+    ['/u//p/7', null],
+  ]],
+  ['what could leave the site is percent-encoded', [{ from: '/go/:to', to: '/:to', status: 308 }], [
+    ['/go/a\\b', { status: 308, location: '/a%5Cb' }],
+    ['/go/%2F%2Fevil.com', { status: 308, location: '/%2F%2Fevil.com' }],
+    ['/go/café', { status: 308, location: '/caf%C3%A9' }],
+    ['/go/x?q=a b"<', { status: 308, location: '/x?q=a%20b%22%3C' }],
+    ['/go/x?next=/a?b', { status: 308, location: '/x?next=/a?b' }],
+  ]],
+  ['the earliest that fits wins; params lose to nothing', [
+    { from: '/docs/:page', to: '/guide/:page', status: 301 },
+    { from: '/docs/old', to: '/archive', status: 302 },
+    { from: '/blog', to: '/news', status: 307 },
+  ], [
+    ['/docs/old', { status: 301, location: '/guide/old' }],
+    ['/docs/intro', { status: 301, location: '/guide/intro' }],
+    ['/blog', { status: 307, location: '/news' }],
+    ['/', null],
+  ]],
+]
+
 // ---- check the matcher against the answers above ----
 
 const failures = []
@@ -285,6 +321,16 @@ for (const [routes, want] of VALIDATION) {
   if (!isDeepStrictEqual(got, want)) fail(`validation ${JSON.stringify(routes)}`, got, want)
 }
 
+for (const [name, table, cases] of REDIRECTS) {
+  const redirects = createRedirects(table)
+  for (const [target, want] of cases) {
+    const at = target.indexOf('?')
+    const hit = at === -1 ? redirects.match(target) : redirects.match(target.slice(0, at), target.slice(at))
+    const got = hit === null ? null : { status: hit.status, location: hit.location }
+    if (!isDeepStrictEqual(got, want)) fail(`redirects "${name}": ${JSON.stringify(target)}`, got, want)
+  }
+}
+
 if (failures.length) {
   console.error(`The matcher disagrees with ${failures.length} contract answer(s):\n  ${failures.join('\n  ')}`)
   process.exit(1)
@@ -313,6 +359,7 @@ const vectors = {
   pages: PAGES.map(([file, route, id]) => ({ file, route, id })),
   ranking: RANKING.map(([found, ranked]) => ({ discovered: found, ranked })),
   validation: VALIDATION.map(([routes, want]) => ({ routes, expect: want.map(([index, code]) => ({ index, code })) })),
+  redirects: REDIRECTS.map(([name, redirects, cases]) => ({ name, redirects, cases: cases.map(([target, expect]) => ({ target, expect })) })),
 }
 const text = JSON.stringify(vectors, null, 2) + '\n'
 

@@ -11,6 +11,7 @@ repository.workspace = true
 tylix-core.workspace = true
 tylix-auth.workspace = true
 tylix-pages.workspace = true
+tylix-router.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["process", "io-util", "sync"] }
 http-body-util.workspace = true

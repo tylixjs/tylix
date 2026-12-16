@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"go.tylix.dev/ordered"
+	"go.tylix.dev/router"
 )
 
 // cacheBytes is how much page HTML a bundle keeps in memory (as `tylix
@@ -63,11 +64,12 @@ type cached struct {
 
 // Bundle is a page bundle, ready to serve. It is safe for concurrent use.
 type Bundle struct {
-	manifest *Manifest
-	routes   []compiledRoute
-	notFound []compiledNotFound
-	dir      string
-	pack     *Pack
+	manifest  *Manifest
+	routes    compiledRoutes
+	redirects *router.Redirects
+	notFound  []compiledNotFound
+	dir       string
+	pack      *Pack
 
 	mu    sync.Mutex
 	pages map[string]*list.Element
@@ -160,13 +162,14 @@ func FromPack(p *Pack) (*Bundle, error) {
 
 func newBundle(m *Manifest, dir string, p *Pack) *Bundle {
 	return &Bundle{
-		manifest: m,
-		routes:   compileRoutes(m.Pages),
-		notFound: compileNotFound(m.NotFound),
-		dir:      dir,
-		pack:     p,
-		pages:    map[string]*list.Element{},
-		order:    list.New(),
+		manifest:  m,
+		routes:    compileRoutes(m.Pages),
+		redirects: router.NewRedirects(m.Redirects),
+		notFound:  compileNotFound(m.NotFound),
+		dir:       dir,
+		pack:      p,
+		pages:     map[string]*list.Element{},
+		order:     list.New(),
 	}
 }
 
@@ -180,6 +183,12 @@ func (b *Bundle) Manifest() *Manifest {
 // when a param has a bad % escape.
 func (b *Bundle) MatchPage(path string) (*Match, error) {
 	return matchPage(b.routes, path)
+}
+
+// RedirectFor is the redirect for a GET or HEAD request no app route took,
+// checked before pages: its status and Location (the query string kept).
+func (b *Bundle) RedirectFor(path, search string) (status int, location string, ok bool) {
+	return b.redirects.Find(path, search)
 }
 
 // NotFoundFor is the closest _not-found page for a path, if any.

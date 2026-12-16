@@ -20,6 +20,7 @@ import { exists as pathExists } from '@tylix/shared'
 import { resolveStylesheets } from './assetVersion.js'
 import { hasAppPermissions } from './permissions.js'
 import { assemblePage, discoverPages, loadApiHelpers, loadComponents, pickNotFound } from './pageSources.js'
+import { pageRouteTable, resolveRedirects } from './pageRoutes.js'
 import { withRouteRules } from './routeRules.js'
 import { loadTranslations } from './i18n.js'
 
@@ -50,7 +51,7 @@ export async function pageRenderSettings(baseDir, config, { extraHead = '' } = {
     loadingScreen: config.loadingScreen !== false,
     // `navigation: 'client'`: links between pages swap the page without a
     // reload (the layout stays mounted). The object form adds options:
-    // { mode: 'client', viewTransitions: true }.
+    // { mode: 'client', viewTransitions: true, engine: 'router' }.
     ...navigationSettings(config.navigation),
     // `ssr: true`: pages are rendered on the server and adopted by the
     // browser (pageSsr.js). Recorded in the bundle for the Rust and Go
@@ -59,6 +60,9 @@ export async function pageRenderSettings(baseDir, config, { extraHead = '' } = {
     channelsPort: config.channels?.port ?? 6001,
     permissionsEnforced: await hasAppPermissions(baseDir),
     extraHead,
+    // router.redirects, as written: part of the fingerprint, so a bundle
+    // built before a change is stale. The bundle keeps them resolved.
+    ...(config.router?.redirects?.length ? { redirects: config.router.redirects } : {}),
   }
   // app/lang/<locale>.json (i18n.js), read again when a file changes, so
   // dev follows edits without a restart.
@@ -74,8 +78,19 @@ function navigationSettings(value) {
   if (typeof options !== 'object' || !['client', 'document'].includes(options.mode ?? 'document')) {
     throw new Error(`tylix.config: navigation must be "client", "document" or { mode: "client", viewTransitions: true }, got ${JSON.stringify(value)}`)
   }
+  // engine: "classic" (T2's, the 2.x default) or "router"
+  // (@tylix/router/native). Only the object form names it.
+  const engine = options.engine ?? 'classic'
+  if (!['classic', 'router'].includes(engine)) {
+    throw new Error(`tylix.config: navigation.engine must be "classic" or "router", got ${JSON.stringify(options.engine)}`)
+  }
   const client = options.mode === 'client'
-  return { navigation: client, viewTransitions: client && options.viewTransitions === true }
+  return {
+    navigation: client,
+    viewTransitions: client && options.viewTransitions === true,
+    // Only when it isn't the default, so earlier bundles stay current.
+    ...(engine !== 'classic' ? { navigationEngine: engine } : {}),
+  }
 }
 
 async function packageVersion(specifier) {
@@ -231,7 +246,7 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
   const loaded = await loadComponents(pagesDir, { baseDir, extractImports, resolveImportedComponents })
   const apiHelpers = await loadApiHelpers(baseDir, transpileTsToJs)
   const stylesheets = await resolveStylesheets(baseDir)
-  const { language, ...renderOptions } = settings
+  const { language, redirects: redirectConfig, ...renderOptions } = settings
   const options = {
     ...renderOptions,
     language,
@@ -281,6 +296,7 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
       capabilitiesDir: options.capabilitiesDir,
       language,
       i18n: options.i18n,
+      navigationEngine: options.navigationEngine,
     })
     options.assets = assets
     const assetFiles = {}
@@ -337,14 +353,48 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
       }
     }
 
+    // What each route is (contract/router/manifest.md): its ID, layout,
+    // guards and hints. Added to format 2; readers ignore what they don't
+    // know.
+    const table = await pageRouteTable(baseDir, { language })
+    // router.redirects with route IDs turned into paths; a table with
+    // errors fails the build (tylix routes:check says what is wrong).
+    const resolved = resolveRedirects(redirectConfig, table.routes)
+    const redirectErrors = resolved.problems.filter((p) => p.severity === 'error')
+    if (redirectErrors.length) throw new Error(`router.redirects in tylix.config:\n${redirectErrors.map((p) => `  ${p.message}`).join('\n')}`)
+    const described = new Map(table.routes.map((r) => [`${r.source}\0${r.path}`, r]))
+    const routeFields = (filePath, routePath) => {
+      const r = described.get(`${path.relative(baseDir, filePath).split(path.sep).join('/')}\0${routePath}`)
+      if (!r) return {}
+      return {
+        id: r.id,
+        source: r.source,
+        layouts: r.layouts,
+        ...(r.title !== null ? { title: r.title } : {}),
+        meta: r.meta,
+        permissions: r.permissions,
+        needs: r.needs,
+        prefetch: r.prefetch,
+        ...(r.alias ? { alias: r.alias } : {}),
+      }
+    }
+
     const versions = await builtWith()
+    const fingerprint = fingerprintOf({ builtWith: versions, settings, stylesheets, inputs })
     const manifest = {
       version: BUNDLE_VERSION,
       builtWith: versions,
-      fingerprint: fingerprintOf({ builtWith: versions, settings, stylesheets, inputs }),
+      fingerprint,
+      // Names this build: the start of the fingerprint, so the same
+      // sources and settings give the same ID.
+      buildId: fingerprint.slice(0, 16),
       slot: PROPS_SLOT,
       // Pages are rendered on the server too (ssr in tylix.config).
       ssr: settings.ssr === true,
+      // The app has roles and permissions (app/permissions): a page's
+      // `permissions` block is checked on client navigation
+      // (contract/pages/guards.md).
+      ...(settings.permissionsEnforced ? { permissionsEnforced: true } : {}),
       stylesheets,
       pages: found.pages.map(({ filePath, routePath }) => ({
         route: routePath,
@@ -353,6 +403,7 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
           .split('/')
           .filter((s) => s.startsWith(':'))
           .map((s) => s.slice(1)),
+        ...routeFields(filePath, routePath),
       })),
       notFound: found.notFound.map(({ segments, file }) => ({
         prefix: '/' + segments.join('/'),
@@ -366,6 +417,7 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
       inputs,
       extraInputs,
       ...(pwaFiles ? { pwa: pwaFiles } : {}),
+      ...(resolved.redirects.length ? { redirects: resolved.redirects.map(({ from, to, status }) => ({ from, to, status })) } : {}),
     }
     await fs.writeFile(path.join(tmpDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
     // Build output, never source: keep it out of git even without a

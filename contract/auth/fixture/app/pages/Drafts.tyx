@@ -1,0 +1,11 @@
+page Drafts
+
+title "Drafts"
+
+permissions
+  posts.create
+
+template
+  <main>
+    <h1>Drafts</h1>
+  </main>

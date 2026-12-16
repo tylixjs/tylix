@@ -72,14 +72,14 @@ export function endPage(res, html) {
 export function createPageSsr(router, { production = false, timeoutMs = renderTimeoutMs() } = {}) {
   const request = createInProcessRequest(router)
 
-  return async function serverRender(req, html, { renderPageOnServer, readAsset, write = null }) {
-    if (!wantsServerRender(req) || typeof renderPageOnServer !== 'function') return html
+  // The page's API calls, in-process as the visitor of `req`.
+  const loaderFor = (req) => {
     const forward = {}
     for (const name of ['cookie', 'authorization', 'accept-language', 'user-agent']) {
       if (req.headers?.[name]) forward[name] = req.headers[name]
     }
     forward.accept = 'application/json'
-    const load = async (path) => {
+    return async (path) => {
       const answer = await request({ method: 'GET', url: path, headers: forward, ip: req.ip, secure: req.secure })
       const data = answer.data
       if (typeof data === 'string' || Buffer.isBuffer(data)) {
@@ -87,6 +87,32 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
       }
       return { status: answer.status, type: 'application/json', body: data === undefined ? '' : JSON.stringify(data) }
     }
+  }
+
+  // /_tylix/nav (contract/pages/navigation-data.md): the page at `target`
+  // rendered for the visitor of `req`, and only its data kept:
+  // { page, loads } from the render's payload, or null when the render
+  // gave none (it failed, or a required load answered an error).
+  async function navigationData(req, html, target, { renderPageOnServer, readAsset }) {
+    const host = req.headers?.host
+    const result = await renderPageOnServer({
+      html,
+      url: target,
+      origin: host ? `${req.secure ? 'https' : 'http'}://${host}` : 'http://localhost',
+      load: loaderFor(req),
+      readAsset,
+      timeoutMs,
+      userAgent: req.headers?.['user-agent'] ?? '',
+      language: String(req.headers?.['accept-language'] ?? ''),
+      locale: localeCookie(req.headers?.cookie),
+      warn: false,
+    })
+    return result.rendered ? payloadData(result.html) : null
+  }
+
+  async function serverRender(req, html, { renderPageOnServer, readAsset, write = null }) {
+    if (!wantsServerRender(req) || typeof renderPageOnServer !== 'function') return html
+    const load = loaderFor(req)
     let streamed = false
     const onPart = write
       ? (text) => {
@@ -122,6 +148,31 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
     if (streamed) return result.rest
     return result.rendered ? result.html : html
   }
+  serverRender.navigationData = navigationData
+  return serverRender
+}
+
+// { page, loads } from a server-rendered document's payload
+// (window.__TYLIX_PAGE_SSR__), or null. Rust and Go read it the same way.
+export function payloadData(html) {
+  const start = html.indexOf(PAYLOAD_MARK)
+  if (start < 0) return null
+  const end = html.indexOf('</script>', start)
+  if (end < 0) return null
+  try {
+    const payload = JSON.parse(html.slice(start + PAYLOAD_MARK.length, end))
+    return { page: payload.page ?? null, loads: Array.isArray(payload.loads) ? payload.loads : [] }
+  } catch {
+    return null
+  }
+}
+const PAYLOAD_MARK = '<script>window.__TYLIX_PAGE_SSR__='
+
+// The `url` of a /_tylix/nav request: a path on this site, or null.
+export function navigationTarget(value) {
+  const target = typeof value === 'string' ? value : ''
+  if (!target.startsWith('/') || target.startsWith('//') || /[\\\s]/.test(target)) return null
+  return target
 }
 
 // The tylix_locale cookie (setLocale() in a page), for t() on the server.

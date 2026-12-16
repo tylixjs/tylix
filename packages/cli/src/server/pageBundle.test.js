@@ -267,3 +267,36 @@ test('a page that fails to compile fails the build and keeps the previous bundle
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('navigation.engine picks the runtime file; changing it makes the bundle stale', async () => {
+  const dir = await makeApp()
+  try {
+    const classic = await settingsFor(dir, { navigation: 'client' })
+    assert.equal('navigationEngine' in classic, false, 'the default leaves settings as they were')
+    assert.equal((await settingsFor(dir, { navigation: { mode: 'client', engine: 'classic' } })).navigationEngine, undefined)
+    const router = await settingsFor(dir, { navigation: { mode: 'client', engine: 'router' } })
+    assert.equal(router.navigationEngine, 'router')
+    await assert.rejects(settingsFor(dir, { navigation: { mode: 'client', engine: 'fast' } }), /navigation\.engine must be "classic" or "router", got "fast"/)
+
+    const runtimeOf = async (manifest) => {
+      const [, entry] = Object.entries(manifest.assets).find(([url]) => /\/runtime\.[0-9a-f]+\.js$/.test(url))
+      return fs.readFile(path.join(dir, BUNDLE_DIR, entry.file), 'utf-8')
+    }
+    const built = await buildPageBundle(dir, { settings: router })
+    const code = await runtimeOf(built.manifest)
+    assert.ok(code.includes('function createNavigator('))
+    assert.ok(!code.includes('async function __tylixNavigate('))
+    assert.equal((await loadPageBundle(dir, { settings: router })).status, 'ok')
+    assert.equal((await loadPageBundle(dir, { settings: classic })).status, 'stale')
+    // Compiling each page (tylix dev) loads the same runtime file.
+    const compiledRouter = new Router()
+    const compiled = await registerPageRoutes(compiledRouter, dir, { production: true, compilerOptions: router.language, ...router })
+    const runtimeUrl = Object.keys(built.manifest.assets).find((url) => url.includes('/runtime.'))
+    assert.ok((await get(compiledRouter, compiled, '/')).body.includes(`src="${runtimeUrl}"`))
+
+    const again = await buildPageBundle(dir, { settings: classic })
+    assert.ok((await runtimeOf(again.manifest)).includes('async function __tylixNavigate('))
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

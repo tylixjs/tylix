@@ -42,7 +42,7 @@
     "test:e2e:frontends": "node e2e/frontends.mjs",
     "test:compat": "node scripts/compat-matrix.mjs",
     "test:contract": "node scripts/auth-vectors.mjs --check && node scripts/page-vectors.mjs --check && node scripts/validation-vectors.mjs --check && node scripts/document-vectors.mjs --check && node scripts/bundle-renderer.mjs --check && node scripts/router-vectors.mjs --check",
-    "test:contract:router": "node scripts/router-vectors.mjs --check",
+    "test:contract:router": "node scripts/router-vectors.mjs --check && node contract/router/run.mjs",
     "test:deps": "node scripts/check-router-deps.mjs",
     "bench:router": "node bench/router/run.mjs",
     "test:contract:http": "node contract/http/run.mjs",

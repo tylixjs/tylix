@@ -1,0 +1,16 @@
+[package]
+name = "tylix-router"
+description = "The Tylix router's matcher: route tables, path building, locations and redirects, with the answers contract/router pins. Standard library only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

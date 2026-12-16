@@ -1094,5 +1094,175 @@
       ],
       "expect": []
     }
+  ],
+  "redirects": [
+    {
+      "name": "a fixed path, the default status",
+      "redirects": [
+        {
+          "from": "/old",
+          "to": "/new"
+        }
+      ],
+      "cases": [
+        {
+          "target": "/old",
+          "expect": {
+            "status": 302,
+            "location": "/new"
+          }
+        },
+        {
+          "target": "/old?x=1&y=a+b",
+          "expect": {
+            "status": 302,
+            "location": "/new?x=1&y=a+b"
+          }
+        },
+        {
+          "target": "/old?",
+          "expect": {
+            "status": 302,
+            "location": "/new"
+          }
+        },
+        {
+          "target": "/old/",
+          "expect": null
+        },
+        {
+          "target": "/OLD",
+          "expect": null
+        },
+        {
+          "target": "/older",
+          "expect": null
+        }
+      ]
+    },
+    {
+      "name": "params carry over raw, by name, in any order",
+      "redirects": [
+        {
+          "from": "/u/:user/p/:post",
+          "to": "/posts/:post/by/:user",
+          "status": 301
+        }
+      ],
+      "cases": [
+        {
+          "target": "/u/ann/p/7",
+          "expect": {
+            "status": 301,
+            "location": "/posts/7/by/ann"
+          }
+        },
+        {
+          "target": "/u/a%20b/p/%E0%A4%A",
+          "expect": {
+            "status": 301,
+            "location": "/posts/%E0%A4%A/by/a%20b"
+          }
+        },
+        {
+          "target": "/u//p/7",
+          "expect": null
+        }
+      ]
+    },
+    {
+      "name": "what could leave the site is percent-encoded",
+      "redirects": [
+        {
+          "from": "/go/:to",
+          "to": "/:to",
+          "status": 308
+        }
+      ],
+      "cases": [
+        {
+          "target": "/go/a\\b",
+          "expect": {
+            "status": 308,
+            "location": "/a%5Cb"
+          }
+        },
+        {
+          "target": "/go/%2F%2Fevil.com",
+          "expect": {
+            "status": 308,
+            "location": "/%2F%2Fevil.com"
+          }
+        },
+        {
+          "target": "/go/café",
+          "expect": {
+            "status": 308,
+            "location": "/caf%C3%A9"
+          }
+        },
+        {
+          "target": "/go/x?q=a b\"<",
+          "expect": {
+            "status": 308,
+            "location": "/x?q=a%20b%22%3C"
+          }
+        },
+        {
+          "target": "/go/x?next=/a?b",
+          "expect": {
+            "status": 308,
+            "location": "/x?next=/a?b"
+          }
+        }
+      ]
+    },
+    {
+      "name": "the earliest that fits wins; params lose to nothing",
+      "redirects": [
+        {
+          "from": "/docs/:page",
+          "to": "/guide/:page",
+          "status": 301
+        },
+        {
+          "from": "/docs/old",
+          "to": "/archive",
+          "status": 302
+        },
+        {
+          "from": "/blog",
+          "to": "/news",
+          "status": 307
+        }
+      ],
+      "cases": [
+        {
+          "target": "/docs/old",
+          "expect": {
+            "status": 301,
+            "location": "/guide/old"
+          }
+        },
+        {
+          "target": "/docs/intro",
+          "expect": {
+            "status": 301,
+            "location": "/guide/intro"
+          }
+        },
+        {
+          "target": "/blog",
+          "expect": {
+            "status": 307,
+            "location": "/news"
+          }
+        },
+        {
+          "target": "/",
+          "expect": null
+        }
+      ]
+    }
   ]
 }

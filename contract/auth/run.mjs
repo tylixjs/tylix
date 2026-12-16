@@ -27,6 +27,9 @@
 //                  routes behind permissions (the fixture's app/routes/
 //                  conformance.js): default and assigned roles,
 //                  inheritance, grants in a team, expired grants, denies
+//   auth.pages     pages with a `permissions` block on client navigation
+//                  (contract/pages/guards.md): signed out, a bad token,
+//                  allowed, forbidden, a wildcard grant
 //
 // Each core/sessions step states what the response must be, and every
 // backend's responses must match Node's once tokens, ids and times are
@@ -561,6 +564,30 @@ async function scenario(target, db) {
   await step('auth.permissions.team-role', as(annJar, 'GET', '/api/conformance/teams/staff/users'), allowed)
   await step('auth.permissions.deny-beats-role', as(annJar, 'GET', '/api/conformance/teams/blocked/users'), denied('users.view'))
 
+  // ---- auth.pages -------------------------------------------------------------
+  // A page's `permissions` block, checked by the server on client navigation
+  // (contract/pages/guards.md): fixture/app/pages/Drafts.tyx needs
+  // posts.create (Ann has it), admin/Index.tyx posts.delete (Ann hasn't,
+  // the editor has posts.*). A plain document load is unchanged.
+  const navigation = (jar, urlPath) => ({ path: urlPath, headers: { ...(jar ? cookieHeader(jar) : {}), accept: 'text/html', 'x-tylix-navigation': '1' } })
+  const page = (r) => {
+    eq(r.status, 200, 'status')
+    check(String(r.headers['content-type']).startsWith('text/html'), 'an HTML page')
+  }
+  const guard = (status, body) => (r) => {
+    json(r, status, body)
+    eq(r.headers['cache-control'], 'no-store', 'cache-control')
+  }
+  const toLogin = (next) => guard(401, { error: 'Not authenticated.', guard: 'login', redirect: `/login?next=${encodeURIComponent(next)}` })
+  await step('auth.pages.document', { path: '/admin', headers: { accept: 'text/html' } }, page)
+  await step('auth.pages.no-permissions-block', navigation(null, '/'), page)
+  await step('auth.pages.signed-out', navigation(null, '/admin?tab=2&q=a%20b'), toLogin('/admin?tab=2&q=a%20b'))
+  await step('auth.pages.bad-token', { path: '/drafts', headers: { cookie: 'tylix_access_token=not-a-token', 'x-tylix-navigation': '1' } }, toLogin('/drafts'))
+  await step('auth.pages.allowed', navigation(annJar, '/drafts'), page)
+  await step('auth.pages.forbidden', navigation(annJar, '/admin'), guard(403, { error: "You don't have access to this page.", guard: 'forbidden', required: ['posts.delete'] }))
+  await step('auth.pages.wildcard', navigation(roleJar, '/admin'), page)
+  await step('auth.pages.unknown-page', navigation(annJar, '/nowhere'), (r) => eq(r.status, 404, 'status'))
+
   // Social sign-in, up to the provider.
   await step('auth.extras.providers', { path: '/api/auth/providers' }, (r) =>
     json(r, 200, { providers: [{ id: 'google', name: 'Google', enabled: false }, { id: 'github', name: 'GitHub', enabled: true }] }),
@@ -745,6 +772,8 @@ async function prepare(dir) {
   run(process.execPath, [cli, 'make:permissions'], { cwd: dir, env })
   run(process.execPath, [cli, 'migrate'], { cwd: dir, env })
   run(process.execPath, [cli, 'permission:sync'], { cwd: dir, env })
+  // The page bundle (with permissionsEnforced) every backend serves pages from.
+  run(process.execPath, [cli, 'build'], { cwd: dir, env: { ...env, NODE_ENV: 'production' } })
   // tylix.config and app/permissions for the binary, as `tylix dev` writes them.
   await prepareBackendConfig(dir)
 }
@@ -849,7 +878,7 @@ async function runOn(driver) {
     for (const t of targets) {
       const result = await scenario(t, db)
       results.push({ target: t, ...result })
-      console.log(`${result.failed === 0 ? '✔' : '✘'} ${t.label}: ${result.passed}/${result.passed + result.failed} auth.core + auth.sessions + auth.password + auth.extras + auth.permissions steps`)
+      console.log(`${result.failed === 0 ? '✔' : '✘'} ${t.label}: ${result.passed}/${result.passed + result.failed} auth.core + auth.sessions + auth.password + auth.extras + auth.permissions + auth.pages steps`)
       if (result.failed > 0) ok = false
     }
 

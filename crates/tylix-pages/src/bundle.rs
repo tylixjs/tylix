@@ -9,9 +9,10 @@ use crate::manifest::{BUNDLE_VERSION, MIN_BUNDLE_VERSION, Manifest, supports_ver
 use crate::pack::Pack;
 use crate::props::{Props, serialize_props};
 use crate::routes::{
-    CompiledNotFound, CompiledRoute, PageMatch, RouteError, compile_not_found, compile_routes, match_page,
+    CompiledNotFound, CompiledRoutes, PageMatch, RouteError, compile_not_found, compile_routes, match_page,
     pick_not_found,
 };
+use tylix_router::{DEFAULT_REDIRECT_STATUS, Redirect, Redirects};
 
 /// How much page HTML a bundle keeps in memory (as `tylix start` does).
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -76,7 +77,8 @@ struct Cache {
 /// A page bundle, ready to serve.
 pub struct Bundle {
     manifest: Manifest,
-    routes: Vec<CompiledRoute>,
+    routes: CompiledRoutes,
+    redirects: Redirects,
     not_found: Vec<CompiledNotFound>,
     source: Source,
     cache: Mutex<Cache>,
@@ -147,6 +149,17 @@ impl Bundle {
     fn new(manifest: Manifest, source: Source) -> Self {
         Self {
             routes: compile_routes(&manifest.pages),
+            redirects: Redirects::new(
+                manifest
+                    .redirects
+                    .iter()
+                    .map(|r| Redirect {
+                        from: r.from.clone(),
+                        to: r.to.clone(),
+                        status: r.status.unwrap_or(DEFAULT_REDIRECT_STATUS),
+                    })
+                    .collect(),
+            ),
             not_found: compile_not_found(&manifest.not_found),
             manifest,
             source,
@@ -162,6 +175,12 @@ impl Bundle {
     /// matches, with its params. `Err` when a param has a bad `%` escape.
     pub fn match_page(&self, path: &str) -> Result<Option<PageMatch>, RouteError> {
         match_page(&self.routes, path)
+    }
+
+    /// The redirect for a GET or HEAD request no app route took, checked
+    /// before pages: its status and Location (the query string kept).
+    pub fn redirect_for(&self, path: &str, search: &str) -> Option<(u16, String)> {
+        self.redirects.find(path, search)
     }
 
     /// The closest `_not-found` page for a path, if any.

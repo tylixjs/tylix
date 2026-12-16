@@ -15,31 +15,7 @@ impl std::error::Error for UriError {}
 /// bytes must be valid UTF-8 (no overlong forms, no surrogates). Anything
 /// else is an error, which the server answers with `400`.
 pub fn decode_uri_component(input: &str) -> Result<String, UriError> {
-    if !input.contains('%') {
-        return Ok(input.to_string());
-    }
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'%' {
-            out.push(bytes[i]);
-            i += 1;
-            continue;
-        }
-        let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
-        let (Some(hi), Some(lo)) = (
-            bytes.get(i + 1).and_then(|&b| hex(b)),
-            bytes.get(i + 2).and_then(|&b| hex(b)),
-        ) else {
-            return Err(UriError);
-        };
-        out.push(hi << 4 | lo);
-        i += 3;
-    }
-    // Rust's UTF-8 check refuses overlong forms and surrogates, as
-    // decodeURIComponent does.
-    String::from_utf8(out).map_err(|_| UriError)
+    tylix_router::decode_uri_component(input).ok_or(UriError)
 }
 
 #[cfg(test)]
