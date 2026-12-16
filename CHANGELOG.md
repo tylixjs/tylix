@@ -73,6 +73,49 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: element refs, actions and `{{#key}}`
+- `bind:this="{{ search }}"` puts the element in a state field as it is
+  built, and `null` back once it goes away. On a component it gives the
+  component's instance. With a typed field, the checker knows the element
+  (`<input>` → `HTMLInputElement`).
+- `use:tooltip="{{ text }}"` calls an action `tooltip(element, text)` once
+  the element is on the page (never on the server). It may return a
+  cleanup, or `{ update, destroy }`. A new value runs the cleanup and the
+  action again. A throw goes to the `{{#try}}` around the element. The
+  checker reads it as a call, so the element type and the value are checked.
+- `{{#key expr}}…{{/key}}` builds its content again whenever `expr`
+  becomes a different value: fresh component state, actions and `in:`
+  transitions run again.
+
+### Dev error pages: the exact error and where it is, frontend and backend
+- A new error overlay under `tylix dev`, in the debug page's design (light
+  and dark). It shows the message, then **Where it happened**: the file and
+  line with the code around it and an **Open in editor** link, then the
+  stack with your own code first. Several errors are kept (‹ ›), a repeat
+  counts up, **–** shrinks it to a pill and **Copy** gives the details as
+  Markdown.
+- Errors in `.tyx` pages are placed in the `.tyx` file: the template
+  expression, event handler, action or script line of the page, layout or
+  component that threw, not the compiled JavaScript. Errors the runtime
+  catches and logs (templates, actions, `onMount`, `watch`) open it too;
+  one caught by `{{#try}}` doesn't. React, Vue, Svelte and Angular apps
+  are placed through Vite's source maps.
+- A 500 from an API call made with `useApi` or the typed client shows the
+  server's error in the same overlay: the request, the message, the line in
+  your route or handler with its code, and the server stack.
+- Rust and Go servers say where a 500 came from when `APP_DEBUG=true`: Rust
+  the line of the `?` or `Error::internal` that returned the error, or the
+  line that panicked; Go the line that panicked, or the handler that
+  returned the error (the line that created it, for errors with a
+  `StackTrace()`). `tylix dev` adds the code around it and shows a crashed
+  page request as the full debug page, as on Node. Without `APP_DEBUG`
+  nothing changes: the response is the same bytes as before.
+- The compile error page has the debug page's design: code highlighting,
+  the failing line marked in the code around it, a light/dark toggle (`t`),
+  **Copy details** and **Open in editor**.
+- Nothing here reaches production: the overlay, the source locations and
+  the `/__tylix/locate` endpoint are only there under `tylix dev`.
+
 ### Native `.tyx` pages: typed forms (`form` section)
 - A `form` section declares fields and their rules, one per line:
   `email: required, isEmail`, `age(number) = 18: min(13)`,

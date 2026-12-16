@@ -20,9 +20,10 @@ import { bootstrapDatabase } from '../bootstrap.js'
 import { configureObservability, registerOperationsRoutes } from './observability.js'
 import { openStore } from './store.js'
 import { preparePlugins } from './plugins.js'
-import { HMR_CLIENT_SCRIPT } from '../hotReload.js'
+import { HMR_CLIENT_SCRIPT, RUNTIME_ERROR_OVERLAY_SCRIPT } from '../hotReload.js'
 import { renderErrorPage } from '../utils/error-page.js'
 import { locateCompileError } from './locateError.js'
+import { createDevLocator } from './devLocate.js'
 import { renderStatusPage, wantsHtml } from '../utils/status-page.js'
 import { backendDriver } from './backends/index.js'
 import { createBackendSupervisor } from './backends/compiled.js'
@@ -293,8 +294,8 @@ function devtoolsHook() {
 
 function injectHmrScript(html) {
   const withHook = html.includes('</head>')
-    ? html.replace('</head>', `${devtoolsHook()}</head>`)
-    : html
+    ? html.replace('</head>', `${devtoolsHook()}${RUNTIME_ERROR_OVERLAY_SCRIPT}</head>`)
+    : RUNTIME_ERROR_OVERLAY_SCRIPT + html
   return withHook.replace('</body>', `${HMR_CLIENT_SCRIPT}</body>`)
 }
 
@@ -581,6 +582,8 @@ export async function registerPageRoutes(
         apiHelpers,
         capabilitiesDir: path.join(baseDir, 'app', 'capabilities'),
         language: compilerOptions,
+        // Dev: markers the error overlay places browser errors with.
+        sourceMarkers: !production,
       })
       .then((assets) => {
         for (const asset of [assets.runtime, assets.app]) {
@@ -630,6 +633,26 @@ export async function registerPageRoutes(
     return promise
   }
 
+  // Dev: the documents served lately, by path, for the error overlay to
+  // place a browser stack frame in (devLocate.js).
+  const recentDocuments = new Map() // pathname -> { text, pageFile }
+  function rememberDocument(urlPath, text, pageFile) {
+    let pathname = '/'
+    try {
+      pathname = new URL(urlPath, 'http://x').pathname
+    } catch {}
+    recentDocuments.delete(pathname)
+    recentDocuments.set(pathname, { text, pageFile })
+    if (recentDocuments.size > 50) recentDocuments.delete(recentDocuments.keys().next().value)
+  }
+  function generatedSource(pathname) {
+    if (pathname.startsWith(ASSETS_PATH)) {
+      const asset = servedAssets.get(pathname)
+      return asset ? { text: asset.identity.toString('utf8'), pageFile: null } : null
+    }
+    return recentDocuments.get(pathname) ?? null
+  }
+
   async function renderFileSafely(filePath, params = {}, { requestId, path: urlPath = '/', errorPage = false } = {}) {
     // A compiled backend that doesn't compile: every page shows the error
     // (file, line and code), and reloads once a saved source file fixes it.
@@ -650,6 +673,7 @@ export async function registerPageRoutes(
       stylesheets = (await resolveStylesheets(baseDir)).join(' ')
       const hit = htmlCache.get(cacheKey)
       if (hit && hit.generation === generation && hit.mtimeMs === mtimeMs && hit.stylesheets === stylesheets) {
+        rememberDocument(urlPath, hit.html, filePath)
         return { html: hit.html, ok: true }
       }
     }
@@ -673,6 +697,7 @@ export async function registerPageRoutes(
           assets: prepared.assets,
           navigation,
           viewTransitions,
+          sourceMarkers: !production,
           // The app's own files, wherever the process was started from.
           capabilitiesDir: path.join(baseDir, 'app', 'capabilities'),
           headFile: path.join(baseDir, 'app', 'head.html'),
@@ -682,6 +707,7 @@ export async function registerPageRoutes(
       )
       if (production) return { html, ok: true }
       const devHtml = injectHmrScript(html)
+      rememberDocument(urlPath, devHtml, filePath)
       // Not cached if a save landed while it rendered.
       if (cacheKey && startedAt === generation) {
         if (htmlCache.size >= 500) htmlCache.delete(htmlCache.keys().next().value)
@@ -832,6 +858,7 @@ export async function registerPageRoutes(
     invalidate,
     prewarm,
     renderAppErrorPage,
+    generatedSource,
     close: () => typechecker?.close(),
   }
 }
@@ -1108,6 +1135,17 @@ export async function createApp(
           : [],
       })
     })
+  }
+
+  // Dev: the error overlay asks where a browser stack frame is in the app
+  // (devLocate.js).
+  if (!production && frontend) {
+    const locator = createDevLocator({
+      baseDir,
+      generated: (pathname) => pages?.generatedSource?.(pathname) ?? null,
+      vite: () => frontendHost?.vite ?? null,
+    })
+    router.post('/__tylix/locate', (req, res) => locator.handle(req, res))
   }
 
   registerOperationsRoutes(router, config)

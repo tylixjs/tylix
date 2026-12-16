@@ -1,3 +1,4 @@
+import { scriptMarker } from './sourceMarkers.js'
 import {
   generateExpression,
   generateParams,
@@ -15,6 +16,11 @@ import {
  * (generateMethod, generateCapability) is unchanged.
  */
 export function generateStatement(node, typed = false) {
+  const marker = typed ? '' : scriptMarker(node.line)
+  return marker ? marker + statementCode(node, typed) : statementCode(node, typed)
+}
+
+function statementCode(node, typed) {
   const expr = (n) => generateExpression(n, typed)
   const stmts = (list) =>
     list.map((s) => `    ${generateStatement(s, typed)}`).join('\n')

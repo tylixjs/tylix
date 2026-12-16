@@ -186,14 +186,14 @@ function renderFrames(frames) {
         ${
           f.kind === 'app'
             ? '<span class="tag tag-app">your code</span>'
-            : `<span class="tag">${f.kind === 'internal' ? 'node' : 'framework'}</span>`
+            : `<span class="tag">${f.kind === 'internal' ? 'runtime' : 'framework'}</span>`
         }
       </li>`
     })
     .join('')
   return `<div class="toolbar">
       <label class="switch"><input type="checkbox" id="show-vendor" /><span class="slider"></span>
-        <span>Show framework and Node frames (${hidden})</span></label>
+        <span>Show framework and runtime frames (${hidden})</span></label>
       <button class="btn btn-sm" data-copy="stack">${ICONS.copy}<span>Copy stack</span></button>
     </div>
     <ol class="frames" id="frames">${items}</ol>`
@@ -468,7 +468,7 @@ h3 { margin:0 0 8px; font-size:11px; font-weight:700; letter-spacing:.08em; text
 /* source */
 .filebar { padding:8px 16px; font-size:12.5px; color:var(--text-2); background:var(--surface-2); border-bottom:1px solid var(--border); word-break:break-all; }
 .filebar .dir { color:var(--text-3); } .filebar b { color:var(--text); font-weight:600; } .pos { color:var(--text-3); }
-.code { background:var(--code-bg); padding:8px 0; overflow-x:auto; }
+.code { background:var(--code-bg); padding:8px 0; overflow-x:auto; tab-size:4; }
 .cl { display:flex; font-family:ui-monospace,"JetBrains Mono",Consolas,monospace; font-size:13px; line-height:1.9; min-width:max-content; }
 .cl-mark { flex:0 0 22px; text-align:center; color:var(--danger); font-weight:800; }
 .cl-n { flex:0 0 44px; text-align:right; padding-right:16px; color:var(--text-3); user-select:none; }
@@ -576,7 +576,7 @@ export function renderDebugPage(p) {
 <div class="topbar"><div class="topbar-in">
   <div class="brand"><span class="logo">${ICONS.bolt}</span>Tylix <small>Debug</small></div>
   <div class="top-right">
-    <span class="mono">Node ${esc(p.env.node)} · ${esc(p.env.nodeEnv)}</span>
+    <span class="mono">${esc(p.env.runtime ?? `Node ${p.env.node}`)} · ${esc(p.env.nodeEnv)}</span>
     <button class="btn btn-icon" id="theme-toggle" title="Toggle theme (t)" aria-label="Toggle theme">${ICONS.sun}${ICONS.moon}</button>
   </div>
 </div></div>
@@ -660,6 +660,7 @@ export function renderDebugPage(p) {
         p.request.headers,
       )}</div></section>
       <section class="card section"><div class="card-head"><h2>Environment</h2></div><div class="body">${kvRows({
+        ...(p.env.runtime ? { Backend: p.env.runtime } : {}),
         Node: p.env.node,
         Platform: p.env.platform,
         NODE_ENV: p.env.nodeEnv,

@@ -174,6 +174,12 @@ export async function useApi(url, options = {}) {
 
   function showOverlay(debug, method, url) {
     if (typeof document === 'undefined') return
+    // `tylix dev`'s error overlay shows it with the browser's errors.
+    const devOverlay = window.__TYLIX_OVERLAY__
+    if (devOverlay && typeof devOverlay.server === 'function') {
+      devOverlay.server(debug, method, url)
+      return
+    }
 
     const store = (window.__tylixDebug = window.__tylixDebug || {
       errors: [],

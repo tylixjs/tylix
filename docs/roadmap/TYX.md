@@ -592,15 +592,16 @@ template
 5. New features, smallest first: `watch` ✓, snippets ✓, context ✓, error
    boundaries ✓, transitions ✓, virtual list ✓, typed forms ✓.
 
-## Proposed next (2026-12-16, not started)
+## Proposed next (2026-12-16)
 
-Checked against the compiler: none of these exist yet. Smallest first.
+Checked against the compiler. Smallest first. Refs, actions and `{{#key}}`
+are done (2026-12-16, below); the rest are not started.
 
 | Feature | Effort | What it gives |
 | --- | --- | --- |
-| Element refs: `bind:this="{{ input }}"` | S | Focus a field, draw on a canvas, measure an element, hand a node to a chart or map library. Today a page has to query the DOM by id. |
-| Element actions: `use:tooltip="{{ text }}"` | S | Reusable behavior on an element (click outside, autofocus, autosize, tooltips): a function `(el, value) => cleanup`, re-run when the value changes. |
-| `{{#key expr}}…{{/key}}` | S | Rebuild the content when a value changes (restart a component, replay an intro transition) without a fake `{{#if}}`. |
+| ~~Element refs: `bind:this="{{ input }}"`~~ done | S | Focus a field, draw on a canvas, measure an element, hand a node to a chart or map library. Today a page has to query the DOM by id. |
+| ~~Element actions: `use:tooltip="{{ text }}"`~~ done | S | Reusable behavior on an element (click outside, autofocus, autosize, tooltips): a function `(el, value) => cleanup`, re-run when the value changes. |
+| ~~`{{#key expr}}…{{/key}}`~~ done | S | Rebuild the content when a value changes (restart a component, replay an intro transition) without a fake `{{#if}}`. |
 | Dynamic title and head | S | `title "{{ post.title }} · Blog"` and per-page `<meta>` that follow state, on the server too (link previews). `title` takes a fixed string today. |
 | Persisted state: `draft(string): "" persist` | S | State kept in localStorage/sessionStorage across reloads (drafts, filters, a sidebar), restored without a server/browser mismatch. |
 | Portals: `<Portal to="body">` | S | Modals, menus and toasts that escape `overflow: hidden` and stacking contexts, still owned (and removed) by their block. |
@@ -611,6 +612,36 @@ Checked against the compiler: none of these exist yet. Smallest first.
 | Component testing: `@tylix/compiler/testing` | M | `render(Component, props)` in jsdom with `click`, `type`, `await settled()`, for app tests (`tylix test`). |
 | i18n | L | Message files per locale, `{{ t("posts.count", { n }) }}` with plurals, the locale from the request on the server. |
 
-Recommendation: refs, actions and `{{#key}}` together (one small step,
-all template-level), then the `load` section, which removes the most
+Done 2026-12-16: refs, actions and `{{#key}}`.
+- `bind:this` goes through __tylixRef, and `use:` through __tylixUse, both in
+  runtime/reactive.js. `{{#key}}` compiles to an ifBlock whose branch is the
+  key's value.
+- The checker types refs and actions with `TylixElement<tag>` (in
+  tylix-globals.d.ts).
+- Tests: codegen/refsActionsKey.test.js, plus an SSR adoption test.
+
+Done 2026-12-16: dev error overlay with exact locations, frontend and backend.
+- With `sourceMarkers: true` (renderPageDocument / renderSharedAssets, which
+  `tylix dev` passes when not in production), generated code carries
+  `/*@Unit:line*/` comments (codegen/sourceMarkers.js). Unit is the page,
+  `layout`, `loading` or a component's registry name; lines are absolute
+  .tyx file lines.
+- `POST /__tylix/locate` (cli/src/server/devLocate.js) maps browser stack
+  frames to files: for .tyx code, the nearest marker up to 20 lines above
+  the frame in the served document or asset; for Vite modules, the source
+  map.
+- The overlay (cli/src/devOverlay.js) is a shadow-DOM panel that replaces
+  the old inline one. runtime/reactive.js reports errors that are caught
+  and logged (failTo, __tylixFail, watch); page.js reports onMount
+  failures; useApi and @tylix/client hand it server debug payloads.
+- Rust (tylix-http src/trace.rs) and Go (tylix/debugtrace.go) add
+  `debug: {status, name, message, runtime, frames}` to a 500 when
+  APP_DEBUG is on. The dev proxy (backends/compiled.js) completes it with
+  buildBackendDebugPayload (core) and renders the debug page for browser
+  requests. contract/http still matches byte for byte with APP_DEBUG off.
+- Go places a returned error at its handler's entry unless the error has a
+  `StackTrace()`; placing it on the `return` line would need a wrapper at
+  every return.
+
+Recommendation: the `load` section next, which removes the most
 `onMount` boilerplate across the starters, then forms from the route.

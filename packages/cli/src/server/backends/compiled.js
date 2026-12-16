@@ -22,7 +22,7 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { HttpError } from '@tylix/core'
+import { HttpError, buildBackendDebugPayload, renderDebugPage } from '@tylix/core'
 import { detectLanguage, loadConfig, loadEnv } from '@tylix/shared'
 import { readUserConfig, writeBackendConfig } from '../backendConfig.js'
 import { backendDriver } from './index.js'
@@ -225,6 +225,20 @@ const OWN_HEADERS = new Set(['content-type', 'content-length', 'content-encoding
 // The binary's JSON error ({"error": ...}) as the HttpError abort() throws:
 // its status, its message (shown for 4xx, as the binary would), and
 // headers such as Retry-After.
+// A crash the binary answered with APP_DEBUG's `debug` payload (where it
+// happened: crates/tylix-http src/trace.rs, go/tylix/debugtrace.go), made
+// whole for the debug page and the overlay; null for any other answer.
+export function backendDebug(response, buffer, req, baseDir) {
+  if (response.statusCode < 500 || !String(response.headers['content-type'] ?? '').includes('json')) return null
+  try {
+    const body = JSON.parse(buffer.toString('utf8'))
+    if (!body || typeof body.debug !== 'object' || !body.debug) return null
+    return { body, debug: buildBackendDebugPayload(body.debug, req, { baseDir }) }
+  } catch {
+    return null
+  }
+}
+
 export function backendHttpError(response, buffer) {
   let message
   try {
@@ -378,6 +392,9 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
     if (found.error) return sendProblem(req, res, found.error, renderStatusPage)
     const headers = { ...req.headers }
     for (const name of Object.keys(headers)) if (HOP_BY_HOP.has(name.toLowerCase())) delete headers[name]
+    // Plain answers over loopback, so a crash's debug payload can be read
+    // (and completed) here.
+    delete headers['accept-encoding']
     // A browser asking for one of the backend's pages (a route outside
     // /api/): the binary answers it as JSON, and an error status is raised
     // here as an HttpError, as abort() in a Node route would be. The dev
@@ -406,11 +423,24 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
           const chunks = []
           response.on('data', (c) => chunks.push(c))
           response.on('end', () => {
-            const buffer = Buffer.concat(chunks)
+            let buffer = Buffer.concat(chunks)
+            const crash = backendDebug(response, buffer, req, baseDir)
+            // A browser opening a page that crashed: the debug page, with
+            // the file, the code and the stack, as for a Node route.
+            if (crash && (page || isPageRequest(req)) && typeof res.writeHead === 'function') {
+              res.statusCode = crash.debug.status
+              res.setHeader('Content-Type', 'text/html; charset=utf-8')
+              res.setHeader('Cache-Control', 'no-store')
+              res.end(renderDebugPage(crash.debug))
+              resolve()
+              return
+            }
             if (page && response.statusCode >= 400) {
               reject(backendHttpError(response, buffer))
               return
             }
+            // An API call: the same payload, with the code, for useApi.
+            if (crash) buffer = Buffer.from(JSON.stringify({ ...crash.body, debug: crash.debug }))
             const real = typeof res.writeHead === 'function'
             res.status?.(response.statusCode)
             res.statusCode = response.statusCode

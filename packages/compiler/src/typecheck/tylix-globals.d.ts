@@ -144,6 +144,14 @@ interface Window {
 
 // A `form` section's object (formOf in runtime/reactive.js): its fields,
 // typed from the section, and what the form adds.
+// The element a tag makes, for bind:this and use: (`input` →
+// HTMLInputElement, `circle` → SVGCircleElement, else HTMLElement).
+type TylixElement<K extends string> = K extends keyof HTMLElementTagNameMap
+  ? HTMLElementTagNameMap[K]
+  : K extends keyof SVGElementTagNameMap
+    ? SVGElementTagNameMap[K]
+    : HTMLElement
+
 type TylixForm<T extends Record<string, unknown>> = T & {
   // Each field's message, once the visitor left the field or tried to
   // submit; a 422's message until the field changes.

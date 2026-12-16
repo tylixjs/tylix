@@ -351,6 +351,11 @@ class TemplateParser {
         continue
       }
 
+      if (this.at('{{#key ') || this.at('{{#key}}')) {
+        nodes.push(this.parseKeyBlock())
+        continue
+      }
+
       if (this.at('{{#try}}') || this.at('{{#try ')) {
         nodes.push(this.parseTryBlock())
         continue
@@ -532,6 +537,26 @@ class TemplateParser {
 
   // {{#try}}…{{#catch error, retry}}…{{/try}}; the {{#catch}} part and its
   // names are optional.
+  // {{#key expr}}…{{/key}}: the content is built again whenever expr
+  // becomes a different value (Object.is).
+  parseKeyBlock() {
+    const line = this.lineAt(this.pos)
+    const blockStart = this.pos
+    const exprStart = blockStart + '{{#key'.length
+    const end = this.findInterpEnd(exprStart)
+    if (end === -1) throw markAt(new Error("Unterminated {{#key}} header: missing '}}'"), blockStart, 6)
+    const raw = this.source.slice(exprStart, end)
+    if (!raw.trim()) {
+      throw markAt(new Error('{{#key}} needs an expression: {{#key post.id}}…{{/key}}'), blockStart, end + 2 - blockStart)
+    }
+    const key = this.parseExpr(raw, exprStart)
+    this.pos = end + 2
+    this.open.push({ pos: blockStart, length: this.pos - blockStart })
+    const children = this.parseNodes(null, '{{/key}}')
+    this.open.pop()
+    return { type: 'Key', key, children, line }
+  }
+
   parseTryBlock() {
     const line = this.lineAt(this.pos)
     const blockStart = this.pos

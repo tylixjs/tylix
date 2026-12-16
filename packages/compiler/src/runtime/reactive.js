@@ -707,6 +707,7 @@ export function watchOf(instance, read, handler, label) {
       value = read()
     } catch (err) {
       console.error(`Tylix: watch ${label}: reading it failed:`, err)
+      devReport(err, `watch ${label}`)
     }
     if (!started) {
       started = true
@@ -716,7 +717,10 @@ export function watchOf(instance, read, handler, label) {
     if (Object.is(value, old)) return
     const previous = old
     old = value
-    const failed = (err) => console.error(`Tylix: watch ${label} failed:`, err)
+    const failed = (err) => {
+      console.error(`Tylix: watch ${label} failed:`, err)
+      devReport(err, `watch ${label}`)
+    }
     untracked(() =>
       batch(() => {
         try {
@@ -853,6 +857,18 @@ export function boundaryHere() {
 export function failTo(boundary, err, message) {
   if (boundary && boundary.fail(err)) return
   console.error(message, err)
+  devReport(err, message)
+}
+
+// Dev only (`tylix dev` puts the overlay on the page): an error the runtime
+// caught and logged also shows in the error overlay, placed in the .tyx file.
+function devReport(err, where) {
+  const overlay = typeof window !== 'undefined' ? window.__TYLIX_OVERLAY__ : undefined
+  if (overlay && typeof overlay.report === 'function') {
+    try {
+      overlay.report(err, where)
+    } catch (e) {}
+  }
 }
 
 // ---- context (provide / inject) ----
@@ -1403,7 +1419,90 @@ function __tylixClaimClone(H, template, base, size) {
 // there.
 export function __tylixFail(error, what, line, fallback) {
   console.error('Tylix: error in ' + what + (line ? ' at line ' + line : '') + ':', error)
+  devReport(error, what)
   return fallback
+}
+
+// ---- element refs and actions ----
+//
+// bind:this="{{ input }}": set(value) writes the element (or a component's
+// instance) when it is built; when it goes away, null is written back if
+// the field still holds it (another row may have taken it over).
+export function __tylixRef(value, get, set) {
+  untracked(() => set(value))
+  onCleanup(() => untracked(() => {
+    if (get() === value) set(null)
+  }))
+}
+
+// use:name="{{ value }}": call(el, value) runs a microtask after the
+// element is built (so it is on the page), never on the server, tracking
+// nothing. It may return a cleanup function, or { update(value),
+// destroy() }. When the value changes the cleanup runs and the action is
+// called again (or update is called); when the element goes away the
+// cleanup (or destroy) runs. A throw goes to the {{#try}} around it.
+export function __tylixUse(el, get, call, read, label) {
+  if (typeof __tylixServer !== 'undefined' && __tylixServer) return
+  const boundary = currentBoundary
+  const fail = (err) => failTo(boundary, err, 'Tylix: ' + label + ' failed:')
+  let alive = true
+  let ready = false
+  let latest
+  let result = null
+  const stop = () => {
+    const r = result
+    result = null
+    try {
+      if (typeof r === 'function') r()
+      else if (r && typeof r.destroy === 'function') r.destroy()
+    } catch (err) {
+      fail(err)
+    }
+  }
+  const run = (value) => {
+    if (!alive) return
+    untracked(() => {
+      if (result && typeof result === 'object' && typeof result.update === 'function') {
+        try {
+          result.update(value)
+        } catch (err) {
+          fail(err)
+        }
+        return
+      }
+      stop()
+      let fn
+      try {
+        fn = get()
+      } catch (err) {
+        fail(err)
+        return
+      }
+      if (typeof fn !== 'function') {
+        fail(new TypeError(label + ': the action is ' + (fn === undefined ? 'undefined' : 'not a function') + '; use: needs a function (element, value) => cleanup'))
+        return
+      }
+      try {
+        result = call(el, value)
+      } catch (err) {
+        fail(err)
+      }
+    })
+  }
+  effect(() => {
+    const value = read ? read() : undefined
+    if (ready) run(value)
+    else latest = value
+  })
+  onCleanup(() => {
+    alive = false
+    stop()
+  })
+  queueMicrotask(() => {
+    if (!alive) return
+    ready = true
+    run(latest)
+  })
 }
 
 export function lazyBlock(start, end, render, name) {

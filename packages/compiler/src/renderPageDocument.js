@@ -1,3 +1,4 @@
+import { withSourceMarkers, lineOfOffset } from './codegen/sourceMarkers.js'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -333,11 +334,12 @@ return __Class;
 const compiledComponents = new Map()
 const MAX_COMPILED = 2000
 
-function compileComponentSource(source, fallbackClassName, language) {
-  const key = `${fallbackClassName}\0${JSON.stringify(language)}\0${source}`
+// `unit` (dev only): the name source markers give it (codegen/sourceMarkers.js).
+function compileComponentSource(source, fallbackClassName, language, unit = null) {
+  const key = `${fallbackClassName}\0${JSON.stringify(language)}\0${unit ?? ''}\0${source}`
   const hit = compiledComponents.get(key)
   if (hit) return hit
-  const compiled = compileComponentSourceUncached(source, fallbackClassName, language)
+  const compiled = compileComponentSourceUncached(source, fallbackClassName, language, unit)
   if (compiledComponents.size >= MAX_COMPILED) {
     compiledComponents.delete(compiledComponents.keys().next().value)
   }
@@ -345,11 +347,19 @@ function compileComponentSource(source, fallbackClassName, language) {
   return compiled
 }
 
-function compileComponentSourceUncached(source, fallbackClassName, language) {
+function compileComponentSourceUncached(source, fallbackClassName, language, unit) {
   const isNativeComponent = /^\s*component\s+\w+/.test(source)
 
   if (isNativeComponent) {
-    const { script, template, style, styleMode } = parseComponentFile(source)
+    const parsed = parseComponentFile(source)
+    const lines = unit ? { script: lineOfOffset(source, parsed.scriptOffset), template: lineOfOffset(source, parsed.templateOffset) } : {}
+    return withSourceMarkers(unit, lines, () => compileNativeComponent(source, parsed, fallbackClassName, language))
+  }
+  return compileLegacyComponent(source, fallbackClassName, language)
+}
+
+function compileNativeComponent(source, { script, template, style, styleMode }, fallbackClassName, language) {
+  {
     const pageNode = substituteCapabilityRefs(
       script.trim().length > 0
         ? new Parser(new Lexer(script).tokenize(), language).parse()
@@ -366,7 +376,9 @@ function compileComponentSourceUncached(source, fallbackClassName, language) {
 
     return { classSource, code, rootVar, className: fallbackClassName, style: scoped.style }
   }
+}
 
+function compileLegacyComponent(source, fallbackClassName, language) {
   const { script, template } = parseComponent(source)
 
   const pageNode = substituteCapabilityRefs(
@@ -513,6 +525,10 @@ async function renderDocument(
     // true: that swap runs in a View Transition (where the browser has
     // them, and not with reduced motion).
     viewTransitions = false,
+    // Dev only: `/*@Unit:line*/` comments in the generated code, so the
+    // dev server can turn a browser stack frame into a .tyx line
+    // (codegen/sourceMarkers.js).
+    sourceMarkers = false,
   } = {},
   // The page's props as JavaScript: their JSON, or PROPS_SLOT.
   propsCode = '{}',
@@ -544,10 +560,9 @@ async function renderDocument(
       : EMPTY_PAGE,
   )
 
-  const classSource = withHelpers(
-    generatePage(pageNode, pageName),
-    pageName,
-    pageNode.helpers,
+  const markerLines = { script: scriptStartLine, template: templateStartLine }
+  const classSource = withSourceMarkers(sourceMarkers ? pageName : null, markerLines, () =>
+    withHelpers(generatePage(pageNode, pageName), pageName, pageNode.helpers),
   )
 
   const { nodes: templateNodes, style } = applyStyleMode(
@@ -556,7 +571,7 @@ async function renderDocument(
     styleMode,
     source,
   )
-  const { code, rootVar } = generateTemplate(templateNodes)
+  const { code, rootVar } = withSourceMarkers(sourceMarkers ? pageName : null, markerLines, () => generateTemplate(templateNodes))
 
   const headTags = await loadHeadTags(headFile)
   const shell = await loadShell(shellFile)
@@ -577,6 +592,7 @@ async function renderDocument(
         loadingSource,
         '__Loading',
         language,
+        sourceMarkers ? 'loading' : null,
       )
     } catch (err) {
       err.message = `In app/loading.tyx: ${err.message}`
@@ -606,7 +622,7 @@ ${loadingCompiled.code}
   // derived from its registry key (the tag name the page uses), not
   // from whatever `component X` line the file declares.
   const childNames = Object.keys(childComponents)
-  const compiledChildren = compileChildren(childComponents, childClassName, language)
+  const compiledChildren = compileChildren(childComponents, childClassName, language, sourceMarkers)
 
   // With shared assets, a component whose source is the one in the app
   // file is already defined there; only the page's own (an explicit
@@ -623,7 +639,7 @@ ${loadingCompiled.code}
   if (layout !== null) {
     let layoutCompiled
     try {
-      layoutCompiled = compileComponentSource(layout, '__Layout', language)
+      layoutCompiled = compileComponentSource(layout, '__Layout', language, sourceMarkers ? 'layout' : null)
     } catch (err) {
       err.message = `In _layout.tyx: ${err.message}`
       throw err
@@ -808,10 +824,10 @@ ${pageBefore}`
   return { html, slot }
 }
 
-function compileChildren(childComponents, className, language) {
+function compileChildren(childComponents, className, language, markers = false) {
   return Object.keys(childComponents).map((name, i) => {
     try {
-      return compileComponentSource(childComponents[name], className(name, i), language)
+      return compileComponentSource(childComponents[name], className(name, i), language, markers ? name : null)
     } catch (err) {
       err.message = `In component <${name}>: ${err.message}`
       throw err
@@ -906,11 +922,13 @@ export async function renderSharedAssets({
   apiHelpers = '',
   capabilitiesDir = path.join(process.cwd(), 'app', 'capabilities'),
   language: languageOption = {},
+  // Dev only: source markers, so the dev server can place browser errors.
+  sourceMarkers = false,
 } = {}) {
   const language = normalizeLanguageOptions(languageOption ?? {})
   const capabilityDefinitions = await loadCapabilityDefinitions(capabilitiesDir, language)
   const names = Object.keys(components)
-  const compiled = compileChildren(components, sharedClassName, language)
+  const compiled = compileChildren(components, sharedClassName, language, sourceMarkers)
   const registrations = registrationCode(names.map((name, i) => ({ name, compiled: compiled[i] })))
   checkSegments([
     { name: 'runtime', code: RUNTIME_CODE },

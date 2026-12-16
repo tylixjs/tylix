@@ -30,6 +30,7 @@ pub mod maintenance;
 mod maintenance_text;
 pub mod render;
 mod request;
+mod trace;
 mod router;
 mod server;
 mod status_page;

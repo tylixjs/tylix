@@ -215,3 +215,16 @@ template
   assert.match(scopesOf(t, 'class'), /keyword\.other\.directive/)
   assert.match(scopesOf(t, '.enter.prevent'), /keyword\.other\.modifier/)
 })
+
+test('{{#key}}, use: and bind:this', () => {
+  const t = tokenize(`page P
+
+template
+  {{#key post.id}}<input bind:this="{{ box }}" use:Charts.draw="{{ data }}" />{{/key}}
+`)
+  assert.match(scopesOf(t, '#key'), /keyword\.control\.block/)
+  assert.match(scopesOf(t, '/key'), /keyword\.control\.block/)
+  assert.match(scopesOf(t, 'use'), /keyword\.other\.directive/)
+  assert.match(scopesOf(t, 'Charts.draw'), /entity\.other\.attribute-name/)
+  assert.match(scopesOf(t, 'this'), /entity\.other\.attribute-name/)
+})

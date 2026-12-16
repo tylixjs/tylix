@@ -130,6 +130,7 @@ async function __tylixShowPage(def, nav) {
       keepMountCleanup(layout.instance, await layout.instance.__onMount())
     } catch (err) {
       console.error('layout onMount failed:', err)
+      if (typeof devReport === 'function') devReport(err, 'layout onMount failed')
     }
   }
   if (def.navigation) __tylixInstallNavigation()
@@ -138,6 +139,7 @@ async function __tylixShowPage(def, nav) {
       keepMountCleanup(instance, await instance.__onMount())
     } catch (err) {
       console.error('onMount failed:', err)
+      if (typeof devReport === 'function') devReport(err, 'onMount failed')
     }
   }
   return true
@@ -281,6 +283,7 @@ async function __tylixShowServerPage(def, ssr) {
       keepMountCleanup(layout.instance, await layout.instance.__onMount())
     } catch (err) {
       console.error('layout onMount failed:', err)
+      if (typeof devReport === 'function') devReport(err, 'layout onMount failed')
     }
   }
   if (def.navigation) __tylixInstallNavigation()
@@ -289,6 +292,7 @@ async function __tylixShowServerPage(def, ssr) {
       keepMountCleanup(instance, await instance.__onMount())
     } catch (err) {
       console.error('onMount failed:', err)
+      if (typeof devReport === 'function') devReport(err, 'onMount failed')
     }
   }
   return true

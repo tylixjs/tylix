@@ -1,4 +1,5 @@
 import { JS_GLOBALS, paramNames } from '../codegen/jsGlobals.js'
+import { parseExpressionString } from '../parser/parseExpressionString.js'
 import { joinArrayElements, assignmentPatternSource } from '../codegen/generateExpression.js'
 // generateTemplateExpression's twin, for the virtual .ts class body
 // built in buildVirtualPageTs. The REAL compiled template (see
@@ -356,8 +357,25 @@ export function collectTemplateChecks(nodes, scope, out) {
         collectTemplateChecks(children, new Set([...scope, ...paramNames([name])]), inner)
         out.push({ kind: 'each', itemName: name, indexName: null, iterableExpr: '[]', line: node.line, children: inner })
       }
+    } else if (node.type === 'Key') {
+      out.push({ kind: 'check', expr: typedTemplateExpr(node.key, scope), line: node.line, eventType: null, eventBase: null })
+      collectTemplateChecks(node.children, scope, out)
     } else if (node.type === 'Element') {
+      const elementType = `TylixElement<${JSON.stringify(node.tag)}>`
       for (const attr of node.attributes) {
+        // use:name="{{ value }}" is the call name(element, value).
+        if (attr.name.startsWith('use:') && /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(attr.name.slice(4))) {
+          const fn = typedTemplateExpr(parseExpressionString(attr.name.slice(4)), scope)
+          const args = [`(undefined as unknown as ${elementType})`]
+          if (attr.dynamic) args.push(typedTemplateExpr(attr.value, scope))
+          out.push({ kind: 'check', expr: `${fn}(${args.join(', ')})`, line: attr.line, eventType: null, eventBase: null })
+          continue
+        }
+        // bind:this on an element writes the element to its target.
+        if (attr.name === 'bind:this' && attr.dynamic && !/^[A-Z]/.test(node.tag)) {
+          out.push({ kind: 'check', expr: `(${typedTemplateExpr(attr.value, scope)} = (undefined as unknown as ${elementType}))`, line: attr.line, eventType: null, eventBase: null })
+          continue
+        }
         if (!attr.dynamic) continue
         const eventMatch = EVENT_ATTR_RE.exec(attr.name)
         const attrScope = eventMatch

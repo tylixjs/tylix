@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { buildDebugPayload, renderDebugPage } from '@tylix/core'
 import { FRONTEND_DRIVERS, resolveFrontendConfig, resolveViewsDir } from '@tylix/shared'
 import { MIME_TYPES } from '../utils/mime.js'
+import { OVERLAY_SCRIPT } from '../devOverlay.js'
 import { createProjectImporter, resolveFromProject } from './importFromProject.js'
 import { assembleDocument, frontendSettings, readFrontendManifest, shellPositions, SSR_OUTLET, writeFrontendManifest } from './manifest.js'
 import { channelsPortScript, httpErrorScript, serverRenderScript, sessionScript } from './session.js'
@@ -319,6 +320,11 @@ async function createDevHost(baseDir, options) {
       onRenderError: (err) => server.ssrFixStacktrace(err),
     })
     if (result.renderError) result.html = injectSsrErrorOverlay(result.html, result.renderError)
+    // Tylix's error overlay: browser errors placed in the app's files
+    // through Vite's source maps, and the API's debug payloads.
+    if (typeof result.html === 'string') {
+      result.html = result.html.includes('</head>') ? result.html.replace('</head>', `${OVERLAY_SCRIPT}</head>`) : OVERLAY_SCRIPT + result.html
+    }
     return result
   }
 

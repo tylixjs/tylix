@@ -31,6 +31,8 @@ import {
   tryBlock,
   formOf,
   __tylixTransition,
+  __tylixRef,
+  __tylixUse,
 } from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
 import * as validationRules from '@tylix/shared/validation'
@@ -122,9 +124,11 @@ export function compileComponent(
         'renderSnippet',
         'tryBlock',
         '__tylixTransition',
+        '__tylixRef',
+        '__tylixUse',
         `${code}\nreturn ${rootVar};`,
       )
-      const node = renderingAs(instance, () => renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet, tryBlock, __tylixTransition))
+      const node = renderingAs(instance, () => renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet, tryBlock, __tylixTransition, __tylixRef, __tylixUse))
       return { node, instance, destroy: () => destroyInstance(instance) }
     },
   }

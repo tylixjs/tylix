@@ -407,7 +407,11 @@ func (s *server) runRoute(r *http.Request, info *RequestInfo, route *Route, raw 
 				panic(p)
 			}
 			s.log.Debug("panic", "stack", string(debug.Stack()))
-			res = failureResponse(&failure{internal: fmt.Sprint(p)})
+			f := &failure{internal: fmt.Sprint(p)}
+			if s.config.Debug {
+				f.trace = panicTrace(p)
+			}
+			res = failureResponse(f)
 		}
 	}()
 	value, err := s.router.run(route, c)
@@ -416,7 +420,11 @@ func (s *server) runRoute(r *http.Request, info *RequestInfo, route *Route, raw 
 	} else if invalid := (*ValidationError)(nil); errors.As(err, &invalid) {
 		res = jsonResponse(http.StatusUnprocessableEntity, ordered.New("errors", invalid.Errors))
 	} else if err != nil {
-		res = failureResponse(failureOf(err))
+		f := failureOf(err)
+		if s.config.Debug && f.http == nil && f.json == nil {
+			f.trace = errorTrace(err, route.handler)
+		}
+		res = failureResponse(f)
 	} else {
 		res = jsonResponse(c.status, value)
 	}
@@ -690,6 +698,9 @@ func (s *server) renderFailure(info *RequestInfo, r *http.Request, f *failure) *
 	shown := f.internal
 	if s.config.Production && !s.config.Debug {
 		shown = "Internal server error"
+	}
+	if s.config.Debug && f.trace != nil {
+		return jsonResponse(500, ordered.New("error", shown, "debug", f.trace.payload(f.internal)))
 	}
 	return jsonResponse(500, ordered.New("error", shown))
 }

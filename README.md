@@ -175,8 +175,12 @@ What `.tyx` pages and components have:
 * **Transitions**: `transition:fade`, `in:fly`, `out:slide` when a block
   adds or removes an element, and `animate:flip` for reordered rows.
 * **Blocks**: `{{#if}}`, `{{#each}}`, `{{#await}}`, `{{#try}}` (error
-  boundaries with a `retry()`), and `{{#snippet}}` / `{{@render}}` for
-  markup written once and used several times.
+  boundaries with a `retry()`), `{{#key}}` to start content over when a
+  value changes, and `{{#snippet}}` / `{{@render}}` for markup written once
+  and used several times.
+* **Refs and actions**: `bind:this` for the element itself (focus, canvas,
+  measuring), and `use:tooltip="{{ text }}"` for behaviour you attach to
+  any element, with a cleanup when it goes away.
 * **Components** with props, slots, `provide` / `inject` for components
   that work together (tabs and their buttons), `lazy` ones built only when
   they scroll into view, and `onDestroy` when an `{{#if}}` or `{{#each}}`
@@ -198,7 +202,8 @@ What `.tyx` pages and components have:
 
 Keyed lists, server rendering, client navigation, lazy components, scoped
 styles, `watch`, snippets, `provide` / `inject`, `{{#try}}`, virtual
-lists, forms and transitions are on `main` and ship in the next release.
+lists, forms, transitions, refs, actions and `{{#key}}` are on `main` and
+ship in the next release.
 See [docs/roadmap/TYX.md](docs/roadmap/TYX.md) for how each was built.
 
 ## React, Vue, Svelte and Angular
@@ -686,11 +691,15 @@ there are any. In TypeScript projects it typechecks too (`--typecheck` /
 * **Other editors**: [`@tylix/language-server`](packages/language-server)
   runs over stdio (`tylix-language-server --stdio`). Its README has Neovim
   and Helix setup.
-* **Error overlay**: under `tylix dev`, a compile error opens a page with
-  the failing file (the component or capability itself, not the page that
-  used it), line and column underlined, every other problem in that file,
-  and an *Open in editor* link. It reloads by itself when you save a fix.
-  Uncaught errors in the browser show in a dismissible overlay.
+* **Error pages and overlay**: under `tylix dev`, a compile error opens a
+  page with the failing file (the component or capability itself, not the
+  page that used it), the line marked in the code around it, every other
+  problem in that file, and an *Open in editor* link. It reloads by itself
+  when you save a fix. Errors in the browser open an overlay with the
+  message and where it happened: the `.tyx` line (template expression,
+  handler, action or script), or the `.tsx` / `.vue` / `.svelte` line
+  through source maps, with the code and the stack. A 500 from your API
+  shows there too, placed in your route or handler, on Node, Rust and Go.
 * **Tylix DevTools**: a Chrome and Firefox extension (Chrome Web Store:
   *Tylix DevTools*; source in [`devtools/extension`](devtools/extension)). It adds a *Tylix* panel that
   shows the live page, layout, components and capabilities. You can edit
@@ -788,7 +797,8 @@ Each folder has a README saying what goes there and which command makes it.
 * Maintenance mode (`tylix off`, `tylix on`)
 * Rust backend ([RFC 0001](rfcs/0001-rust-backend.md)) and Go backend ([RFC 0002](rfcs/0002-go-and-java-backends.md)), as previews
 * React, Vue, Svelte and Angular on Rust and Go, with server rendering ([RFC 0003](rfcs/0003-hosted-frontends-on-every-backend.md))
-* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms (on `main`, next release)
+* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}` (on `main`, next release)
+* A dev error overlay that places frontend and backend (Node, Rust, Go) errors on their exact file and line (on `main`, next release)
 
 ## In progress
 

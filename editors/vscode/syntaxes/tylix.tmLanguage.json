@@ -194,7 +194,7 @@
     "block-tag": {
       "patterns": [
         {
-          "begin": "(\\{\\{)\\s*(#(?:if|each|await|snippet)|#else\\s+if|@html|@render)\\b",
+          "begin": "(\\{\\{)\\s*(#(?:if|each|await|snippet|key)|#else\\s+if|@html|@render)\\b",
           "beginCaptures": {
             "1": {
               "name": "punctuation.section.embedded.begin.tylix"
@@ -221,7 +221,7 @@
           ]
         },
         {
-          "match": "(\\{\\{)\\s*(#try|#else|#then|#catch|/if|/each|/await|/snippet|/try)\\b([^}]*)(\\}\\})",
+          "match": "(\\{\\{)\\s*(#try|#else|#then|#catch|/if|/each|/await|/snippet|/try|/key)\\b([^}]*)(\\}\\})",
           "captures": {
             "1": {
               "name": "punctuation.section.embedded.begin.tylix"
@@ -284,7 +284,7 @@
           "include": "#interpolation"
         },
         {
-          "match": "\\b(bind|class|style|transition|in|out|animate):([\\w-]+)",
+          "match": "\\b(bind|class|style|transition|in|out|animate|use):([\\w.-]+)",
           "captures": {
             "1": {
               "name": "keyword.other.directive.tylix"

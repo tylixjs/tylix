@@ -819,6 +819,60 @@ template
   assert.deepEqual(logs, [])
 })
 
+test('refs, actions and {{#key}}: actions run only in the browser, after adoption', async () => {
+  const page = `
+page Refs
+
+state
+  box: null
+  id: 1
+
+action
+  mark(el, value) {
+    el.setAttribute("data-marked", String(value))
+    window.__log.push("mark " + value + " " + (typeof document.__count))
+    return () => window.__log.push("unmark " + value)
+  }
+
+onMount {
+  window.__log.push("ref " + (box ? box.id : "none"))
+}
+
+template
+  <div id="box" bind:this="{{ box }}" use:mark="{{ id }}">box</div>
+  {{#key id}}<p id="keyed">{{ id }}</p>{{/key}}
+  <button id="next" onclick="{{ id = id + 1 }}">next</button>
+`
+  const assets = await renderSharedAssets({ components: {}, capabilitiesDir: capsDir })
+  const html = await renderPageDocument(page, {}, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.match(out.html, /<div id="box">box<\/div>/, 'actions never run on the server')
+  assert.match(out.html, /<p id="keyed">1<\/p>/)
+  const { w, $, logs } = await open(out.html, assets, (w) => {
+    w.__log = []
+    w.document.addEventListener('DOMContentLoaded', () => {
+      w.__kept = { box: w.document.querySelector('#box'), keyed: w.document.querySelector('#keyed') }
+    })
+  })
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => [e.adopted, e.reason]), [[true, undefined]])
+  assert.equal(w.__kept.box, $('#box'))
+  assert.equal(w.__kept.keyed, $('#keyed'))
+  assert.equal($('#box').getAttribute('data-marked'), '1')
+  assert.ok(w.__log.includes('ref box'), w.__log.join(', '))
+  $('#next').click()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal($('#box').getAttribute('data-marked'), '2')
+  assert.notEqual($('#keyed'), w.__kept.keyed, 'the keyed content was built again')
+  assert.equal($('#keyed').textContent, '2')
+  assert.deepEqual(w.__log.filter((l) => /mark/.test(l)).map((l) => l.split(' ').slice(0, 2).join(' ')), ['mark 1', 'unmark 1', 'mark 2'])
+  assert.deepEqual(logs, [])
+})
+
 test('init runs again after adoption: browser-only state shows up then', async () => {
   const { html, assets, readAsset } = await build()
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })

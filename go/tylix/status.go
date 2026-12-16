@@ -157,6 +157,7 @@ type failure struct {
 	badRequest bool
 	internal   string // a crash: 500, logged
 	json       *JSONError
+	trace      *crashTrace // with APP_DEBUG: where the crash happened
 }
 
 func failureOf(err error) *failure {

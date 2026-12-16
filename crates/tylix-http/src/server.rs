@@ -412,7 +412,7 @@ impl Inner {
                 String::new(),
                 Vec::new(),
             ),
-            Failure::Internal(message) => (
+            Failure::Internal(message, _) => (
                 500,
                 "500".into(),
                 "Something went wrong".into(),
@@ -438,7 +438,7 @@ impl Inner {
             Failure::Http(err) if err.status() >= 500 => {
                 tracing::error!(request_id = %info.id, method = %info.method, path = %info.path, "{} {} failed: {err}", info.method, info.path);
             }
-            Failure::Internal(message) => {
+            Failure::Internal(message, _) => {
                 tracing::error!(request_id = %info.id, method = %info.method, path = %info.path, "{} {} failed: {message}", info.method, info.path);
             }
             _ => {}
@@ -494,7 +494,7 @@ impl Inner {
                 StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 body,
             ),
-            Failure::Internal(message) => {
+            Failure::Internal(message, trace) => {
                 tracing::error!(request_id = %info.id, method = %info.method, path = %info.path, "{} {} failed: {message}", info.method, info.path);
                 if info.wants_html {
                     let mut page = StatusPage::new(
@@ -516,9 +516,15 @@ impl Inner {
                     let shown = if self.config.production && !self.config.debug {
                         "Internal server error".into()
                     } else {
-                        message
+                        message.clone()
                     };
-                    json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": shown }))
+                    match trace.filter(|_| self.config.debug) {
+                        Some(trace) => json_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            json!({ "error": shown, "debug": trace.payload(&message) }),
+                        ),
+                        None => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": shown })),
+                    }
                 }
             }
         }
@@ -686,7 +692,7 @@ impl Inner {
                                 Some(renderer) => self.server_render_page(renderer, html, info, headers).await,
                                 None => html_response(StatusCode::OK, "text/html", html),
                             },
-                            None => failure_response(Failure::Internal(format!("page {} failed to render", page.file))),
+                            None => failure_response(Failure::Internal(format!("page {} failed to render", page.file), None)),
                         };
                     }
                     Ok(None) => {}
@@ -748,7 +754,7 @@ impl Inner {
                     let file = file.to_string();
                     return match self.render_page(&file, &Props::new(), info) {
                         Some(html) => html_response(StatusCode::NOT_FOUND, "text/html", html),
-                        None => failure_response(Failure::Internal(format!("page {file} failed to render"))),
+                        None => failure_response(Failure::Internal(format!("page {file} failed to render"), None)),
                     };
                 }
                 let (title, message) = describe_status(404, None);
@@ -816,7 +822,10 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
     } else {
         match AssertUnwindSafe(next.run(req)).catch_unwind().await {
             Ok(res) => res,
-            Err(panic) => failure_response(Failure::Internal(panic_message(panic.as_ref()))),
+            Err(panic) => failure_response(Failure::Internal(
+                panic_message(panic.as_ref()),
+                crate::trace::take_panic().map(Box::new),
+            )),
         }
     };
     if let Some(failure) = res.extensions_mut().remove::<Failure>() {
@@ -1314,6 +1323,10 @@ impl App {
     pub fn into_router(self) -> io::Result<axum::Router> {
         if !self.errors.is_empty() {
             return Err(io::Error::other(self.errors.join("\n")));
+        }
+        // APP_DEBUG: crashes are placed (file, line, stack) in their answer.
+        if self.config.debug {
+            crate::trace::enable();
         }
         // The router as handlers see it, for in-process requests (a hosted
         // frontend's /api/me and its pages' loads), set once it is built.

@@ -1,4 +1,7 @@
 use std::fmt;
+use std::panic::Location;
+
+use crate::trace::{self, Trace};
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -13,8 +16,9 @@ pub(crate) enum Failure {
     Http(HttpError),
     /// A URL with a bad `%` escape in a route param: `400`.
     BadRequest,
-    /// A crash (an error or a panic): `500`, logged.
-    Internal(String),
+    /// A crash (an error or a panic): `500`, logged. With `APP_DEBUG`, where
+    /// it happened (crate::trace).
+    Internal(String, Option<Box<Trace>>),
     /// A JSON answer chosen by the handler (`422` validation errors).
     Json(u16, serde_json::Value),
 }
@@ -42,26 +46,30 @@ impl fmt::Display for Error {
         match &self.0 {
             Failure::Http(err) => write!(f, "{} {err}", err.status()),
             Failure::BadRequest => f.write_str("400 Bad request"),
-            Failure::Internal(message) => f.write_str(message),
+            Failure::Internal(message, _) => f.write_str(message),
             Failure::Json(status, body) => write!(f, "{status} {body}"),
         }
     }
 }
 
 impl<E: std::error::Error + Send + Sync + 'static> From<E> for Error {
+    // The caller is the `?` that converted the error: where it is placed.
+    #[track_caller]
     fn from(err: E) -> Self {
+        let at = Location::caller();
         let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(err);
         match boxed.downcast::<HttpError>() {
             Ok(http) => Error(Failure::Http(*http)),
-            Err(other) => Error(Failure::Internal(other.to_string())),
+            Err(other) => Error(Failure::Internal(other.to_string(), trace::here(std::any::type_name::<E>(), at).map(Box::new))),
         }
     }
 }
 
 impl Error {
     /// A crash with this message (logged; shown only with `APP_DEBUG`).
+    #[track_caller]
     pub fn internal(message: impl Into<String>) -> Self {
-        Error(Failure::Internal(message.into()))
+        Error(Failure::Internal(message.into(), trace::here("Error", Location::caller()).map(Box::new)))
     }
 
     /// Answers `status` with this JSON body, as
@@ -85,7 +93,7 @@ pub(crate) fn failure_response(failure: Failure) -> Response {
     let status = match &failure {
         Failure::Http(e) => StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         Failure::BadRequest => StatusCode::BAD_REQUEST,
-        Failure::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        Failure::Internal(..) => StatusCode::INTERNAL_SERVER_ERROR,
         Failure::Json(status, _) => StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
     };
     let mut res = status.into_response();

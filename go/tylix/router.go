@@ -31,6 +31,8 @@ type Route struct {
 	middleware []Middleware
 	handle     func(c *Ctx) (any, error)
 	raw        http.Handler
+	// The handler function, for where a returned error came from (APP_DEBUG).
+	handler uintptr
 
 	// For the description (api.go).
 	responseType reflect.Type
@@ -112,7 +114,7 @@ func (r *Router) add(method, pattern string, route *Route) *Route {
 }
 
 func handle[T any](r *Router, method, pattern string, h Handler[T]) *Route {
-	return r.add(method, pattern, &Route{responseType: reflect.TypeFor[T](), handle: func(c *Ctx) (any, error) {
+	return r.add(method, pattern, &Route{responseType: reflect.TypeFor[T](), handler: reflect.ValueOf(h).Pointer(), handle: func(c *Ctx) (any, error) {
 		v, err := h(c)
 		return v, err
 	}})

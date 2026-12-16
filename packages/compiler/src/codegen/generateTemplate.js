@@ -1,6 +1,8 @@
 import { generateTemplateExpression } from './generateTemplateExpression.js'
 import { paramNames } from './jsGlobals.js'
 import { planTemplate, escapeAttr } from './staticMarkup.js'
+import { parseExpressionString } from '../parser/parseExpressionString.js'
+import { templateMarker } from './sourceMarkers.js'
 
 // Any attribute named on<event> on a plain HTML element is an event
 // listener: onclick, onkeydown, onblur, onmouseenter, ondblclick,
@@ -90,7 +92,7 @@ let followedRows = []
 function guard(exprSrc, fallback, what, line) {
   const args = [JSON.stringify(what), line ? String(line) : '0']
   if (fallback !== 'undefined') args.push(fallback)
-  return `(() => { try { return ${exprSrc}; } catch (e) { return __tylixFail(e, ${args.join(', ')}); } })()`
+  return `(() => { try { return ${templateMarker(line)}${exprSrc}; } catch (e) { return __tylixFail(e, ${args.join(', ')}); } })()`
 }
 
 // Constant folding: an expression made only of literals and operators
@@ -248,6 +250,10 @@ function compileNode(node, lines, scope, inSvg = false) {
 
   if (node.type === 'Try') {
     return inBlock('try', () => compileTry(node, lines, scope, inSvg))
+  }
+
+  if (node.type === 'Key') {
+    return inBlock('key', () => compileKey(node, lines, scope, inSvg))
   }
 
   if (node.type === 'RawHtml') {
@@ -489,6 +495,22 @@ function compileIf(node, lines, scope, inSvg = false) {
   return containerVar
 }
 
+// {{#key expr}}…{{/key}}: an ifBlock whose "branch" is the key's value,
+// so the content is built again (intros play again) when it changes.
+function compileKey(node, lines, scope, inSvg = false) {
+  const startVar = nextVar('keyStart')
+  const endVar = nextVar('keyEnd')
+  const containerVar = nextVar('keyContainer')
+  const key = guard(generateTemplateExpression(node.key, scope), 'undefined', '{{#key}} expression', node.line)
+  emitMarkers(lines, startVar, endVar, containerVar, 'key')
+  lines.push(`ifBlock(effect, ${startVar}, ${endVar}, () => (${key}), () => {`)
+  lines.push(`  const __frag = document.createDocumentFragment();`)
+  emitBranch(lines, node.children, scope, inSvg, '  ')
+  lines.push(`  return __frag;`)
+  lines.push(`});`)
+  return containerVar
+}
+
 // {{#try}}…{{#catch error, retry}}…{{/try}}: tryBlock in the runtime.
 function compileTry(node, lines, scope, inSvg = false) {
   const startVar = nextVar('tryStart')
@@ -625,14 +647,17 @@ function compileElement(node, lines, scope, inSvg = false) {
     if (lazyAttr && lazyAttr.dynamic) {
       throw new Error(`<${node.tag}> lazy takes no value: write <${node.tag} lazy> (line ${lazyAttr.line})`)
     }
+    const refAttr = node.attributes.find((attr) => attr.name === 'bind:this')
     for (const attr of node.attributes) {
-      if (/^(bind|class|style|transition|in|out|animate):/.test(attr.name) || /^on[A-Za-z]+\./.test(attr.name)) {
+      if (attr === refAttr) continue
+      if (/^(bind|class|style|transition|in|out|animate|use):/.test(attr.name) || /^on[A-Za-z]+\./.test(attr.name)) {
         throw new Error(
-          `<${node.tag}> ${attr.name}: bind:, class:, style:, transitions and event modifiers only work on HTML elements, not components; put it on an element inside the component (line ${attr.line})`,
+          `<${node.tag}> ${attr.name}: bind:, class:, style:, use:, transitions and event modifiers only work on HTML elements, not components (bind:this is the exception); put it on an element inside the component (line ${attr.line})`,
         )
       }
     }
-    const propEntries = node.attributes.filter((attr) => attr !== lazyAttr).map((attr) => {
+    const ref = refAttr ? refSetter(node, refAttr, scope) : null
+    const propEntries = node.attributes.filter((attr) => attr !== lazyAttr && attr !== refAttr).map((attr) => {
       const key = JSON.stringify(attr.name)
       if (!attr.dynamic) return `${key}: ${JSON.stringify(attr.value)}`
 
@@ -676,7 +701,8 @@ function compileElement(node, lines, scope, inSvg = false) {
       const containerVar = nextVar('lazyContainer')
       emitMarkers(lines, startVar, endVar, containerVar, 'lazy')
       lines.push(`lazyBlock(${startVar}, ${endVar}, () => {`)
-      lines.push(`  if (components[${tagLiteral}]) return components[${tagLiteral}].mount(document, ${propsExpr}).node;`)
+      if (ref) lines.push(`  if (components[${tagLiteral}]) { const __m = components[${tagLiteral}].mount(document, ${propsExpr}); __tylixRef(__m.instance, ${ref}); return __m.node; }`)
+      else lines.push(`  if (components[${tagLiteral}]) return components[${tagLiteral}].mount(document, ${propsExpr}).node;`)
       lines.push(`  console.warn('Component "' + ${tagLiteral} + '" not found. Did you forget to restart tylix dev after creating it?');`)
       lines.push(`  return document.createComment(${tagLiteral} + ' not found');`)
       lines.push(`}, ${tagLiteral});`)
@@ -685,9 +711,15 @@ function compileElement(node, lines, scope, inSvg = false) {
 
     lines.push(`let ${varName};`)
     lines.push(`if (components[${tagLiteral}]) {`)
-    lines.push(
-      `  ${varName} = components[${tagLiteral}].mount(document, ${propsExpr}).node;`,
-    )
+    if (ref) {
+      lines.push(`  const __m = components[${tagLiteral}].mount(document, ${propsExpr});`)
+      lines.push(`  ${varName} = __m.node;`)
+      lines.push(`  __tylixRef(__m.instance, ${ref});`)
+    } else {
+      lines.push(
+        `  ${varName} = components[${tagLiteral}].mount(document, ${propsExpr}).node;`,
+      )
+    }
     lines.push(`} else {`)
     lines.push(
       `  console.warn('Component "' + ${tagLiteral} + '" not found. Did you forget to restart tylix dev after creating it?');`,
@@ -751,6 +783,7 @@ function compileAttributes(varName, node, attrs, lines, scope) {
     else if (attr.name.startsWith('style:')) directives.styles.push(attr)
     else if (attr.name.startsWith('bind:')) directives.binds.push(attr)
     else if (TRANSITION_ATTR.test(attr.name)) compileTransition(varName, node, attr, lines, scope)
+    else if (attr.name.startsWith('use:')) compileAction(varName, node, attr, lines, scope)
     else if (attr.name === 'class' && attr.dynamic) classAttr = attr
     else if (attr.name === 'style' && attr.dynamic) styleAttr = attr
     else compileAttribute(varName, node.tag, attr, lines, scope)
@@ -784,6 +817,44 @@ function compileTransition(elVar, node, attr, lines, scope) {
   lines.push(`__tylixTransition(${elVar}, ${JSON.stringify(kind)}, ${JSON.stringify(name)}, ${options});`)
 }
 
+// use:tooltip, use:tooltip="{{ text }}", use:Charts.draw="{{ data }}":
+// an action, a function called as (element, value) once the element is
+// on the page (__tylixUse in the runtime). It may return a cleanup,
+// which runs when the element goes away or before it is called again
+// with a new value.
+function compileAction(elVar, node, attr, lines, scope) {
+  const name = attr.name.slice('use:'.length)
+  const where = `${attr.name} on <${node.tag}> (line ${attr.line})`
+  if (!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(name)) {
+    throw new Error(`${where}: use: names an action, a function, like use:tooltip or use:Charts.draw`)
+  }
+  const fn = generateTemplateExpression(parseExpressionString(name), scope)
+  let read = 'null'
+  if (attr.dynamic) read = `() => ${guard(generateTemplateExpression(attr.value, scope), 'undefined', `${attr.name} value`, attr.line)}`
+  else if (attr.value !== true && attr.value !== '' && attr.value != null) {
+    throw new Error(`${where} takes its value as {{ }}, like ${attr.name}="{{ text }}"`)
+  }
+  // Called as a method (instance.tooltip(el, v)), so `this` stays the page.
+  lines.push(`__tylixUse(${elVar}, () => ${fn}, (__el, __v) => ${templateMarker(attr.line)}${fn}(__el, __v), ${read}, ${JSON.stringify(`${attr.name} (line ${attr.line})`)});`)
+}
+
+// bind:this="{{ input }}": the element (or a component's instance) is
+// written to `input` when it is built, and back to null when it goes
+// away (if `input` still holds it). Returns "get, set" for __tylixRef.
+function refSetter(node, attr, scope) {
+  const where = `bind:this on <${node.tag}> (line ${attr.line})`
+  if (!attr.dynamic) throw new Error(`${where} needs a {{ }} value, like bind:this="{{ input }}"`)
+  const target = attr.value
+  const assignable =
+    (target.type === 'Identifier' && !scope.has(target.name)) ||
+    (target.type === 'MemberExpression' && !hasOptionalLink(target))
+  if (!assignable) {
+    throw new Error(`${where} must name a state field or a property (like {{ input }} or {{ refs.name }}), not a computed value, loop variable or call`)
+  }
+  const lhs = generateTemplateExpression(target, scope)
+  return `() => ${lhs}, (__v) => { ${lhs} = __v; }`
+}
+
 // Template cloning (codegen/staticMarkup.js): the element and what's
 // below it come from one clone of their static markup; the render code
 // then sets the text with {{ }} in it, inserts the holes (blocks,
@@ -796,7 +867,7 @@ function compileCloned(node, lines, scope, inSvg) {
   if (!cloning) return null
   const directive = (prefix) => node.attributes.some((a) => a.name.startsWith(prefix))
   const attrMarkup = (attr, tag) => {
-    if (/^(class|style|bind|transition|in|out|animate):/.test(attr.name)) return null
+    if (/^(class|style|bind|transition|in|out|animate|use):/.test(attr.name)) return null
     const event = EVENT_WITH_MODIFIERS.exec(attr.name)
     if (event && (event[2] || EVENT_ATTR_PREFIX.test(attr.name))) return null
     if (!attr.dynamic) return ` ${attr.name}="${escapeAttr(String(attr.value))}"`
@@ -914,7 +985,7 @@ function compileAttribute(elVar, tag, attr, lines, scope) {
     if (FUNCTION_VALUED.has(attr.value.type)) {
       // Function value: call it with the event.
       lines.push(
-        `${elVar}.addEventListener(${JSON.stringify(eventName)}, ($event) => { const event = $event; ${guards}return batch(() => ${expr}($event)); }${opts});`,
+        `${templateMarker(attr.line)}${elVar}.addEventListener(${JSON.stringify(eventName)}, ($event) => { const event = $event; ${guards}return batch(() => ${templateMarker(attr.line)}${expr}($event)); }${opts});`,
       )
       return
     }
@@ -924,7 +995,7 @@ function compileAttribute(elVar, tag, attr, lines, scope) {
     // the DOM catches up once, when it returns (or reaches an await).
     const asyncPrefix = /\bawait\b/.test(expr) ? 'async ' : ''
     lines.push(
-      `${elVar}.addEventListener(${JSON.stringify(eventName)}, ($event) => { const event = $event; ${guards}return batch(${asyncPrefix}() => { ${expr}; }); }${opts});`,
+      `${templateMarker(attr.line)}${elVar}.addEventListener(${JSON.stringify(eventName)}, ($event) => { const event = $event; ${guards}return batch(${asyncPrefix}() => { ${templateMarker(attr.line)}${expr}; }); }${opts});`,
     )
     return
   }
@@ -1100,9 +1171,13 @@ const BINDABLE = {
 // and user input writes it back.
 function compileBind(elVar, node, attr, lines, scope) {
   const prop = attr.name.slice('bind:'.length)
+  if (prop === 'this') {
+    lines.push(`__tylixRef(${elVar}, ${refSetter(node, attr, scope)});`)
+    return
+  }
   const where = `${attr.name} on <${node.tag}> (line ${attr.line})`
   if (!BINDABLE[prop]) {
-    throw new Error(`Unsupported ${where}: use bind:value, bind:checked or bind:group`)
+    throw new Error(`Unsupported ${where}: use bind:value, bind:checked, bind:group or bind:this`)
   }
   if (!BINDABLE[prop].has(node.tag)) {
     throw new Error(`${where}: ${prop} can only be bound on ${[...BINDABLE[prop]].map((t) => `<${t}>`).join(', ')}`)

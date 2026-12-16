@@ -84,6 +84,9 @@ function logDebug(debug, method, url) {
     if (debug.sql) console.log('SQL:', debug.sql)
     if (debug.source) console.log('Source:', `${debug.source.file}:${debug.source.line}`)
     console.groupEnd()
+    // `tylix dev`'s error overlay shows it too, with the file and code.
+    const overlay = typeof window !== 'undefined' ? window.__TYLIX_OVERLAY__ : undefined
+    if (overlay && typeof overlay.server === 'function') overlay.server(debug, method, url)
   } catch {
     // Logging must never break a request.
   }

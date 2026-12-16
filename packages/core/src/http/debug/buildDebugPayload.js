@@ -136,3 +136,66 @@ export function buildDebugPayload(err, req, { status = 500 } = {}) {
     },
   }
 }
+// A compiled backend's (Rust, Go) debug payload, made whole for the debug
+// page and the dev overlay: { status, name, message, runtime, frames:
+// [{ fn, file, line, column, kind }] } from the binary (crates/tylix-http
+// src/trace.rs, go/tylix/debugtrace.go), plus the code around the first
+// frame of the app's own and the request. Relative paths are tried against
+// the app and its server/ folder, where the binary was built.
+export function buildBackendDebugPayload(raw, req, { baseDir = process.cwd() } = {}) {
+  const roots = [baseDir, path.join(baseDir, 'server')]
+  const resolve = (file) => {
+    if (!file || path.isAbsolute(file)) return file
+    for (const root of roots) {
+      const full = path.join(root, file)
+      if (fs.existsSync(full)) return full
+    }
+    return file
+  }
+  const frames = (Array.isArray(raw?.frames) ? raw.frames : []).map((f) => {
+    const file = resolve(String(f.file ?? ''))
+    return {
+      fn: f.fn || null,
+      file,
+      short: shorten(file, baseDir),
+      line: Number(f.line) || 0,
+      column: Number(f.column) || 0,
+      kind: ['app', 'vendor', 'internal'].includes(f.kind) ? f.kind : f.kind === 'framework' ? 'vendor' : 'app',
+    }
+  })
+  const firstApp = frames.find((f) => f.kind === 'app' && f.line > 0)
+  return {
+    status: Number(raw?.status) || 500,
+    name: raw?.name || 'Error',
+    message: raw?.message ?? 'Internal server error',
+    title: null,
+    hint: null,
+    kind: null,
+    driver: null,
+    code: null,
+    detail: null,
+    table: null,
+    column: null,
+    sql: null,
+    params: [],
+    cause: null,
+    frames,
+    source: firstApp ? readSource(firstApp) : null,
+    request: {
+      method: req.method,
+      url: req.url,
+      ip: req.ip ?? null,
+      headers: redact({ ...req.headers }),
+      query: redact(req.query ?? {}),
+      params: redact(req.params ?? {}),
+      body: bodyToString(req.body),
+    },
+    env: {
+      runtime: raw?.runtime || 'backend',
+      node: process.version,
+      platform: process.platform,
+      nodeEnv: process.env.NODE_ENV || 'development',
+      cwd: baseDir,
+    },
+  }
+}
