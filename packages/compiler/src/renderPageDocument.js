@@ -12,7 +12,7 @@ import { Parser } from './parser/Parser.js'
 import { normalizeLanguageOptions } from './parser/languageOptions.js'
 import { generatePage } from './codegen/generatePage.js'
 import { generateTemplate } from './codegen/generateTemplate.js'
-import { HEAD_START, HEAD_END, checkHeadNodes, headFunction, isDynamicTitle, staticHeadHtml, titleFallback, titleFunction } from './codegen/generateHead.js'
+import { HEAD_START, HEAD_END, HOLD_HEAD, checkHeadNodes, headFunction, isDynamicTitle, staticHeadHtml, titleFallback, titleFunction } from './codegen/generateHead.js'
 import { scopeAttribute, scopeCss, scopeTemplate } from './codegen/scopeStyle.js'
 import { generateCapability } from './codegen/generateCapability.js'
 import {
@@ -366,9 +366,16 @@ function compileNativeComponent(source, { script, template, style, styleMode }, 
         ? new Parser(new Lexer(script).tokenize(), language).parse()
         : EMPTY_PAGE,
     )
+    const required = (pageNode.load ?? []).find((l) => l.required)
+    if (required) {
+      throw new Error(
+        `load ${required.name} (line ${required.line}): "required" is for a page's own loads, which decide the page's answer. In a component, check ${required.name}.error or ${required.name}.status.`,
+      )
+    }
 
+    const declared = /^\s*component\s+(\w+)/.exec(source)
     const classSource = withHelpers(
-      generatePage(pageNode, fallbackClassName),
+      generatePage(pageNode, fallbackClassName, 'client', declared ? declared[1] : fallbackClassName),
       fallbackClassName,
       pageNode.helpers,
     )
@@ -690,7 +697,8 @@ ${layoutCompiled.code}
   // The page itself: its classes, then a description of it for
   // __tylixPage (runtime/page.js), which mounts it. Wrapped in a function
   // so a page script run during client navigation declares nothing global.
-  const pageBefore = `
+  const requiredLoads = (pageNode.load ?? []).some((l) => l.required)
+  const pageBefore = `${requiredLoads ? HOLD_HEAD : ''}
 ${loadingClassSource || !loadingBar ? 'window.__TYLIX_CUSTOM_LOADING__ = true;' : ''}
 (function () {
 ${classSource}
@@ -710,7 +718,7 @@ __tylixPage({
   layout: ${layoutDef},
   loading: ${loadingDef},
   title: ${titleDef},
-  head: ${headDef},
+  head: ${headDef},${requiredLoads ? '\n  required: true,' : ''}
   components(components) {
 ${childRegistrations}
   },
@@ -736,7 +744,7 @@ ${code}
   let scriptBefore = pageBefore
   if (!assets) {
     capabilityDefinitions = await loadCapabilityDefinitions(capabilitiesDir, language)
-    scriptBefore = `
+    scriptBefore = `${requiredLoads ? HOLD_HEAD : ''}
 ${RUNTIME_CODE}
 
 ${capabilityDefinitions}
@@ -842,6 +850,9 @@ ${pageBefore}`
 }
 
 function compileChildren(childComponents, className, language, markers = false) {
+  if (Object.hasOwn(childComponents, 'Portal')) {
+    throw new Error('A component is called Portal, which is the built-in <Portal to="...">: rename the component.')
+  }
   return Object.keys(childComponents).map((name, i) => {
     try {
       return compileComponentSource(childComponents[name], className(name, i), language, markers ? name : null)

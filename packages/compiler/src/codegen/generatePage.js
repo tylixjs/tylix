@@ -54,7 +54,9 @@ function assertUniqueMembers(pageNode, className, capabilityNames) {
  * `resolveCapability` to be in scope where the module is evaluated
  * (imported from @tylix/compiler's runtime).
  */
-export function generatePage(pageNode, className = 'Page', target = 'client') {
+// `unit`: the page's or component's own name (a component's class name is
+// made unique, `__C0_Name`), for what is keyed by it, like persisted state.
+export function generatePage(pageNode, className = 'Page', target = 'client', unit = className) {
   // pageNode.uses/needs/background may each name capabilities the page
   // reads from directly (Auth.user, Theme.mode, etc.) --
   // substituteCapabilityRefs already treats all three as the same
@@ -154,11 +156,18 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
   // constructor, after state, so the URL can read props and state.
   const loads = pageNode.load ?? []
   const loadInit = loads
-    .map((l) => `    loadOf(this, ${JSON.stringify(l.name)}, () => (${scriptMarker(l.line)}${generateExpression(l.url)}), useApi);\n`)
+    .map((l) => `    loadOf(this, ${JSON.stringify(l.name)}, () => (${scriptMarker(l.line)}${generateExpression(l.url)}), useApi${l.required ? ', true' : ''});\n`)
     .join('')
   const loadGetters = loads
     .map((l) => `  get ${l.name}() {\n    return this.__loads.${l.name};\n  }`)
     .join('\n\n')
+
+  // `persist` state (persistOf in runtime/reactive.js): read back in the
+  // constructor, before loads make their first URL.
+  const persisted = (pageNode.state ?? []).filter((st) => st.persist)
+  const persistInit = persisted.length
+    ? `    persistOf(this, ${JSON.stringify(unit)}, ${JSON.stringify(persisted.map((st) => [st.name, st.persist]))});\n`
+    : ''
 
   const actionMethods = pageNode.actions
     .map((a) => generateMethod(a))
@@ -205,6 +214,9 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
   // once needs are in and the page is on screen (or taken over from the
   // server render), so neither loading nor hydration fires them.
   const watchLines = generateWatches(pageNode, className, uniqueCapabilityRefs)
+  // Saved state read back after adoption starts after the loads' watches,
+  // so loads that read it load again, and before `watch` entries.
+  if (persisted.length) watchLines.unshift('    persistWatch(this);')
   if (loads.length) watchLines.unshift('    loadsWatch(this);')
   const onMountMethod =
     (pageNode.onMount || watchLines.length) && target === 'client'
@@ -234,7 +246,7 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
 ${propInit}    this.__state = reactive({
 ${stateInit}
     });
-${forms.init}${loadInit}${backgroundResolution ? backgroundResolution + '\n' : ''}  }
+${persistInit}${forms.init}${loadInit}${backgroundResolution ? backgroundResolution + '\n' : ''}  }
 
 ${[propAccessors, stateAccessors, usesAccessors, injectGetters, forms.getters, loadGetters, computedGetters, provideMethod, actionMethods, readyMethod, onMountMethod, onDestroyMethod].filter(Boolean).join('\n\n')}
 }`

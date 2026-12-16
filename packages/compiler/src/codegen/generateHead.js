@@ -18,6 +18,10 @@ import { generateTemplate } from './generateTemplate.js'
 
 export const HEAD_START = '<!--$h-->'
 export const HEAD_END = '<!--/$h-->'
+// The start of the page script of a page with `load ... required`: its
+// answer may be an error page, so the server sends nothing (not even the
+// top of the document) until its data is in (ssr/renderOnServer.js).
+export const HOLD_HEAD = '/*tylix:hold-head*/'
 
 const HEAD_TAGS = new Set(['meta', 'link'])
 

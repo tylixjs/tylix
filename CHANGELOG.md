@@ -73,6 +73,41 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: persisted state and portals
+- `draft: "" persist` keeps a state field in localStorage across reloads,
+  `persist session` in sessionStorage. It is saved as JSON under
+  `tylix:Name.field` whenever it changes, inside arrays and objects too,
+  and read back when the page or component is made. With server
+  rendering, the server renders the initial value, and the browser reads
+  the saved one back after it took the page over, so the two never
+  differ; loads whose URL reads the field load again. Storage that is
+  blocked or full, or a saved value that isn't JSON, leaves the initial
+  value. Only a page's or component's own `state` can persist.
+- `<Portal to="body">…</Portal>` puts its content at the end of another
+  element (a selector, or an element such as a `bind:this` ref), for
+  modals, menus and toasts that must escape `overflow: hidden` or a
+  stacking context. The content still belongs to the block around the
+  tag: it reads its state, `inject`s its context, keeps its scoped styles,
+  and goes when the block removes it, after its leave transition. A new
+  `to` builds it again there. The server renders only an empty marker;
+  the browser builds the content after it took the page over. `Portal` is
+  now a reserved component name.
+
+### Native `.tyx` pages: `load ... required`
+- `post: GET \`/api/posts/${this.id}\` required` makes a failed load the
+  page's answer. With server rendering, a 4xx or 5xx gives that status and
+  the app's error page, as `abort(status, message)` in a route would (a 4xx
+  shows the API's `error` message). In the browser, a 404 or 410 shows the
+  not-found page; during client navigation any other error reloads the
+  address, so the server answers it.
+- Such a page sends nothing until its data is in, not even the top of the
+  document. Other pages still stream their top at once.
+- Only a page's own loads can be `required`: in a component it is a
+  compile error.
+- Rust and Go answer the same way: the render worker's `failed` now
+  carries `status` and `message` (contract/pages/render.md), and
+  contract/http has a case for it.
+
 ### Native `.tyx` pages: dynamic title and `head` tags
 - `title "{{ post.data.title }} · Blog"`: a title with `{{ }}` parts follows
   the page, like its template.

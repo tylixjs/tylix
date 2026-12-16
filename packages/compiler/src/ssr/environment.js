@@ -325,6 +325,8 @@ export function __tylixServerEnvironment(host) {
     state,
     app,
     page: () => (__tylixServerDef ? __tylixServerDef.name : null),
+    // A page with `required` loads decides its status from them, so
+    // nothing of it goes out before they are in (ssr/renderOnServer.js).
     // A timer that ends with the render, and its cancel.
     later: (fn, ms) => later(fn, ms, [], false),
     cancel,
@@ -423,6 +425,16 @@ export async function __tylixServerRender(env, settle) {
   if (def.permissions.length && !(await __tylixPagePermitted(def.permissions, def.enforced))) {
     const err = new Error('The visitor may not see this page; the browser decides what to show.')
     err.quiet = true
+    throw err
+  }
+  // A `required` load answered 4xx/5xx: the page's answer is the app's
+  // error page with that status (the server sends it).
+  const missed = def.required ? loadFailure(first) : null
+  if (missed) {
+    const err = new Error('load ' + missed.name + ' answered ' + missed.status + ': ' + missed.message)
+    err.quiet = true
+    err.status = missed.status
+    err.statusMessage = missed.message
     throw err
   }
   let disposeFirst = null

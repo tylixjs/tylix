@@ -15,7 +15,7 @@ import (
 
 type stackErr struct{ pcs []uintptr }
 
-func (e stackErr) Error() string          { return "with a stack" }
+func (e stackErr) Error() string         { return "with a stack" }
 func (e stackErr) StackTrace() []uintptr { return e.pcs }
 
 func debugGet(t *testing.T, debug string, path string) (int, map[string]any) {

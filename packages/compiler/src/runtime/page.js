@@ -76,6 +76,10 @@ async function __tylixShowPage(def, nav) {
     destroyInstance(instance)
     return false
   }
+  if (def.required && __tylixRequiredFailed(instance, nav)) {
+    destroyInstance(instance)
+    return false
+  }
 
   let disposePage = null
   const pageRoot = createRoot((dispose) => {
@@ -195,6 +199,29 @@ function __tylixRenderLayout(layoutDef, instance, components) {
 // The page and its layout, rendered in one synchronous step, the same way
 // on the server (its second pass) and in the browser adopting the
 // server's nodes, so both create the same nodes in the same order.
+// ---- required loads ----
+//
+// A `required` load that answered 4xx/5xx (loadFailure in reactive.js):
+// the server answers such a page with the app's error page for that
+// status (ssr/environment.js). In the browser: a 404 or 410 goes to the
+// not-found page; after a client navigation, any other status loads the
+// URL again, so the server answers it; on a first load the page renders,
+// and can show the load's error itself. True when the page goes away.
+function __tylixRequiredFailed(instance, nav) {
+  const failed = loadFailure(instance)
+  if (!failed) return false
+  console.warn('Tylix: load ' + failed.name + ' answered ' + failed.status + ': ' + failed.message)
+  if (failed.status === 404 || failed.status === 410) {
+    notFound()
+    return true
+  }
+  if (nav) {
+    location.replace(location.href)
+    return true
+  }
+  return false
+}
+
 // ---- title and head ----
 //
 // A title with {{ }} parts and the `head` section's tags
@@ -291,7 +318,15 @@ async function __tylixShowServerPage(def, ssr) {
   const app = document.getElementById('app')
 
   let built = null
-  let instance = def.create()
+  // Persisted state is read back at mount: the server rendered the
+  // initial value (persistOf in reactive.js).
+  __tylixPersistLater = true
+  let instance
+  try {
+    instance = def.create()
+  } finally {
+    __tylixPersistLater = false
+  }
   // {{#await}} blocks start from the server's results, and lazy components
   // find their own nodes' order (runtime/reactive.js).
   __tylixAwaitRecords = __tylixAwaitResults(ssr)

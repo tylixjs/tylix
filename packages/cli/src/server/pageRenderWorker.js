@@ -132,7 +132,13 @@ async function main() {
     renders.delete(id)
     if (state.cancelled) return
     if (out.rendered) send({ id, done: { status: 200, html: out.rest ?? out.html } })
-    else send({ id, failed: { error: String(out.error?.stack ?? out.error), quiet: Boolean(out.quiet) } })
+    else {
+      const failed = { error: String(out.error?.stack ?? out.error), quiet: Boolean(out.quiet) }
+      // A `required` load answered 4xx/5xx, before any part: the backend
+      // answers with the app's error page for it (contract/pages/render.md).
+      if (out.status) Object.assign(failed, { status: out.status, message: out.message ?? '' })
+      send({ id, failed })
+    }
   }
 
   function handle(header, body) {

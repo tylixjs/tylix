@@ -936,6 +936,112 @@ template
   assert.deepEqual(logs, [])
 })
 
+test('persist: the browser adopts the server render, then reads the saved value back and loads again', async () => {
+  const page = `
+page Filtered
+
+state
+  filter: "all" persist
+
+load
+  posts: \`/api/posts?f=\${this.filter}\`
+
+template
+  <p id="filter">{{ filter }}</p>
+  <ul>{{#each p in posts.data key p.id}}<li>{{ p.title }}</li>{{/each}}</ul>
+`
+  const assets = await renderSharedAssets({ components: {}, capabilitiesDir: capsDir })
+  const html = await renderPageDocument(page, {}, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const loader = apiLoader()
+  const out = await renderPageOnServer({ html, url: '/', load: (path) => loader(path.split('?')[0]), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.match(out.html, /<p id="filter">all<\/p>/, 'the server renders the initial value')
+  const { w, $, logs } = await open(out.html, assets, (w) => {
+    w.localStorage.setItem('tylix:Filtered.filter', '"mine"')
+    w.document.addEventListener('DOMContentLoaded', () => (w.__kept = w.document.querySelector('#filter')))
+  })
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => e.adopted), [true], 'no mismatch')
+  assert.equal($('#filter'), w.__kept)
+  await until(() => $('#filter').textContent === 'mine')
+  await until(() => w.__fetches.length === 1)
+  assert.match(w.__fetches[0], /\/api\/posts\?f=mine$/)
+  await until(() => $('li') && $('li').textContent === 'From the network')
+  assert.equal(w.localStorage.getItem('tylix:Filtered.filter'), '"mine"')
+  assert.deepEqual(logs, [])
+})
+
+test('portal: the server sends only its anchor; the browser adopts the page and builds the content in the target', async () => {
+  const page = `
+page Toasts
+
+state
+  n: 1
+
+template
+  <main id="toasts"><p id="n">{{ n }}</p><Portal to="body"><div class="toast" onclick="{{ n++ }}">toast {{ n }}</div></Portal><p>after</p></main>
+`
+  const assets = await renderSharedAssets({ components: {}, capabilitiesDir: capsDir })
+  const html = await renderPageDocument(page, {}, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.match(out.html, /<main id="toasts"><p id="n">1<\/p><!--portal--><p>after<\/p><\/main>/)
+  assert.doesNotMatch(out.html, /class="toast"/)
+  const { w, $, logs } = await open(out.html, assets, (w) => {
+    w.document.addEventListener('DOMContentLoaded', () => (w.__kept = w.document.querySelector('#n')))
+  })
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => e.adopted), [true], 'no mismatch')
+  assert.equal($('#n'), w.__kept)
+  const toast = $('.toast')
+  assert.equal(toast.parentNode, w.document.body)
+  toast.click()
+  await until(() => $('#n').textContent === '2' && toast.textContent === 'toast 2')
+  assert.deepEqual(logs, [])
+})
+
+test('load required: an error answer becomes the page answer, and nothing goes out before it is known', async () => {
+  const source = (url) => `
+page Post
+
+title "{{ post.ok ? post.data[0].title : 'Post' }}"
+
+load
+  post: "${url}" required
+
+template
+  <h1>{{ post.ok ? post.data[0].title : "none" }}</h1>
+`
+  const render = async (url) => {
+    const assets = await renderSharedAssets({ components: {}, capabilitiesDir: capsDir })
+    const html = await renderPageDocument(source(url), {}, {
+      stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+    })
+    const readAsset = (src) =>
+      src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+    const parts = []
+    const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset, onPart: (text) => parts.push(text) })
+    return { out, parts }
+  }
+  const missingPost = await render('/api/posts/9')
+  assert.equal(missingPost.out.rendered, false)
+  assert.equal(missingPost.out.status, 404)
+  assert.equal(missingPost.out.message, 'Not found')
+  assert.deepEqual(missingPost.parts, [], 'not even the top of the document went out')
+  const found = await render('/api/posts')
+  assert.equal(found.out.rendered, true, String(found.out.error))
+  assert.equal(found.parts.length, 1, 'the top goes out with the page')
+  assert.match(found.parts[0], /^<!DOCTYPE html>/)
+  assert.match(found.parts[0], /<title>One<\/title>/)
+  assert.match(found.parts[0], /<h1>One<\/h1>/)
+})
+
 test('title and head: the server renders them into the document, after holding back the head', async () => {
   const page = `
 page Article

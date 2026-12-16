@@ -69,19 +69,19 @@ var (
 
 // renderOptions is how to start the workers (render.md, "Running workers").
 type renderOptions struct {
-	node    string
-	script  string
-	dir     string
-	entry   string
-	build   string // the manifest's serverBuild; "" checks nothing
+	node   string
+	script string
+	dir    string
+	entry  string
+	build  string // the manifest's serverBuild; "" checks nothing
 	// The worker under node_modules, the variable that overrides it, and
 	// what a mismatched build means (for the log).
 	workerPath string
 	scriptEnv  string
 	buildLabel string
 	workers    int
-	timeout time.Duration
-	env     []string
+	timeout    time.Duration
+	env        []string
 
 	maxRenders  int64         // TYLIX_RENDER_MAX_RENDERS (default 10 000; 0 never)
 	maxRSS      int64         // TYLIX_RENDER_MAX_RSS in bytes (default 0, never)
@@ -203,6 +203,10 @@ type renderOutcome struct {
 	data     string // JSON already escaped for a script
 	err      string
 	quiet    bool
+	// A page's `load ... required` answered with an error before any of
+	// the page was sent: answer as Abort(abort, abortMessage) would.
+	abort        int
+	abortMessage string
 }
 
 // workerMessage is a header from the worker.
@@ -227,8 +231,10 @@ type workerMessage struct {
 		Data     string  `json:"data"`
 	} `json:"done"`
 	Failed *struct {
-		Error string `json:"error"`
-		Quiet bool   `json:"quiet"`
+		Error   string `json:"error"`
+		Quiet   bool   `json:"quiet"`
+		Status  int    `json:"status"`
+		Message string `json:"message"`
 	} `json:"failed"`
 	// The start of a streamed page (contract/pages/render.md), whose bytes
 	// are the frame's body: the only message whose body is kept.
@@ -983,7 +989,7 @@ func (p *renderPool) exchange(ctx context.Context, request *ordered.Object, body
 				return renderOutcome{page: true, status: status, html: m.Done.HTML, head: m.Done.Head, data: data}, nil
 			case m.Failed != nil:
 				finished = true
-				return renderOutcome{err: m.Failed.Error, quiet: m.Failed.Quiet}, nil
+				return renderOutcome{err: m.Failed.Error, quiet: m.Failed.Quiet, abort: m.Failed.Status, abortMessage: m.Failed.Message}, nil
 			}
 		}
 	}

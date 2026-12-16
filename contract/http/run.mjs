@@ -834,6 +834,11 @@ const SSR_FILES = {
   'app/pages/Lazy.tyx': 'page Lazy\n\ntitle "Lazy"\n\ntemplate\n  <main id="lazy"><p>top</p><Tile lazy label="tile" /></main>\n',
   'app/pages/components/Badge.tyx': SCOPED_BADGE,
   'app/pages/Scoped.tyx': SCOPED_PAGE,
+  // `load ... required`: an error answer is the page's answer.
+  'app/pages/Required.tyx':
+    'page Required\n\ntitle "Required"\n\nload\n  missing: "/api/conformance/missing" required\n\ntemplate\n  <p id="required">{{ missing.ok ? "loaded" : "no" }}</p>\n',
+  'app/pages/Loaded.tyx':
+    'page Loaded\n\ntitle "Required ok"\n\nload\n  small: "/api/conformance/small" required\n\ntemplate\n  <p id="required-ok">{{ small.ok ? "small ok" : "no" }}</p>\n',
   'app/pages/Visitor.tyx': 'page Visitor\n\ntitle "Visitor"\n\ntemplate\n  <p id="visitor">{{ navigator.language }} {{ navigator.userAgent }}</p>\n',
 }
 
@@ -943,6 +948,24 @@ const SSR_CASES = [
     req: { path: '/visitor', headers: { ...NAV, 'accept-language': 'fr-CA,fr;q=0.8', 'user-agent': 'Conformance/1.0' } },
     expect(r) {
       page(r, { contains: ['<p id="visitor">fr-CA Conformance/1.0</p>'] })
+    },
+  },
+  {
+    // A required load answered 404: the app's 404 page, as abort(404)
+    // would give, and nothing of the page.
+    id: 'ssr.load-required-missing',
+    req: { path: '/required', headers: NAV },
+    expect(r) {
+      page(r, { status: 404, contentType: 'text/html; charset=utf-8', noStore: true, contains: ['<title>Not found</title>', '"path":"/required"'] })
+      check(!r.body.includes('id="required"'), 'the page is not sent')
+    },
+  },
+  {
+    id: 'ssr.load-required-ok',
+    req: { path: '/loaded', headers: NAV },
+    expect(r) {
+      page(r, { contains: ['<p id="required-ok">small ok</p>', '<title>Required ok</title>'] })
+      eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
     },
   },
   {

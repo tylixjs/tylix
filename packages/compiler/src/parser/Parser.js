@@ -318,12 +318,12 @@ export class Parser {
       if (this.match(TokenType.PROPS)) {
         page.props = this.parseSectionBlock(this.parsePropEntry.bind(this))
       } else if (this.match(TokenType.STATE)) {
-        page.state = this.parseSectionBlock(this.parseStateEntry.bind(this))
+        page.state = this.parseSectionBlock(() => this.parseStateEntry('state'))
       } else if (this.match(TokenType.COMPUTED)) {
         page.computed = this.parseSectionBlock(this.parseMethod.bind(this))
       } else if (this.isWordSection('provide')) {
         this.advance()
-        page.provide = [...(page.provide ?? []), ...this.parseSectionBlock(this.parseStateEntry.bind(this))]
+        page.provide = [...(page.provide ?? []), ...this.parseSectionBlock(() => this.parseStateEntry('provide'))]
       } else if (this.isFormSection()) {
         const line = this.advance().line
         const name = this.parseNameToken('Expected a form name after "form"')
@@ -586,7 +586,8 @@ export class Parser {
     return { ...MetaEntryNode(key, value), line: startLine }
   }
 
-  parseStateEntry() {
+  // `where`: 'state' (a page's or component's), 'provide' or 'capability'.
+  parseStateEntry(where = 'state') {
     const startLine = this.peek().line
     const name = this.parseNameToken('Expected state name')
 
@@ -618,7 +619,31 @@ export class Parser {
       value = Literal(-value.argument.value)
     }
 
-    return { ...StateNode(name, value, typeAnnotation), line: startLine }
+    // `persist` (localStorage) or `persist session` (sessionStorage) after
+    // the value, on its line: kept across reloads (persistState in
+    // runtime/reactive.js).
+    let persist = null
+    const lastLine = this.tokens[this.pos - 1].line
+    const word = this.peek()
+    if (word.type === TokenType.IDENTIFIER && word.value === 'persist' && word.line === lastLine) {
+      if (where !== 'state') {
+        throw new Error(
+          `${name} (line ${startLine}): only a page's or component's own state can persist` +
+            (where === 'capability' ? '; a capability keeps its state itself (save it from an action).' : '.'),
+        )
+      }
+      this.advance()
+      persist = 'local'
+      const next = this.peek()
+      if (next.type === TokenType.IDENTIFIER && next.value === 'session' && next.line === lastLine) {
+        this.advance()
+        persist = 'session'
+      }
+    }
+
+    const node = { ...StateNode(name, value, typeAnnotation), line: startLine }
+    if (persist) node.persist = persist
+    return node
   }
 
   // Parses a parameter list. The opening '(' must already be
@@ -796,9 +821,7 @@ export class Parser {
 
     while (!this.check(TokenType.EOF)) {
       if (this.match(TokenType.STATE)) {
-        capability.state = this.parseSectionBlock(
-          this.parseStateEntry.bind(this),
-        )
+        capability.state = this.parseSectionBlock(() => this.parseStateEntry('capability'))
       } else if (this.match(TokenType.ACTION)) {
         capability.actions = this.parseSectionBlock(this.parseMethod.bind(this))
       } else if (this.check(TokenType.INIT)) {
@@ -2523,7 +2546,7 @@ export class Parser {
   // GET, any expression (a string, or a template literal reading props and
   // state), optionally after the word GET:
   //   posts: GET "/api/posts"
-  //   post(Post): GET `/api/posts/${this.id}`
+  //   post(Post): GET `/api/posts/${this.id}` required
   parseLoadEntry() {
     const startLine = this.peek().line
     const name = this.parseNameToken('Expected a name for the loaded data')
@@ -2542,7 +2565,14 @@ export class Parser {
       this.advance()
     }
     const url = this.parseAssignment()
-    return { type: 'Load', name, typeAnnotation, url, line: startLine }
+    // `required` after the URL: a 4xx/5xx answer is the page's own answer.
+    let required = false
+    const after = this.peek()
+    if (after.type === TokenType.IDENTIFIER && after.value === 'required' && after.line === this.tokens[this.pos - 1].line) {
+      this.advance()
+      required = true
+    }
+    return { type: 'Load', name, typeAnnotation, url, required, line: startLine }
   }
 
   // A `form` field: a name, an optional type, an optional starting value

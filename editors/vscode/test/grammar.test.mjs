@@ -266,3 +266,23 @@ template
   assert.match(scopesOf(t, 'post', 0), /interpolation|meta\.embedded|variable/)
   assert.match(scopesOf(t, 'state'), /keyword/)
 })
+
+test('persist and required end a state or load line', () => {
+  const t = tokenize(`page P
+
+state
+  draft: "" persist
+  tags: [] persist session
+  required: 1
+
+load
+  post: GET "/api/posts/1" required
+
+template
+  <p>{{ draft }}</p>
+`)
+  assert.match(scopesOf(t, 'persist'), /storage\.modifier/)
+  assert.match(scopesOf(t, 'persist session'), /storage\.modifier/)
+  assert.match(scopesOf(t, 'required', 1), /storage\.modifier/)
+  assert.doesNotMatch(scopesOf(t, 'required'), /storage\.modifier/, 'a field called required is a name')
+})

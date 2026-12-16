@@ -322,14 +322,23 @@ impl Inner {
                     }
                     document.slice(resume..)
                 }
-                RenderOutcome::Redirect(_) => document.slice(resume..),
+                RenderOutcome::Redirect(_) | RenderOutcome::Abort { .. } => document.slice(resume..),
             }
         };
         // The task drops the sender when it ends, so this always resolves.
         let Some((head, resume)) = part_rx.recv().await else {
-            // The render ended without a part: an older worker, or one that
-            // failed first.
-            return page(Body::from(finish(rendering.await, document, 0)));
+            // The render ended without a part: an older worker, one that
+            // failed first, or a page whose required load failed, which
+            // answers with the app's error page, as `abort` would.
+            let outcome = rendering.await;
+            if let Ok(RenderOutcome::Abort { status, message }) = &outcome {
+                let mut err = tylix_core::HttpError::new(*status);
+                if !message.is_empty() {
+                    err = err.message(message.clone());
+                }
+                return self.render_failure(info, Failure::Http(err));
+            }
+            return page(Body::from(finish(outcome, document, 0)));
         };
         // Each next part as it comes, then the rest once the render is over
         // (the channel closes when it is).

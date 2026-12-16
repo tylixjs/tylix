@@ -201,6 +201,9 @@ pub enum RenderOutcome {
     },
     /// Send the client-rendered page; log `error` unless `quiet`.
     Failed { error: String, quiet: bool },
+    /// A page's `load ... required` answered with an error, before any of
+    /// the page was sent: answer as `abort(status, message)` would.
+    Abort { status: u16, message: String },
 }
 
 /// A piece of a streamed page document (`contract/pages/render.md`): the
@@ -809,7 +812,7 @@ impl RenderPool {
         match outcome {
             RenderOutcome::Page { .. } => &s.ok,
             RenderOutcome::Redirect(_) => &s.redirect,
-            RenderOutcome::Failed { .. } => &s.fallback,
+            RenderOutcome::Failed { .. } | RenderOutcome::Abort { .. } => &s.fallback,
         }
         .fetch_add(1, Ordering::Relaxed);
         let seconds = took.as_secs_f64();
@@ -944,6 +947,12 @@ impl RenderPool {
                         });
                     } else if let Some(failed) = header.get("failed") {
                         registration.finished = true;
+                        if let Some(status) = failed["status"].as_u64().and_then(|s| u16::try_from(s).ok()) {
+                            return Ok(RenderOutcome::Abort {
+                                status,
+                                message: failed["message"].as_str().unwrap_or_default().to_string(),
+                            });
+                        }
                         return Ok(RenderOutcome::Failed {
                             error: failed["error"].as_str().unwrap_or("the render failed").to_string(),
                             quiet: failed["quiet"].as_bool().unwrap_or(false),

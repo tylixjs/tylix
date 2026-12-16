@@ -36,6 +36,9 @@ import {
   loadOf,
   loadsReady,
   loadsWatch,
+  persistOf,
+  persistWatch,
+  portalBlock,
 } from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
 import * as validationRules from '@tylix/shared/validation'
@@ -98,8 +101,10 @@ export function compileComponent(
     'loadOf',
     'loadsReady',
     'loadsWatch',
+    'persistOf',
+    'persistWatch',
     `${helperSource}\nconst __Class = ${classSource};\nreturn { Class: __Class, helperValues: { ${exposed} } };`,
-  )(reactive, useApi, computedOf, nextTick, watchOf, injectOf, formWith, loadOf, loadsReady, loadsWatch)
+  )(reactive, useApi, computedOf, nextTick, watchOf, injectOf, formWith, loadOf, loadsReady, loadsWatch, persistOf, persistWatch)
 
   const templateNodes = parseTemplate(template, language)
   const { code, rootVar } = generateTemplate(templateNodes)
@@ -132,9 +137,10 @@ export function compileComponent(
         '__tylixTransition',
         '__tylixRef',
         '__tylixUse',
+        'portalBlock',
         `${code}\nreturn ${rootVar};`,
       )
-      const node = renderingAs(instance, () => renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet, tryBlock, __tylixTransition, __tylixRef, __tylixUse))
+      const node = renderingAs(instance, () => renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet, tryBlock, __tylixTransition, __tylixRef, __tylixUse, portalBlock))
       return { node, instance, destroy: () => destroyInstance(instance) }
     },
   }

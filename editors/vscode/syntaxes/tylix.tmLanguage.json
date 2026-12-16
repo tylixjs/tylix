@@ -378,6 +378,9 @@
           "include": "#state-entry"
         },
         {
+          "include": "#entry-modifier"
+        },
+        {
           "include": "#expression"
         }
       ]
@@ -623,6 +626,15 @@
           "include": "#entity"
         }
       ]
+    },
+    "entry-modifier": {
+      "comment": "A word that ends a state or load line: `draft: \"\" persist`, `persist session`, `post: GET ... required`",
+      "match": "(?<=[\\s\"'`)\\]}\\d])(persist(?:\\s+session)?|required)\\s*$",
+      "captures": {
+        "1": {
+          "name": "storage.modifier.tylix"
+        }
+      }
     }
   }
 }

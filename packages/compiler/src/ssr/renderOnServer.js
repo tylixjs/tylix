@@ -37,7 +37,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { loadingScreenHtml } from '../loadingScreen.js'
-import { HEAD_START, HEAD_END } from '../codegen/generateHead.js'
+import { HEAD_START, HEAD_END, HOLD_HEAD } from '../codegen/generateHead.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const stripExports = (source) => source.replace(/^export\s+/gm, '')
@@ -210,7 +210,13 @@ export async function renderPageOnServer({
     if (streamed) onPart(text, resumeAt)
   }
   const head = documentHead(html, page)
-  emit(head.head, head.resumeAt)
+  // Sent before the render, unless the page holds it: with required loads
+  // its answer may be an error page instead (codegen/generateHead.js).
+  let headSent = false
+  if (head && !page.code.startsWith(HOLD_HEAD)) {
+    emit(head.head, head.resumeAt)
+    headSent = true
+  }
 
   const pending = new Set()
   const host = {
@@ -284,7 +290,8 @@ export async function renderPageOnServer({
       warn,
     }
     emit(
-      (head.cut !== undefined ? withHead(html.slice(head.cut, head.end), result.head) : '') +
+      (headSent ? '' : head.head) +
+        (head.cut !== undefined ? withHead(html.slice(head.cut, head.end), result.head) : '') +
         `<div id="app">${result.html}</div>\n  <script>window.__TYLIX_PAGE_SSR__=${scriptJson(payload)}</script>` +
         html.slice(page.app + APP_DIV.length, page.end),
       page.end,
@@ -309,6 +316,12 @@ export async function renderPageOnServer({
     return streamed ? { rendered: true, html: out + rest, rest } : { rendered: true, html: out + rest }
   } catch (err) {
     const failed = { rendered: false, error: err, quiet: Boolean(err && err.quiet) }
+    // A `required` load answered 4xx/5xx (nothing was sent): answer with the
+    // app's error page for this status, as abort(status, message) would.
+    if (err && typeof err.status === 'number' && !headSent) {
+      failed.status = err.status
+      failed.message = String(err.statusMessage ?? '')
+    }
     if (streamed) failed.rest = html.slice(resume)
     return failed
   } finally {

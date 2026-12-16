@@ -776,7 +776,7 @@ function answeredLoad(url) {
   return { ...known, data: known.data == null ? known.data : JSON.parse(JSON.stringify(known.data)) }
 }
 
-export function loadOf(instance, name, url, request) {
+export function loadOf(instance, name, url, request, required = false) {
   const resource = reactive({ data: null, ok: false, status: 0, error: null, loading: false })
   let seq = 0
   let settled = false
@@ -858,6 +858,9 @@ export function loadOf(instance, name, url, request) {
   }
   instance.__loads[name] = resource
   entries.push({
+    name,
+    required,
+    resource,
     // __ready: the first load, unless an answer was known.
     ready: () => (settled ? undefined : pending || start(untracked(readUrl))),
     // In the browser, once the page is up: load again when the URL changes.
@@ -865,6 +868,19 @@ export function loadOf(instance, name, url, request) {
       watchOf(instance, readUrl, (target) => (target === lastUrl ? undefined : start(target)), label),
   })
   return resource
+}
+
+// The first `required` load that answered 4xx or 5xx: { name, status,
+// message }, or null. The page then answers with the app's error page for
+// that status instead of itself (the server render, runtime/page.js).
+export function loadFailure(instance) {
+  for (const e of instance.__loadEntries ?? []) {
+    const status = e.resource.status
+    if (e.required && status >= 400 && status <= 599) {
+      return { name: e.name, status, message: e.resource.error || 'Request failed (HTTP ' + status + ')' }
+    }
+  }
+  return null
 }
 
 // Every load of the instance, in parallel (a page's __ready awaits it).
@@ -877,6 +893,76 @@ export function loadsReady(instance) {
 export function loadsWatch(instance) {
   const entries = instance.__loadEntries
   if (entries) for (const e of entries) e.watch()
+}
+
+// ---- persisted state ----
+//
+// `draft: "" persist` (localStorage) or `persist session`
+// (sessionStorage): the field's value is saved as JSON under
+// "tylix:Unit.field" whenever it changes (deep changes too: the watch
+// reads the JSON), and read back when the page or component is made.
+// Where the browser adopts the server's HTML, the server rendered the
+// initial value, so the saved one is read back at mount instead (after
+// adoption, as a normal update); loads that read it then load again.
+// Storage that is missing, full or blocked is ignored.
+export let __tylixPersistLater = false
+
+function persistStore(kind) {
+  try {
+    const store = kind === 'session' ? window.sessionStorage : window.localStorage
+    return store || null
+  } catch {
+    return null
+  }
+}
+
+export function persistOf(instance, unit, entries) {
+  if (typeof __tylixServer !== 'undefined' && __tylixServer) return
+  if (typeof window === 'undefined') return
+  const fields = entries.map(([name, kind]) => ({ name, store: persistStore(kind), key: 'tylix:' + unit + '.' + name }))
+  const restore = () => {
+    for (const f of fields) {
+      if (!f.store) continue
+      let raw = null
+      try {
+        raw = f.store.getItem(f.key)
+      } catch {}
+      if (raw == null) continue
+      try {
+        instance.__state[f.name] = JSON.parse(raw)
+      } catch {
+        // Not JSON (written by something else): keep the initial value.
+      }
+    }
+  }
+  const later = __tylixPersistLater || __tylixHydration !== null
+  if (!later) restore()
+  Object.defineProperty(instance, '__persist', {
+    value: {
+      start() {
+        if (later) restore()
+        for (const f of fields) {
+          if (!f.store) continue
+          watchOf(
+            instance,
+            () => JSON.stringify(instance.__state[f.name]),
+            (json) => {
+              try {
+                if (json === undefined) f.store.removeItem(f.key)
+                else f.store.setItem(f.key, json)
+              } catch {}
+            },
+            f.name + ' (persist)',
+          )
+        }
+      },
+    },
+    configurable: true,
+  })
+}
+
+export function persistWatch(instance) {
+  if (instance.__persist) instance.__persist.start()
 }
 
 // ---- error boundaries ----
@@ -1977,6 +2063,90 @@ export function ifBlock(fx, start, end, choose, render) {
     if (built && list.length) playIntros(list)
     shown = list
     built = true
+  })
+}
+
+// <Portal to="body">…</Portal>: the content is built where the tag is (its
+// state, context and transitions are the block's) and placed at the end
+// of `to` (a selector, or an element). It goes with the block, after
+// any leave animation the block started on it; a new `to` moves it by
+// building it again there. The server renders only the anchor, so a
+// server render and its adoption never see the content: the browser
+// builds it as new nodes.
+export function portalBlock(fx, anchor, target, render, label) {
+  if (typeof __tylixServer !== 'undefined' && __tylixServer) return
+  const holder = { t: undefined }
+  let first = true
+  fx(() => {
+    const t = target()
+    if (first) {
+      first = false
+      holder.t = t
+    } else if (!Object.is(t, holder.t)) {
+      holder.t = t
+      trigger(holder, 't', 'set')
+    }
+  })
+  effect(() => {
+    track(holder, 't')
+    const to = holder.t
+    const self = activeEffect
+    self.noTrack = true
+    let frag
+    try {
+      if (__tylixHydration) {
+        __tylixHydration.paused++
+        try {
+          frag = render()
+        } finally {
+          __tylixHydration.paused--
+        }
+      } else frag = render()
+    } finally {
+      self.noTrack = false
+    }
+    const nodes = Array.from(frag.childNodes)
+    let gone = false
+    // The target may be in the page being built, which is in the document
+    // once this update is over: then look again.
+    const place = (last) => {
+      if (gone) return true
+      const doc = anchor.ownerDocument || document
+      let el = null
+      try {
+        el = typeof to === 'string' ? doc.querySelector(to) : to
+      } catch (err) {
+        console.warn('Tylix: ' + label + ': "' + to + '" is not a selector; its content is not shown.')
+        return true
+      }
+      if (el && typeof el.appendChild === 'function') {
+        el.appendChild(frag)
+        return true
+      }
+      if (last) {
+        console.warn('Tylix: ' + label + ': ' + (typeof to === 'string' ? 'no element matches "' + to + '"' : '`to` is not an element') + '; its content is not shown.')
+      }
+      return false
+    }
+    if (!place(false)) queueMicrotask(() => place(true))
+    onCleanup(() => {
+      gone = true
+      portalLeave(nodes)
+    })
+  })
+}
+
+// A block that removes a portal plays its leave animations in the same
+// update, after its content was disposed: look once that update is over.
+function portalLeave(nodes) {
+  queueMicrotask(() => {
+    const running = []
+    for (const n of nodes) {
+      if (n.nodeType !== 1 || typeof n.getAnimations !== 'function') continue
+      for (const a of n.getAnimations({ subtree: true })) running.push(a.finished.catch(noopFn))
+    }
+    if (running.length) Promise.all(running).then(() => detach(nodes))
+    else detach(nodes)
   })
 }
 

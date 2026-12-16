@@ -785,6 +785,17 @@ func (s *server) serverRenderPage(html []byte, info *RequestInfo, r *http.Reques
 		}
 	}
 	if part == nil {
+		// A page whose required load failed answers with the app's error
+		// page, as Abort would.
+		if out.abort != 0 {
+			var e *HTTPError
+			if out.abortMessage != "" {
+				e = Abort(out.abort, out.abortMessage)
+			} else {
+				e = Abort(out.abort)
+			}
+			return s.renderFailure(info, r, &failure{http: e})
+		}
 		return page(finish(out, 0))
 	}
 	res := page(nil)

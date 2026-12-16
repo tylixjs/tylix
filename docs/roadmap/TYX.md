@@ -595,8 +595,9 @@ template
 ## Proposed next (2026-12-16)
 
 Checked against the compiler. Smallest first. Refs, actions, `{{#key}}`,
-the `load` section and dynamic title and head are done (2026-12-16,
-below); the rest are not started.
+the `load` section, dynamic title and head, `load required`, persisted
+state and portals are done (2026-12-16, below); the rest are not
+started.
 
 | Feature | Effort | What it gives |
 | --- | --- | --- |
@@ -604,13 +605,13 @@ below); the rest are not started.
 | ~~Element actions: `use:tooltip="{{ text }}"`~~ done | S | Reusable behavior on an element (click outside, autofocus, autosize, tooltips): a function `(el, value) => cleanup`, re-run when the value changes. |
 | ~~`{{#key expr}}…{{/key}}`~~ done | S | Rebuild the content when a value changes (restart a component, replay an intro transition) without a fake `{{#if}}`. |
 | ~~Dynamic title and head~~ done | S | `title "{{ post.title }} · Blog"` and per-page `<meta>` that follow state, on the server too (link previews). `title` takes a fixed string today. |
-| Persisted state: `draft(string): "" persist` | S | State kept in localStorage/sessionStorage across reloads (drafts, filters, a sidebar), restored without a server/browser mismatch. |
-| Portals: `<Portal to="body">` | S | Modals, menus and toasts that escape `overflow: hidden` and stacking contexts, still owned (and removed) by their block. |
+| ~~Persisted state: `draft(string): "" persist`~~ done | S | State kept in localStorage/sessionStorage across reloads (drafts, filters, a sidebar), restored without a server/browser mismatch. |
+| ~~Portals: `<Portal to="body">`~~ done | S | Modals, menus and toasts that escape `overflow: hidden` and stacking contexts, still owned (and removed) by their block. |
 | Custom transitions | S | A function returning keyframes (`transition:{{ pop }}`), and `crossfade` for an element moving between two lists. |
 | Measured row heights in virtual lists | M | `virtual` without a number: rows of different heights, measured as they render. |
 | Forms from the route: `form signup from POST /api/signup` | M | The open decision above: rules written once, in the API. Needs each backend to export its schemas at build time (Node validators, Rust `#[derive(Validate)]`, Go tags). |
 | ~~A `load` section~~ done | M | Typed data per page from the API (`posts: GET /api/posts`), rendered on the server, with `loading` / `error` / `refresh()`, instead of `onMount` + `useApi` or a capability. |
-| `load` options: `required`, `stream`, `every 30s` | S–M | `post: GET … required` answers the page with the load's 404/403 status and error page (on the server too); `stream` renders without waiting and streams the data like `{{#await}}`; `every 30s` polls while the page is visible. |
+| `load` options: ~~`required`~~ done, `stream`, `every 30s` | S–M | ~~`post: GET … required` answers the page with the load's status and error page (on the server too)~~; `stream` renders without waiting and streams the data like `{{#await}}`; `every 30s` polls while the page is visible. |
 | Component testing: `@tylix/compiler/testing` | M | `render(Component, props)` in jsdom with `click`, `type`, `await settled()`, for app tests (`tylix test`). |
 | i18n | L | Message files per locale, `{{ t("posts.count", { n }) }}` with plurals, the locale from the request on the server. |
 
@@ -662,9 +663,8 @@ Done 2026-12-16: the `load` section.
 - Typed as `TylixLoad<T>`; language server sections, hover, outline and
   member completion; grammar. Starter post page and LatestPosts use it.
 - Tests: codegen/load.test.js, an SSR adoption test.
-- Not done: a 404 from a page's load does not make the page answer 404
-  (the page shows its own not-found content with status 200); a "load
-  or 404" option is listed below.
+- A 404 from a page's load answering the page with 404 is `required`
+  (below).
 
 Done 2026-12-16: dynamic title and head.
 - `title "..."` with `{{ }}` parts and a `head` section (markup, before the
@@ -687,5 +687,60 @@ Done 2026-12-16: dynamic title and head.
 - The old `meta` section (key value pairs) is still parsed and unused.
 - Tests: codegen/head.test.js, an SSR test, a navigation test.
 
-Recommendation: `load` `required` next (a 404 load answers the page with
-404 and the error page), then forms from the route.
+Done 2026-12-16: `load ... required`.
+- Parser: a trailing `required` word on a load line. generatePage passes
+  it to loadOf; `loadFailure(instance)` (reactive.js) gives the first
+  required entry that answered 400-599.
+- The page def gets `required: true`, and its page script starts with
+  `HOLD_HEAD` (generateHead.js), so renderOnServer sends no part before
+  the render. environment.js throws a quiet error with `status` and
+  `statusMessage`; renderOnServer returns `{rendered: false, status,
+  message}`, which pageSsr turns into an HttpError and the worker sends
+  as `failed.status`/`failed.message`. Rust (RenderOutcome::Abort) and
+  Go (renderOutcome.abort) answer with the app's error page through
+  their abort path.
+- Browser (`__tylixRequiredFailed`, page.js): 404/410 call notFound();
+  during a navigation any other error reloads the address; on a first
+  load without server rendering the page renders with `.error`.
+- A component's `required` is a compile error (compileNativeComponent).
+- Tests: codegen/load.test.js, an SSR test, contract/http
+  `ssr.load-required-missing` and `ssr.load-required-ok`.
+
+Done 2026-12-16: persisted state.
+- Parser: `persist` / `persist session` after a state value, on its line
+  (parseStateEntry('state'); provide and capability state reject it).
+- generatePage emits `persistOf(this, unit, [[name, kind]])` in the
+  constructor, before loads, and `persistWatch(this)` in `__onMount`
+  after `loadsWatch` and before `watch` entries. `unit` is the declared
+  name (a component's class name is `__C0_Name`), passed as
+  generatePage's 4th argument.
+- persistOf (reactive.js) reads the saved values back at once, unless
+  the page is being adopted (`__tylixPersistLater`, set around the
+  page's create() in __tylixShowServerPage) or a component is built
+  during adoption (`__tylixHydration`): then at mount. Saving is a
+  watchOf on `JSON.stringify(field)`, so deep changes count and reading
+  back writes nothing. Nothing runs on the server.
+- Tests: codegen/persist.test.js, an SSR adoption test.
+
+Done 2026-12-16: portals.
+- `<Portal to="...">` compiles (compilePortal in generateTemplate.js) to a
+  `<!--portal-->` anchor and `portalBlock(effect, anchor, () => to,
+  render, label)`. The content is built where the tag is (so ownership,
+  context, scoped attributes and transitions are the block's), then
+  appended to the target; a target not in the document yet (in the
+  page being built) is looked up again in a microtask, then warned
+  about.
+- On dispose, the nodes are removed after a microtask, once any
+  animation the enclosing block started on them (getAnimations) ends.
+- Server: portalBlock does nothing, so only the anchor is rendered and
+  adoption claims it; in the browser the content is built with
+  hydration paused (new nodes), like {{#await}}.
+- A component named Portal is a compile error.
+- Tests: codegen/portal.test.js, an SSR adoption test.
+
+Left (2026-12-16): custom transitions (S), `load` `stream` and
+`every 30s` (S–M), measured row heights in virtual lists (M), forms from
+the route (M), component testing (M), i18n (L).
+
+Recommendation: custom transitions next (the last small one), then the
+two `load` options, then forms from the route.

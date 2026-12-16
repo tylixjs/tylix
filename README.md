@@ -184,7 +184,14 @@ What `.tyx` pages and components have:
 * **Loading data**: `load` with `posts: GET "/api/posts"` gives `data`,
   `error`, `loading` and `refresh()`. Pages wait for it (on the server
   with SSR, and the browser doesn't fetch it again), and it loads again
-  when what its URL reads changes.
+  when what its URL reads changes. `required` makes a failed load the
+  page's answer: a 404 page, or with SSR that status and your error page.
+* **State that survives a reload**: `draft: "" persist` keeps a field in
+  localStorage (`persist session`: sessionStorage), and with SSR it is
+  read back after the browser takes the page over.
+* **Portals**: `<Portal to="body">` puts modals, menus and toasts at the
+  end of another element, out of `overflow: hidden`, while they still
+  belong to the block around the tag.
 * **Refs and actions**: `bind:this` for the element itself (focus, canvas,
   measuring), and `use:tooltip="{{ text }}"` for behaviour you attach to
   any element, with a cleanup when it goes away.
@@ -209,8 +216,9 @@ What `.tyx` pages and components have:
 
 Keyed lists, server rendering, client navigation, lazy components, scoped
 styles, `watch`, snippets, `provide` / `inject`, `{{#try}}`, virtual
-lists, forms, transitions, refs, actions and `{{#key}}` are on `main` and
-ship in the next release.
+lists, forms, transitions, refs, actions, `{{#key}}`, `load`, dynamic
+title and head, persisted state and portals are on `main` and ship in the
+next release.
 See [docs/roadmap/TYX.md](docs/roadmap/TYX.md) for how each was built.
 
 ## React, Vue, Svelte and Angular
@@ -804,7 +812,7 @@ Each folder has a README saying what goes there and which command makes it.
 * Maintenance mode (`tylix off`, `tylix on`)
 * Rust backend ([RFC 0001](rfcs/0001-rust-backend.md)) and Go backend ([RFC 0002](rfcs/0002-go-and-java-backends.md)), as previews
 * React, Vue, Svelte and Angular on Rust and Go, with server rendering ([RFC 0003](rfcs/0003-hosted-frontends-on-every-backend.md))
-* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}`, `load`, dynamic title and head (on `main`, next release)
+* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}`, `load` (with `required`), dynamic title and head, persisted state, portals (on `main`, next release)
 * A dev error overlay that places frontend and backend (Node, Rust, Go) errors on their exact file and line (on `main`, next release)
 
 ## In progress

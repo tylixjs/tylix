@@ -164,6 +164,57 @@ template
   assert.equal(dom.window.document.querySelector('ul').textContent, 'OneTwo')
 })
 
+test('required: a page whose load answers 404 shows the not-found page; one that answers renders', async () => {
+  const source = `page P
+
+load
+  post: "/api/posts/1" required
+  extra: "/api/extra"
+
+template
+  <h1>{{ post.ok ? post.data.title : "none" }}</h1>
+`
+  const html = await renderPageDocument(source, {})
+  const run = async (status) => {
+    const dom = new JSDOM(html, {
+      runScripts: 'dangerously',
+      url: 'http://localhost/posts/1',
+      beforeParse(w) {
+        w.Response = Response
+        w.__warned = []
+        w.matchMedia = () => ({ matches: false })
+        w.console.warn = (m) => w.__warned.push(String(m))
+        w.fetch = async (url) =>
+          String(url).endsWith('/extra')
+            ? new Response('{"error":"Gone wrong"}', { status: 500 })
+            : new Response(status === 200 ? '{"title":"One"}' : '{"error":"Post not found"}', { status })
+      },
+    })
+    await new Promise((resolve) => dom.window.addEventListener('load', resolve))
+    await tick(20)
+    return dom.window
+  }
+  const missing = await run(404)
+  assert.equal(missing.document.querySelector('h1'), null, 'the page is not shown')
+  assert.deepEqual(missing.__warned, ['Tylix: load post answered 404: Post not found'])
+  const found = await run(200)
+  assert.equal(found.document.querySelector('h1').textContent, 'One', 'a load without required may fail')
+  assert.deepEqual(found.__warned, [])
+  // A first load that answers 5xx still renders: the server, when it
+  // renders the page, answers with the error page instead.
+  const broken = await run(503)
+  assert.equal(broken.document.querySelector('h1').textContent, 'none')
+})
+
+test('required is only for pages', async () => {
+  const page = `page P\n\ntemplate\n  <Post />\n`
+  const Post = `component Post\n\nload\n  post: "/api/posts/1" required\n\ntemplate\n  <p></p>\n`
+  await assert.rejects(
+    () => renderPageDocument(page, { Post }),
+    /load post \(line \d+\): "required" is for a page's own loads, which decide the page's answer\. In a component, check post\.error or post\.status\./,
+  )
+})
+
 test('mistakes are compile errors', () => {
   const page = (load) => `<script>\nload\n  ${load}\n</script>\n<template>\n  <p></p>\n</template>`
   assert.throws(() => compileSfc(page('posts: POST "/api/posts"'), 'C'), /load only reads data, with GET\. Send a POST from an action/)

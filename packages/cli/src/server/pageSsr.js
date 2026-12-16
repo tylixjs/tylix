@@ -17,7 +17,10 @@
 // the files while the server waits for the page's data; then the page; then
 // each {{#await}} block as its promise settles. The status (200) and
 // headers are decided before the render; a failed render continues with
-// the plain document after the head.
+// the plain document after the head. A page with `required` loads sends
+// nothing before they are in: when one answers 4xx/5xx, the page's answer
+// is that status and the app's error page, as abort(status, message).
+import { HttpError } from '@tylix/core'
 import { createInProcessRequest } from '../frontend/session.js'
 
 export function ssrSettings(value) {
@@ -105,6 +108,9 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
       warn: !production,
       onPart,
     })
+    if (!result.rendered && result.status && !streamed) {
+      throw new HttpError(result.status, result.message || undefined)
+    }
     if (!result.rendered && !result.quiet) {
       console.error(
         `[tylix] Server render of ${String(req.url).split('?')[0]} failed${req.id ? ` (request ${req.id})` : ''}; the page renders in the browser instead:`,

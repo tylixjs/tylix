@@ -637,7 +637,33 @@ function isComponentTag(tag) {
   return COMPONENT_TAG_PATTERN.test(tag)
 }
 
+// <Portal to="body">…</Portal> (portalBlock in the runtime): an anchor
+// comment where the tag is; the content goes to the end of `to`.
+function compilePortal(node, lines, scope) {
+  const to = node.attributes.find((attr) => attr.name === 'to')
+  for (const attr of node.attributes) {
+    if (attr !== to) {
+      throw new Error(`<Portal> takes only "to", the element its content goes into: <Portal to="body"> (line ${attr.line ?? node.line})`)
+    }
+  }
+  if (!to || (!to.dynamic && !String(to.value ?? '').trim())) {
+    throw new Error(`<Portal> needs "to", a selector or an element: <Portal to="body"> (line ${node.line})`)
+  }
+  const target = to.dynamic
+    ? guard(generateTemplateExpression(to.value, scope), 'null', '<Portal> to', to.line ?? node.line)
+    : JSON.stringify(String(to.value).trim())
+  const anchorVar = nextVar('portal')
+  lines.push(`const ${anchorVar} = document.createComment("portal");`)
+  lines.push(`portalBlock(effect, ${anchorVar}, () => (${target}), () => {`)
+  lines.push(`  const __frag = document.createDocumentFragment();`)
+  emitBranch(lines, node.children, scope, false, '  ')
+  lines.push(`  return __frag;`)
+  lines.push(`}, ${JSON.stringify(`<Portal> at line ${node.line}`)});`)
+  return anchorVar
+}
+
 function compileElement(node, lines, scope, inSvg = false) {
+  if (node.tag === 'Portal') return inBlock('portal', () => compilePortal(node, lines, scope))
   if (isComponentTag(node.tag)) {
     const varName = nextVar('component')
     const tagLiteral = JSON.stringify(node.tag)

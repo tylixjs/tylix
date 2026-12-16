@@ -50,6 +50,7 @@ The working folder is the app folder.
 // worker → backend: the result, one of
 { "id": 7, "done": { "status": 200, "html": "<!DOCTYPE html>..." } }
 { "id": 7, "failed": { "error": "Error: ...", "quiet": false } }
+{ "id": 7, "failed": { "error": "...", "quiet": true, "status": 404, "message": "Post not found" } }
 
 // backend → worker: stop waiting (timeout); no answer follows
 { "id": 7, "cancel": true }
@@ -93,6 +94,11 @@ The working folder is the app folder.
   Nothing else changes, so the protocol stays at version 1.
 - `failed.quiet` is true for a render that ended on purpose (the page
   assigned `location`): send the plain document and log nothing.
+- `failed.status` (and `failed.message`, maybe empty) come with a page
+  whose `load ... required` answered 400-599. Such a page sends no `part`
+  before its data is in (the top of the document waits with the page), so
+  nothing has gone out yet; the worker never sends `status` after a
+  `part`.
 
 ## What the backend does
 
@@ -112,7 +118,9 @@ props are in the slot:
      `/api/` URLs; it answers anything else itself with `400`.
 3. `done`: `done.html`, status `200`, with the page's headers and
    `Cache-Control: private, no-cache`.
-4. Anything else (no worker, a worker that reports another build,
+4. `failed` with `status`: the answer `abort(status, message)` would give
+   (the app's error page for the status, `no-store`), logged like it.
+5. Anything else (no worker, a worker that reports another build,
    `failed`, a timeout, a worker that exits): the plain page, still with
    `Cache-Control: private, no-cache`. The failure is logged with the
    request id unless it was `quiet`.
@@ -121,7 +129,7 @@ Backends send `stream: true` and answer as soon as the first `part`
 arrives: status `200`, the headers above plus `X-Accel-Buffering: no` (so
 nginx passes each part on), no `Content-Length`, and the part's bytes,
 flushed; then each later part the same way. When the render ends, the
-rest: `done.html`, or for anything in 4. the document the backend sent
+rest: `done.html`, or for anything in 5. the document the backend sent
 from the last part's `resume` on. After the first part that is the
 loading screen, the empty `<div id="app">` and the scripts, so the
 visitor gets the plain page; after a later one, the end of the document.
