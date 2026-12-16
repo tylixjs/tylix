@@ -286,3 +286,15 @@ template
   assert.match(scopesOf(t, 'required', 1), /storage\.modifier/)
   assert.doesNotMatch(scopesOf(t, 'required'), /storage\.modifier/, 'a field called required is a name')
 })
+
+test('stream and every 30s end a load line', () => {
+  const t = tokenize(`page P
+
+load
+  feed: "/api/feed" stream every 30s
+
+template
+  <p>{{ feed.data }}</p>
+`)
+  assert.match(scopesOf(t, 'stream every 30s'), /storage\.modifier/)
+})

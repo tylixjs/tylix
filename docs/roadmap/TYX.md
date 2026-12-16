@@ -596,8 +596,8 @@ template
 
 Checked against the compiler. Smallest first. Refs, actions, `{{#key}}`,
 the `load` section, dynamic title and head, `load required`, persisted
-state and portals are done (2026-12-16, below); the rest are not
-started.
+state, portals, custom transitions and the `stream` / `every` load
+options are done (2026-12-16, below); the rest are not started.
 
 | Feature | Effort | What it gives |
 | --- | --- | --- |
@@ -607,11 +607,11 @@ started.
 | ~~Dynamic title and head~~ done | S | `title "{{ post.title }} · Blog"` and per-page `<meta>` that follow state, on the server too (link previews). `title` takes a fixed string today. |
 | ~~Persisted state: `draft(string): "" persist`~~ done | S | State kept in localStorage/sessionStorage across reloads (drafts, filters, a sidebar), restored without a server/browser mismatch. |
 | ~~Portals: `<Portal to="body">`~~ done | S | Modals, menus and toasts that escape `overflow: hidden` and stacking contexts, still owned (and removed) by their block. |
-| Custom transitions | S | A function returning keyframes (`transition:{{ pop }}`), and `crossfade` for an element moving between two lists. |
+| ~~Custom transitions~~ done | S | A function returning keyframes (`transition:{{ pop }}`), and `crossfade` for an element moving between two lists. |
 | Measured row heights in virtual lists | M | `virtual` without a number: rows of different heights, measured as they render. |
 | Forms from the route: `form signup from POST /api/signup` | M | The open decision above: rules written once, in the API. Needs each backend to export its schemas at build time (Node validators, Rust `#[derive(Validate)]`, Go tags). |
 | ~~A `load` section~~ done | M | Typed data per page from the API (`posts: GET /api/posts`), rendered on the server, with `loading` / `error` / `refresh()`, instead of `onMount` + `useApi` or a capability. |
-| `load` options: ~~`required`~~ done, `stream`, `every 30s` | S–M | ~~`post: GET … required` answers the page with the load's status and error page (on the server too)~~; `stream` renders without waiting and streams the data like `{{#await}}`; `every 30s` polls while the page is visible. |
+| ~~`load` options: `required`, `stream`, `every 30s`~~ done | S–M | ~~`post: GET … required` answers the page with the load's status and error page (on the server too)~~; `stream` renders without waiting and streams the data like `{{#await}}`; `every 30s` polls while the page is visible. |
 | Component testing: `@tylix/compiler/testing` | M | `render(Component, props)` in jsdom with `click`, `type`, `await settled()`, for app tests (`tylix test`). |
 | i18n | L | Message files per locale, `{{ t("posts.count", { n }) }}` with plurals, the locale from the request on the server. |
 
@@ -738,9 +738,41 @@ Done 2026-12-16: portals.
 - A component named Portal is a compile error.
 - Tests: codegen/portal.test.js, an SSR adoption test.
 
-Left (2026-12-16): custom transitions (S), `load` `stream` and
-`every 30s` (S–M), measured row heights in virtual lists (M), forms from
+Done 2026-12-16: custom transitions.
+- generateTemplate compileTransition: a name that isn't fade/fly/scale/
+  slide (a dotted identifier) is passed as `() => fn` to
+  __tylixTransition; playCustom (reactive.js) calls fn(el, {...options,
+  direction}) and plays what it returns (keyframes hidden -> shown,
+  reversed on out; or {keyframes, duration, delay, easing}; or a promise
+  of either, given back as { finished }).
+- `crossfade(defaults)` (runtime global, declared in tylix-globals.d.ts,
+  passed to compileComponent's helpers) returns [send, receive]; sides
+  queue by `key` and settle in a microtask: partners get FLIP keyframes
+  (translate + scale from the other's rect, transform-origin 0 0) with a
+  duration from the distance; the rest a fade or `fallback`.
+- The checker calls __tylixCheckTransition(fn, element, options), so an
+  action's options are typed (helpers are reached as `any`, as before).
+- Tests: codegen/transitions.test.js.
+
+Done 2026-12-16: `load` `stream` and `every`.
+- Parser: options in any order after the URL (`required`, `stream`,
+  `every DURATION` >= 1s; required + stream is an error); loadOf gets
+  an options object.
+- stream: never filled from a known answer at construction (server and
+  browser render it loading); __ready doesn't wait for it. On the server
+  the pass-2 constructor starts it (awaits.pass is now set before the
+  pass-2 create()) and registers it with the await host; when it answers,
+  `$load` marks a piece dirty, and piece() sends its answer in `loads`
+  with no blocks (renderOnServer no longer drops such pieces). The
+  browser starts it in __ready after adoption, served from those answers.
+- every: pollLoad (setInterval + visibilitychange, kept with
+  keepMountCleanup), skipping hidden tabs, loads in flight and loads in
+  the last 90% of the interval.
+- Tests: codegen/load.test.js, an SSR test, contract/http
+  `ssr.load-stream` (5 targets parity).
+
+Left (2026-12-16): measured row heights in virtual lists (M), forms from
 the route (M), component testing (M), i18n (L).
 
-Recommendation: custom transitions next (the last small one), then the
-two `load` options, then forms from the route.
+Recommendation: forms from the route next (rules written once, in the
+API), then measured row heights.

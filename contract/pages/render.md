@@ -81,6 +81,8 @@ The working folder is the app folder.
      in it as they are then, without waiting for their promises;
   3. at most 64 more, as `{{#await}}` blocks settle: their content in
      `<template data-tylix-await="ID">` and a script that swaps it in.
+     A `load ... stream` that answers sends the script alone, with no
+     blocks and its answer in `loads`.
      They stop 200 ms before `TYLIX_RENDER_TIMEOUT_MS` (or at half of it,
      if that is later); a block still waiting finishes in the browser.
 

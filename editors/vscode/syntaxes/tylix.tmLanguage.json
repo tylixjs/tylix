@@ -628,8 +628,8 @@
       ]
     },
     "entry-modifier": {
-      "comment": "A word that ends a state or load line: `draft: \"\" persist`, `persist session`, `post: GET ... required`",
-      "match": "(?<=[\\s\"'`)\\]}\\d])(persist(?:\\s+session)?|required)\\s*$",
+      "comment": "Words that end a state or load line: `draft: \"\" persist`, `persist session`, `post: GET ... required`, `stream`, `every 30s`",
+      "match": "(?<=[\\s\"'`)\\]}\\d])((?:(?:persist(?:\\s+session)?|required|stream|every\\s+[\\d.]+(?:ms|s|m|h|d))\\s*)+)$",
       "captures": {
         "1": {
           "name": "storage.modifier.tylix"

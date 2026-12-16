@@ -7,6 +7,7 @@ import { JSDOM } from 'jsdom'
 import { compileComponent as compileSfc } from '../compileComponent.js'
 import { typecheckPage } from '../typecheckPage.js'
 import { renderPageDocument } from '../renderPageDocument.js'
+import { destroyInstance } from '../runtime/reactive.js'
 
 function compileComponent(source, name) {
   const [head, markup] = source.split('\ntemplate\n')
@@ -213,6 +214,79 @@ test('required is only for pages', async () => {
     () => renderPageDocument(page, { Post }),
     /load post \(line \d+\): "required" is for a page's own loads, which decide the page's answer\. In a component, check post\.error or post\.status\./,
   )
+})
+
+test('stream: nothing waits for it; it loads once the page is up', async () => {
+  const api = fakeFetch({ '/api/feed': { body: [1, 2], delay: 20 } })
+  try {
+    const { document, instance } = mount(`component Feed
+
+load
+  feed: "/api/feed" stream
+
+template
+  <p id="out">{{ feed.loading ? "…" : feed.data.length }}</p>
+`)
+    const ready = instance.__ready()
+    assert.equal(await Promise.race([ready, tick(5).then(() => 'waited')]), undefined, '__ready does not wait for it')
+    assert.deepEqual(api.sent, ['/api/feed'], 'but it started')
+    assert.equal(document.getElementById('out').textContent, '…')
+    instance.__onMount()
+    await tick(40)
+    assert.equal(api.sent.length, 1, 'mounting does not load it again')
+    assert.equal(document.getElementById('out').textContent, '2')
+  } finally {
+    api.restore()
+  }
+})
+
+test('every: loads again while the tab is visible, and when it comes back', async () => {
+  const routes = { '/api/clock': { body: 1 } }
+  const api = fakeFetch(routes)
+  const { window } = new JSDOM()
+  let visibility = 'visible'
+  Object.defineProperty(window.document, 'visibilityState', { get: () => visibility })
+  globalThis.window = window
+  try {
+    const compiled = compileComponent(`component Clock
+
+load
+  now: "/api/clock" every 1s
+
+template
+  <p id="out">{{ now.data }}</p>
+`, 'Clock')
+    const { node, instance } = compiled.mount(window.document)
+    window.document.body.appendChild(node)
+    await instance.__ready()
+    instance.__onMount()
+    routes['/api/clock'] = { body: 2 }
+    await tick(1100)
+    assert.equal(api.sent.length, 2)
+    assert.equal(window.document.getElementById('out').textContent, '2')
+    visibility = 'hidden'
+    await tick(1050)
+    assert.equal(api.sent.length, 2, 'not while the tab is hidden')
+    visibility = 'visible'
+    window.document.dispatchEvent(new window.Event('visibilitychange'))
+    assert.equal(api.sent.length, 3, 'at once when it comes back')
+    destroyInstance(instance)
+    await tick(1100)
+    assert.equal(api.sent.length, 3, 'stops with the component')
+  } finally {
+    delete globalThis.window
+    api.restore()
+  }
+})
+
+test('load options: mistakes are compile errors', () => {
+  const component = (line) => `<script>\nload\n  ${line}\n</script>\n<template>\n  <p></p>\n</template>`
+  assert.throws(() => compileSfc(component('a: "/api/a" every 200ms'), 'C'), /load a \(line 2\): every 200ms is too often; load at most once a second/)
+  assert.throws(() => compileSfc(component('a: "/api/a" every'), 'C'), /"every" takes a time, like every 30s/)
+  assert.throws(() => compileSfc(component('a: "/api/a" stream stream'), 'C'), /"stream" is written twice/)
+  assert.throws(() => compileSfc(component('a: "/api/a" required stream'), 'C'), /"required" waits for the answer .* use one/)
+  assert.throws(() => compileSfc(component('a: "/api/a" sometimes'), 'C'), /unknown option "sometimes"; a load takes required, stream and every 30s/)
+  assert.doesNotThrow(() => compileSfc(component('a: "/api/a" every 5m stream'), 'C'))
 })
 
 test('mistakes are compile errors', () => {

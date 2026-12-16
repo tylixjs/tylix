@@ -753,6 +753,15 @@ export function watchOf(instance, read, handler, label) {
 // starts from it. The browser does the same with the answers the server
 // sent (__tylixTakeAnswer in hydrate.js), so the HTML is adopted as it is
 // and nothing is fetched twice.
+//
+// Options (the 5th argument; `true` alone is { required: true }):
+// - required: see loadFailure.
+// - stream: nothing waits for it. It renders loading, on the server too,
+//   whose second pass starts it and sends its answer after the page, as
+//   for an {{#await}} block (__tylixAwaitServer). The browser adopts the
+//   loading state, then loads (getting that answer, not the network).
+// - every (ms): loads again that often while the page is up and the tab
+//   is visible, and at once when the tab comes back after that long.
 let loadAnswers = null
 
 function loadKey(url) {
@@ -776,7 +785,10 @@ function answeredLoad(url) {
   return { ...known, data: known.data == null ? known.data : JSON.parse(JSON.stringify(known.data)) }
 }
 
-export function loadOf(instance, name, url, request, required = false) {
+export function loadOf(instance, name, url, request, options = false) {
+  const opts = options === true ? { required: true } : options || {}
+  const required = Boolean(opts.required)
+  const stream = Boolean(opts.stream)
   const resource = reactive({ data: null, ok: false, status: 0, error: null, loading: false })
   let seq = 0
   let settled = false
@@ -824,25 +836,38 @@ export function loadOf(instance, name, url, request, required = false) {
         loadAnswers.set(loadKey(target), result)
       }
       settled = true
+      loadedAt = Date.now()
       fill(result)
     })
     pending = run
     return run
   }
+  let loadedAt = 0
 
-  // A known answer fills it now, before the first render.
+  // A known answer fills it now, before the first render (not a streamed
+  // one: the server rendered it loading, and so does the browser).
   const first = untracked(readUrl)
   lastUrl = first
   if (first === null || (first && first.failed)) {
     start(first)
   } else {
-    const known = answeredLoad(first)
+    const known = stream ? undefined : answeredLoad(first)
     if (known) {
       settled = true
+      loadedAt = Date.now()
       fill(known)
     } else {
       resource.loading = true
     }
+  }
+  // The server's second pass: start it, keep the page as it is, and send
+  // the answer after the page (the fetch records it).
+  const awaitHost = server && stream && typeof __tylixAwaitServer !== 'undefined' ? __tylixAwaitServer : null
+  if (awaitHost && awaitHost.pass === 2 && typeof first === 'string') {
+    const answered = Promise.resolve(request(first, {})).then(() => {
+      if (awaitHost.streaming) awaitHost.dirty.add('$load')
+    })
+    awaitHost.wait(answered)
   }
 
   Object.defineProperty(toRaw(resource), 'refresh', {
@@ -861,13 +886,44 @@ export function loadOf(instance, name, url, request, required = false) {
     name,
     required,
     resource,
-    // __ready: the first load, unless an answer was known.
-    ready: () => (settled ? undefined : pending || start(untracked(readUrl))),
-    // In the browser, once the page is up: load again when the URL changes.
-    watch: () =>
-      watchOf(instance, readUrl, (target) => (target === lastUrl ? undefined : start(target)), label),
+    // __ready: the first load, unless an answer was known. A streamed one
+    // starts in the browser and isn't waited for; on the server see above.
+    ready: () => {
+      if (stream) {
+        if (!server && !settled && !pending) start(untracked(readUrl))
+        return undefined
+      }
+      return settled ? undefined : pending || start(untracked(readUrl))
+    },
+    // In the browser, once the page is up: load again when the URL changes,
+    // and every `every` ms.
+    watch: () => {
+      if (stream && !settled && !pending) start(untracked(readUrl))
+      watchOf(instance, readUrl, (target) => (target === lastUrl ? undefined : start(target)), label)
+      if (opts.every > 0) pollLoad(instance, opts.every, () => loadedAt, () => resource.loading, () => start(untracked(readUrl)))
+    },
   })
   return resource
+}
+
+// `every`: a timer while the instance lives; ticks in a hidden tab, or
+// soon after a load (a refresh(), a new URL), are skipped.
+function pollLoad(instance, every, loadedAt, busy, load) {
+  if (typeof window === 'undefined' || instance.__destroyed) return
+  const doc = window.document
+  const due = () => !busy() && Date.now() - loadedAt() >= every * 0.9
+  const tick = () => {
+    if (doc.visibilityState !== 'hidden' && due()) load()
+  }
+  const timer = setInterval(tick, every)
+  const shown = () => {
+    if (doc.visibilityState === 'visible' && due()) load()
+  }
+  doc.addEventListener('visibilitychange', shown)
+  keepMountCleanup(instance, () => {
+    clearInterval(timer)
+    doc.removeEventListener('visibilitychange', shown)
+  })
 }
 
 // The first `required` load that answered 4xx or 5xx: { name, status,
@@ -1864,8 +1920,10 @@ function __tylixWhenSeen(targets, show) {
 // Web Animations only: no CSS to ship.
 let transitionScope = null
 
-export function __tylixTransition(el, kind, name, options) {
-  if (transitionScope) transitionScope.push({ el, kind, name, options })
+// `custom` (transition:pop, in:receive): returns the function, read when
+// the transition plays.
+export function __tylixTransition(el, kind, name, options, custom) {
+  if (transitionScope) transitionScope.push({ el, kind, name, options, custom: custom || null })
 }
 
 // Runs build() collecting the transitions of what it builds.
@@ -1915,20 +1973,34 @@ function optionsOf(entry) {
   }
 }
 
-// Plays one transition; the Animation, or null when nothing plays.
+// Plays one transition; the Animation (or something with its `finished`),
+// or null when nothing plays.
 function playTransition(entry, direction) {
   const el = entry.el
   if (!motionAllowed(el)) return null
+  const o = optionsOf(entry)
+  if (entry.custom) return playCustom(entry, direction, o)
   const make = TRANSITIONS[entry.name]
   if (!make) return null
-  const o = optionsOf(entry)
   const view = el.ownerDocument.defaultView
   const style = view.getComputedStyle(el)
-  let frames = make(el, style, o)
+  const animation = animateFrames(entry, direction, make(el, style, o), o)
+  if (animation && entry.name === 'slide') {
+    const overflow = el.style.overflow
+    el.style.overflow = 'hidden'
+    const restore = () => {
+      el.style.overflow = overflow
+    }
+    animation.finished.then(restore, restore)
+  }
+  return animation
+}
+
+// Keyframes from hidden to shown, played forwards (in) or backwards (out).
+function animateFrames(entry, direction, frames, o) {
   if (direction === 'out') frames = frames.slice().reverse()
-  let animation
   try {
-    animation = el.animate(frames, {
+    return entry.el.animate(frames, {
       duration: o.duration ?? 200,
       delay: o.delay ?? 0,
       easing: o.easing ?? (direction === 'in' ? 'cubic-bezier(0.2, 0, 0, 1)' : 'cubic-bezier(0.4, 0, 1, 1)'),
@@ -1938,15 +2010,130 @@ function playTransition(entry, direction) {
     console.error(`Tylix: ${entry.kind}:${entry.name} could not play:`, err)
     return null
   }
-  if (entry.name === 'slide') {
-    const overflow = el.style.overflow
-    el.style.overflow = 'hidden'
-    const restore = () => {
-      el.style.overflow = overflow
-    }
-    animation.finished.then(restore, restore)
+}
+
+// transition:pop: pop(element, options) gives keyframes from hidden to
+// shown, or { keyframes, duration, delay, easing }, or a promise of
+// either (crossfade waits for the other side), or nothing (no animation).
+// Its own duration, delay and easing win over the template's options.
+function playCustom(entry, direction, o) {
+  let fn
+  try {
+    fn = entry.custom()
+  } catch (err) {
+    console.error(`Tylix: ${entry.kind}:${entry.name}:`, err)
+    return null
   }
-  return animation
+  if (typeof fn !== 'function') {
+    console.error(`Tylix: ${entry.kind}:${entry.name} is not a transition: it should be a function (element, options) that returns keyframes, but it is ${fn === null ? 'null' : typeof fn}.`)
+    return null
+  }
+  let result
+  try {
+    result = fn(entry.el, Object.assign({}, o, { direction }))
+  } catch (err) {
+    console.error(`Tylix: ${entry.kind}:${entry.name} failed:`, err)
+    return null
+  }
+  const start = (spec) => {
+    if (!spec) return null
+    const frames = Array.isArray(spec) ? spec : spec.keyframes
+    if (!Array.isArray(frames) || frames.length === 0) {
+      console.error(`Tylix: ${entry.kind}:${entry.name} returned no keyframes: return an array of keyframes, or { keyframes, duration, easing }.`)
+      return null
+    }
+    const timing = Array.isArray(spec) ? o : Object.assign({}, o, pickTiming(spec))
+    return animateFrames(entry, direction, frames, timing)
+  }
+  if (result && typeof result.then === 'function') {
+    // The element stays as it is until the keyframes are known (within
+    // the same frame for crossfade, which settles in a microtask).
+    const finished = Promise.resolve(result).then(
+      (spec) => {
+        const animation = entry.el.isConnected ? start(spec) : null
+        return animation ? animation.finished : undefined
+      },
+      (err) => console.error(`Tylix: ${entry.kind}:${entry.name} failed:`, err),
+    )
+    return { finished }
+  }
+  return start(result)
+}
+
+function pickTiming(spec) {
+  const timing = {}
+  for (const key of ['duration', 'delay', 'easing']) if (spec[key] !== undefined) timing[key] = spec[key]
+  return timing
+}
+
+// const [send, receive] = crossfade({ duration, easing, fallback }):
+// out:send="{{ { key: todo.id } }}" on an element leaving one list and
+// in:receive="{{ { key: todo.id } }}" on the one arriving in another
+// pair up by key in the same update: each moves from (or to) the other's
+// place and size while it fades. An element without a partner plays
+// `fallback` (a transition function; a fade by default).
+export function crossfade(defaults = {}) {
+  const leaving = new Map()
+  const arriving = new Map()
+  let queued = false
+  const durationFor = (distance) => {
+    const d = defaults.duration
+    if (typeof d === 'function') return d(distance)
+    if (typeof d === 'number') return d
+    return Math.max(200, Math.min(500, Math.sqrt(distance) * 30))
+  }
+  const alone = (el, o) => {
+    if (typeof defaults.fallback === 'function') return defaults.fallback(el, o)
+    const view = el.ownerDocument.defaultView
+    return { keyframes: [{ opacity: 0 }, { opacity: view.getComputedStyle(el).opacity }], duration: typeof defaults.duration === 'number' ? defaults.duration : 200 }
+  }
+  // `el` as it is shown, and hidden: at the other element's place and size.
+  const moved = (el, other) => {
+    const own = el.getBoundingClientRect()
+    const dx = other.left - own.left
+    const dy = other.top - own.top
+    const sx = own.width ? other.width / own.width : 1
+    const sy = own.height ? other.height / own.height : 1
+    const view = el.ownerDocument.defaultView
+    const style = view.getComputedStyle(el)
+    const shown = style.transform === 'none' ? '' : ' ' + style.transform
+    return {
+      keyframes: [
+        { transformOrigin: '0 0', opacity: 0, transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})${shown}` },
+        { transformOrigin: '0 0', opacity: style.opacity, transform: shown.trim() || 'none' },
+      ],
+      duration: durationFor(Math.sqrt(dx * dx + dy * dy)),
+      easing: defaults.easing ?? 'cubic-bezier(0.2, 0, 0, 1)',
+    }
+  }
+  const settle = () => {
+    queued = false
+    const sides = [...leaving.values(), ...arriving.values()]
+    const rects = new Map(sides.map((side) => [side, side.el.getBoundingClientRect()]))
+    for (const [key, out] of leaving) {
+      const partner = arriving.get(key)
+      if (!partner) continue
+      out.resolve(moved(out.el, rects.get(partner)))
+      partner.resolve(moved(partner.el, rects.get(out)))
+      out.done = partner.done = true
+    }
+    for (const side of sides) if (!side.done) side.resolve(alone(side.el, side.o))
+    leaving.clear()
+    arriving.clear()
+  }
+  const side = (waiting) => (el, o = {}) => {
+    if (o.key === undefined) return alone(el, o)
+    return new Promise((resolve) => {
+      const before = waiting.get(o.key)
+      if (before) before.resolve(alone(before.el, before.o))
+      waiting.set(o.key, { el, o, resolve, done: false })
+      if (!queued) {
+        queued = true
+        queueMicrotask(settle)
+      }
+    })
+  }
+  return [side(leaving), side(arriving)]
 }
 
 function playIntros(list) {

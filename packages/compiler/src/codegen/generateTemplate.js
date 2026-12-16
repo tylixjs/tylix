@@ -832,15 +832,20 @@ function compileTransition(elVar, node, attr, lines, scope) {
     if (inner !== undefined && inner !== 'each') {
       throw new Error(`${where}: animate:flip moves the rows of an {{#each}}, so it goes on an element of the row itself, not inside an {{#${inner}}}`)
     }
-  } else if (!TRANSITION_NAMES.includes(name)) {
-    throw new Error(`${where}: unknown transition "${name}"; use ${TRANSITION_NAMES.join(', ')}`)
+  } else if (!TRANSITION_NAMES.includes(name) && !/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(name)) {
+    throw new Error(`${where}: a transition is ${TRANSITION_NAMES.join(', ')}, or the name of your own transition function, like ${kind}:pop`)
   }
   let options = 'null'
   if (attr.dynamic) options = `() => (${generateTemplateExpression(attr.value, scope)})`
   else if (attr.value !== true && attr.value !== '' && attr.value != null) {
     throw new Error(`${where} takes its options as {{ }}, like ${attr.name}="{{ { duration: 150 } }}"`)
   }
-  lines.push(`__tylixTransition(${elVar}, ${JSON.stringify(kind)}, ${JSON.stringify(name)}, ${options});`)
+  // Any other name is a function in scope (an action, a helper, a
+  // capability's member): (element, options) => keyframes.
+  const custom = kind !== 'animate' && !TRANSITION_NAMES.includes(name)
+    ? `, () => (${generateTemplateExpression(parseExpressionString(name), scope)})`
+    : ''
+  lines.push(`__tylixTransition(${elVar}, ${JSON.stringify(kind)}, ${JSON.stringify(name)}, ${options}${custom});`)
 }
 
 // use:tooltip, use:tooltip="{{ text }}", use:Charts.draw="{{ data }}":

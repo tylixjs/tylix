@@ -297,7 +297,7 @@ export async function renderPageOnServer({
       page.end,
     )
 
-    // The {{#await}} blocks, as they settle. They stop a little before the
+    // The {{#await}} blocks and streamed loads, as they settle. They stop a little before the
     // time is up, so a Rust or Go backend gets the rest before it gives up.
     if (result.awaiting) {
       const until = started + Math.max(timeoutMs / 2, timeoutMs - 200)
@@ -305,7 +305,8 @@ export async function renderPageOnServer({
         for (let pieces = 0; pieces < MAX_AWAIT_PIECES; pieces++) {
           const piece = await result.next(until)
           if (!piece) break
-          if (piece.data.blocks.length === 0) continue
+          // A `load ... stream` sends only its answer.
+          if (piece.data.blocks.length === 0 && piece.data.loads.length === 0) continue
           emit(`\n  ${piece.html}<script>__tylixAwaitArrived(${scriptJson(piece.data)})</script>`, page.end)
         }
       } catch (err) {

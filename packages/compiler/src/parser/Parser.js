@@ -2565,14 +2565,41 @@ export class Parser {
       this.advance()
     }
     const url = this.parseAssignment()
-    // `required` after the URL: a 4xx/5xx answer is the page's own answer.
+    // Options after the URL, on its line, in any order: `required` (a
+    // 4xx/5xx answer is the page's own answer), `stream` (nothing waits
+    // for it) and `every 30s` (loads again while the page is up).
+    const line = this.tokens[this.pos - 1].line
+    const where = `load ${name} (line ${startLine})`
     let required = false
-    const after = this.peek()
-    if (after.type === TokenType.IDENTIFIER && after.value === 'required' && after.line === this.tokens[this.pos - 1].line) {
+    let stream = false
+    let every = 0
+    const seen = new Set()
+    for (;;) {
+      const word = this.peek()
+      if (word.type !== TokenType.IDENTIFIER || word.line !== line || !['required', 'stream', 'every'].includes(word.value)) break
       this.advance()
-      required = true
+      if (seen.has(word.value)) throw new Error(`${where}: "${word.value}" is written twice.`)
+      seen.add(word.value)
+      if (word.value === 'required') required = true
+      else if (word.value === 'stream') stream = true
+      else {
+        const time = this.peek()
+        if (time.type !== TokenType.DURATION || time.line !== line) {
+          throw new Error(`${where}: "every" takes a time, like every 30s or every 5m.`)
+        }
+        this.advance()
+        every = durationMs(time.value)
+        if (every < 1000) throw new Error(`${where}: every ${time.value} is too often; load at most once a second (every 1s).`)
+      }
     }
-    return { type: 'Load', name, typeAnnotation, url, required, line: startLine }
+    if (required && stream) {
+      throw new Error(`${where}: "required" waits for the answer to decide the page's status, and "stream" doesn't wait; use one.`)
+    }
+    const rest = this.peek()
+    if (rest.line === line && rest.type === TokenType.IDENTIFIER) {
+      throw new Error(`${where}: unknown option "${rest.value}"; a load takes required, stream and every 30s.`)
+    }
+    return { type: 'Load', name, typeAnnotation, url, required, stream, every, line: startLine }
   }
 
   // A `form` field: a name, an optional type, an optional starting value
@@ -3462,4 +3489,12 @@ export class Parser {
       `${message} at line ${this.peek().line}, got ${this.peek().type}`,
     )
   }
+}
+
+// 30s, 500ms, 1.5m, 2h, 1d in milliseconds.
+function durationMs(text) {
+  const m = /^([\d.]+)(ms|s|m|h|d)$/.exec(text)
+  if (!m) return NaN
+  const unit = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 }[m[2]]
+  return Math.round(Number(m[1]) * unit)
 }

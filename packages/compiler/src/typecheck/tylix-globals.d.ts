@@ -165,6 +165,30 @@ type TylixElement<K extends string> = K extends keyof HTMLElementTagNameMap
     ? SVGElementTagNameMap[K]
     : HTMLElement
 
+// transition:pop: your own transition. Keyframes from hidden to shown
+// (played backwards when it leaves), or them with their timing, or a
+// promise of either, or nothing for no animation.
+type TylixKeyframes = Keyframe[]
+type TylixTransitionResult =
+  | TylixKeyframes
+  | { keyframes: TylixKeyframes; duration?: number; delay?: number; easing?: string }
+  | null
+  | undefined
+  | void
+type TylixTransition<O = any> = (
+  element: HTMLElement & SVGElement,
+  options: O & { direction: 'in' | 'out'; duration?: number; delay?: number; easing?: string },
+) => TylixTransitionResult | Promise<TylixTransitionResult>
+declare function __tylixCheckTransition<O>(fn: TylixTransition<O>, element: Element, options: O): void
+
+// out:send="{{ { key: todo.id } }}" and in:receive="{{ { key: todo.id } }}":
+// two elements with the same key in one update move between their places.
+declare function crossfade(options?: {
+  duration?: number | ((distance: number) => number)
+  easing?: string
+  fallback?: TylixTransition
+}): [TylixTransition<{ key?: unknown }>, TylixTransition<{ key?: unknown }>]
+
 type TylixForm<T extends Record<string, unknown>> = T & {
   // Each field's message, once the visitor left the field or tried to
   // submit; a 422's message until the field changes.

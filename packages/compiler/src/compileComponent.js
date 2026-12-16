@@ -39,6 +39,7 @@ import {
   persistOf,
   persistWatch,
   portalBlock,
+  crossfade,
 } from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
 import * as validationRules from '@tylix/shared/validation'
@@ -103,8 +104,9 @@ export function compileComponent(
     'loadsWatch',
     'persistOf',
     'persistWatch',
+    'crossfade',
     `${helperSource}\nconst __Class = ${classSource};\nreturn { Class: __Class, helperValues: { ${exposed} } };`,
-  )(reactive, useApi, computedOf, nextTick, watchOf, injectOf, formWith, loadOf, loadsReady, loadsWatch, persistOf, persistWatch)
+  )(reactive, useApi, computedOf, nextTick, watchOf, injectOf, formWith, loadOf, loadsReady, loadsWatch, persistOf, persistWatch, crossfade)
 
   const templateNodes = parseTemplate(template, language)
   const { code, rootVar } = generateTemplate(templateNodes)

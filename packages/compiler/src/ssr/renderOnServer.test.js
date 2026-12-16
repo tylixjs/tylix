@@ -974,6 +974,49 @@ template
   assert.deepEqual(logs, [])
 })
 
+test('load stream: the page goes out loading, the answer follows it, and the browser uses it without fetching', async () => {
+  const page = `
+page Feed
+
+load
+  posts: "/api/posts" stream
+  now: "/api/now"
+
+template
+  <p id="now">{{ now.status }}</p>
+  {{#if posts.loading}}<i id="wait">loading</i>{{#else}}<ul>{{#each p in posts.data key p.id}}<li>{{ p.title }}</li>{{/each}}</ul>{{/if}}
+`
+  const assets = await renderSharedAssets({ components: {}, capabilitiesDir: capsDir })
+  const html = await renderPageDocument(page, {}, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const loader = apiLoader()
+  const calls = []
+  const load = async (path) => {
+    calls.push(path)
+    if (path === '/api/posts') await new Promise((r) => setTimeout(r, 300))
+    return path === '/api/now' ? { status: 200, type: 'application/json', body: '1' } : loader(path)
+  }
+  const parts = []
+  const started = Date.now()
+  const out = await renderPageOnServer({ html, url: '/', load, readAsset, onPart: (text) => parts.push({ text, at: Date.now() - started }) })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.deepEqual(calls.sort(), ['/api/now', '/api/posts'], 'loaded once, in the second pass')
+  const pagePart = parts.find((p) => p.text.includes('<div id="app">'))
+  assert.match(pagePart.text, /<i id="wait">loading<\/i>/)
+  assert.ok(pagePart.at < 250, `the page did not wait for it (${pagePart.at} ms)`)
+  const last = parts.at(-1)
+  assert.match(last.text, /__tylixAwaitArrived\(\{"blocks":\[\],"loads":\[\["\/api\/posts",200/)
+  const { w, $, logs } = await open(out.html, assets)
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => e.adopted), [true], 'no mismatch')
+  await until(() => $('li'))
+  assert.equal($('ul').textContent, 'OneTwo')
+  assert.deepEqual(w.__fetches, [], 'the streamed answer, not the network')
+  assert.deepEqual(logs, [])
+})
+
 test('portal: the server sends only its anchor; the browser adopts the page and builds the content in the target', async () => {
   const page = `
 page Toasts

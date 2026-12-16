@@ -839,6 +839,9 @@ const SSR_FILES = {
     'page Required\n\ntitle "Required"\n\nload\n  missing: "/api/conformance/missing" required\n\ntemplate\n  <p id="required">{{ missing.ok ? "loaded" : "no" }}</p>\n',
   'app/pages/Loaded.tyx':
     'page Loaded\n\ntitle "Required ok"\n\nload\n  small: "/api/conformance/small" required\n\ntemplate\n  <p id="required-ok">{{ small.ok ? "small ok" : "no" }}</p>\n',
+  // `load ... stream`: the page doesn't wait; the answer follows it.
+  'app/pages/Streamed.tyx':
+    'page Streamed\n\ntitle "Streamed"\n\nload\n  slow: "/api/conformance/slow" stream\n\ntemplate\n  <p id="streamed">{{ slow.loading ? "loading" : "loaded" }}</p>\n',
   'app/pages/Visitor.tyx': 'page Visitor\n\ntitle "Visitor"\n\ntemplate\n  <p id="visitor">{{ navigator.language }} {{ navigator.userAgent }}</p>\n',
 }
 
@@ -966,6 +969,24 @@ const SSR_CASES = [
     expect(r) {
       page(r, { contains: ['<p id="required-ok">small ok</p>', '<title>Required ok</title>'] })
       eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
+    },
+  },
+  {
+    // `load ... stream`: the page goes out loading without waiting for the
+    // answer (400 ms away), which follows it for the browser to use.
+    id: 'ssr.load-stream',
+    req: { path: '/streamed', headers: NAV },
+    expect(r) {
+      page(r, {
+        contains: [
+          '<p id="streamed">loading</p>',
+          '<script>__tylixAwaitArrived({"blocks":[],"loads":[["/api/conformance/slow",200,"application/json","{\\"ok\\":true}",1]]})</script>',
+        ],
+      })
+      const at = (text) => r.arrivals.find((a, i) => Buffer.concat(r.arrivals.slice(0, i + 1).map((x) => x.bytes)).toString('utf8').includes(text))?.at
+      const pageAt = at('<p id="streamed">')
+      const answerAt = at('__tylixAwaitArrived')
+      check(pageAt !== undefined && answerAt !== undefined && answerAt - pageAt >= 250, `the page arrives before the answer (${pageAt}, ${answerAt})`)
     },
   },
   {

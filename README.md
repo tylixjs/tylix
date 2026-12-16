@@ -173,7 +173,9 @@ What `.tyx` pages and components have:
   messages as the API, and `signup.submit("/api/signup")` puts a 422's
   messages on the fields.
 * **Transitions**: `transition:fade`, `in:fly`, `out:slide` when a block
-  adds or removes an element, and `animate:flip` for reordered rows.
+  adds or removes an element, `animate:flip` for reordered rows, your own
+  keyframe functions (`in:pop`), and `crossfade()` for items moving
+  between two lists.
 * **Blocks**: `{{#if}}`, `{{#each}}`, `{{#await}}`, `{{#try}}` (error
   boundaries with a `retry()`), `{{#key}}` to start content over when a
   value changes, and `{{#snippet}}` / `{{@render}}` for markup written once
@@ -186,6 +188,8 @@ What `.tyx` pages and components have:
   with SSR, and the browser doesn't fetch it again), and it loads again
   when what its URL reads changes. `required` makes a failed load the
   page's answer: a 404 page, or with SSR that status and your error page.
+  `stream` lets the page go out without it (the answer follows on the same
+  response), and `every 30s` keeps it fresh while the tab is visible.
 * **State that survives a reload**: `draft: "" persist` keeps a field in
   localStorage (`persist session`: sessionStorage), and with SSR it is
   read back after the browser takes the page over.
@@ -217,8 +221,8 @@ What `.tyx` pages and components have:
 Keyed lists, server rendering, client navigation, lazy components, scoped
 styles, `watch`, snippets, `provide` / `inject`, `{{#try}}`, virtual
 lists, forms, transitions, refs, actions, `{{#key}}`, `load`, dynamic
-title and head, persisted state and portals are on `main` and ship in the
-next release.
+title and head, persisted state, portals and custom transitions are on
+`main` and ship in the next release.
 See [docs/roadmap/TYX.md](docs/roadmap/TYX.md) for how each was built.
 
 ## React, Vue, Svelte and Angular
@@ -812,7 +816,7 @@ Each folder has a README saying what goes there and which command makes it.
 * Maintenance mode (`tylix off`, `tylix on`)
 * Rust backend ([RFC 0001](rfcs/0001-rust-backend.md)) and Go backend ([RFC 0002](rfcs/0002-go-and-java-backends.md)), as previews
 * React, Vue, Svelte and Angular on Rust and Go, with server rendering ([RFC 0003](rfcs/0003-hosted-frontends-on-every-backend.md))
-* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}`, `load` (with `required`), dynamic title and head, persisted state, portals (on `main`, next release)
+* Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}`, `load` (`required`, `stream`, `every`), dynamic title and head, persisted state, portals, custom transitions and `crossfade` (on `main`, next release)
 * A dev error overlay that places frontend and backend (Node, Rust, Go) errors on their exact file and line (on `main`, next release)
 
 ## In progress

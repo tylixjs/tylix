@@ -73,6 +73,29 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: custom transitions, `load ... stream` and `every`
+- `transition:pop`, `in:pop`, `out:pop` with a name that isn't built in
+  call your own function (a helper, an action or a capability's member)
+  with the element and the options. It returns keyframes from hidden to
+  shown, played backwards on the way out, or `{ keyframes, duration,
+  delay, easing }`, or nothing to skip. `tylix check` checks the options
+  against an action's parameters.
+- `const [send, receive] = crossfade({ duration })`, with
+  `out:send="{{ { key: t.id } }}"` and `in:receive="{{ { key: t.id } }}"`:
+  an item leaving one list and arriving in another in the same update
+  moves between the two places instead of fading out and in. Items
+  without a partner fade (or play `fallback`).
+- `related: GET "/api/related" stream`: nothing waits for the load; the
+  page renders it loading and fills it in. With server rendering the page
+  goes out without it, the server sends its answer later in the same
+  response (like an `{{#await}}` block's), and the browser uses that
+  answer instead of calling the API. Rust and Go stream it the same way.
+- `orders: GET "/api/orders" every 30s` loads again on a schedule while
+  the page is up and the tab is visible, and at once when the visitor
+  comes back to the tab after that long. At least `1s`.
+- Load options go in any order after the URL; `required` and `stream`
+  can't be combined.
+
 ### Native `.tyx` pages: persisted state and portals
 - `draft: "" persist` keeps a state field in localStorage across reloads,
   `persist session` in sessionStorage. It is saved as JSON under

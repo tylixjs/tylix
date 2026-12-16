@@ -1,6 +1,9 @@
 import { JS_GLOBALS, paramNames } from '../codegen/jsGlobals.js'
 import { parseExpressionString } from '../parser/parseExpressionString.js'
 import { joinArrayElements, assignmentPatternSource } from '../codegen/generateExpression.js'
+
+const BUILT_IN_TRANSITIONS = new Set(['fade', 'fly', 'scale', 'slide'])
+
 // generateTemplateExpression's twin, for the virtual .ts class body
 // built in buildVirtualPageTs. The REAL compiled template (see
 // codegen/generateTemplateExpression.js) prefixes state reads with
@@ -369,6 +372,15 @@ export function collectTemplateChecks(nodes, scope, out) {
           const args = [`(undefined as unknown as ${elementType})`]
           if (attr.dynamic) args.push(typedTemplateExpr(attr.value, scope))
           out.push({ kind: 'check', expr: `${fn}(${args.join(', ')})`, line: attr.line, eventType: null, eventBase: null })
+          continue
+        }
+        // transition:pop / in:receive="{{ options }}": your own transition,
+        // called as pop(element, options).
+        const transition = /^(transition|in|out):([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)$/.exec(attr.name)
+        if (transition && !BUILT_IN_TRANSITIONS.has(transition[2])) {
+          const fn = typedTemplateExpr(parseExpressionString(transition[2]), scope)
+          const options = attr.dynamic ? typedTemplateExpr(attr.value, scope) : '{}'
+          out.push({ kind: 'check', expr: `__tylixCheckTransition(${fn}, (undefined as unknown as ${elementType}), ${options})`, line: attr.line, eventType: null, eventBase: null })
           continue
         }
         // bind:this on an element writes the element to its target.

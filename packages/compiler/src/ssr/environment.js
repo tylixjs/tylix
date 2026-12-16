@@ -463,9 +463,11 @@ export async function __tylixServerRender(env, settle) {
     }
   }
 
+  // Pass 2 from here, the page's constructor too (a `load ... stream`
+  // starts in it).
+  awaits.pass = 2
   const instance = def.create()
   document.__count = 0
-  awaits.pass = 2
   __tylixResetIds()
   // {{#try}} blocks that fail in this pass (tryBlock, runtime/reactive.js).
   __tylixTryServer = new Map()

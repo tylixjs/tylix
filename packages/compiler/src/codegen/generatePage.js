@@ -156,7 +156,14 @@ export function generatePage(pageNode, className = 'Page', target = 'client', un
   // constructor, after state, so the URL can read props and state.
   const loads = pageNode.load ?? []
   const loadInit = loads
-    .map((l) => `    loadOf(this, ${JSON.stringify(l.name)}, () => (${scriptMarker(l.line)}${generateExpression(l.url)}), useApi${l.required ? ', true' : ''});\n`)
+    .map((l) => {
+      const options = {}
+      if (l.required) options.required = true
+      if (l.stream) options.stream = true
+      if (l.every) options.every = l.every
+      const extra = Object.keys(options).length ? ', ' + JSON.stringify(options) : ''
+      return `    loadOf(this, ${JSON.stringify(l.name)}, () => (${scriptMarker(l.line)}${generateExpression(l.url)}), useApi${extra});\n`
+    })
     .join('')
   const loadGetters = loads
     .map((l) => `  get ${l.name}() {\n    return this.__loads.${l.name};\n  }`)
