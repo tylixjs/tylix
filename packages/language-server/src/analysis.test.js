@@ -171,3 +171,27 @@ test('document symbols carry ranges on the name', () => {
   assert.deepEqual(items.range.start, { line: 8, character: 2 })
   assert.equal(symbols.find((s) => s.name === 'load').detail, 'action')
 })
+
+test('watch: a section keyword, an outline entry, and not a definition', () => {
+  const text = `page W
+
+state
+  query: ""
+
+watch
+  query(value) {
+    this.query = value
+  }
+
+template
+  <p>{{ query }}</p>
+`
+  const doc = docFor(text)
+  const labels = completions(doc, { line: 9, character: 0 }).map((c) => c.label)
+  assert.ok(labels.includes('watch'))
+  const watch = documentSymbols(doc).find((s) => s.detail === 'watch')
+  assert.equal(watch.name, 'query')
+  assert.deepEqual(watch.range.start, { line: 6, character: 2 })
+  // `query` still goes to the state field.
+  assert.equal(definition(doc, { line: 11, character: 8 }).range.start.line, 3)
+})

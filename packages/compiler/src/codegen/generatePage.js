@@ -1,5 +1,5 @@
 import { generateMethod } from './generateMethod.js'
-import { generateExpression } from './generateExpression.js'
+import { generateExpression, generateParams } from './generateExpression.js'
 import { generateStatement } from './generateStatement.js'
 
 function statementSource(stmt) {
@@ -71,9 +71,11 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
   assertUniqueMembers(pageNode, className, seenCapabilities)
 
   const hasProps = pageNode.props.length > 0
+  // __props also without declared props: it carries the slot content a
+  // parent passes (`__slots`), which <slot /> reads.
   const propInit = hasProps
     ? `    this.__props = props;\n    this.__propOverrides = reactive({});\n`
-    : ''
+    : `    this.__props = props;\n`
 
   const propAccessors = pageNode.props
     .map(
@@ -160,13 +162,17 @@ export function generatePage(pageNode, className = 'Page', target = 'client') {
   // caller (renderPageDocument.js) awaits __ready() and then calls
   // __onMount() explicitly, in that order -- for pages, layouts and
   // child components alike.
+  //
+  // `watch` entries start at the top of __onMount: in the browser only,
+  // once needs are in and the page is on screen (or taken over from the
+  // server render), so neither loading nor hydration fires them.
+  const watchLines = generateWatches(pageNode, className, uniqueCapabilityRefs)
   const onMountMethod =
-    pageNode.onMount && target === 'client'
+    (pageNode.onMount || watchLines.length) && target === 'client'
       ? (() => {
-          const body = pageNode.onMount.body
-            .map((stmt) => `    ${statementSource(stmt)}`)
+          const body = [...watchLines, ...(pageNode.onMount?.body ?? []).map((stmt) => `    ${statementSource(stmt)}`)]
             .join('\n')
-          const asyncPrefix = pageNode.onMount.isAsync ? 'async ' : ''
+          const asyncPrefix = pageNode.onMount?.isAsync ? 'async ' : ''
           return `  ${asyncPrefix}__onMount() {\n${body}\n  }`
         })()
       : ''
@@ -193,4 +199,32 @@ ${backgroundResolution ? backgroundResolution + '\n' : ''}  }
 
 ${[propAccessors, stateAccessors, usesAccessors, computedGetters, actionMethods, readyMethod, onMountMethod, onDestroyMethod].filter(Boolean).join('\n\n')}
 }`
+}
+
+// watchOf(this, read, handler, label) for each `watch` entry (runtime/
+// reactive.js). The path starts at a prop, state field, computed or
+// capability; a missing step on the way reads as undefined.
+function generateWatches(pageNode, className, capabilityRefs) {
+  const watches = pageNode.watch ?? []
+  if (watches.length === 0) return []
+  const watchable = new Set([
+    ...(pageNode.props ?? []).map((p) => p.name),
+    ...(pageNode.state ?? []).map((s) => s.name),
+    ...(pageNode.computed ?? []).map((c) => c.name),
+    ...capabilityRefs.map((c) => c.name),
+  ])
+  const actions = new Set((pageNode.actions ?? []).map((a) => a.name))
+  return watches.map((w) => {
+    const label = w.path.join('.')
+    const [head] = w.path
+    if (!watchable.has(head)) {
+      const why = actions.has(head)
+        ? `"${head}" is an action; watch a prop, state field, computed or capability`
+        : `"${head}" is not a prop, state field, computed or capability this file uses`
+      throw new Error(`${className}: watch ${label} (line ${w.line}): ${why}`)
+    }
+    const read = `this.${w.path.join('?.')}`
+    const body = w.body.map((stmt) => `      ${statementSource(stmt)}`).join('\n')
+    return `    watchOf(this, () => ${read}, async (${generateParams(w.params)}) => {\n${body}\n    }, ${JSON.stringify(label)});`
+  })
 }

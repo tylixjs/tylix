@@ -321,6 +321,8 @@ export class Parser {
         page.state = this.parseSectionBlock(this.parseStateEntry.bind(this))
       } else if (this.match(TokenType.COMPUTED)) {
         page.computed = this.parseSectionBlock(this.parseMethod.bind(this))
+      } else if (this.match(TokenType.WATCH)) {
+        page.watch = [...(page.watch ?? []), ...this.parseSectionBlock(this.parseWatchEntry.bind(this))]
       } else if (this.match(TokenType.USES)) {
         page.uses = this.parseSectionBlock(this.parseUsesEntry.bind(this))
       } else if (this.match(TokenType.ACTION)) {
@@ -431,7 +433,8 @@ export class Parser {
       type === TokenType.BACKGROUND ||
       type === TokenType.PERMISSIONS ||
       type === TokenType.META ||
-      type === TokenType.ONDESTROY
+      type === TokenType.ONDESTROY ||
+      type === TokenType.WATCH
     )
   }
 
@@ -2465,6 +2468,26 @@ export class Parser {
     }
     this.expect(TokenType.RPAREN, "Expected ')' to close a parameter list")
     return params.join(', ')
+  }
+
+  // A `watch` entry: a name or a path to it (`query`, `filters.status`,
+  // `Auth.user`), optional parameters (value, old) and a body:
+  //   query(value, old) { ... }    Auth.user { ... }
+  parseWatchEntry() {
+    const startLine = this.peek().line
+    this.match(TokenType.ASYNC)
+    const path = [this.parseNameToken('Expected a name to watch')]
+    while (this.match(TokenType.DOT)) {
+      path.push(this.parseNameToken(`Expected a name after "${path.join('.')}."`))
+    }
+    let params = []
+    if (this.match(TokenType.LPAREN)) params = this.parseParamList()
+    if (!this.check(TokenType.LBRACE)) {
+      const next = this.peek()
+      throw new Error(`watch ${path.join('.')}: expected '{' to start its body at line ${next.line}, got ${next.type}`)
+    }
+    const body = this.parseBlockStatements(`watch ${path.join('.')} body`)
+    return { type: 'Watch', path, params, body, line: startLine }
   }
 
     parseMethod() {

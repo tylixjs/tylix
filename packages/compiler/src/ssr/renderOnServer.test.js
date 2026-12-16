@@ -515,6 +515,139 @@ first line
   assert.deepEqual(logs, [])
 })
 
+test('style scoped: the browser adopts the server nodes with their scope attributes', async () => {
+  const Pill = `
+component Pill
+
+state
+  on: false
+
+template
+  <span class="pill"><button class="flip" onclick="{{ on = !on }}">{{ on ? "on" : "off" }}</button><slot /></span>
+
+style scoped
+  .pill button { color: red }
+`
+  const page = `
+page Scoped
+
+template
+  <main id="scoped"><h1>title</h1><Pill><em>passed</em></Pill></main>
+
+style scoped
+  h1, em { color: blue }
+`
+  const assets = await renderSharedAssets({ components: { Pill }, capabilitiesDir: capsDir })
+  const html = await renderPageDocument(page, { Pill }, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.match(out.html, /<main id="scoped" data-t-[0-9a-f]{8}><h1 data-t-[0-9a-f]{8}>title<\/h1><span class="pill" data-t-/)
+  const { w, $, logs } = await open(out.html, assets, (w) => {
+    w.document.addEventListener('DOMContentLoaded', () => {
+      w.__kept = { em: w.document.querySelector('em'), button: w.document.querySelector('.flip') }
+    })
+  })
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => [e.adopted, e.reason]), [[true, undefined]])
+  assert.equal(w.__kept.em, $('em'))
+  assert.equal(w.__kept.button, $('.flip'))
+  const scopeOf = (el) => [...el.attributes].find((a) => a.name.startsWith('data-t-')).name
+  assert.equal(scopeOf($('em')), scopeOf($('h1')))
+  assert.notEqual(scopeOf($('.flip')), scopeOf($('h1')))
+  $('.flip').click()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal($('.flip').textContent, 'on')
+  assert.deepEqual(logs, [])
+})
+
+test('watch: nothing fires on the server or while the browser takes the page over', async () => {
+  const page = `
+page Watched
+
+needs Posts
+
+state
+  n: 0
+  changes: 0
+
+watch
+  Posts.data(value, old) {
+    this.changes = this.changes + 1
+    window.__log.push("posts " + old.length + ">" + value.length)
+  }
+  n(value) {
+    this.changes = this.changes + 1
+    window.__log.push("n " + value)
+  }
+
+action
+  more() {
+    this.n = this.n + 1
+    Posts.data = [...Posts.data, { id: 3, title: "Three" }]
+  }
+
+template
+  <main id="watched"><p id="changes">{{ changes }}</p><button id="more" onclick="{{ more }}">more</button></main>
+`
+  const { html, assets, readAsset } = await build(page, { props: {}, layout: null })
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.match(out.html, /<p id="changes">0<\/p>/)
+  const { w, $, logs } = await open(out.html, assets)
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => e.adopted), [true])
+  // Posts.init ran again in the browser, before the watch started.
+  assert.deepEqual([...w.__log], [])
+  assert.equal($('#changes').textContent, '0')
+  $('#more').click()
+  await new Promise((r) => setTimeout(r, 10))
+  // One update, so each watch runs once, in the order they are written.
+  assert.deepEqual([...w.__log], ['posts 2>3', 'n 1'])
+  assert.equal($('#changes').textContent, '2')
+  assert.deepEqual(logs, [])
+})
+
+test('snippets: the browser adopts what they built, in rows, a slot and with live arguments', async () => {
+  const page = `
+page Snippets
+
+needs Posts
+
+state
+  n: 1
+
+template
+  {{#snippet row(p, mark)}}<li class="row">{{ p.title }}{{ mark }}</li>{{/snippet}}
+  {{#snippet title()}}<h1>Posts</h1>{{/snippet}}
+  <main id="snippets">
+    {{@render title()}}
+    <ul>{{#each p in Posts.data key p.id}}{{@render row(p, n)}}{{/each}}</ul>
+    <Card title="card">{{@render row({ title: "in card" }, "")}}</Card>
+    <button id="bump" onclick="{{ n = n + 1 }}">bump</button>
+  </main>
+`
+  const { html, assets, readAsset } = await build(page, { props: {}, layout: null })
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.match(out.html, /<h1>Posts<\/h1>/)
+  assert.match(out.html, /<li class="row">One1<\/li>/)
+  const { w, $, logs } = await open(out.html, assets, (w) => {
+    w.document.addEventListener('DOMContentLoaded', () => {
+      w.__kept = { h1: w.document.querySelector('h1'), li: w.document.querySelector('li.row') }
+    })
+  })
+  assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => [e.adopted, e.reason]), [[true, undefined]])
+  assert.equal(w.__kept.h1, $('h1'))
+  assert.equal(w.__kept.li, $('li.row'))
+  assert.deepEqual([...$('#app').querySelectorAll('li.row')].map((li) => li.textContent), ['One1', 'Two1', 'in card'])
+  $('#bump').click()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual([...$('#app').querySelectorAll('li.row')].map((li) => li.textContent), ['One2', 'Two2', 'in card'])
+  assert.deepEqual(logs, [])
+})
+
 test('init runs again after adoption: browser-only state shows up then', async () => {
   const { html, assets, readAsset } = await build()
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })

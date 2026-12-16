@@ -4,7 +4,7 @@
  * computed/action/template/style sections, same boundary-finding),
  * just a different header keyword and no page-specific semantics.
  */
-import { findSectionBoundaries } from './parsePageFile.js'
+import { findSectionBoundaries, styleModeOf } from './parsePageFile.js'
 
 export function parseComponentFile(source) {
   const componentMatch = /^\s*component\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(
@@ -65,6 +65,7 @@ export function parseComponentFile(source) {
     script: scriptSource,
     template,
     style,
+    styleMode: styleModeOf(styleBoundary),
     scriptOffset,
     templateOffset,
   }

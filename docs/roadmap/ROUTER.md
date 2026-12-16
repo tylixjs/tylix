@@ -1,0 +1,332 @@
+# Tylix Router: end-to-end plan
+
+Status: planning draft (v2). Effort scale: S (days), M (1-2 weeks), L (3-6 weeks), XL (6+ weeks).
+Step IDs use the prefix RT so they do not collide with R0-R6 (Rust), G0-G6 (Go), F0-F5 (hosted frontends) or T1-T4 (native pages).
+Names and API examples: `docs/roadmap/ROUTER-API.md`.
+
+## 1. Vision, goals, non-goals
+
+**Vision.** One routing model for every Tylix surface: native `.tyx` pages, React, Vue, Svelte and Angular, and the Node, Rust, Go and later Java backends. A route is defined once, matched identically everywhere, and described by one manifest that the CLI, compiler, type generator, DevTools, servers and editors all read.
+
+**Goals**
+1. The same URL resolves to the same route on every backend and every frontend, proven by shared vectors.
+2. Client navigation for native pages and hosted frontends from one engine, with no full reload for pages that can be swapped safely.
+3. Route data, guards, typed routes and typed search params that reuse existing Tylix systems.
+4. Zero third-party dependencies in everything the router ships.
+5. Fully additive in 2.x. The new engine is opt-in until 3.0, and earlier projects keep working and are easy to update.
+6. Benchmarks against the alternatives, published with their methodology.
+
+**Non-goals**
+- Replacing the API router's controllers, middleware or route registration. Only path matching is shared.
+- Route model binding (API side, tracked in PLATFORM.md).
+- Mobile and desktop deep links, a GraphQL layer, third-party route plugins before the Plugin SDK exists, and a Java router before Java reaches its G3-equivalent step.
+
+## 2. Principles
+
+1. Contract first. Matching rules live in `contract/router/` as vectors, and every backend must pass them.
+2. One matcher. The pure module in `@tylix/router` is the only JS implementation. The core server router and the browser both use it.
+3. Additive in 2.x. Nothing breaks until 3.0. The new engine sits behind a flag.
+4. The server is the authority. Client guards are UX only, and every backend enforces access.
+5. Reuse before inventing: `needs`, `prefetch`, `permissions`, capabilities, `@tylix/permissions`, `@tylix/shared/validation`, `@tylix/pwa`, `@tylix/client`, the page bundle, `TYLIX_DESCRIBE`, the SSR payload format.
+6. Keep existing conventions: `Index`, `[param]`, `_layout`, `_not-found`, `errors/<status>`, `4xx`/`5xx`, `app/views`, `use*` hooks (`inject*` in Angular), the events `tylix:beforenavigate` and `tylix:navigate`, the global `navigateTo`.
+7. Done means tested, documented, scaffold-tested, benchmarked and passing the frontend e2e matrix.
+8. Zero third-party dependencies (section 3).
+9. Measure before claiming. No blanket performance claims; numbers per runtime, with methodology.
+
+## 3. Dependency policy
+
+**Scope.** `@tylix/router`, the `tylix-router` crate, the Go package, and all router work in DevTools (`devtools/extension`), the VS Code extension (`editors/vscode`) and the language server (`packages/language-server`).
+
+**Rules**
+- `dependencies` of every router package is empty. CI fails if one is added.
+- Nothing third-party may end up inside a shipped artifact (an npm tarball, the `.vsix`, DevTools `dist/`, a Rust crate, a Go module), except what the host provides: the `vscode` API and browser extension APIs.
+- Build-only tools (bundler, packager) must be listed and pinned in the audit, and each needs an approved exception at gate RG10.
+- Allowed foundations: platform APIs (History, URL, `decodeURIComponent`, AbortController, View Transitions, IntersectionObserver, `navigator.connection`), Node built-ins (`node:test`, `node:assert`, `node:perf_hooks`), Rust `std`, the Go standard library, later the JDK, and first-party Tylix packages.
+- React, Vue, Svelte and Angular are `peerDependencies` only, as in the existing frontend packages. Adapters are thin bindings and never bundle the framework.
+- Exceptions need an RFC addendum covering reason, license, size, maintenance, security record and the cost of hand-rolling. Routing has no crypto-style risk, so the default answer is no.
+
+**Inventory (done in RT0).** Known so far: root devDependencies are `playwright-core` and `redis` (test-only, grandfathered). `bench/` and `editors/vscode` run their own `npm install`, so they have dependencies I have not seen. RT0 lists every dependency of `devtools/extension`, `editors/vscode`, `packages/language-server` and `bench/`, and marks each as removable, replaceable by hand-rolled code, or an exception candidate. The language-protocol client for the editor is the likely hard case; framing JSON-RPC over stdio by hand is feasible.
+
+| Need | Common choice | Tylix answer |
+|---|---|---|
+| Pattern matching | path-to-regexp, URLPattern polyfills | Pure matcher in `@tylix/router`, pinned by vectors |
+| History | the `history` package | `@tylix/router/history` over the platform History API, plus a memory history |
+| Search validation | zod, valibot | `@tylix/shared/validation` |
+| Property testing | fast-check | Hand-rolled seeded fuzzer against a naive reference matcher |
+| Benchmarks | benchmark.js | `node:perf_hooks` in `bench/router/` |
+| Query strings | qs | Own serializer, covered by vectors |
+| Route data cache | lru-cache | Small first-party bounded TTL cache |
+| Rust and Go matching | matchit, httprouter | In-house, mirroring the vectors |
+| Codemods | jscodeshift, ts-morph | Parsing already in the compiler and language server |
+
+## 4. Folder routing and compatibility
+
+**Decision (recommended): keep folders as the default way to declare page routes.** The page bundle maps routes to files (`/posts/:id` to `posts/[id].html`) under the `Index`, `[param]` and fewest-params-first rules, and Node, Rust and Go all serve it. File-based routing is also an item on the platform roadmap. The router changes how routes are matched and navigated, not how they are declared.
+
+**Two route sources, one route table**
+- **Folders (default, unchanged):** `Index`, `[param]`, `_layout`, `_not-found`, `errors/`.
+- **Explicit route table (optional):** declared under the `router` key in `tylix.config`, for apps that want route IDs, groups, redirects or no coupling to folders. It does not live in `app/routes/`, which is the API route folder.
+- If both define a URL, the explicit table wins and `routes:check` reports it.
+- `tylix routes:export` turns a folder app into an explicit table, so leaving folders is a one-time per-app choice, never forced.
+
+**Route IDs.** Derived from the file path by default (`users/Index` gives `users.index`, `users/[id]` gives `users.$id`), overridable per page. The override mechanism depends on whether the `meta` page section exists today (checked in RT0).
+
+**Hosted frontends** (React, Vue, Svelte, Angular) are where routing really changes. Today the backend serves `index.html` for any browser navigation nothing else answered and only knows the `frontend.protected` patterns. The route manifest extends `.tylix/frontend/manifest.json` additively, so a server can answer unknown URLs with a real 404 status and derive protected paths from route metadata. Both are opt-in because they change behavior.
+
+**Update ladder (each step reversible with one flag)**
+1. Upgrade the packages. Nothing changes: the classic engine stays the default.
+2. Run `tylix routes:check --compare`. It runs the old matcher and the new one over every route in the manifest plus a sample of URLs and must report no difference.
+3. Flip `navigation.engine`. Flipping back is the rollback.
+4. Hosted frontends: `tylix upgrade` rewrites the hand-written route file to the adapter. The framework's own router keeps working until you choose to switch.
+
+Also: `tylix router:compat` lists per-page behavior changes (for example a page with a `permissions` block now navigating without a reload). Old page bundles (format 1 and 2) stay readable, so a mixed Node, Rust and Go fleet can upgrade one server at a time.
+
+## 5. Current state
+
+**Verified**
+- `packages/router` does not exist. The root `package.json` has `workspaces: ["packages/*"]`, so a new package joins automatically. Version is 2.5.0 and `release` versions all packages together via `scripts/release.mjs` (RT0 checks that it picks up a new package).
+- `contract/`, `bench/`, `devtools/extension` and `editors/vscode` are outside the workspaces. `test:contract` chains the `scripts/*-vectors.mjs --check` scripts.
+- Core has a segment-tree router (`packages/core/src/router/Router.js`): static segment first, a param matches any non-empty segment, lookup backtracks.
+- Client navigation already shipped in T2 (unreleased): `runtime/page.js` has history, popstate, scroll, hover prefetch, `navigateTo`, View Transitions, `tylix:beforenavigate` and `tylix:navigate`, the DevTools navigation log, and the fallbacks (another deploy, other stylesheets, non-HTML answer, pages with a `permissions` block, files, `/api/`). Tests: `renderPageDocument.navigation.test.js`.
+- SSR, hydration, streaming `{{#await}}` and lazy islands shipped in T3. Client navigation does not server-render: page changes get the plain page.
+- Page bundle format 2 is current; Rust and Go still read format 1. Pages are discovered in name order; routes with the same number of params used to depend on filesystem order (fixed in 2.2.0).
+- Backends: Node, Rust, Go. Hosted frontends run on Rust and Go (F0-F5). Java is planned.
+- Hosted frontends: the backend falls back to `dist/client/index.html`, guards `frontend.protected` paths, and renders `app/views/pages/errors/<status>`. `.tylix/frontend/manifest.json` exists (F1).
+- Tinker's `routes()` lists API routes and `pages()` lists page routes. The typed API client is exported as `routes` from `api.generated`, and `@tylix/client` already has `createRouteClient` and `buildPath`.
+- Per-route-group splitting of the app file was measured in T2 and not done: on a 46-page app it would save about a third of a file fetched once.
+- Existing benchmark precedent: `bench/` compares the server against Node, Fastify, Hono and Express; `bench/client` measures `.tyx` runtime operations in headless Chromium with about 10% run-to-run noise.
+
+**Unverified (checked in RT0)**
+- Which routing libraries the starters, `tylix-docs` and the deployer use today, and how hosted frontends declare routes (`AppRoutes`).
+- Whether native pages support catch-all segments.
+- Whether the `meta` page section exists.
+- Dependencies of DevTools, the VS Code extension, the language server and `bench/`.
+
+## 6. Architecture
+
+Layers, bottom to top:
+1. **Contract.** `contract/router/` rules and vectors.
+2. **Matcher.** Pure, no DOM or Node APIs: route table validation, normalization, matching, ranking, path building, location parsing.
+3. **Route manifest.** One description of every page, API and redirect route, written by `tylix build`, served by every backend, read by the client. For hosted frontends it extends the frontend manifest.
+4. **History and navigation engine.** Browser and memory history, navigation transactions, scroll, title, transitions, focus, cancellation and superseding.
+5. **Data and guards.** Route data, caching, dedupe, prefetch, UX guards, resilience (maintenance, deploy skew, offline).
+6. **Adapters.** Native `.tyx`, React, Vue, Svelte, Angular.
+7. **Server integration.** Node core, Rust and Go consume the same contract. Redirects are applied natively before render.
+8. **Tooling.** CLI, `tylix check`, type generation, DevTools, language server, docs, codemod.
+
+Navigation lifecycle: created, matching, checking, loading, committing, completed. Other outcomes: cancelled, blocked, redirected, failed, superseded.
+
+## 7. Names (summary)
+
+Full tables and examples are in `ROUTER-API.md`.
+
+| Thing | Name |
+|---|---|
+| Package | `@tylix/router`; subpaths `/match`, `/history`, `/native`, `/react`, `/vue`, `/svelte`, `/angular`, `/node`, `/testing` |
+| Rust crate, Go package | `tylix-router`, `go.tylix.dev/router` |
+| Contract | `contract/router/` (`matching`, `normalization`, `ranking`, `redirects`, `manifest`, `guards`, `navigation-data`, `errors`) |
+| RFC, roadmap | `rfcs/0004-tylix-router.md`, `docs/roadmap/ROUTER.md` |
+| Config | `router` key in `tylix.config`; `navigation: { engine: "classic" or "router" }`; classic is the 2.x default |
+| Data endpoint | `/_tylix/nav` |
+| Events | existing `tylix:beforenavigate`, `tylix:navigate`; new `tylix:navigateerror`, `tylix:updateavailable` |
+| CLI | `routes` (pages and API, with a TYPE column), `routes:check` (`--compare`), `routes:explain`, `routes:graph`, `routes:export`, `routes:sitemap`, `routes:types` (existing, extended), `router:compat`, `make:redirect`, `make:layout` |
+| Metrics | `tylix_route_requests_total`, `tylix_route_duration_seconds`, `tylix_nav_data_requests_total`, labelled by route pattern |
+
+## 8. Phase overview
+
+| Step | Name | Effort | Depends on | Exit gate |
+|---|---|---|---|---|
+| RT0 | Foundations, audit, benchmark skeleton | M | none | RFC accepted, names frozen, dependency inventory done, baselines measured |
+| RT1 | Contract and pure matcher | L | RT0 | Same vectors pass in the new matcher and in core `Router.js` |
+| RT2 | Route manifest and CLI | M | RT1 | `tylix routes` works on Node, Rust and Go apps |
+| RT3 | Backend parity | L | RT1, RT2 | Rust and Go pass every `contract/router` module |
+| RT4 | Native navigation engine (extraction) | L | RT1, RT2 | All existing navigation tests pass on the new engine |
+| RT5 | Route data, guards, resilience | XL | RT3, RT4 | Guarded pages navigate without a reload, server still enforces |
+| RT6 | Hosted frontends | XL | RT4, RT5 | All four frameworks pass the e2e matrix on all backends |
+| RT7 | Typed routes and search params | L | RT2, RT6 | Bad route names and params fail `tylix check` |
+| RT8 | Nesting, groups, explicit route table | L | RT4, RT6 | Nested layouts, groups and the route table work on every frontend |
+| RT9 | Tooling, docs, codemod | L | RT6, RT7 | DevTools, language server, docs, codemod and upgrade ladder ship |
+| RT10 | Advanced routing | XL | RT5 to RT8 | Each feature ships with docs and tests, or is deferred |
+| RT11 | Benchmarks published, stabilize | L | all | 3.0-default criteria met |
+
+RT3 and RT4 can run in parallel after RT2. RT7 and RT8 can run in parallel after RT6. Benchmarks run as a track from RT0 (section 10).
+
+## 9. Phase detail
+
+### RT0: Foundations, audit, benchmark skeleton (M)
+- Write RFC 0004 and keep this file as the status source of truth.
+- Audit core `Router.js`, page discovery and ranking, `runtime/page.js` and its tests, the page bundle, the frontend manifest, `TYLIX_DESCRIBE`, and how `app/views` apps route today.
+- Dependency inventory (section 3) and the RG10 exception list.
+- Inventory every routing library in the starters, `tylix-docs` and the deployer.
+- Classify each existing behavior as keep, refactor or replace.
+- Spike Angular: can an adapter fully replace `@angular/router`, or must it wrap it? (RG8)
+- Decide the nav payload: extend the SSR payload format or define a new one.
+- Scaffold `packages/router` with zero dependencies. Check that `scripts/release.mjs` and CI pick it up.
+- Repo wiring: a router vectors script in the `test:contract` chain, `test:contract:router`, `test:deps` (dependency policy check) and `bench:router`.
+- Create `bench/router/` with its own `package.json`, and measure baselines on the Flux app (123 pages) and `tylix-docs`.
+- Freeze names (RG1).
+- Deliverables: RFC, audit table, inventory, baselines, empty package in CI.
+
+### RT1: Contract and pure matcher (L)
+- Pin the rules: trailing and empty slashes, case, percent-decoding after splitting, malformed escapes (no match, never an exception), static before param, backtracking, param naming, duplicate detection, path building from a route ID.
+- Resolve the open ranking question: tree order versus page discovery's fewest-params-then-name order.
+- Define the route table schema and its validation errors, and a location parser for path, search and hash.
+- Write vectors, a seeded fuzzer and a naive reference matcher for differential testing.
+- Make core `Router.js` use the pure matcher with no behavior change, proven by the vectors.
+- Deliverables: `contract/router` v1, matcher, fuzzer, tests.
+
+### RT2: Route manifest and CLI (M)
+- Extend the page bundle and the frontend manifest additively (RG3): route IDs, layout chain, meta, required permissions, needs and prefetch hints, build ID, source file.
+- Extend `TYLIX_DESCRIBE` so Rust and Go report the page and API route graph.
+- CLI: `routes` (with `--pages`, `--api`), `routes:check` (conflicts with file, line and column, `--format=github`, `--compare`), `routes:explain`, `routes:graph`, `routes:export`, plus checks in `tylix doctor` and `tylix check`.
+- Deliverables: manifest spec in the contract, the commands, goldens for Node, Rust and Go.
+
+### RT3: Backend parity (L)
+- Rust crate `tylix-router` and Go package `router`, standard-library-only, consuming the vectors.
+- Rust and Go page matching goes through the contract instead of a parallel implementation.
+- Native redirects before render in every backend, declared under `router.redirects`, with `make:redirect`.
+- A contract runner (`contract/router/run.mjs --only node,rust,go`) and a CI job.
+- Deliverables: all contract modules green on three backends.
+
+### RT4: Native navigation engine (L, extraction)
+- T2 already shipped client navigation, so this step moves it into `@tylix/router/native` instead of writing it again: history, scroll restoration, title, hover prefetch, View Transitions with reduced-motion respect, `navigateTo`, cancellation, superseding, unsaved-change protection.
+- Port `renderPageDocument.navigation.test.js` first, then change behavior. Keep `tylix:beforenavigate` and `tylix:navigate` byte-compatible.
+- Integrate with batched updates, `nextTick()`, and the `onDestroy`/`onMount` cleanups.
+- Accessibility: focus management, page-title announcement, scroll restoration.
+- Ship behind the engine flag. Runtime size must stay within the budget set in RT0.
+- Deliverables: engine, flag, ported and new tests, DevTools navigation entries still working.
+
+### RT5: Route data, guards, resilience (XL)
+- `/_tylix/nav` returns a route's `needs` and `prefetch` data, served by every backend and cacheable, built on the payload decision from RT0.
+- Replace the full-document fallback for pages with a `permissions` block: the server answers 401 or 403 with a redirect instruction. This ships only after server-enforcement tests pass (RG4).
+- Handle maintenance 503, deploy skew through the build ID (full load plus `tylix:updateavailable`) and offline errors.
+- Cancellation, dedupe, bounded cache, streaming `{{#await}}` during client navigation.
+- Intent-based prefetch that backs off on `Save-Data` and slow connections.
+- Security tests for every guard path.
+- Deliverables: endpoint contract (`navigation-data`, `guards`), engine integration, test matrix.
+
+### RT6: Hosted frontends (XL)
+- Order: React, then Vue, Svelte, Angular (RG5).
+- Each adapter exposes the same capabilities under idiomatic names over one core.
+- Clear the app error state on navigation, as `useHttpError()` expects.
+- SSR and hydration integration through the Node render worker on Rust and Go.
+- Optional real 404 statuses and protected paths from the manifest.
+- New scaffolds use the adapters. Existing apps are untouched.
+- Add router scenarios to `e2e/frontends.mjs` and the compat matrix.
+- Deliverables: four adapters, scaffold updates, e2e coverage on Node, Rust and Go.
+
+### RT7: Typed routes and search params (L)
+- Extend `routes:types` (with `--check` for CI) to emit typed route IDs, params and search for native and hosted apps.
+- Typed search via `@tylix/shared/validation`: defaults, arrays, partial URL updates.
+- `tylix check` reports unknown routes, missing params and bad search.
+
+### RT8: Nesting, groups, explicit route table (L)
+- Route groups and nested layouts for native pages and hosted frontends, using the existing underscore conventions.
+- The explicit route table under `router` in `tylix.config`, and `routes:export`.
+- Per-route loading, error and not-found, reusing `PageLoading` and the existing error-page lookup.
+- Discovery rules and the table schema in the contract.
+
+### RT9: Tooling, docs, codemod (L)
+- DevTools: route tree, layout chain, guard results, timings, prefetch hit rate. `Server-Timing` for route data.
+- Language server and VS Code: go-to-route and completion on route IDs.
+- Docs in `tylix-docs`, "Coming from React Router, Next, Laravel" guides, `router:compat`, and the `tylix upgrade` codemod for hosted frontends.
+
+### RT10: Advanced routing (XL, each optional)
+Each item is its own gated step:
+1. Offline routes through `@tylix/pwa` (opt-in per route, public pages only).
+2. Locale-prefixed routes.
+3. Host-aware routing for multi-tenant apps.
+4. Route cache headers, rate limits and body limits declared per route and applied by every backend.
+5. Sitemap, SEO meta and `export.paths` per route.
+6. Plugin-registered routes that cannot override protected app routes.
+7. Wizard routes, feature-flag-aware routes, route snapshots, navigation replay in DevTools.
+
+Deferred: per-route code chunks. T2 measured the saving as small; revisit for apps several times larger.
+
+### RT11: Benchmarks published, stabilize (L)
+- Publish the results and methodology (section 10).
+- Security review of redirects, normalization and guards.
+- Accessibility audit of focus, announcements and scroll.
+- Decide whether the router becomes the default engine in 3.0 (RG7).
+
+## 10. Benchmarks (a track from RT0)
+
+**Layout.** `bench/router/` has its own `package.json` and lockfile, like `bench/`. It sits outside the workspaces, the release script and the dependency check. Nothing shipped imports it. Competitor runs are manual (`npm run bench:router`), not CI.
+
+**Measured**
+- **Matcher, JS:** 100, 1,000 and 10,000 routes; static, param, deep and miss cases; build time; memory. Against the matchers other frameworks use (candidates to confirm: `path-to-regexp`, `find-my-way`).
+- **Matcher, Rust and Go:** against `matchit` (Rust) and the standard `ServeMux`, `chi` and `httprouter` (Go).
+- **Client navigation:** in headless Chromium, extending `bench/client`, with one shared route table. Against React Router, TanStack Router, Vue Router and Angular's router, plus Tylix classic as the baseline.
+- **Size and memory:** runtime bytes gzip and brotli, heap after N navigations.
+- **SSR route resolution** per request.
+
+**Rules.** Documented hardware and browser version, pinned versions, median of N runs with the spread reported, competitors configured idiomatically, same fixtures, raw data and methodology published. CI compares only Tylix against its own stored baseline, and the run-to-run noise of the harness is documented. No blanket claims; numbers per runtime.
+
+## 11. Cross-cutting tracks
+
+- **Testing:** contract vectors on every backend, the differential fuzzer, ported navigation tests, the e2e matrix, `test:compat` for each adapter, Rust and Go conformance. Property: matching never throws, whatever the input.
+- **Security:** same-origin-only redirects and `navigateTo`, malformed-encoding safety (the 2.5.0 bad-cookie bug is the cautionary example), no secrets in URLs or hashes, parser fuzzing, server-enforcement tests for every guard.
+- **Performance:** budgets from RT0 baselines, tracked in `bench/router/`.
+- **Observability:** route pattern on logs, metrics, request IDs and error reports, never the raw path.
+- **Accessibility:** focus management, title announcements, scroll restoration.
+- **Documentation:** every public API and CLI command, plus migration guides, written in Tylix.
+- **Compatibility:** classic stays the default engine through 2.x, the manifest is additive, Rust and Go keep reading older bundles.
+
+## 12. Release plan
+
+1. First release of `@tylix/router`, labelled preview like the Rust backend: RT1 to RT4 behind the flag.
+2. Beta: RT5 and the React adapter.
+3. Remaining adapters, typed routes and nesting in 2.x minors, still opt-in.
+4. Stable in 2.x once RT11's gates pass. The router becomes the default engine in 3.0 only if RG7 passes.
+5. Repo and npm must match: nothing is published ahead of git.
+
+## 13. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Ranking differs between core and page discovery | Resolve in RT1 with vectors first |
+| Four-language drift | Contract vectors in CI for Node, Rust and Go |
+| Runtime size growth | Budget from RT0 baseline, enforced in CI |
+| Angular needs a framework router | Spike in RT0, RG8 |
+| Editor and DevTools already depend on third-party code | Inventory in RT0, exception list at RG10 |
+| Client guards mistaken for security | Server-enforcement tests, docs warning, RG4 |
+| Breaking existing apps | Flag, additive manifest, ported tests first, `routes:check --compare` |
+| Name collisions (`routes`, `route`, `location`) | Decided in ROUTER-API.md, frozen at RG1 |
+| Scope creep from RT10 | Every item is gated and can be deferred |
+
+## 14. Decision gates
+
+| Gate | When | Question |
+|---|---|---|
+| RG1 | End of RT0 | Final names (ROUTER-API.md) and the `engine` flag versus a new config key |
+| RG2 | End of RT1 | Trailing slash, case and ranking rules (permanent once shipped) |
+| RG3 | End of RT2 | Bump the bundle to format 3, or add fields to format 2? |
+| RG4 | Before RT5 ships | May guarded pages navigate without a reload? |
+| RG5 | Before RT6 | Which frontend first? |
+| RG6 | Before RT10 | Which advanced features stay out of 2.x? |
+| RG7 | Before 3.0 | Does the router become the default engine? |
+| RG8 | End of RT0 spike | Does the Angular adapter replace or wrap `@angular/router`? |
+| RG9 | At 3.0 | Is folder discovery ever deprecated? (recommendation: no) |
+| RG10 | End of RT0 | Which build-time tools and editor libraries get an exception? |
+
+## 15. Definition of done
+
+1. Every `contract/router` module passes on Node, Rust and Go.
+2. All existing navigation tests pass on the new engine, with no behavior change in classic mode.
+3. All four adapters pass the e2e matrix on Node, Rust and Go.
+4. No third-party code in any shipped router artifact (packages, crate, Go module, `.vsix`, DevTools), apart from approved exceptions.
+5. Runtime size and navigation speed are within the RT0 budgets.
+6. Typed routes and search work in native and hosted apps.
+7. The update ladder works on real apps: `routes:check --compare` is empty before the flip, and rollback is one flag.
+8. Benchmarks are published with their methodology.
+9. Docs cover every public API and CLI command.
+10. Security and accessibility reviews are done.
+11. At least two real apps (for example `tylix-docs` and the deployer) run on it in production.
+
+## 15b. Open questions
+
+1. Which routing libraries do the starters, `tylix-docs` and the deployer use today?
+2. Do native pages support catch-all segments?
+3. Does the `meta` page section exist, and what does it hold?
+4. Which of the devDependencies of the editor, DevTools and `bench/` can be removed?
+5. Should the nav payload extend the SSR payload format?

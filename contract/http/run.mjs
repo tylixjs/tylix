@@ -21,6 +21,7 @@
 // Rust and go/internal/cmd/http-conformance for Go.
 
 import { spawn, spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -811,6 +812,12 @@ function assetCases(dir) {
 // API routes and a page that needs it (contract/pages/render.md). Rust and
 // Go render through the page render worker; their documents must be
 // Node's, byte for byte.
+// `style scoped`: a page and a component (no props, a slot), each with
+// styles that only reach their own elements.
+const SCOPED_BADGE = 'component Badge\n\ntemplate\n  <span class="badge"><b>!</b><slot /></span>\n\nstyle scoped\n  .badge b { color: red }\n'
+const SCOPED_PAGE = 'page Scoped\n\ntitle "Scoped"\n\ntemplate\n  <main id="scoped"><b>page</b><Badge><i>in</i></Badge></main>\n\nstyle scoped\n  :global(body) main > b, i { color: blue }\n'
+const scopeOf = (source) => `data-t-${crypto.createHash('sha256').update(source).digest('hex').slice(0, 8)}`
+
 const SSR_FILES = {
   'tylix.config.js': "export default { pwa: { name: 'Conformance', themeColor: '#0034CA' }, ssr: true }\n",
   'app/capabilities/Conformance.tyx':
@@ -825,6 +832,8 @@ const SSR_FILES = {
     'page Awaits\n\ntitle "Awaits"\n\naction\n  slow() {\n    return useApi("/api/conformance/slow")\n  }\n\ntemplate\n  <main id="awaits"><p>now</p>{{#await slow()}}<i>loading</i>{{#then r}}<b>{{ r.ok ? "slow ok" : "no" }}</b>{{/await}}</main>\n',
   'app/pages/components/Tile.tyx': 'component Tile\n\nprops\n  label: string\n\ntemplate\n  <div class="tile">{{ label }}</div>\n',
   'app/pages/Lazy.tyx': 'page Lazy\n\ntitle "Lazy"\n\ntemplate\n  <main id="lazy"><p>top</p><Tile lazy label="tile" /></main>\n',
+  'app/pages/components/Badge.tyx': SCOPED_BADGE,
+  'app/pages/Scoped.tyx': SCOPED_PAGE,
   'app/pages/Visitor.tyx': 'page Visitor\n\ntitle "Visitor"\n\ntemplate\n  <p id="visitor">{{ navigator.language }} {{ navigator.userAgent }}</p>\n',
 }
 
@@ -896,6 +905,23 @@ const SSR_CASES = [
     req: { path: '/lazy', headers: NAV },
     expect(r) {
       page(r, { contains: ['<main id="lazy"><p>top</p><!--lazy--><!--$i:0--><div class="tile">tile</div><!--$/i--><!--/lazy--></main>', '"islands":{"0":[0,'] })
+    },
+  },
+  {
+    // `style scoped`: the elements carry their file's attribute (slot
+    // content its writer's), and the CSS is rewritten to match.
+    id: 'ssr.scoped-style',
+    req: { path: '/scoped', headers: NAV },
+    expect(r) {
+      const p = scopeOf(SCOPED_PAGE)
+      const b = scopeOf(SCOPED_BADGE)
+      page(r, {
+        contains: [
+          `<main id="scoped" ${p}><b ${p}>page</b><span class="badge" ${b}><b ${b}>!</b><i ${p}>in</i></span></main>`,
+          `body main > b[${p}], i[${p}] { color: blue }`,
+          `.badge b[${b}] { color: red }`,
+        ],
+      })
     },
   },
   {

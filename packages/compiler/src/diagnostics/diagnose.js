@@ -184,6 +184,10 @@ function collectSymbols(node, scriptLineBase) {
       line: at(c.line),
     })
   }
+  for (const w of node.watch ?? []) {
+    const name = w.path.join('.')
+    out.push({ kind: 'watch', name, detail: `watch ${name}`, line: at(w.line) })
+  }
   for (const a of node.actions ?? []) {
     out.push({
       kind: 'action',

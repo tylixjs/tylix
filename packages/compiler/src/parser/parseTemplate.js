@@ -344,6 +344,16 @@ class TemplateParser {
         continue
       }
 
+      if (this.at('{{#snippet')) {
+        nodes.push(this.parseSnippetBlock())
+        continue
+      }
+
+      if (this.at('{{@render')) {
+        nodes.push(this.parseRender())
+        continue
+      }
+
       if (this.at('{{')) {
         nodes.push(this.parseInterpolation())
         continue
@@ -506,6 +516,62 @@ class TemplateParser {
     }
     this.pos = end + 2
     return { ...RawHtmlNode(this.parseExpr(raw, exprStart)), line }
+  }
+
+  // {{#snippet name(a, b)}}…{{/snippet}}: a piece of template to render
+  // with {{@render name(x, y)}}. Parameters are names or destructuring.
+  parseSnippetBlock() {
+    const line = this.lineAt(this.pos)
+    const blockStart = this.pos
+    this.pos += '{{#snippet'.length
+    const headerStart = this.pos
+    const end = this.findInterpEnd(this.pos)
+    if (end === -1) {
+      throw markAt(new Error("Unterminated {{#snippet}} header: missing '}}'"), blockStart, 10)
+    }
+    const header = this.source.slice(headerStart, end)
+    this.pos = end + 2
+    const m = /^\s*([A-Za-z_$][\w$]*)\s*(?:\(([\s\S]*)\))?\s*$/.exec(header)
+    if (!m) {
+      throw markAt(new Error('{{#snippet}} needs a name and its parameters: {{#snippet row(user)}}'), blockStart, this.pos - blockStart)
+    }
+    const params = splitParams(m[2] ?? '')
+    for (const param of params) {
+      if (!/^(\[[^\]]*\]|\{[^}]*\}|[A-Za-z_$][\w$]*)$/.test(param)) {
+        throw markAt(new Error(`Invalid {{#snippet}} parameter "${param}": expected a name like {{#snippet ${m[1]}(user)}}`), blockStart, this.pos - blockStart)
+      }
+    }
+    if (new Set(params).size !== params.length) {
+      throw markAt(new Error(`{{#snippet ${m[1]}}} has a parameter twice`), blockStart, this.pos - blockStart)
+    }
+    this.open.push({ pos: blockStart, length: this.pos - blockStart })
+    const children = this.parseNodes(null, '{{/snippet}}')
+    if (this.stopHit !== '{{/snippet}}') {
+      throw markAt(new Error('Unclosed {{#snippet}}: expected {{/snippet}} before this point'), blockStart, headerStart - blockStart)
+    }
+    this.open.pop()
+    return { type: 'Snippet', name: m[1], params, children, line }
+  }
+
+  // {{@render name(args)}}
+  parseRender() {
+    const line = this.lineAt(this.pos)
+    const start = this.pos
+    const exprStart = this.pos + '{{@render'.length
+    const end = this.findInterpEnd(exprStart)
+    if (end === -1) {
+      throw markAt(new Error("Unterminated {{@render}}: missing '}}'"), start, 9)
+    }
+    const raw = this.source.slice(exprStart, end)
+    this.pos = end + 2
+    const expr = raw.trim() ? this.parseExpr(raw, exprStart) : null
+    if (!expr || expr.type !== 'CallExpression' || expr.callee.type !== 'Identifier' || expr.optional) {
+      throw markAt(new Error('{{@render}} takes a snippet call: {{@render row(user)}}'), start, this.pos - start)
+    }
+    if (expr.args.some((a) => a.type === 'SpreadElement')) {
+      throw markAt(new Error('{{@render}} arguments cannot be spread'), start, this.pos - start)
+    }
+    return { type: 'Render', name: expr.callee.name, args: expr.args, line }
   }
 
   // {{#await p}}…{{#then v}}…{{#catch e}}…{{/await}}
@@ -857,4 +923,24 @@ class TemplateParser {
       this.pos++
     }
   }
+}
+
+// "a, { b, c }, [d]" -> ["a", "{ b, c }", "[d]"]: split on commas outside
+// brackets.
+function splitParams(text) {
+  const out = []
+  let depth = 0
+  let from = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '{' || c === '[' || c === '(') depth++
+    else if (c === '}' || c === ']' || c === ')') depth--
+    else if (c === ',' && depth === 0) {
+      out.push(text.slice(from, i).trim())
+      from = i + 1
+    }
+  }
+  const last = text.slice(from).trim()
+  if (last || out.length) out.push(last)
+  return out
 }

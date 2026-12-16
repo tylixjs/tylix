@@ -73,6 +73,53 @@ All Tylix packages share one version number and are released together.
   on Node.
 - tylix-docs pages render on the server in 35 to 70 ms.
 
+### Native `.tyx` pages: template snippets
+- `{{#snippet row(user)}}…{{/snippet}}` declares a piece of template with
+  parameters; `{{@render row(u)}}` renders it. A snippet can be rendered
+  anywhere in the block it's written in (also above it, and from inside
+  itself) and sees that block's `{{#each}}` variables. One written in a
+  component's content can be rendered in any of its slots.
+- When an argument changes, the snippet updates in place instead of being
+  built again. Server rendering and the browser taking the page over
+  work as for the rest of the template.
+- Rendering an unknown snippet, or declaring one twice in a block, is a
+  compile error. The typechecker checks snippet bodies and arguments; the
+  language server completes and explains both tags, and the VS Code
+  grammar highlights them.
+
+### Native `.tyx` pages: `watch` section
+- `watch` runs code when a value changes: a state field, prop, computed
+  value or capability, or a path into one (`filters.status`,
+  `Auth.user`). The handler gets the new and the old value. It doesn't
+  run for the starting value, runs once per update after the page has
+  been updated, runs in the browser only (not on the server or while the
+  browser takes over a server-rendered page), and stops when the
+  component is removed.
+- Watching a name the file doesn't have, or an action, is a compile
+  error. The typechecker checks the handlers and the path. The language
+  server completes `watch`, explains it on hover and lists the entries in
+  the outline; the VS Code grammar highlights it.
+
+### Native `.tyx` pages: scoped styles (`style scoped`)
+- `style scoped` applies a component's (or page's, or layout's) CSS only to
+  the elements its own template creates. Each of them gets a
+  `data-t-<hash>` attribute and each selector is rewritten to match it
+  (`.card h2` becomes `.card h2[data-t-…]`), also inside `@media`,
+  `@supports`, `@container` and `@layer`. `:global(...)` leaves part of a
+  selector unscoped. Slot content keeps the scope of the file that wrote
+  it. Server rendering and the browser taking over the page work as
+  before.
+- `style` alone is still global, and `style global` means the same. In
+  3.0, `style` in a component will be scoped; until then nothing changes
+  for existing apps.
+- A word after `style` other than `scoped` or `global` is now an error
+  instead of becoming part of the CSS.
+- The VS Code grammar highlights `style scoped` and `style global`.
+
+### Fix: slot content in a component without props
+- A component that declared no `props` dropped the content passed to its
+  `<slot />`. It now renders it.
+
 ### Native `.tyx` pages: smaller compiled templates, built by cloning
 - An element and what's below it are built by cloning their static
   markup, parsed once, instead of creating and filling one node at a time.

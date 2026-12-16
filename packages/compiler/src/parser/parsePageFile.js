@@ -43,11 +43,9 @@ export function findSectionBoundaries(source) {
           next === ':' || next === '(' || next === '=' || next === ','
         const allowed = inTemplate ? keyword === 'style' : depth === 0
         if (!isFieldName && allowed) {
-          boundaries.push({
-            keyword,
-            start: i,
-            contentStart: i + keyword.length,
-          })
+          const boundary = { keyword, start: i, contentStart: i + keyword.length }
+          if (keyword === 'style') readStyleMode(source, boundary)
+          boundaries.push(boundary)
           if (keyword === 'template') inTemplate = true
           i += keyword.length
           continue
@@ -96,6 +94,29 @@ export function findSectionBoundaries(source) {
   }
 
   return boundaries
+}
+
+// `style scoped` / `style global`: the word after `style`, alone on its
+// line, is the style's mode (codegen/scopeStyle.js). Any other lone word
+// there is a mistake, not CSS.
+const STYLE_MODES = new Set(['scoped', 'global'])
+
+function readStyleMode(source, boundary) {
+  const lineEnd = source.indexOf('\n', boundary.contentStart)
+  const rest = source.slice(boundary.contentStart, lineEnd === -1 ? source.length : lineEnd)
+  const word = /^[ \t]+([A-Za-z]+)[ \t]*\r?$/.exec(rest)
+  if (!word) return
+  boundary.mode = word[1]
+  boundary.contentStart += rest.length
+}
+
+// The style section's mode, checked: 'scoped' or 'global'.
+export function styleModeOf(styleBoundary) {
+  const mode = styleBoundary?.mode ?? 'global'
+  if (!STYLE_MODES.has(mode)) {
+    throw new Error(`Unknown style option "${mode}": write "style", "style scoped" or "style global".`)
+  }
+  return mode
 }
 
 export function parsePageFile(source) {
@@ -171,6 +192,8 @@ export function parsePageFile(source) {
     script: scriptSource,
     template,
     style,
+    // 'scoped' with `style scoped`, else 'global'.
+    styleMode: styleModeOf(styleBoundary),
     scriptStartLine,
     templateStartLine,
     // Character offsets of `script` and `template` in `source`, so a

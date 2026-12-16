@@ -318,6 +318,16 @@ export function collectTemplateChecks(nodes, scope, out) {
       }
     } else if (node.type === 'RawHtml') {
       out.push({ kind: 'check', expr: typedTemplateExpr(node.expression, scope), line: node.line, eventType: null, eventBase: null })
+    } else if (node.type === 'Snippet') {
+      // Its parameters are bound like an each item (typed any).
+      const inner = []
+      collectTemplateChecks(node.children, new Set([...scope, ...paramNames(node.params)]), inner)
+      if (node.params.length === 0) out.push(...inner)
+      else out.push({ kind: 'each', itemName: `[${node.params.join(', ')}]`, indexName: null, iterableExpr: '[]', line: node.line, children: inner })
+    } else if (node.type === 'Render') {
+      for (const arg of node.args) {
+        out.push({ kind: 'check', expr: typedTemplateExpr(arg, scope), line: node.line, eventType: null, eventBase: null })
+      }
     } else if (node.type === 'Await') {
       out.push({ kind: 'check', expr: typedTemplateExpr(node.promise, scope), line: node.line, eventType: null, eventBase: null })
       if (node.pending) collectTemplateChecks(node.pending, scope, out)

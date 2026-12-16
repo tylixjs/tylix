@@ -228,6 +228,32 @@ Done 2026-12-11.
   needed. Pages and layouts stay global either way.
 - Check: compiler tests for the rewriter, a two-component page in
   `contract/http` (byte parity), tylix-docs looks the same.
+- Done 2026-12-16 (opt-in):
+  - `codegen/scopeStyle.js`: `scopeAttribute(source)` (`data-t-` + 8 hex
+    of the file's sha256), `scopeTemplate` (a static attribute on every
+    HTML element before codegen, so cloned and node-by-node templates
+    both carry it; not on component tags, `<slot>` or `{{@html}}`
+    content), `scopeCss` (a small scanner: selector lists, `:global()`
+    whole or inside a compound, pseudo-elements, `@media`/`@supports`/
+    `@container`/`@layer`/`@scope` walked, other at-rules copied, CSS
+    nesting with `&` compounds left alone, strings/comments/brackets
+    skipped).
+  - The word after `style` is read in `findSectionBoundaries`
+    (`styleMode` from `parsePageFile`/`parseComponentFile`); any other lone
+    word there is an error. Pages, layouts, the loading page and
+    components all honour `style scoped`; an empty style scopes nothing.
+  - Found on the way: a component without `props` never set `__props`,
+    so its `<slot />` dropped what the parent passed. Fixed in
+    `generatePage.js`.
+  - Checks: `codegen/scopeStyle.test.js` (rewriter, template with and
+    without cloning, section line, a page + component in jsdom with
+    computed colours), an SSR test (the browser adopts scoped nodes),
+    `contract/http` case `ssr.scoped-style` (all 5 targets, byte parity),
+    VS Code grammar test. tylix-docs uses no `style scoped`, so it is
+    unchanged.
+  - Cost: only for opted-in files, about 20 bytes of compiled template
+    per element (` data-t-xxxxxxxx=\"\"` in the markup string) and 15
+    in server-rendered HTML; nothing in the runtime.
 
 ## New features
 
@@ -252,6 +278,36 @@ watch
   `destroyInstance` stops it. Not run on the server (first paint only).
 - Check: Parser tests, runtime tests (fires once per batch, not on mount,
   stops on destroy), the language server's section list.
+- Done 2026-12-16:
+  - Parser: `parseWatchEntry` (optional `async`, a dotted path,
+    optional params, a body); `watch` is an ambiguous section keyword,
+    so `watch: 1` and `watch(x) {}` still work as names.
+  - Runtime: `watchOf(instance, read, handler, label)` in reactive.js, a
+    detached effect kept in `instance.__watches`, compared with
+    `Object.is`, handler run `untracked` inside `batch`, sync and async
+    errors logged; `destroyInstance` disposes them. Effects flush in
+    creation order, so a watch (made at mount) runs after the render
+    effects: the handler sees the updated DOM. Several watches touched
+    by one update run in the order they are written.
+  - Codegen: the entries become `watchOf(...)` calls at the top of
+    `__onMount` (one is emitted when there is no `onMount`). That gives
+    browser only, after `needs`, after hydration, and nothing for a
+    component removed before it mounted, with no new call sites. The
+    path is read as `this.a?.b`; its first name must be a prop, state,
+    computed or capability (compile error otherwise, a special message
+    for actions).
+  - Typecheck: each entry is an `async __watchN(params)` with
+    `void this.<path>` (catches wrong nested names on typed state; the
+    first name is covered by the compile check, as the class has an
+    index signature). Language server: section lists, hover text,
+    outline entries (kind Event), kept out of hover/definition lookups.
+    Grammar + indent rules.
+  - Not done: deep watching (an object's insides). Watch the inner path
+    or `list.length` instead; documented.
+  - Checks: `codegen/watch.test.js` (10: parser, runtime, generated
+    class, compile errors, typecheck, a page + component in jsdom), an SSR
+    test (no run on the server or during takeover, `needs` re-init
+    included), a language-server test, a grammar test.
 
 ### Template snippets (S)
 
@@ -267,6 +323,32 @@ watch
   the instance and its parameters). Same creation order on both sides, so
   hydration needs nothing.
 - Check: templateSyntax tests, SSR test.
+- Done 2026-12-16:
+  - Parser: `Snippet { name, params (source text), children }` and
+    `Render { name, args }` nodes; parameters are names or
+    destructuring.
+  - Codegen: `declareSnippets` at the start of every block
+    (`generateTemplate` root, `compileChildrenIntoFragment` — branches,
+    rows, slot content, snippet bodies — and a component's content, so
+    all its slots see them), lifted through plain elements by
+    `liftSnippets`. Each is `const __snippet_<name> = (document, __call)
+    => …` declared before the block's nodes are built, so order and
+    recursion don't matter. `snippetScopes` gives the compile-time
+    "unknown snippet" check.
+  - First version rebuilt the snippet when an argument changed (an
+    `ifBlock` over the argument list): the SSR test showed the browser
+    replacing kept rows, because `needs` re-runs and returns new
+    objects for the same keys. Now a call works like a keyed row:
+    `renderSnippet(effect, getArgs, build)` in reactive.js gives the
+    snippet `__call.args`; parameters are `let`s re-read by
+    `__call.sync()`, `effect` inside is `__call.effect`, and component
+    props follow `__call.track()` (`followedRows`). No marker comments.
+    Constant or no arguments: a plain call with a static `__call`.
+  - Typecheck: a snippet is an `each` entry over its parameter pattern;
+    arguments are checked. Language server: block completions, hover
+    docs; grammar.
+  - Checks: `codegen/snippets.test.js` (10), an SSR test (adopted nodes
+    kept through the `needs` re-run, live argument, slot), grammar test.
 
 ### Context for a subtree (S-M)
 
@@ -385,7 +467,7 @@ template
 1. T1 ✓.
 2. T2 ✓.
 3. T3 ✓.
-4. T4: constant folding ✓, template cloning ✓, then scoped CSS
-   (`style scoped`, opt-in; cloning puts the attribute in the markup).
-5. New features, smallest first: `watch`, snippets, context, error
+4. T4 ✓: constant folding, template cloning, scoped CSS (`style
+   scoped`, opt-in; default in 3.0).
+5. New features, smallest first: `watch` ✓, snippets ✓, context, error
    boundaries, transitions, virtual list, typed forms.

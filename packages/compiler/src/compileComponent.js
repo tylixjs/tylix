@@ -17,6 +17,7 @@ import {
   nextTick,
   onCleanup,
   computedOf,
+  watchOf,
   destroyInstance,
   ifBlock,
   eachBlock,
@@ -24,6 +25,7 @@ import {
   lazyBlock,
   __tylixFail,
   __tylixClone,
+  renderSnippet,
 } from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
 
@@ -75,8 +77,9 @@ export function compileComponent(
     'useApi',
     'computedOf',
     'nextTick',
+    'watchOf',
     `${helperSource}\nconst __Class = ${classSource};\nreturn { Class: __Class, helperValues: { ${exposed} } };`,
-  )(reactive, useApi, computedOf, nextTick)
+  )(reactive, useApi, computedOf, nextTick, watchOf)
 
   const templateNodes = parseTemplate(template, language)
   const { code, rootVar } = generateTemplate(templateNodes)
@@ -104,9 +107,10 @@ export function compileComponent(
         'lazyBlock',
         '__tylixFail',
         '__tylixClone',
+        'renderSnippet',
         `${code}\nreturn ${rootVar};`,
       )
-      const node = renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone)
+      const node = renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet)
       return { node, instance, destroy: () => destroyInstance(instance) }
     },
   }

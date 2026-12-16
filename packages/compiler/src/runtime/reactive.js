@@ -668,6 +668,51 @@ export function computedOf(instance, name, getter) {
   return created.value
 }
 
+// A component's `watch` entry: handler(value, old) runs whenever read()
+// gives a different value (Object.is) than last time, not for the value
+// it has when the watch starts. It runs once per update however many
+// writes that update made, after the page has been updated; it tracks
+// nothing, and what it writes is one update. destroyInstance stops it.
+export function watchOf(instance, read, handler, label) {
+  if (instance.__destroyed) return
+  let watches = instance.__watches
+  if (!watches) {
+    watches = []
+    Object.defineProperty(instance, '__watches', { value: watches, configurable: true })
+  }
+  let started = false
+  let old
+  const runner = createEffect(() => {
+    let value
+    try {
+      value = read()
+    } catch (err) {
+      console.error(`Tylix: watch ${label}: reading it failed:`, err)
+    }
+    if (!started) {
+      started = true
+      old = value
+      return
+    }
+    if (Object.is(value, old)) return
+    const previous = old
+    old = value
+    const failed = (err) => console.error(`Tylix: watch ${label} failed:`, err)
+    untracked(() =>
+      batch(() => {
+        try {
+          const result = handler(value, previous)
+          if (result && typeof result.then === 'function') result.then(undefined, failed)
+        } catch (err) {
+          failed(err)
+        }
+      }),
+    )
+  }, true)
+  watches.push(runner)
+  runner()
+}
+
 // ---- component lifecycle ----
 
 // Called when the block that rendered a component removes it: stops its
@@ -677,6 +722,8 @@ export function destroyInstance(instance) {
   Object.defineProperty(instance, '__destroyed', { value: true, configurable: true })
   const memos = instance.__memos
   if (memos) for (const name of Object.keys(memos)) memos[name].stop()
+  const watches = instance.__watches
+  if (watches) for (const runner of watches) disposeOwner(runner)
   const fns = instance.__mountCleanups
   if (fns) {
     for (const fn of fns) {
@@ -1153,6 +1200,35 @@ export function ifBlock(fx, start, end, choose, render) {
     }
     if (frag && end.parentNode) end.parentNode.insertBefore(frag, end)
   })
+}
+
+// {{@render snippet(a, b)}}: build(call) builds the snippet once. Like a
+// keyed {{#each}} row, `call` carries the arguments (call.args); when one
+// of them becomes a different value, call.sync() re-reads them and the
+// effects made with call.effect run again, so the snippet's DOM stays.
+export function renderSnippet(fx, getArgs, build) {
+  const holder = { v: 0 }
+  const call = { args: undefined, sync: noopFn }
+  call.track = () => track(holder, 'v')
+  call.effect = (fn) =>
+    fx(() => {
+      track(holder, 'v')
+      return fn()
+    })
+  let first = true
+  fx(() => {
+    const args = getArgs()
+    if (first) {
+      first = false
+      call.args = args
+      return
+    }
+    if (args.length === call.args.length && args.every((a, k) => Object.is(a, call.args[k]))) return
+    call.args = args
+    call.sync()
+    trigger(holder, 'v', 'set')
+  })
+  return build(call)
 }
 
 // {{#each}}: rows are matched to items by key (the item itself, or the

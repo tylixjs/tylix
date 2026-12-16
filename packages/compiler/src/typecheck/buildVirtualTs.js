@@ -102,6 +102,16 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null) {
     sink.pushLine(`  }`, null)
   }
 
+  // Each `watch` entry: its path is read (so a wrong name is reported)
+  // and its body checked like an action's.
+  ;(pageNode.watch ?? []).forEach((w, i) => {
+    sink.pushLine(``, null)
+    sink.pushLine(`  async __watch${i}(${generateParams(w.params, true)}): Promise<any> {`, w.line)
+    sink.pushLine(`    void this.${w.path.join('?.')};`, w.line)
+    for (const stmt of w.body) emitStatementLines(stmt, sink, '    ')
+    sink.pushLine(`  }`, null)
+  })
+
   if (pageNode.onMount && pageNode.onMount.body.length > 0) {
     sink.pushLine(``, null)
     sink.pushLine(`  async __onMount(): Promise<any> {`, pageNode.onMount.line)

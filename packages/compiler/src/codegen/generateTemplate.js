@@ -164,11 +164,13 @@ function constantText(node, scope) {
 export function generateTemplate(nodes, options = {}) {
   nodeCounter = 0
   followedRows = []
+  snippetScopes = []
   cloning = options.clone !== false
   const lines = []
-  const rootVars = nodes.map((node) =>
-    compileNode(node, lines, new Set(), false),
-  )
+  const rootScope = new Set()
+  const rest = declareSnippets(nodes, lines, rootScope, false)
+  const rootVars = rest.map((node) => compileNode(node, lines, rootScope, false))
+  snippetScopes.pop()
 
   if (rootVars.length === 1) {
     return { code: lines.join('\n'), rootVar: rootVars[0] }
@@ -221,6 +223,10 @@ function compileNode(node, lines, scope, inSvg = false) {
     return compileAwait(node, lines, scope, inSvg)
   }
 
+  if (node.type === 'Render') {
+    return compileRender(node, lines, scope)
+  }
+
   if (node.type === 'RawHtml') {
     const startVar = nextVar('htmlStart')
     const endVar = nextVar('htmlEnd')
@@ -245,11 +251,116 @@ function compileNode(node, lines, scope, inSvg = false) {
 // nested block of statements).
 function compileChildrenIntoFragment(children, scope, fragVar, inSvg = false) {
   const childLines = []
-  const childVars = children.map((child) =>
-    compileNode(child, childLines, scope, inSvg),
-  )
-  childLines.push(...childVars.map((v) => `${fragVar}.appendChild(${v});`))
+  const rest = declareSnippets(children, childLines, scope, inSvg)
+  try {
+    const childVars = rest.map((child) =>
+      compileNode(child, childLines, scope, inSvg),
+    )
+    childLines.push(...childVars.map((v) => `${fragVar}.appendChild(${v});`))
+  } finally {
+    snippetScopes.pop()
+  }
   return childLines
+}
+
+// ---- snippets ----
+//
+// {{#snippet row(user)}}…{{/snippet}} is a local function that builds a
+// fragment. It is declared at the start of the block it sits in (the
+// template, an {{#if}} branch, an {{#each}} row, slot content, another
+// snippet): through plain elements, so `<ul>{{#snippet}}` counts as the
+// enclosing block's. It can be rendered anywhere in that block, below it
+// and from inside itself, and it sees what the block sees ({{#each}}
+// variables included). The nodes it builds are made where it is rendered,
+// in the same order on the server and in the browser.
+
+// The snippets visible at the point being compiled: one Map (name ->
+// function name) per enclosing block.
+let snippetScopes = []
+
+// Declares the snippets of a block into `lines` and pushes their scope
+// (the caller pops it). Returns the block's nodes without them.
+function declareSnippets(nodes, lines, scope, inSvg) {
+  const found = []
+  const rest = liftSnippets(nodes, found)
+  const names = new Map()
+  for (const snippet of found) {
+    if (names.has(snippet.name)) {
+      throw new Error(`{{#snippet ${snippet.name}}} is declared twice in the same block (line ${snippet.line})`)
+    }
+    names.set(snippet.name, `__snippet_${snippet.name}`)
+  }
+  snippetScopes.push(names)
+  // A snippet is a function of its call (renderSnippet in the runtime):
+  // its parameters are `let`s that call.sync() re-reads, and `effect` in
+  // it is the call's, which runs again when they change.
+  for (const snippet of found) {
+    const inner = new Set([...scope, ...paramNames(snippet.params)])
+    const pattern = `[${snippet.params.join(', ')}]`
+    followedRows.push('__call')
+    let body
+    try {
+      body = compileChildrenIntoFragment(snippet.children, inner, '__frag', inSvg)
+    } finally {
+      followedRows.pop()
+    }
+    lines.push(`const ${names.get(snippet.name)} = (document, __call) => {`)
+    if (snippet.params.length) {
+      lines.push(`  let ${pattern} = __call.args;`)
+      lines.push(`  __call.sync = () => { (${pattern} = __call.args); };`)
+    }
+    lines.push(`  const effect = __call.effect;`)
+    lines.push(`  const __frag = document.createDocumentFragment();`)
+    for (const l of body) lines.push(`  ${l}`)
+    lines.push(`  return __frag;`)
+    lines.push(`};`)
+  }
+  return rest
+}
+
+// The nodes without their snippets (collected into `found`), looking
+// through HTML elements but not into components or <slot> (their
+// children are blocks of their own).
+function liftSnippets(nodes, found) {
+  let changed = false
+  const out = []
+  for (const node of nodes) {
+    if (node.type === 'Snippet') {
+      found.push(node)
+      changed = true
+      continue
+    }
+    if (node.type === 'Element' && !isComponentTag(node.tag) && node.tag !== 'slot' && node.children.length) {
+      const children = liftSnippets(node.children, found)
+      if (children !== node.children) {
+        out.push({ ...node, children })
+        changed = true
+        continue
+      }
+    }
+    out.push(node)
+  }
+  return changed ? out : nodes
+}
+
+// {{@render row(user)}}: the snippet's fragment, built once; when an
+// argument becomes a different value its bindings follow (renderSnippet).
+function compileRender(node, lines, scope) {
+  let fn = null
+  for (let k = snippetScopes.length - 1; k >= 0 && !fn; k--) fn = snippetScopes[k].get(node.name) ?? null
+  if (!fn) {
+    throw new Error(`{{@render ${node.name}(…)}} (line ${node.line}): there is no {{#snippet ${node.name}}} in this block or around it`)
+  }
+  const varName = nextVar('render')
+  // Arguments that can't change: a plain call.
+  if (node.args.every((a) => constantOf(a, scope))) {
+    const args = node.args.map((a) => generateTemplateExpression(a, scope)).join(', ')
+    lines.push(`const ${varName} = ${fn}(document, { args: [${args}], effect, sync() {}, track() {} });`)
+    return varName
+  }
+  const args = node.args.map((a, k) => guard(generateTemplateExpression(a, scope), 'undefined', `{{@render ${node.name}}} argument ${k + 1}`, node.line))
+  lines.push(`const ${varName} = renderSnippet(effect, () => [${args.join(', ')}], (__call) => ${fn}(document, __call));`)
+  return varName
 }
 
 function emitBranch(lines, children, scope, inSvg, indent) {
@@ -487,7 +598,15 @@ function compileElement(node, lines, scope, inSvg = false) {
     // Children become render functions the component calls from its
     // <slot> elements. They are compiled HERE, in the parent's scope,
     // so they see the parent's state and any {{#each}} variables.
-    const slotFns = compileSlotFunctions(node, scope, inSvg)
+    // Snippets in the content are declared here, so every slot's content
+    // can render them.
+    const content = declareSnippets(node.children, lines, scope, inSvg)
+    let slotFns
+    try {
+      slotFns = compileSlotFunctions({ ...node, children: content }, scope, inSvg)
+    } finally {
+      snippetScopes.pop()
+    }
     if (slotFns) propEntries.push(`"__slots": ${slotFns}`)
     const propsExpr = `{ ${propEntries.join(', ')} }`
 

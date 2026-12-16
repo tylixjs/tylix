@@ -270,6 +270,11 @@ export function substituteCapabilityRefs(pageNode) {
       params: rewriteParams(c.params ?? [], capabilityNames),
       body: rewriteList(c.body, capabilityNames),
     })),
+    watch: (pageNode.watch ?? []).map((w) => ({
+      ...w,
+      params: rewriteParams(w.params ?? [], capabilityNames),
+      body: rewriteList(w.body, capabilityNames),
+    })),
     actions: (pageNode.actions ?? []).map((a) => ({
       ...a,
       params: rewriteParams(a.params ?? [], capabilityNames),

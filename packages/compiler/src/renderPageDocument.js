@@ -11,6 +11,7 @@ import { Parser } from './parser/Parser.js'
 import { normalizeLanguageOptions } from './parser/languageOptions.js'
 import { generatePage } from './codegen/generatePage.js'
 import { generateTemplate } from './codegen/generateTemplate.js'
+import { scopeAttribute, scopeCss, scopeTemplate } from './codegen/scopeStyle.js'
 import { generateCapability } from './codegen/generateCapability.js'
 import {
   generateStatement,
@@ -336,7 +337,7 @@ function compileComponentSourceUncached(source, fallbackClassName, language) {
   const isNativeComponent = /^\s*component\s+\w+/.test(source)
 
   if (isNativeComponent) {
-    const { script, template, style } = parseComponentFile(source)
+    const { script, template, style, styleMode } = parseComponentFile(source)
     const pageNode = substituteCapabilityRefs(
       script.trim().length > 0
         ? new Parser(new Lexer(script).tokenize(), language).parse()
@@ -348,10 +349,10 @@ function compileComponentSourceUncached(source, fallbackClassName, language) {
       fallbackClassName,
       pageNode.helpers,
     )
-    const templateNodes = parseTemplate(template, language)
-    const { code, rootVar } = generateTemplate(templateNodes)
+    const scoped = applyStyleMode(parseTemplate(template, language), style ?? '', styleMode, source)
+    const { code, rootVar } = generateTemplate(scoped.nodes)
 
-    return { classSource, code, rootVar, className: fallbackClassName, style: style ?? '' }
+    return { classSource, code, rootVar, className: fallbackClassName, style: scoped.style }
   }
 
   const { script, template } = parseComponent(source)
@@ -398,6 +399,15 @@ function parseScriptWithLineOffset(script, offset, language) {
   } catch (err) {
     throw applyLineOffset(err, offset)
   }
+}
+
+// `style scoped`: the template's elements carry the file's attribute and
+// the CSS only matches them (codegen/scopeStyle.js). A style that is
+// empty scopes nothing, so the markup stays as it was.
+function applyStyleMode(nodes, style, styleMode, source) {
+  if (styleMode !== 'scoped' || style.trim().length === 0) return { nodes, style }
+  const attribute = scopeAttribute(source)
+  return { nodes: scopeTemplate(nodes, attribute), style: scopeCss(style, attribute) }
 }
 
 function parseTemplateWithLineOffset(template, offset, language) {
@@ -510,7 +520,8 @@ async function renderDocument(
     pageName,
     script,
     template,
-    style,
+    style: rawStyle,
+    styleMode,
     scriptStartLine,
     templateStartLine,
   } = parsePageFile(source)
@@ -527,10 +538,11 @@ async function renderDocument(
     pageNode.helpers,
   )
 
-  const templateNodes = parseTemplateWithLineOffset(
-    template,
-    templateStartLine,
-    language,
+  const { nodes: templateNodes, style } = applyStyleMode(
+    parseTemplateWithLineOffset(template, templateStartLine, language),
+    rawStyle,
+    styleMode,
+    source,
   )
   const { code, rootVar } = generateTemplate(templateNodes)
 
