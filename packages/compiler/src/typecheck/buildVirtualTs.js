@@ -1,6 +1,7 @@
 import { emitStatementLines } from '../codegen/emitStatementLines.js'
 import { generateParams } from '../codegen/generateExpression.js'
 import { collectTemplateChecks } from './typedTemplateExpr.js'
+import { pageSearchRules, searchValuesType } from '../codegen/searchRules.js'
 
 // Recursively emits a check tree (see collectTemplateChecks) into
 // the virtual __render() body. `each` entries open a real
@@ -74,6 +75,37 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null, ex
   sink.pushLine(`  [key: string]: any;`, null)
   if (pageNode.props.length > 0) {
     sink.pushLine(`  props!: ${className}Props;`, null)
+  }
+
+  // href() in the template is the instance's (__tylixExpose): typed as the
+  // global, unless the page has its own `href`.
+  const own = new Set(
+    [pageNode.props, pageNode.state, pageNode.computed, pageNode.inject, pageNode.forms, pageNode.load, pageNode.actions, pageNode.uses]
+      .flatMap((list) => list ?? [])
+      .map((m) => m.name ?? m.alias),
+  )
+  if (!own.has('href')) sink.pushLine(`  href!: typeof href;`, null)
+
+  // The `search` section: values typed from its rules. A rule that breaks
+  // is a compile error, reported there.
+  const searchEntries = pageNode.search ?? []
+  if (searchEntries.length) {
+    let rules = null
+    try {
+      rules = pageSearchRules(pageNode, className)
+    } catch {
+      rules = null
+    }
+    if (rules) {
+      const values = searchValuesType(rules)
+      const line = searchEntries[0].line
+      sink.pushLine(`  search!: ${values};`, line)
+      sink.pushLine(`  searchErrors!: { [K in keyof ${values}]?: string };`, line)
+      sink.pushLine(
+        `  setSearch!: (next: { [K in keyof ${values}]?: ${values}[K] | null } | ((current: ${values}) => { [K in keyof ${values}]?: ${values}[K] | null }), options?: TylixNavigateOptions) => void | Promise<TylixNavigationResult>;`,
+        line,
+      )
+    }
   }
 
   for (const s of pageNode.state) {

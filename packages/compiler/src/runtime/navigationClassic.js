@@ -208,7 +208,9 @@ function __tylixAnnounce(title) {
 // For a page's own code: navigate as a link click would. `replace`
 // replaces the current history entry instead of adding one.
 export function navigateTo(href, options = {}) {
-  const url = new URL(href, location.href)
+  // A route ID, or { to, params, search, hash, replace } (runtime/routes.js).
+  if (href && typeof href === 'object') options = { ...href, ...options }
+  const url = new URL(__tylixTarget(href), location.href)
   // render() in @tylix/cli/testing records navigations instead.
   if (typeof window.__tylixTestNavigate === 'function') {
     window.__tylixTestNavigate(url.href, options)

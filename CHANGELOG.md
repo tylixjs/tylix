@@ -204,10 +204,38 @@ All Tylix packages share one version number and are released together.
 - Mistakes in a page's `search` rules are reported with the page's name,
   in dev and by `tylix build`.
 
+### New: search params and route IDs in `.tyx` pages
+- A page's `search` section says what its query string holds, with the
+  same rules as hosted pages:
+  ```tyx
+  search
+    page: { type: 'integer', default: 1, min: 1 }
+    status: ['active', 'draft']
+  ```
+  The page gets typed values in `search` (also on the server render),
+  what broke a rule in `searchErrors`, and `setSearch({ page: 2 })` to go
+  to the new URL, leaving defaults out. Rules are checked when the page
+  compiles, with the file's line. Components have no `search` section.
+- `href('posts.$id', { id: 7 })` builds a page's URL from its route ID,
+  in templates and code. `navigateTo()` and `router.navigate()` take a
+  route ID or `{ to, params, search, hash }` too. Paths work as before.
+- `app/types/router.d.ts` lists the pages as types, so the type check
+  (and the editor) catches a wrong route ID, missing params or a search
+  value of the wrong type. `tylix dev`, `tylix build` and `tylix
+  routes:types` write it. `tylix check` reports the same in every `.tyx`
+  file without a type check.
+- `render()` in `@tylix/cli/testing` knows the app's pages, so `href()`
+  works in component tests, and `url: '/posts?page=2'` sets the search
+  values.
+- The runtime grows by about 1.1 KB gzipped. The search rules themselves
+  only ship in the pages that have a `search` section.
+
 ### Fix: logging out in one tab while another tab is still loading
 - A tab that was still loading when another tab logged out could come up
   signed in, from the session in its own HTML. It now notices the logout
-  and shows the visitor signed out.
+  and shows the visitor signed out, also when the logout lands just as
+  the tab starts (the browser shares storage between tabs a moment
+  later).
 
 ### Fix: Angular starter forms no longer drop text typed before hydration
 - Text typed into a server-rendered Angular form before the app had

@@ -2,6 +2,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { detectLanguage, exists, resolveViewsDir } from '@tylix/shared'
 import { generateRouteClient } from '../routes/routeTypes.js'
+import { writeNativeRouterTypes } from '../routes/nativeRouterTypes.js'
+import { withRouteRules } from '../server/routeRules.js'
 
 // Where the typed client goes. A hosted frontend gets the client next to
 // its source (app/views/api.generated.ts); a native .tyx app gets the
@@ -52,6 +54,12 @@ export async function writeRouteClient(baseDir, app, { check = false, rulesOnly 
     if (check) continue
     await fs.mkdir(path.dirname(target.file), { recursive: true })
     await fs.writeFile(target.file, content)
+  }
+  // Native .tyx pages: their route IDs, params and search for href() and
+  // navigateTo() (app/types/router.d.ts).
+  if (!hosted && !rulesOnly) {
+    const pages = await writeNativeRouterTypes(baseDir, { language: withRouteRules(app.config?.compiler, baseDir), check })
+    changed.push(...pages.changed)
   }
   // Native .tyx pages: the route rules for forms.
   if (!hosted) {
@@ -120,12 +128,12 @@ export async function routesTypes({ check = false } = {}) {
     const { changed, routes } = await writeRouteClient(baseDir, app, { check })
     if (check) {
       if (changed.length) {
-        console.error(`✘ The typed API client is out of date: ${changed.join(', ')}. Run "tylix routes:types".`)
+        console.error(`✘ The route types are out of date: ${changed.join(', ')}. Run "tylix routes:types".`)
         process.exitCode = 1
-      } else console.log('✔ The typed API client is up to date.')
+      } else console.log('✔ The route types are up to date.')
       return
     }
-    console.log(changed.length ? `✔ Typed API client (${routes.length} routes): ${changed.join(', ')}` : `✔ Typed API client is up to date (${routes.length} routes).`)
+    console.log(changed.length ? `✔ Route types (${routes.length} API routes): ${changed.join(', ')}` : `✔ Route types are up to date (${routes.length} API routes).`)
   } finally {
     await app.close()
   }

@@ -122,4 +122,6 @@ const [search] = useSearch<'posts.index'>()   // { page: number; status?: 'activ
 
 `tylix check` reports the same mistakes in JavaScript, `.vue` and `.svelte` files.
 
+Native `.tyx` pages use the same rules in a `search` section, and `href()` / `navigateTo()` take route IDs (`@tylix/router/search` is what the compiler puts in those pages).
+
 On the server, `createRouter({ pages, url, load })` resolves the page and its `needs` for one request (`router.ready()`, then `router.redirect` or `router.serverData()`). The router hands plain clicks on any same-site link to the navigation engine. That gives prefetch on hover, scroll restoration, focus on the new page, and View Transitions (`viewTransitions: true`). A page whose code fails to load after a deploy reloads the app. The frameworks are optional peer dependencies: an app installs only its own.

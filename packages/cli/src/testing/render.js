@@ -16,6 +16,7 @@ import path from 'node:path'
 import { detectLanguage, loadConfig } from '@tylix/shared'
 import { assemblePage, loadApiHelpers, loadComponents } from '../server/pageSources.js'
 import { withRouteRules } from '../server/routeRules.js'
+import { pageRouteTable } from '../server/pageRoutes.js'
 import { LANG_DIR, loadTranslations } from '../server/i18n.js'
 
 const ANSWER = Symbol.for('tylix.testAnswer')
@@ -175,8 +176,11 @@ export async function render(target, options = {}) {
       throw new Error(`render(): locale "${locale}" is not one of the app's (${translations.locales.join(', ')})`)
     }
   }
+  // The app's pages, for href() and route IDs in navigateTo().
+  const pageRoutes = await pageRouteTable(baseDir, { language: compilerOptions }).then((t) => t.routes, () => [])
   const missing = path.join(baseDir, '.tylix', '__none__')
   const html = await compiler.renderPageDocument(pageSource, components, {
+    routes: pageRoutes,
     layout,
     props: kind === 'page' ? props : {},
     apiHelpers,

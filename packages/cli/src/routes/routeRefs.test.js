@@ -73,3 +73,15 @@ test('links in React, Svelte and Vue templates', () => {
     '12:11 No page has the route ID "indx" (did you mean "index"?)',
   ])
 })
+
+test('findRouteRefs: a name the file defines itself is not the router', () => {
+  const ids = (source) => findRouteRefs(source).map((r) => r.id)
+  // A .tyx action or state field named href (the starter's OAuthButtons).
+  assert.deepEqual(ids("action\n  href(provider) {\n    return '/x/' + provider\n  }\n\ntemplate\n  <a href=\"{{ href('github') }}\">x</a>\n"), [])
+  assert.deepEqual(ids("state\n  href: ''\n\ntemplate\n  <a href=\"{{ href('x') }}\">x</a>\n"), [])
+  // A JavaScript function declaration.
+  assert.deepEqual(ids("function href(p) { return p }\nhref('a.b')\n"), [])
+  // Calls inside an action, and the router's own functions, still count.
+  assert.deepEqual(ids("action\n  go() {\n    navigateTo('posts.index')\n    router.navigate('posts.$id')\n  }\n"), ['posts.index', 'posts.$id'])
+  assert.deepEqual(ids("const navigate = useNavigate()\nnavigate('posts.index')\n"), ['posts.index'])
+})

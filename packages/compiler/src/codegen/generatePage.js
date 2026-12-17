@@ -3,6 +3,7 @@ import { generateExpression, generateParams } from './generateExpression.js'
 import { generateStatement } from './generateStatement.js'
 import { generateForms } from './generateForms.js'
 import { scriptMarker } from './sourceMarkers.js'
+import { pageSearchRules } from './searchRules.js'
 
 function statementSource(stmt) {
   return generateStatement(stmt)
@@ -29,6 +30,9 @@ function assertUniqueMembers(pageNode, className, capabilityNames) {
   for (const l of pageNode.load ?? []) claim(l.name, 'loaded data')
   for (const a of pageNode.actions ?? []) claim(a.name, 'an action')
   for (const n of capabilityNames) claim(n, 'a capability')
+  if ((pageNode.search ?? []).length) {
+    for (const name of ['search', 'searchErrors', 'setSearch']) claim(name, 'part of the search section')
+  }
 }
 
 /**
@@ -176,6 +180,25 @@ export function generatePage(pageNode, className = 'Page', target = 'client', un
     ? `    persistOf(this, ${JSON.stringify(unit)}, ${JSON.stringify(persisted.map((st) => [st.name, st.persist]))});\n`
     : ''
 
+  // The `search` section: typed values from the query string, read from
+  // the address (runtime/routes.js), and setSearch() to change them.
+  const searchRules = pageSearchRules(pageNode, className)
+  const searchMembers = searchRules
+    ? `  static __searchRules = ${JSON.stringify(searchRules)};
+
+  get search() {
+    return __tylixSearchOf(this, this.constructor.__searchRules).values;
+  }
+
+  get searchErrors() {
+    return __tylixSearchOf(this, this.constructor.__searchRules).errors;
+  }
+
+  setSearch(next, options) {
+    return __tylixSetSearch(this, this.constructor.__searchRules, next, options);
+  }`
+    : ''
+
   const actionMethods = pageNode.actions
     .map((a) => generateMethod(a))
     .join('\n\n')
@@ -255,7 +278,7 @@ ${stateInit}
     });
 ${persistInit}${forms.init}${loadInit}${backgroundResolution ? backgroundResolution + '\n' : ''}  }
 
-${[propAccessors, stateAccessors, usesAccessors, injectGetters, forms.getters, loadGetters, computedGetters, provideMethod, actionMethods, readyMethod, onMountMethod, onDestroyMethod].filter(Boolean).join('\n\n')}
+${[searchMembers, propAccessors, stateAccessors, usesAccessors, injectGetters, forms.getters, loadGetters, computedGetters, provideMethod, actionMethods, readyMethod, onMountMethod, onDestroyMethod].filter(Boolean).join('\n\n')}
 }`
 }
 

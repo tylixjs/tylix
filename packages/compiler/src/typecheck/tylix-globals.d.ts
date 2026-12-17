@@ -114,7 +114,51 @@ declare function nextTick(): Promise<void>
 // navigation is on (`navigation: 'client'` in tylix.config). With the
 // router engine (`navigation.engine: 'router'`) it resolves to a status;
 // the classic engine returns nothing.
-declare function navigateTo(href: string, options?: { replace?: boolean; transition?: boolean }): void | Promise<TylixNavigationResult>
+declare function navigateTo<T extends string>(href: T & TylixStringTarget<T>, options?: TylixNavigateOptions): void | Promise<TylixNavigationResult>
+declare function navigateTo(target: TylixTarget, options?: TylixNavigateOptions): void | Promise<TylixNavigationResult>
+
+interface TylixNavigateOptions {
+  replace?: boolean
+  transition?: boolean
+}
+
+// The app's pages by route ID, written by Tylix into app/types/router.d.ts
+// (tylix dev, tylix build, tylix routes:types):
+//   interface TylixPages { 'posts.$id': { path: '/posts/:id'; params: { id: string }; search: {} } }
+// Until it is there, any route ID and params are accepted.
+interface TylixPages {}
+type TylixPagesKnown = keyof TylixPages extends never ? false : true
+type TylixPageId = TylixPagesKnown extends true ? Extract<keyof TylixPages, string> : string
+type TylixPageParams<Id> = Id extends keyof TylixPages ? (TylixPages[Id] extends { params: infer P } ? P : {}) : Record<string, string>
+type TylixPageSearch<Id> = Id extends keyof TylixPages ? (TylixPages[Id] extends { search: infer S } ? S : {}) : Record<string, unknown>
+// Params to build a URL with: strings or numbers.
+type TylixParamsInput<Id> = { [K in keyof TylixPageParams<Id>]: string | number }
+// A path: '/posts/7', '?page=2', '#top' or a full URL.
+type TylixPath = `/${string}` | `?${string}` | `#${string}` | `${string}://${string}`
+type TylixPageIdWithoutParams = { [Id in TylixPageId]: {} extends TylixPageParams<Id> ? Id : never }[TylixPageId]
+// A string target, checked when it is a literal: once the pages are known
+// it must be a path or a route ID that needs no params; a string only
+// known at run time passes.
+type TylixStringTarget<T extends string, Allowed = TylixPath | TylixPageIdWithoutParams> = TylixPagesKnown extends true ? (string extends T ? T : T extends Allowed ? T : never) : T
+type TylixTargetOptions = { hash?: string; replace?: boolean; transition?: boolean }
+// navigateTo({ to: 'posts.$id', params: { id: 7 }, search: { tab: 'comments' } })
+type TylixTarget = TylixPagesKnown extends true
+  ?
+      | { [Id in TylixPageId]: { to: Id; search?: Partial<TylixPageSearch<Id>> | string } & ({} extends TylixPageParams<Id> ? { params?: TylixParamsInput<Id> } : { params: TylixParamsInput<Id> }) & TylixTargetOptions }[TylixPageId]
+      | ({ to: TylixPath; search?: Record<string, unknown> | string } & TylixTargetOptions)
+  : { to: string; params?: Record<string, string | number>; search?: Record<string, unknown> | string } & TylixTargetOptions
+
+// A page's URL by route ID: href('posts.$id', { id: 7 }) is '/posts/7';
+// href('posts.index', {}, { page: 2 }) is '/posts?page=2'. A path is
+// returned as it is, with the search added.
+declare function href<Id extends TylixPageId>(
+  to: Id,
+  ...rest: {} extends TylixPageParams<Id>
+    ? [params?: TylixParamsInput<Id> | null, search?: Partial<TylixPageSearch<Id>> | string]
+    : [params: TylixParamsInput<Id>, search?: Partial<TylixPageSearch<Id>> | string]
+): string
+declare function href<T extends string>(to: T & TylixStringTarget<T, TylixPath>, params?: Record<string, string | number> | null, search?: Record<string, unknown> | string): string
+declare function href(target: TylixTarget): string
 
 // How a navigation ended (the router engine).
 interface TylixNavigationResult {
@@ -129,7 +173,8 @@ interface TylixNavigationResult {
 // The router, with `navigation: { mode: 'client', engine: 'router' }`
 // (@tylix/router/native). Undefined with the classic engine.
 declare const router: {
-  navigate(to: string | { to: string; replace?: boolean; transition?: boolean }, options?: { replace?: boolean; transition?: boolean }): Promise<TylixNavigationResult>
+  navigate<T extends string>(to: T & TylixStringTarget<T>, options?: TylixNavigateOptions): Promise<TylixNavigationResult>
+  navigate(to: TylixTarget, options?: TylixNavigateOptions): Promise<TylixNavigationResult>
   back(): void
   forward(): void
   go(delta: number): void

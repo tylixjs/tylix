@@ -1339,3 +1339,24 @@ template
   assert.equal(notAPage.rendered, false)
   assert.equal(readPageDocument('<p>hi</p>'), null)
 })
+
+test('the server renders typed search values from the request URL, and href() with the app routes', async () => {
+  const source = `
+page Posts
+
+search
+  page: { type: 'integer', default: 1, min: 1 }
+  sort: ['new', 'top']
+
+template
+  <section id="posts"><b>{{ search.page + 1 }}</b><i>{{ search.sort ?? 'none' }}</i><a href="{{ href('posts.$id', { id: 7 }) }}">x</a></section>
+`
+  const routes = [{ id: 'posts.index', path: '/posts' }, { id: 'posts.$id', path: '/posts/:id' }]
+  const assets = await renderSharedAssets({ components: {}, capabilitiesDir: capsDir, routes })
+  const html = await renderPageDocument(source, {}, { stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null })
+  const readAsset = (src) =>
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const out = await renderPageOnServer({ html, url: '/posts?page=4&sort=bogus', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  assert.match(out.html, /<section id="posts"><b>5<\/b><i>none<\/i><a href="\/posts\/7">x<\/a><\/section>/)
+})

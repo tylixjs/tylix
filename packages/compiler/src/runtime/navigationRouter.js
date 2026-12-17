@@ -7,6 +7,7 @@
 //
 // Pages also get a `router` global (in templates too):
 //   router.navigate('/posts/7', { replace, transition })  -> { status }
+//   router.navigate({ to: 'posts.$id', params: { id: 7 }, search })  a route ID
 //   router.back(), router.forward(), router.go(n), router.prefetch(href)
 //   router.block(() => this.dirty)   a leave guard; returns its remover,
 //                                    so `onMount { return router.block(...) }`
@@ -103,7 +104,6 @@ const __tylixRouter = {
     return __tylixRouterState
   },
   navigate(to, options) {
-    if (to && typeof to === 'object') return navigateTo(to.to, to)
     return navigateTo(to, options)
   },
   back: __tylixNavigator.back,
@@ -121,6 +121,9 @@ var __tylixRouterHelpers = { router: __tylixRouter }
 // replaces the current history entry instead of adding one. Resolves to
 // { status, url } (see @tylix/router/native).
 export function navigateTo(href, options = {}) {
+  // A route ID, or { to, params, search, hash, replace } (runtime/routes.js).
+  if (href && typeof href === 'object') options = { ...href, ...options }
+  href = __tylixTarget(href)
   // render() in @tylix/cli/testing records navigations instead.
   if (typeof window.__tylixTestNavigate === 'function') {
     const url = new URL(href, location.href)

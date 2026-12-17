@@ -56,7 +56,7 @@ export async function pageRouteTable(baseDir, { language } = {}) {
       info = describePage(extractImports(raw).source, { language })
     } catch (err) {
       problems.push({ code: 'page-error', severity: 'error', message: err.message, file: source, line: err.line ?? 1, column: 1 })
-      info = { title: null, meta: {}, metaLines: {}, permissions: [], needs: [], prefetch: [] }
+      info = { title: null, meta: {}, metaLines: {}, permissions: [], needs: [], prefetch: [], search: null }
     }
     described.set(filePath, { info, source })
   }
@@ -96,6 +96,8 @@ export async function pageRouteTable(baseDir, { language } = {}) {
       permissions: info.permissions,
       needs: info.needs,
       prefetch: info.prefetch,
+      // The page's `search` section, normalized (codegen/searchRules.js).
+      search: info.search ?? null,
       idFrom,
       line,
       column,

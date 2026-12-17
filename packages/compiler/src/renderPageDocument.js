@@ -70,6 +70,21 @@ const VALIDATION_SOURCE = (() => {
   return `var __tylixRules = (function () {\n${bodies.join('\n')}\nreturn { ${names.join(', ')} };\n})();`
 })()
 
+// href() and route IDs in navigation (runtime/routes.js), without its
+// comment lines: every page loads it (the router's size budget).
+const ROUTES_SOURCE = fs
+  .readFileSync(path.join(__dirname, 'runtime', 'routes.js'), 'utf-8')
+  .replace(/^\s*\/\/.*\n/gm, '')
+  .replace(/export\s+/g, '')
+
+// @tylix/router's search rules, for pages with a `search` section: in the
+// page's own script (only pages that use it pay for it), once per window.
+const SEARCH_SOURCE = (() => {
+  const source = fs.readFileSync(fileURLToPath(import.meta.resolve('@tylix/router/search')), 'utf-8')
+  const body = source.replace(/^\s*\/\/.*\n/gm, '').replace(/^export\s+/gm, '')
+  return `var __tylixSearch = typeof __tylixSearch !== "undefined" ? __tylixSearch : (function () {\n${body}\nreturn { normalizeSearchRules: normalizeSearchRules, parseSearch: parseSearch, serializeSearch: serializeSearch };\n})();`
+})()
+
 const PAGE_SOURCE = fs
   .readFileSync(path.join(__dirname, 'runtime', 'page.js'), 'utf-8')
   .replace(/export\s+/g, '')
@@ -122,6 +137,10 @@ function __tylixExpose(instance, cls, meta) {
   if (typeof __tylixRouterHelpers !== "undefined" && !("router" in instance)) {
     instance.router = __tylixRouterHelpers.router;
   }
+  // href() (runtime/routes.js), unless the class has its own href.
+  if (typeof __tylixHref !== "undefined" && !("href" in instance)) {
+    instance.href = __tylixHref;
+  }
   var hook = __tylixHook();
   if (hook && hook.register) {
     try { hook.register(instance, meta || { kind: "component", name: cls && cls.name }, __tylixRuntime); } catch (e) {}
@@ -149,6 +168,7 @@ const runtimeCode = (engine) => [
   NOT_FOUND_SOURCE,
   PERMISSIONS_SOURCE,
   USE_CHANNEL_SOURCE,
+  ROUTES_SOURCE,
   PAGE_SOURCE,
   NAVIGATION_SOURCES[engine],
 ].join('\n\n')
@@ -172,6 +192,20 @@ function i18nSetup(i18n) {
   if (!i18n || !Array.isArray(i18n.locales) || i18n.locales.length === 0) return ''
   const config = { default: i18n.default ?? i18n.locales[0], locales: i18n.locales, messages: i18n.messages ?? {}, warn: i18n.warn === true }
   return `__tylixI18nSetup(${JSON.stringify(config).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')});`
+}
+
+// The app's pages, set up before any page code runs (runtime/routes.js).
+// Only what href() needs: the route ID, the path and the search rules.
+function routesSetup(routes) {
+  if (!Array.isArray(routes) || routes.length === 0) return ''
+  const seen = new Set()
+  const list = []
+  for (const r of routes) {
+    if (!r || typeof r.id !== 'string' || typeof r.path !== 'string' || r.alias || seen.has(r.id)) continue
+    seen.add(r.id)
+    list.push(r.search ? { id: r.id, path: r.path, search: r.search } : { id: r.id, path: r.path })
+  }
+  return `__tylixRoutesSetup(${JSON.stringify(list).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')});`
 }
 
 // An app with translations: <html> lists its locales, default first, for
@@ -449,6 +483,13 @@ function compileNativeComponent(source, { script, template, style, styleMode }, 
       )
     }
 
+    if ((pageNode.search ?? []).length) {
+      const first = pageNode.search[0]
+      throw new Error(
+        `search ${first.name} (line ${first.line}): a component has no search section. Read the page's search values in the page and pass them as props.`,
+      )
+    }
+
     const declared = /^\s*component\s+(\w+)/.exec(source)
     const classSource = withHelpers(
       generatePage(pageNode, fallbackClassName, 'client', declared ? declared[1] : fallbackClassName),
@@ -618,6 +659,10 @@ async function renderDocument(
     // messages are in the app file instead (renderSharedAssets' `i18n`);
     // either way <html> gets the locales (withLocales).
     i18n = null,
+    // The app's pages for href() and route IDs in navigation
+    // (runtime/routes.js): [{ id, path, search }]. With `assets` they are
+    // in the app file instead (renderSharedAssets' `routes`).
+    routes = null,
   } = {},
   // The page's props as JavaScript: their JSON, or PROPS_SLOT.
   propsCode = '{}',
@@ -649,6 +694,8 @@ async function renderDocument(
       ? parseScriptWithLineOffset(script, scriptStartLine, language)
       : EMPTY_PAGE,
   )
+  // Search rule problems name the file's line (codegen/searchRules.js).
+  for (const entry of pageNode.search ?? []) entry.line += scriptStartLine - 1
 
   const markerLines = { script: scriptStartLine, template: templateStartLine }
   const classSource = withSourceMarkers(sourceMarkers ? pageName : null, markerLines, () =>
@@ -781,6 +828,7 @@ ${layoutCompiled.code}
   const requiredLoads = (pageNode.load ?? []).some((l) => l.required)
   const pageBefore = `${requiredLoads ? HOLD_HEAD : ''}
 ${loadingClassSource || !loadingBar ? 'window.__TYLIX_CUSTOM_LOADING__ = true;' : ''}
+${(pageNode.search ?? []).length ? SEARCH_SOURCE : ''}
 (function () {
 ${classSource}
 
@@ -829,6 +877,8 @@ ${code}
 ${RUNTIME_CODE}
 
 ${i18nSetup(i18n)}
+
+${routesSetup(routes)}
 
 ${capabilityDefinitions}
 
@@ -1033,6 +1083,8 @@ export async function renderSharedAssets({
   apiHelpers = '',
   // Translations, as renderPageDocument's `i18n`.
   i18n = null,
+  // The app's pages, as renderPageDocument's `routes`.
+  routes = null,
   capabilitiesDir = path.join(process.cwd(), 'app', 'capabilities'),
   language: languageOption = {},
   // Dev only: source markers, so the dev server can place browser errors.
@@ -1054,6 +1106,8 @@ export async function renderSharedAssets({
     ...compiled.map((c, i) => ({ name: `component <${names[i]}>`, code: c.classSource })),
   ])
   const appCode = `${i18nSetup(i18n)}
+
+${routesSetup(routes)}
 
 ${capabilityDefinitions}
 

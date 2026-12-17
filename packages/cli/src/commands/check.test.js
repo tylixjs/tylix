@@ -141,3 +141,43 @@ test('runCheck: a hosted app on the Tylix router has its route IDs checked', asy
     await fs.rm(other, { recursive: true, force: true })
   }
 })
+
+test('runCheck: route IDs in .tyx pages are checked, and app/types/router.d.ts types them', async () => {
+  const { writeNativeRouterTypes, NATIVE_ROUTER_TYPES_FILE } = await import('../routes/nativeRouterTypes.js')
+  const dir = await project({
+    'app/pages/Index.tyx': 'page Home\n\ntemplate\n  <p>hi</p>\n',
+    'app/pages/posts/index.tyx':
+      "page Posts\n\nsearch\n  page: { type: 'integer', default: 1, min: 1 }\n\ntemplate\n  <p>{{ search.page }}</p>\n",
+    'app/pages/posts/[id].tyx': 'page Post\n\nprops\n  id: string\n\ntemplate\n  <p>{{ id }}</p>\n',
+    'app/pages/Go.tyx':
+      "page Go\n\naction\n  go() {\n    navigateTo('post.index')\n    navigateTo({ to: 'posts.$id', params: { id: 7 } })\n  }\n\ntemplate\n  <a href=\"{{ href('posts.$id') }}\">a</a>\n  <a href=\"{{ href('posts.index', {}, { page: 0 }) }}\">b</a>\n",
+  })
+  try {
+    const result = await runCheck({ baseDir: dir })
+    const go = result.files.find((f) => f.file.endsWith('Go.tyx'))
+    assert.deepEqual(
+      go.diagnostics.map((d) => `${d.origin}:${d.line}: ${d.message}`),
+      [
+        'routes:5: No page has the route ID "post.index" (did you mean "posts.index"?)',
+        'routes:10: "posts.$id" (/posts/:id) needs params: id',
+        'routes:11: "posts.index" search.page: This field must be at least 1.',
+      ],
+    )
+
+    // The page types, then the type check with them.
+    assert.deepEqual((await writeNativeRouterTypes(dir)).changed, [NATIVE_ROUTER_TYPES_FILE])
+    const types = await fs.readFile(path.join(dir, NATIVE_ROUTER_TYPES_FILE), 'utf8')
+    assert.match(types, /"posts\.index": \{ path: "\/posts\/index"; params: \{\}; search: \{ page: number \} \}/)
+    assert.match(types, /"posts\.\$id": \{ path: "\/posts\/:id"; params: \{ id: string \}; search: \{\} \}/)
+    assert.doesNotMatch(types, /^(import|export)\b/m)
+    assert.deepEqual((await writeNativeRouterTypes(dir)).changed, [])
+
+    const typed = await runCheck({ baseDir: dir, paths: ['app/pages/Go.tyx'], typecheck: true })
+    assert.deepEqual(
+      typed.files[0].diagnostics.map((d) => `${d.origin}:${d.line}`),
+      ['typecheck:5', 'typecheck:10'],
+    )
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

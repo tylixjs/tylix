@@ -12,10 +12,10 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { detectLanguage, loadConfig, exists as pathExists } from '@tylix/shared'
-import { stripModuleSyntax } from '../server/stripModuleSyntax.js'
 import { withRouteRules } from '../server/routeRules.js'
 import { loadTranslations, messageKeysUsed, translationGaps, LANG_DIR } from '../server/i18n.js'
 import { pageRouteTable } from '../server/pageRoutes.js'
+import { loadApiHelpersForTypecheck } from '../server/pageSources.js'
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.tylix'])
 
@@ -33,18 +33,7 @@ async function walkTyx(target, out = []) {
   return out
 }
 
-export async function loadApiHelpersForTypecheck(baseDir) {
-  const apiDir = path.join(baseDir, 'app', 'useApi')
-  if (!(await pathExists(apiDir))) return ''
-  const sources = []
-  for (const entry of await fs.readdir(apiDir, { withFileTypes: true })) {
-    if (entry.isFile() && entry.name.endsWith('.ts')) {
-      const raw = await fs.readFile(path.join(apiDir, entry.name), 'utf-8')
-      sources.push(stripModuleSyntax(raw))
-    }
-  }
-  return sources.join('\n\n')
-}
+export { loadApiHelpersForTypecheck }
 
 // Project settings check needs: the compiler switches from tylix.config
 // and whether to typecheck (TypeScript projects do, like `tylix dev`).
@@ -143,6 +132,19 @@ export async function runCheck({
         const offset = entry.source.split('\n').slice(0, p.line - 1).reduce((n, l) => n + l.length + 1, 0) + p.column - 1
         entry.diagnostics.push({ line: p.line, column: p.column, endLine: p.line, endColumn: p.column + 1, offset, length: 1, severity: 'error', message: p.message, origin: 'routes' })
         errorCount++
+      }
+      // Route IDs written in .tyx files (href(), navigateTo(),
+      // router.navigate()) must name a page, with its params and allowed
+      // search values (routes/routeRefs.js).
+      if (table.routes.length) {
+        const { findRouteRefs, checkRouteRefs } = await import('../routes/routeRefs.js')
+        for (const entry of results) {
+          for (const p of checkRouteRefs(findRouteRefs(entry.source), table.routes)) {
+            const offset = entry.source.split('\n').slice(0, p.line - 1).reduce((n, l) => n + l.length + 1, 0) + p.column - 1
+            entry.diagnostics.push({ line: p.line, column: p.column, endLine: p.line, endColumn: p.column + 1, offset, length: 1, severity: 'error', message: p.message, origin: 'routes' })
+            errorCount++
+          }
+        }
       }
     } catch {
       // A pages folder that can't be read is reported by the files above.

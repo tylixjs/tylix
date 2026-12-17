@@ -10,7 +10,7 @@
 export const SECTION_KEYWORDS = {
   page: [
     'title', 'head', 'layout', 'props', 'state', 'load', 'computed', 'watch', 'provide', 'inject', 'form', 'action', 'onMount',
-    'onDestroy', 'uses', 'needs', 'prefetch', 'background', 'permissions', 'meta',
+    'onDestroy', 'uses', 'needs', 'prefetch', 'background', 'permissions', 'meta', 'search',
     'template', 'style',
   ],
   component: ['props', 'state', 'load', 'computed', 'watch', 'provide', 'inject', 'form', 'action', 'onMount', 'onDestroy', 'template', 'style'],

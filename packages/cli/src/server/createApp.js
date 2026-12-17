@@ -661,17 +661,21 @@ export async function registerPageRoutes(
     if (assetsCache && assetsCache.generation === generation && assetsCache.compiler === compiler) {
       return assetsCache.promise
     }
-    const promise = compiler
-      .renderSharedAssets({
+    // The pages by route ID, for href() and route IDs in navigateTo().
+    // A page that doesn't parse is left out here; it shows its own error.
+    const promise = pageRouteTable(baseDir, { language: compilerOptions })
+      .then((table) => table.routes, () => [])
+      .then((routes) => compiler.renderSharedAssets({
         components: sharedComponents(loaded),
         apiHelpers,
         capabilitiesDir: path.join(baseDir, 'app', 'capabilities'),
         language: compilerOptions,
         i18n: currentI18n(),
+        routes,
         // Dev: markers the error overlay places browser errors with.
         sourceMarkers: !production,
         navigationEngine,
-      })
+      }))
       .then((assets) => {
         for (const asset of [assets.runtime, assets.app]) {
           const url = ASSETS_PATH + asset.file

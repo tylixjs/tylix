@@ -53,18 +53,23 @@ export async function loadApiHelpers(baseDir, transpileTsToJs) {
   return sources.join('\n\n')
 }
 
+// What the type check reads besides the page: app/useApi's helpers and
+// the app's page types (app/types/router.d.ts, global declarations for
+// href() and navigateTo()).
 export async function loadApiHelpersForTypecheck(baseDir) {
-  const apiDir = path.join(baseDir, 'app', 'useApi')
-  if (!(await pathExists(apiDir))) return ''
-
-  const entries = await fs.readdir(apiDir, { withFileTypes: true })
   const sources = []
-  for (const entry of entries) {
-    if (entry.isFile() && entry.name.endsWith('.ts')) {
-      const raw = await fs.readFile(path.join(apiDir, entry.name), 'utf-8')
-      sources.push(stripModuleSyntax(raw))
+  const apiDir = path.join(baseDir, 'app', 'useApi')
+  if (await pathExists(apiDir)) {
+    const entries = await fs.readdir(apiDir, { withFileTypes: true })
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (entry.isFile() && entry.name.endsWith('.ts')) {
+        const raw = await fs.readFile(path.join(apiDir, entry.name), 'utf-8')
+        sources.push(stripModuleSyntax(raw))
+      }
     }
   }
+  const pageTypes = path.join(baseDir, 'app', 'types', 'router.d.ts')
+  if (await pathExists(pageTypes)) sources.push(await fs.readFile(pageTypes, 'utf-8'))
   return sources.join('\n\n')
 }
 

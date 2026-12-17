@@ -1,11 +1,13 @@
 // What a page declares about itself, without compiling it: the sections a
-// route table needs (title, meta, permissions, needs, prefetch, loads).
+// route table needs (title, meta, permissions, needs, prefetch, loads,
+// search).
 // `tylix routes` and the page bundle's manifest read it (contract/router/
 // manifest.md). Lines are lines of the .tyx file, 1-based.
 import { Lexer } from './lexer/Lexer.js'
 import { Parser } from './parser/Parser.js'
 import { normalizeLanguageOptions } from './parser/languageOptions.js'
 import { parsePageFile } from './parser/parsePageFile.js'
+import { pageSearchRules } from './codegen/searchRules.js'
 
 // `source` is the page text with its import lines blanked out
 // (extractImports), as for renderPageDocument.
@@ -42,6 +44,11 @@ export function describePage(source, { language } = {}) {
     metaLines[entry.key] = { line, column: column(line, entry.key) }
   }
 
+  // The `search` section's rules, normalized; a rule that breaks names
+  // its file line.
+  for (const entry of page?.search ?? []) entry.line = fileLine(entry.line)
+  const search = page ? pageSearchRules(page, pageName) : null
+
   return {
     name: pageName,
     title: page?.title ?? null,
@@ -51,5 +58,6 @@ export function describePage(source, { language } = {}) {
     needs: (page?.needs ?? []).map((n) => n.name),
     prefetch: (page?.prefetch ?? []).map((p) => `${p.capability}.${p.member}`),
     loads: (page?.load ?? []).map((l) => ({ name: l.name, required: Boolean(l.required), stream: Boolean(l.stream) })),
+    search,
   }
 }

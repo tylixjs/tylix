@@ -128,7 +128,7 @@
           }
         },
         {
-          "match": "^(props|state|load|computed|watch|provide|inject|actions?|onMount|onDestroy|init|uses|needs|prefetch|background|permissions|meta|title|layout)\\b(?!\\s*[:(=,])",
+          "match": "^(props|state|load|computed|watch|provide|inject|actions?|onMount|onDestroy|init|uses|needs|prefetch|background|permissions|meta|search|title|layout)\\b(?!\\s*[:(=,])",
           "name": "keyword.control.section.tylix"
         }
       ]

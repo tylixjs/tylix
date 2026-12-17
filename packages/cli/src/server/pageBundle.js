@@ -290,6 +290,10 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
   try {
     // The runtime and every shared component, as two files all pages load
     // (see renderSharedAssets).
+    // What each route is (contract/router/manifest.md): its ID, layout,
+    // guards and hints; the app file gets the IDs, paths and search rules
+    // for href() and route IDs in navigateTo().
+    const table = await pageRouteTable(baseDir, { language })
     const assets = await renderSharedAssets({
       components: sharedComponents(loaded),
       apiHelpers,
@@ -297,6 +301,7 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
       language,
       i18n: options.i18n,
       navigationEngine: options.navigationEngine,
+      routes: table.routes,
     })
     options.assets = assets
     const assetFiles = {}
@@ -353,10 +358,8 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
       }
     }
 
-    // What each route is (contract/router/manifest.md): its ID, layout,
-    // guards and hints. Added to format 2; readers ignore what they don't
-    // know.
-    const table = await pageRouteTable(baseDir, { language })
+    // The route table (above) goes in the manifest too. Added to format 2;
+    // readers ignore what they don't know.
     // router.redirects with route IDs turned into paths; a table with
     // errors fails the build (tylix routes:check says what is wrong).
     const resolved = resolveRedirects(redirectConfig, table.routes)

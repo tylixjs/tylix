@@ -45,7 +45,9 @@ for (const file of sources(path.join(root, 'packages/router/src'))) {
   const text = fs.readFileSync(file, 'utf8')
   for (const m of text.matchAll(IMPORT)) {
     const spec = m[1] ?? m[2] ?? m[3]
-    const allowed = spec.startsWith('.') || spec.startsWith('node:') || spec.startsWith('@tylix/') || FRAMEWORKS.has(spec)
+    // A framework's subpath ('svelte/store', 'vue/jsx') is the framework.
+    const pkg = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]
+    const allowed = spec.startsWith('.') || spec.startsWith('node:') || spec.startsWith('@tylix/') || FRAMEWORKS.has(pkg)
     if (!allowed) problems.push(`${path.relative(root, file)}: imports "${spec}"`)
   }
 }

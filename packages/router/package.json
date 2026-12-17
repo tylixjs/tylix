@@ -40,6 +40,10 @@
       "types": "./src/native.d.ts",
       "default": "./src/native.js"
     },
+    "./search": {
+      "types": "./src/search.d.ts",
+      "default": "./src/search.js"
+    },
     "./client": {
       "types": "./src/client.d.ts",
       "default": "./src/client.js"

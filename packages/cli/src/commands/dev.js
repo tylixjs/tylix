@@ -26,6 +26,8 @@ import {
 } from '../hotReload.js'
 import { createApp, isErrorPageFile } from '../server/createApp.js'
 import { writeRouteClient } from './routesTypes.js'
+import { writeNativeRouterTypes } from '../routes/nativeRouterTypes.js'
+import { withRouteRules } from '../server/routeRules.js'
 import { getTylixVersion } from '../utils/version.js'
 import { freePort } from '../frontend/frontendHost.js'
 import { startTailwindWatcher } from '../frontend/tailwindWatcher.js'
@@ -527,6 +529,15 @@ async function runServer({ port } = {}) {
         if (hostedFrontend) {
           hostedFrontend.reload()
           return
+        }
+        // A page's route ID or search section may have changed: the types
+        // href() and navigateTo() are checked with follow.
+        const pagesDir = path.join(appDir, 'pages') + path.sep
+        if (app.config.typedRoutes !== false && files.some((f) => f.startsWith(pagesDir) && f.endsWith('.tyx'))) {
+          writeNativeRouterTypes(baseDir, { language: withRouteRules(app.config.compiler, baseDir) }).then(
+            ({ changed }) => changed.length && console.log(`  Page types updated: ${changed.join(', ')}`),
+            (err) => console.warn(`⚠ Could not write the page types: ${err.message}`),
+          )
         }
         // Let the running Tailwind watcher finish the build this save
         // started; fall back to a one-off build if it died.

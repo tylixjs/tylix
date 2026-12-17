@@ -14,7 +14,7 @@ export function createClient(options = {}) {
     ...options,
     onSessionExpired: () => auth?.expire(),
   })
-  auth = createAuth({ api, channel: options.channel, storage: options.storage, pageStart: options.pageStart })
+  auth = createAuth({ api, channel: options.channel, storage: options.storage, pageStart: options.pageStart, events: options.events })
   return { api, auth }
 }
 

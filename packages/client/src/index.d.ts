@@ -70,6 +70,8 @@ export interface ClientOptions {
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null
   /** When this page started loading (ms). Default: performance.timeOrigin. */
   pageStart?: number
+  /** Where `storage` events for a logout in another tab come from. Default: window in a browser. */
+  events?: Pick<EventTarget, 'addEventListener'> | null
 }
 
 export const api: Api
@@ -99,6 +101,7 @@ export function createAuth(options: {
   channel?: BroadcastChannel | null
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null
   pageStart?: number
+  events?: Pick<EventTarget, 'addEventListener'> | null
 }): Auth & {
   expire(): void
 }

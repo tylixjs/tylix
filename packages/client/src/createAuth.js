@@ -25,13 +25,15 @@ function defaultStorage() {
   }
 }
 
-// storage and pageStart are for tests; in a browser they are localStorage
-// and the time this page started loading.
+// storage, pageStart and events are for tests; in a browser they are
+// localStorage, the time this page started loading and the window (its
+// `storage` events).
 export function createAuth({
   api,
   channel,
   storage = defaultStorage(),
   pageStart = globalThis.performance?.timeOrigin,
+  events = storage && typeof window !== 'undefined' ? window : null,
 } = {}) {
   if (typeof api !== 'function') {
     throw new Error('createAuth needs an api function.')
@@ -91,6 +93,21 @@ export function createAuth({
       } else if (type === 'login') reload()
     }
   }
+
+  // The logout time can also arrive after init(): the browser copies
+  // storage between tabs a little later, so a page that started just as
+  // another tab logged out (missing the channel message) can read it too
+  // early. Its `storage` event logs this page out then. A logout older
+  // than this page's own login is not this session's.
+  let loggedInAt = 0
+  events?.addEventListener?.('storage', (event) => {
+    if (event?.key !== LOGOUT_KEY || !event.newValue) return
+    const at = Number(event.newValue)
+    if (!Number.isFinite(at) || at < loggedInAt || (typeof pageStart === 'number' && at < pageStart)) return
+    if (state.status === 'guest') return
+    guest()
+    initPromise = Promise.resolve()
+  })
 
   async function fetchMe() {
     const result = await api('/api/me')
@@ -153,6 +170,7 @@ export function createAuth({
       body: { email, password },
     })
     if (result.ok) {
+      loggedInAt = Date.now()
       authenticated(result.data?.user ?? null)
       initPromise = Promise.resolve()
       announce('login')

@@ -254,6 +254,35 @@ function hasExpr(collection, value) {
  * tokens; the parser recognises them by position.
  */
 // Best-effort width of a token for error underlines.
+// An expression of plain data (strings, numbers, booleans, null, arrays,
+// objects) as its value; NOT_DATA for anything else.
+const NOT_DATA = Symbol('not data')
+function literalData(node) {
+  if (!node) return NOT_DATA
+  if (node.type === 'Literal') return node.value
+  if (node.type === 'UnaryExpression' && node.operator === '-' && node.argument?.type === 'Literal' && typeof node.argument.value === 'number') return -node.argument.value
+  if (node.type === 'ArrayExpression') {
+    const out = []
+    for (const element of node.elements) {
+      const value = literalData(element)
+      if (value === NOT_DATA) return NOT_DATA
+      out.push(value)
+    }
+    return out
+  }
+  if (node.type === 'ObjectExpression') {
+    const out = {}
+    for (const property of node.properties) {
+      if (typeof property.key !== 'string' || property.keyExpr || !property.value) return NOT_DATA
+      const value = literalData(property.value)
+      if (value === NOT_DATA) return NOT_DATA
+      out[property.key] = value
+    }
+    return out
+  }
+  return NOT_DATA
+}
+
 function tokenLength(token) {
   if (token.type === TokenType.EOF) return 0
   if (token.type === TokenType.STRING) return String(token.value).length + 2
@@ -338,6 +367,9 @@ export class Parser {
       } else if (this.isWordSection('inject')) {
         this.advance()
         page.inject = [...(page.inject ?? []), ...this.parseSectionBlock(this.parseInjectEntry.bind(this))]
+      } else if (this.isWordSection('search')) {
+        this.advance()
+        page.search = [...(page.search ?? []), ...this.parseSectionBlock(this.parseSearchEntry.bind(this))]
       } else if (this.match(TokenType.WATCH)) {
         page.watch = [...(page.watch ?? []), ...this.parseSectionBlock(this.parseWatchEntry.bind(this))]
       } else if (this.match(TokenType.USES)) {
@@ -522,7 +554,7 @@ export class Parser {
     isAtSectionBoundary(allowDeclarations = false) {
     const type = this.peek().type
     if (this.isSectionKeyword(type)) return true
-    if (this.isWordSection('provide') || this.isWordSection('inject') || this.isWordSection('load') || this.isFormSection()) return true
+    if (this.isWordSection('provide') || this.isWordSection('inject') || this.isWordSection('load') || this.isWordSection('search') || this.isFormSection()) return true
     if (allowDeclarations && this.isModuleDeclarationAhead()) return true
     if (this.isAmbiguousSectionKeyword(type)) {
       const next = this.tokens[this.pos + 1]
@@ -2577,6 +2609,23 @@ export class Parser {
 
   // An `inject` entry: `name`, `name(Type)`, and either with a default,
   // `name: "light"`, used when nothing above provides it.
+  // `search` entries: what the page's query string holds, as plain data
+  // (@tylix/router's search rules):
+  //   page: { type: 'integer', default: 1, min: 1 }
+  //   status: ['active', 'draft']
+  //   tags: 'string[]'
+  parseSearchEntry() {
+    const startLine = this.peek().line
+    const name = this.parseNameToken('Expected a search key')
+    this.expect(TokenType.COLON, `search ${name}: expected ':' and its rule`)
+    const value = this.parseAssignment()
+    const rule = literalData(value)
+    if (rule === NOT_DATA) {
+      throw new Error(`search ${name} at line ${startLine}: a rule is plain data: a type name ('integer'), a list of allowed values (['a', 'b']) or { type, default, min, max, minLength, maxLength, oneOf }`)
+    }
+    return { name, rule, line: startLine }
+  }
+
   parseInjectEntry() {
     const startLine = this.peek().line
     const name = this.parseNameToken('Expected a name to inject')

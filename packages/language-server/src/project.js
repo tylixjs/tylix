@@ -74,25 +74,32 @@ export function isTypeScriptProject(root) {
   )
 }
 
-// app/useApi/*.ts with module syntax blanked, for the typechecker
-// (the same input `tylix dev` gives it).
+// app/useApi/*.ts with module syntax blanked, and the app's page types
+// (app/types/router.d.ts, for href() and navigateTo()), for the
+// typechecker (the same input `tylix dev` gives it).
 export function readApiHelpers(root) {
   const dir = path.join(root, 'app', 'useApi')
-  let entries
+  let entries = []
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true })
   } catch {
-    return ''
+    entries = []
   }
-  return entries
+  const sources = entries
     .filter((e) => e.isFile() && e.name.endsWith('.ts'))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .map((e) =>
       fs
         .readFileSync(path.join(dir, e.name), 'utf-8')
         .replace(/^[ \t]*import\s[^\n]*$/gm, '')
         .replace(/^([ \t]*)export\s+(default\s+)?/gm, '$1'),
     )
-    .join('\n\n')
+  try {
+    sources.push(fs.readFileSync(path.join(root, 'app', 'types', 'router.d.ts'), 'utf-8'))
+  } catch {
+    // No page types yet: route IDs are not checked.
+  }
+  return sources.join('\n\n')
 }
 
 // The project's own @tylix/compiler when trusted and new enough (so the

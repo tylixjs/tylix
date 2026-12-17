@@ -355,7 +355,17 @@ try {
   // TYLIX_E2E_TRACE=1: what the second tab logs and where both tabs go.
   if (process.env.TYLIX_E2E_TRACE) {
     const t0 = Date.now()
-    tab2.on('console', (m) => console.log(`      [${Date.now() - t0}ms tab2 ${m.type()}] ${m.text().slice(0, 200)}`))
+    tab2.on('console', (m) => console.log(`      [${Date.now() - t0}ms tab2 ${m.type()}] ${m.text().slice(0, 600)}`))
+    // Who changes tab2's address, and to what.
+    await tab2.addInitScript(() => {
+      for (const name of ['pushState', 'replaceState']) {
+        const original = history[name]
+        history[name] = function (state, title, url) {
+          console.debug(`history.${name} ${url} ${new Error().stack.split('\n').slice(2, 7).join(' | ')}`)
+          return original.apply(this, arguments)
+        }
+      }
+    })
     for (const [p, name] of [[page, 'tab1'], [tab2, 'tab2']]) {
       p.on('framenavigated', (f) => {
         if (f === p.mainFrame()) console.log(`      [${Date.now() - t0}ms ${name} at] ${f.url()}`)

@@ -283,6 +283,44 @@ test('a logout after this page started loading makes init() ask the server', asy
   }
 })
 
+test('a logout that reaches storage after init() still logs this page out', async () => {
+  const server = fakeServer()
+  const items = new Map()
+  const storage = { getItem: (k) => items.get(k) ?? null, setItem: (k, v) => items.set(k, v) }
+  const events = new EventTarget()
+  const storageEvent = (key, newValue) => Object.assign(new Event('storage'), { key, newValue })
+  const pageStart = Date.now() - 1000
+
+  globalThis.__TYLIX_SESSION__ = { user: { id: 1, name: 'Ada' } }
+  try {
+    const tab = createClient({ fetch: server.fetch, channel: null, storage, pageStart, events })
+    // The other tab's logout is not in storage yet: the session is trusted.
+    await tab.auth.init()
+    assert.equal(tab.auth.getState().status, 'authenticated')
+
+    // Other keys, and a logout from before this page started, change nothing.
+    events.dispatchEvent(storageEvent('other', String(Date.now())))
+    events.dispatchEvent(storageEvent('tylix:auth:logout-at', String(pageStart - 5000)))
+    assert.equal(tab.auth.getState().status, 'authenticated')
+
+    // Then it arrives.
+    events.dispatchEvent(storageEvent('tylix:auth:logout-at', String(Date.now())))
+    assert.equal(tab.auth.getState().status, 'guest')
+    await tab.auth.init()
+    assert.equal(tab.auth.getState().status, 'guest')
+  } finally {
+    delete globalThis.__TYLIX_SESSION__
+  }
+
+  // A logout older than this page's own login is not this session's.
+  const other = createClient({ fetch: server.fetch, channel: null, storage, pageStart, events })
+  const loggedOutAt = Date.now() - 10
+  await other.auth.login('ada@example.com', 'secret123')
+  assert.equal(other.auth.getState().status, 'authenticated')
+  events.dispatchEvent(storageEvent('tylix:auth:logout-at', String(loggedOutAt)))
+  assert.equal(other.auth.getState().status, 'authenticated')
+})
+
 test('network failures resolve to status 0 instead of throwing', async () => {
   const { api } = createClient({
     fetch: async () => {

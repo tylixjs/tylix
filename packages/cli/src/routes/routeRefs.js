@@ -1,5 +1,5 @@
 // Route IDs written as literals in an app's source, checked against its
-// pages: `tylix check` reports an unknown route ID, a page's params left
+// pages (a hosted frontend's, or a native app's .tyx pages): `tylix check` reports an unknown route ID, a page's params left
 // out, and search values its rules don't allow. TypeScript apps get the
 // same from router.generated.ts; this also covers JavaScript, .vue and
 // .svelte files, and runs without a type check.
@@ -10,13 +10,14 @@
 //   navigate({ to: 'posts.$id', params: {...}, search: {...} })
 //   <Link to="posts.$id" params={{ id }} search={{ page: 2 }}>   (React, Svelte)
 //   <Link to="posts.$id" :params="{ id }">                        (Vue)
+//   navigateTo('posts.index'), {{ href('posts.$id', { id }) }}   (.tyx pages)
 // A string starting with "/", "?", "#" or "." or holding "://" is a path,
 // not a route ID.
 import { parseSearch } from '@tylix/router'
 
 const DYNAMIC = Symbol('dynamic')
 
-const CALL = /(?:\b(?:router|this\.router)\??\.(navigate|replace|href|prefetch)|(?<![\w$.])(navigate|useHref|href))\(\s*/g
+const CALL = /(?:\b(?:router|this\.router)\??\.(navigate|replace|href|prefetch)|(?<![\w$.])(navigateTo|navigate|useHref|href))\(\s*/g
 const TAG = /<(Link|NavLink|Navigate)\b/g
 
 const isPath = (text) => /^[/?#.]/.test(text) || text.includes('://') || text === ''
@@ -166,14 +167,32 @@ function skipExpression(source, i) {
 // Every literal route ID reference in one file:
 //   [{ id, offset, line, column, params, search }]
 // params / search: null (none given), DYNAMIC, or { key: value | DYNAMIC }.
+// Bare names (href, navigateTo, navigate) the file defines itself: a
+// .tyx action, state field or prop (`href(provider) {`, `href: ''`), or a
+// JavaScript function declaration. Calls to those are the file's own,
+// not route IDs. When unsure, a name counts as the file's own (nothing is
+// reported rather than a wrong error). A variable is not: `const navigate
+// = useNavigate()` is the router's.
+function ownNames(source) {
+  const own = new Set()
+  for (const name of ['href', 'navigateTo', 'navigate']) {
+    const tyx = new RegExp(`^[ \\t]*(?:async[ \\t]+)?${name}[ \\t]*(?:\\([^)\\n]*\\)[^\\n]*\\{[ \\t]*$|:)`, 'm')
+    const js = new RegExp(`\\bfunction\\s*\\*?\\s*${name}\\s*\\(`)
+    if (tyx.test(source) || js.test(source)) own.add(name)
+  }
+  return own
+}
+
 export function findRouteRefs(source) {
   const refs = []
+  const own = ownNames(source)
   const add = (id, offset, params, search) => {
     if (typeof id !== 'string' || isPath(id)) return
     refs.push({ id, offset, ...lineCol(source, offset), params, search })
   }
   for (const m of source.matchAll(CALL)) {
     const method = m[1] ?? m[2]
+    if (m[2] && own.has(m[2])) continue
     const at = m.index + m[0].length
     const first = readValue(source, at)
     if (first.value && typeof first.value === 'object' && first.value !== DYNAMIC) {
