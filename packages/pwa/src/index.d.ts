@@ -45,6 +45,12 @@ export interface PwaOptions {
   offline?: string | null
   /** "network-only" (default) or "network-first" for page navigations. */
   pages?: 'network-only' | 'network-first'
+  /**
+   * Pages that work offline: `urls` are cached when the worker installs,
+   * `patterns` (for pages with params) after a visit. Copies are fetched
+   * without cookies. The CLI fills this from pages with `meta offline true`.
+   */
+  offlinePages?: { urls?: string[]; patterns?: Array<string | RegExp> }
   /** Paths the worker never touches, besides /api/ and dev tools. */
   exclude?: (RegExp | string)[]
   runtimeCaching?: RuntimeCachingRule[]

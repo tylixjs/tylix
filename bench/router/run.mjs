@@ -7,6 +7,7 @@
 //   node bench/router/run.mjs --app <dir>      a real app's page routes (app/pages),
 //                                              every page's URL matched in turn
 //   --sizes 100,1000,10000  --runs 7  --json
+//   node --expose-gc bench/router/run.mjs      adds the heap each table holds
 //
 // Median of --runs, each timing enough lookups to take ~200 ms after a
 // warm-up. Prints lookups per second (higher is better) per case:
@@ -149,6 +150,14 @@ function appRoutes(dir) {
   return rankPages(files.map((f) => ({ path: pageRoute(f) }))).map((r) => r.path)
 }
 
+// Heap in use after a full collection (with --expose-gc), else null.
+function heap() {
+  if (typeof globalThis.gc !== 'function') return null
+  globalThis.gc()
+  globalThis.gc()
+  return process.memoryUsage().heapUsed
+}
+
 const median = (xs) => xs.slice().sort((a, b) => a - b)[Math.floor(xs.length / 2)]
 const results = []
 const appDir = arg('--app', null)
@@ -173,6 +182,19 @@ for (const n of appDir ? [] : sizes) {
     const lookup = make(routes)
     const buildMs = performance.now() - t0
     const row = { routes: n, implementation: name, buildMs: Math.round(buildMs * 100) / 100 }
+    // The heap one more table holds: the median of three, each kept alive
+    // while the next is measured (the first build above warmed the code).
+    if (heap() !== null) {
+      const kept = []
+      const deltas = []
+      for (let k = 0; k < 3; k++) {
+        const before = heap()
+        kept.push(make(routes))
+        deltas.push(heap() - before)
+      }
+      row.heapKB = Math.max(0, Math.round(median(deltas) / 1024))
+      kept.length = 0
+    }
     for (const [label, input] of Object.entries(inputs)) {
       row[label] = Math.round(median(Array.from({ length: runs }, () => opsPerSecond(lookup, input).ops)))
     }
@@ -185,12 +207,12 @@ if (json) {
 } else {
   console.log(`node ${process.version}, median of ${runs} runs, lookups per second\n`)
   const fmt = (v) => (v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : `${(v / 1e3).toFixed(0)}k`)
-  console.log(['routes', 'implementation'.padEnd(32), 'static', 'param', 'deep', 'miss', 'build ms'].join('\t'))
+  console.log(['routes', 'implementation'.padEnd(32), 'static', 'param', 'deep', 'miss', 'build ms', 'heap KB'].join('\t'))
   for (const r of results) {
     if (r.all) {
       console.log(`${r.routes}\t${r.implementation.padEnd(32)}\tevery page URL: ${fmt(r.all)}`)
       continue
     }
-    console.log([r.routes, r.implementation.padEnd(32), fmt(r.static), fmt(r.param), fmt(r.deep), fmt(r.miss), r.buildMs].join('\t'))
+    console.log([r.routes, r.implementation.padEnd(32), fmt(r.static), fmt(r.param), fmt(r.deep), fmt(r.miss), r.buildMs, r.heapKB ?? '-'].join('\t'))
   }
 }

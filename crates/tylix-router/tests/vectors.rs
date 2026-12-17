@@ -26,6 +26,8 @@ fn expected(vectors: &Value) -> Value {
         "ranking": list("ranking").iter().map(|c| c["ranked"].clone()).collect::<Vec<_>>(),
         "validation": list("validation").iter().map(|c| c["expect"].clone()).collect::<Vec<_>>(),
         "redirects": list("redirects").iter().map(cases).collect::<Vec<_>>(),
+        "rules": list("rules").iter().map(cases).collect::<Vec<_>>(),
+        "locales": list("locales").iter().map(cases).collect::<Vec<_>>(),
     })
 }
 

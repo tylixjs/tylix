@@ -38,10 +38,62 @@ function shape(pattern) {
   return pattern.replace(/:[^/]+/g, ':param')
 }
 
+// Paths a plugin may never register (RT10, contract/router "Plugin
+// routes"). Tylix's files and the operations and PWA routes are served
+// after plugin routes, so a plugin pattern that could match one of their
+// URLs (`/:slug` and `/health`) is refused. Auth comes before plugins: only
+// a route inside its prefix, or the same path, is refused.
+export const RESERVED_OVERLAP = ['/_tylix/**', '/health', '/ready', '/metrics', '/sw.js', '/manifest.webmanifest']
+export const RESERVED_INSIDE = ['/api/_tylix/**', '/api/auth/**', '/api/me']
+
+// Whether two route patterns can match the same URL: as many segments,
+// and each pair equal or a param on either side.
+export function patternsOverlap(a, b) {
+  const x = a.split('/')
+  const y = b.split('/')
+  return x.length === y.length && x.every((s, i) => s === y[i] || (s.startsWith(':') && y[i] !== '') || (y[i].startsWith(':') && s !== ''))
+}
+
+function reservedBy(pattern) {
+  for (const r of RESERVED_OVERLAP) {
+    if (!r.endsWith('/**')) {
+      if (patternsOverlap(r, pattern)) return r
+      continue
+    }
+    // A pattern that could match the prefix's own segments at its start.
+    const base = r.slice(0, -3)
+    if (pattern.split('/').length >= base.split('/').length && patternsOverlap(base, pattern.split('/').slice(0, base.split('/').length).join('/'))) return r
+  }
+  for (const r of RESERVED_INSIDE) {
+    if (r.endsWith('/**') ? pattern === r.slice(0, -3) || pattern.startsWith(r.slice(0, -2)) : pattern === r) return r
+  }
+  return null
+}
+
 export function createRouteRecorder(router) {
   const routes = []
+  const refused = []
   const seen = new Map()
   let source = 'routes'
+  let plugin = null
+  // () => [{ path, id }]: the app's pages that need a signed-in visitor,
+  // asked for on the first plugin route.
+  let guardedPages = null
+  let guardedList = null
+
+  // Why a plugin may not register this route, or null.
+  async function pluginRefusal(method, pattern) {
+    const reserved = reservedBy(pattern)
+    if (reserved) return `it could answer for ${reserved}, which is reserved for Tylix`
+    const own = routes.find((r) => r.source !== 'plugin' && r.method === method && patternsOverlap(r.pattern, pattern) && (r.auth || r.permissions.length))
+    if (own) return `it would answer for the app's protected route ${own.method} ${own.pattern}`
+    if (method === 'GET' && guardedPages) {
+      guardedList ??= await guardedPages()
+      const page = guardedList.find((p) => patternsOverlap(p.path, pattern))
+      if (page) return `it would answer for the app's protected page ${page.path}${page.id ? ` (${page.id})` : ''}`
+    }
+    return null
+  }
 
   function record(method, pattern, handlers) {
     if (typeof pattern !== 'string') return
@@ -72,10 +124,33 @@ export function createRouteRecorder(router) {
 
   // Methods are called on the real router, so anything the router does
   // internally (calling this.register from get, say) is never recorded twice.
+  // A plugin's routes are checked first (pluginRefusal); since that may
+  // read the pages, they are queued and registered in order by settle().
+  let queue = Promise.resolve()
+  function registerFromPlugin(method, pattern, register) {
+    const by = plugin
+    queue = queue.then(async () => {
+      const reason = typeof pattern === 'string' ? await pluginRefusal(String(method).toUpperCase(), pattern) : null
+      if (reason) {
+        refused.push({ method: String(method).toUpperCase(), pattern, plugin: by, reason })
+        console.warn(`⚠ Plugin ${by ?? ''} route ${String(method).toUpperCase()} ${pattern} was not registered: ${reason}.`)
+        return
+      }
+      register()
+    })
+    return recorded
+  }
+
   const recorded = new Proxy(router, {
     get(target, prop) {
       if (prop === 'register') {
         return (method, pattern, ...handlers) => {
+          if (source === 'plugin') {
+            return registerFromPlugin(method, pattern, () => {
+              record(method, pattern, handlers)
+              target.register(method, pattern, ...handlers)
+            })
+          }
           record(method, pattern, handlers)
           const result = target.register(method, pattern, ...handlers)
           return result === target ? recorded : result
@@ -83,6 +158,12 @@ export function createRouteRecorder(router) {
       }
       if (typeof prop === 'string' && VERBS.includes(prop)) {
         return (pattern, ...handlers) => {
+          if (source === 'plugin') {
+            return registerFromPlugin(prop, pattern, () => {
+              record(prop, pattern, handlers)
+              target[prop](pattern, ...handlers)
+            })
+          }
           record(prop, pattern, handlers)
           const result = target[prop](pattern, ...handlers)
           return result === target ? recorded : result
@@ -96,8 +177,23 @@ export function createRouteRecorder(router) {
   return {
     router: recorded,
     routes,
+    // Plugin routes that were not registered: [{ method, pattern, plugin, reason }].
+    refused,
     setSource(label) {
       source = label
+    },
+    // The plugin whose routes come next (for messages).
+    setPlugin(name) {
+      plugin = name
+    },
+    // How to list the app's protected pages, for plugin routes.
+    setGuardedPages(fn) {
+      guardedPages = fn
+      guardedList = null
+    },
+    // Resolves once every queued plugin route is registered or refused.
+    settle() {
+      return queue
     },
   }
 }

@@ -375,6 +375,9 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
     // router.redirects with route IDs turned into paths; a table with
     // errors fails the build (tylix routes:check says what is wrong).
     const resolved = resolveRedirects(redirectConfig, table.routes)
+    // i18n.prefix: the locales page URLs may start with (default first).
+    const i18n = options.i18n
+    const localePrefix = i18n?.prefix && i18n.locales?.length ? { locales: i18n.locales, default: i18n.default ?? i18n.locales[0], mode: i18n.prefix } : null
     const redirectErrors = resolved.problems.filter((p) => p.severity === 'error')
     if (redirectErrors.length) throw new Error(`router.redirects in tylix.config:\n${redirectErrors.map((p) => `  ${p.message}`).join('\n')}`)
     const described = new Map(table.routes.map((r) => [`${r.source}\0${r.path}`, r]))
@@ -433,6 +436,8 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
       extraInputs,
       ...(pwaFiles ? { pwa: pwaFiles } : {}),
       ...(resolved.redirects.length ? { redirects: resolved.redirects.map(({ from, to, status }) => ({ from, to, status })) } : {}),
+      // i18n.prefix (contract/router, "Locale prefixes").
+      ...(localePrefix ? { localePrefix } : {}),
     }
     await fs.writeFile(path.join(tmpDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
     // Build output, never source: keep it out of git even without a

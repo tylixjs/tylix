@@ -28,6 +28,10 @@ import { renderStatusPage, wantsHtml } from '../utils/status-page.js'
 import { backendDriver } from './backends/index.js'
 import { createBackendSupervisor } from './backends/compiled.js'
 import { createRouteRecorder } from './routeRecorder.js'
+import { normalizeRouteRules } from '@tylix/router/rules'
+import { localePrefixSettings, matchLocalized } from '@tylix/router/locales'
+import { createMatcher } from '@tylix/router/match'
+import { GENERATED_PUBLIC_DIR, seoFiles, sitemapSettings, withLocales } from './sitemap.js'
 import { MIME_TYPES } from '../utils/mime.js'
 import {
   NATIVE_DRIVER,
@@ -131,21 +135,30 @@ async function serveStaticAsset(req, res, baseDir, { production }) {
   // Files are read, never written: POST /logo.png is a 404 like any other
   // unknown route (the Rust backend answers the same).
   if (req.method !== 'GET' && req.method !== 'HEAD') return false
-  const publicDir = path.join(baseDir, 'public')
   const urlPath = req.url.split('?')[0]
 
   let filePath = await resolvePackageAssetPath(baseDir, urlPath)
 
   if (!filePath) {
-    try {
-      filePath = path.join(publicDir, decodeURIComponent(urlPath))
-    } catch {
-      return false // malformed percent-encoding
+    // public/, then .tylix/public: what tylix build generates (sitemap.xml,
+    // robots.txt), so a file of the app's own wins.
+    for (const dir of [path.join(baseDir, 'public'), path.join(baseDir, GENERATED_PUBLIC_DIR)]) {
+      let candidate
+      try {
+        candidate = path.join(dir, decodeURIComponent(urlPath))
+      } catch {
+        return false // malformed percent-encoding
+      }
+      // Path traversal guard. The trailing separator matters: a bare
+      // startsWith(dir) would also accept a sibling like "public-evil".
+      if (!candidate.startsWith(dir + path.sep)) return false
+      const stat = await fs.stat(candidate).catch(() => null)
+      if (stat?.isFile()) {
+        filePath = candidate
+        break
+      }
     }
-
-    // Path traversal guard. The trailing separator matters: a bare
-    // startsWith(publicDir) would also accept a sibling like "public-evil".
-    if (!filePath.startsWith(publicDir + path.sep)) return false
+    if (!filePath) return false
   }
 
   if (!(await pathExists(filePath))) return false
@@ -157,6 +170,75 @@ async function serveStaticAsset(req, res, baseDir, { production }) {
   res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream')
   if (production) res.setHeader('Cache-Control', 'public, max-age=3600')
   res.end(await fs.readFile(filePath))
+  return true
+}
+
+// Server's resolveTarget for i18n.prefix: pages matched by the router's
+// rules (a bad escape still fits, and its handler answers 400), the
+// locales read on each request (dev picks up a new app/lang file).
+function localeTargetResolver(i18n, routes) {
+  let cached = { key: null, matcher: null }
+  return (req) => {
+    const translations = i18n()
+    const settings = translations?.prefix ? localePrefixSettings({ prefix: translations.prefix, default: translations.default }, translations.locales) : null
+    if (!settings) return null
+    const list = [...new Set([...routes(), '/'])]
+    const key = list.join('\n')
+    if (cached.key !== key) {
+      let matcher = null
+      try {
+        matcher = createMatcher(list.map((p) => ({ path: p })))
+      } catch {
+        // A table the router refuses: pages are served without prefixes.
+      }
+      cached = { key, matcher }
+    }
+    if (!cached.matcher) return null
+    let matched = null
+    const matchPage = (p) => {
+      const hit = cached.matcher.match(p)
+      if (hit) matched = p
+      return hit
+    }
+    const url = String(req.url)
+    const at = url.indexOf('?')
+    const search = at === -1 ? '' : url.slice(at)
+    const result = matchLocalized(settings, matchPage, at === -1 ? url : url.slice(0, at), search)
+    if (!result || result.redirect) return result
+    return { target: matched + search, locale: result.locale }
+  }
+}
+
+// The pages a plugin route may not answer for: those with permissions or
+// meta auth (native and hosted). Read only when a plugin adds a GET route.
+async function guardedPagePaths(baseDir, config) {
+  try {
+    const { collectRoutes } = await import('../commands/routes.js')
+    const { pages } = await collectRoutes(baseDir, { api: false, config })
+    return pages.filter((r) => r.permissions?.length || r.auth === true || r.meta?.auth === true).map((r) => ({ path: r.path, id: r.id }))
+  } catch {
+    return []
+  }
+}
+
+// /sitemap.xml, /sitemap-N.xml and /robots.txt in development, from the
+// pages as they are now. The address is the request's when the config
+// names none.
+async function serveDevSeoFile(req, res, baseDir, config) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false
+  const name = String(req.url).split('?')[0].slice(1)
+  if (!/^(sitemap(-\d+)?\.xml|robots\.txt)$/.test(name) || !sitemapSettings(config)) return false
+  const { collectRoutes } = await import('../commands/routes.js')
+  const { pages } = await collectRoutes(baseDir, { api: false, config })
+  const host = req.headers.host ?? 'localhost'
+  const withUrl = config.app?.url || config.sitemap?.baseUrl ? config : { ...config, app: { ...config.app, url: `http://${host}` } }
+  const { files, problems } = await seoFiles(withLocales(baseDir, withUrl), pages)
+  for (const p of problems) warnOnce(`[tylix] ${p}`)
+  if (!(name in files)) return false
+  res.statusCode = 200
+  res.setHeader('Content-Type', name.endsWith('.xml') ? 'application/xml; charset=utf-8' : 'text/plain; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-cache')
+  res.end(req.method === 'HEAD' ? undefined : files[name])
   return true
 }
 
@@ -1036,6 +1118,12 @@ export async function createApp(
   const plugins = await preparePlugins(baseDir, config)
   if (production && !staticExport) assertProductionConfig(config)
   const serverOptions = configureObservability(config)
+  // router.rules: Cache-Control, rate limits and body limits per route.
+  // A rule with a mistake is left out, with a warning (`tylix routes:check`
+  // and `tylix build` refuse them).
+  const ruleSet = normalizeRouteRules(config.router?.rules)
+  for (const p of ruleSet.problems) warnOnce(`[tylix] ${p.message} It is left out.`)
+  if (ruleSet.rules.length) serverOptions.routeRules = ruleSet.rules
 
   await bootstrapDatabase()
   const store = await openStore(config)
@@ -1160,8 +1248,16 @@ export async function createApp(
 
   // Plugin routes come after the app's own API routes (the first match
   // wins, so the app can override a plugin) and before pages.
+  // They can never answer for the app's protected routes and pages, or
+  // Tylix's own paths (contract/router, "Plugin routes"): such a route is
+  // not registered, with a warning, and `tylix routes:check` reports it.
   recorder.setSource('plugin')
-  await plugins.runWith('routes', (plugin) => [recorded, pluginContext(plugin)])
+  recorder.setGuardedPages(() => guardedPagePaths(baseDir, config))
+  await plugins.runWith('routes', (plugin) => {
+    recorder.setPlugin(plugin.name ?? null)
+    return [recorded, pluginContext(plugin)]
+  })
+  await recorder.settle()
 
   // Installable app and offline support (pwa in tylix.config): the
   // manifest and service worker, before any page can claim those paths.
@@ -1232,6 +1328,9 @@ export async function createApp(
         })
     pageRoutes = pages.routes
     renderNotFound = pages.renderNotFound
+    // i18n.prefix (contract/router, "Locale prefixes"): /fr/about is the
+    // page /about; /en/about (the default) and, with "all", /about redirect.
+    serverOptions.resolveTarget = localeTargetResolver(() => settings.i18n, () => pageRoutes)
     // The Server renders app/pages/errors/<status>.tyx through this for
     // its own error responses (404s, abort(), crashes).
     if (pages.renderAppErrorPage) serverOptions.errorPage = pages.renderAppErrorPage
@@ -1316,6 +1415,8 @@ export async function createApp(
     get routes() {
       return backend ? [...recorder.routes.filter((r) => r.source !== apiDriver.name), ...backend.routes] : recorder.routes
     },
+    // Plugin routes that were not registered (contract/router, "Plugin routes").
+    refusedRoutes: recorder.refused,
     // TypeScript declarations the routes' types refer to (compiled backend).
     get apiDefinitions() {
       return backend?.description.definitions ?? []
@@ -1357,6 +1458,9 @@ export async function createApp(
         return true
       }
       if (await serveStaticAsset(req, res, baseDir, { production })) return true
+      // tylix dev: sitemap.xml and robots.txt made on each request (a build
+      // writes them to .tylix/public, served just above).
+      if (!production && (await serveDevSeoFile(req, res, baseDir, config))) return true
 
       // A hosted frontend gets everything that isn't the API: its modules
       // and assets first, then index.html for any browser navigation, so

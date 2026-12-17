@@ -13,6 +13,8 @@ import { buildDebugPayload } from './debug/buildDebugPayload.js'
 import { renderDebugPage } from './debug/renderDebugPage.js'
 import { renderStatusPage } from './statusPage.js'
 import { describeStatus, isHttpError } from './HttpError.js'
+import { matchRouteRules } from '@tylix/router/rules'
+import { createRateLimiter } from './rateLimit.js'
 
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024 // 1 MB
@@ -161,6 +163,22 @@ function samePagePath(url) {
   return value.startsWith('/') && !value.startsWith('//') && !value.startsWith('/\\') ? value : '/'
 }
 
+// A rule's Cache-Control goes on the answer as it is sent, whatever the
+// route or the server set before, when the status is 2xx or 304.
+function applyRuleCache(res, value) {
+  const writeHead = res.writeHead
+  res.writeHead = function (status, ...rest) {
+    const code = typeof status === 'number' ? status : res.statusCode
+    if ((code >= 200 && code < 300) || code === 304) {
+      // Headers passed to writeHead win over setHeader: replace there too.
+      const headers = rest.find((r) => r && typeof r === 'object')
+      if (headers && !Array.isArray(headers)) for (const key of Object.keys(headers)) if (key.toLowerCase() === 'cache-control') delete headers[key]
+      res.setHeader('Cache-Control', value)
+    }
+    return writeHead.call(this, status, ...rest)
+  }
+}
+
 export class Server {
   constructor(
     router,
@@ -183,9 +201,20 @@ export class Server {
       compression,
       errorPage,
       maintenance,
+      routeRules,
+      resolveTarget,
     } = {},
   ) {
     this.router = router
+    // (req) => null | { target, locale } | { redirect: { status, location } }:
+    // a GET or HEAD request routed by another path than its own (i18n.prefix:
+    // /fr/about is the page /about), or redirected. Handlers still see req.url.
+    this.resolveTarget = typeof resolveTarget === 'function' ? resolveTarget : null
+    // router.rules (contract/router/README.md, "Route rules"), normalized
+    // by @tylix/router/rules: Cache-Control, rate limits and body limits
+    // per route. Rate limits count per rule and client, in this process.
+    this.routeRules = Array.isArray(routeRules) && routeRules.length ? routeRules : null
+    this.ruleLimiters = new Map()
     // Maintenance mode ("tylix off"): the app folder whose
     // storage/framework/maintenance.json takes the site offline. null
     // turns the check off (a Server used outside a Tylix app).
@@ -371,10 +400,31 @@ export class Server {
 
     if (this.maintenance && (await this.maintenance.intercept(req, res, { wantsHtml: wantsHtml(req) }))) return
 
-    let match = this.router.match(req.method, req.url)
+    const rules = this.routeRules ? matchRouteRules(this.routeRules, req.method, String(req.url)) : null
+    if (rules) {
+      if (rules.rateLimit && !this.allowedByRule(req, res, rules.rateLimit)) return
+      if (rules.cache !== undefined && (req.method === 'GET' || req.method === 'HEAD')) applyRuleCache(res, rules.cache)
+    }
+
+    let target = req.url
+    if (this.resolveTarget && (req.method === 'GET' || req.method === 'HEAD')) {
+      const resolved = await this.resolveTarget(req)
+      if (resolved?.redirect) {
+        res.statusCode = resolved.redirect.status
+        res.setHeader('Location', resolved.redirect.location)
+        res.end()
+        return
+      }
+      if (resolved?.target) {
+        target = resolved.target
+        req.locale = resolved.locale ?? null
+      }
+    }
+
+    let match = this.router.match(req.method, target)
     // HEAD is GET without a body; Node drops the body for us.
     if (!match && req.method === 'HEAD') {
-      match = this.router.match('GET', req.url)
+      match = this.router.match('GET', target)
     }
 
     if (!match) {
@@ -410,7 +460,7 @@ export class Server {
     }
 
     try {
-      const { raw, body } = await readBody(req, { maxBytes: this.maxBodyBytes })
+      const { raw, body } = await readBody(req, { maxBytes: rules?.bodyLimit ?? this.maxBodyBytes })
       // The exact text the client sent. Webhook signatures are computed
       // over these bytes, so they must not be re-serialised from req.body.
       req.rawBody = raw
@@ -425,6 +475,22 @@ export class Server {
     }
 
     await match.handler(req, res)
+  }
+
+  // A rule's rate limit: false (after answering 429) when this client has
+  // used up the rule's requests for now.
+  allowedByRule(req, res, { max, windowMs, index }) {
+    let limit = this.ruleLimiters.get(index)
+    if (!limit) {
+      limit = createRateLimiter({ max, windowMs })
+      this.ruleLimiters.set(index, limit)
+    }
+    const { allowed, retryAfterSeconds } = limit(req.ip ?? '')
+    if (allowed) return true
+    res.setHeader('Retry-After', String(retryAfterSeconds))
+    res.setHeader('Cache-Control', 'no-store')
+    res.status(429).json({ error: 'Too many requests' })
+    return false
   }
 
   logFailure(req, err) {

@@ -64,6 +64,8 @@ func Expected(v map[string]any) map[string]any {
 		"ranking":    each("ranking", func(c map[string]any) any { return c["ranked"] }),
 		"validation": each("validation", func(c map[string]any) any { return c["expect"] }),
 		"redirects":  each("redirects", func(g map[string]any) any { return cases(g) }),
+		"rules":      each("rules", func(g map[string]any) any { return cases(g) }),
+		"locales":    each("locales", func(g map[string]any) any { return cases(g) }),
 	}
 }
 
@@ -264,5 +266,96 @@ func Answers(data []byte) (map[string]any, error) {
 		redirects = append(redirects, got)
 	}
 	out["redirects"] = redirects
+
+	var rules []any
+	for _, g := range list(v["rules"]) {
+		group := g.(map[string]any)
+		raw, _ := json.Marshal(group["rules"])
+		var table []router.RouteRule
+		if err := json.Unmarshal(raw, &table); err != nil {
+			return nil, err
+		}
+		t := router.NewRouteRules(table)
+		got := []any{}
+		for _, c := range list(group["cases"]) {
+			cm := c.(map[string]any)
+			a := t.Find(cm["method"].(string), cm["target"].(string))
+			answer := map[string]any{}
+			if a.Cache != nil {
+				answer["cache"] = *a.Cache
+			}
+			if a.RateLimit != nil {
+				answer["rateLimit"] = map[string]any{
+					"max":      json.Number(fmt.Sprint(a.RateLimit.Max)),
+					"windowMs": json.Number(fmt.Sprint(a.RateLimit.WindowMs)),
+					"index":    json.Number(fmt.Sprint(a.RateIndex)),
+				}
+			}
+			if a.BodyLimit != nil {
+				answer["bodyLimit"] = json.Number(fmt.Sprint(*a.BodyLimit))
+			}
+			got = append(got, answer)
+		}
+		rules = append(rules, got)
+	}
+	out["rules"] = rules
+
+	var locales []any
+	for _, g := range list(v["locales"]) {
+		group := g.(map[string]any)
+		var patterns []string
+		for _, r := range list(group["routes"]) {
+			patterns = append(patterns, r.(string))
+		}
+		rt, err := router.New(patterns...)
+		if err != nil {
+			return nil, err
+		}
+		var settings *router.LocalePrefix
+		if group["settings"] != nil {
+			raw, _ := json.Marshal(group["settings"])
+			settings = &router.LocalePrefix{}
+			if err := json.Unmarshal(raw, settings); err != nil {
+				return nil, err
+			}
+		}
+		got := []any{}
+		for _, c := range list(group["cases"]) {
+			target := c.(map[string]any)["target"].(string)
+			path, search := target, ""
+			if at := strings.IndexByte(target, '?'); at >= 0 {
+				path, search = target[:at], target[at:]
+			}
+			res, ok := router.MatchLocalized(settings, func(p string) (*router.Match, bool) {
+				m := rt.Find(p)
+				return m, m != nil
+			}, path, search)
+			if !ok {
+				got = append(got, nil)
+				continue
+			}
+			if res.Status != 0 {
+				got = append(got, map[string]any{"redirect": map[string]any{"status": json.Number(fmt.Sprint(res.Status)), "location": res.Location}})
+				continue
+			}
+			var locale any
+			if settings != nil {
+				locale = res.Locale
+			}
+			answer := map[string]any{"route": json.Number(fmt.Sprint(res.Page.Index)), "locale": locale}
+			if res.Page.BadEscape {
+				answer["error"] = "bad-escape"
+			} else {
+				params := map[string]any{}
+				for _, p := range res.Page.Params {
+					params[p.Name] = p.Value
+				}
+				answer["params"] = params
+			}
+			got = append(got, answer)
+		}
+		locales = append(locales, got)
+	}
+	out["locales"] = locales
 	return out, nil
 }

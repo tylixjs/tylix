@@ -31,6 +31,11 @@ async fn echo(JsonBody(body): JsonBody, RawBody(raw): RawBody) -> Json<Value> {
     Json(json!({ "body": body, "raw": String::from_utf8_lossy(&raw) }))
 }
 
+// router.rules gives it a bodyLimit above MAX_BODY_BYTES (http.rules.*).
+async fn upload(RawBody(raw): RawBody) -> Json<Value> {
+    Json(json!({ "bytes": raw.len() }))
+}
+
 // The same rules as the Node fixture's signup schema.
 #[derive(Serialize, Deserialize, Validate)]
 struct Signup {
@@ -102,6 +107,7 @@ fn main() {
         r.get("/conformance/maintenance", maintenance);
         r.get("/conformance/boom", boom);
         r.post("/api/conformance/echo", echo);
+        r.post("/api/conformance/upload", upload);
         r.post("/api/conformance/signup", signup);
         r.get("/api/conformance/big", big);
         r.get("/api/conformance/small", small);

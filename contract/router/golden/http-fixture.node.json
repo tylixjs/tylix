@@ -9,7 +9,9 @@
       "source": "app/pages/About.tyx",
       "layouts": [],
       "title": "About",
-      "meta": {},
+      "meta": {
+        "offline": true
+      },
       "permissions": [],
       "needs": [],
       "prefetch": [],
@@ -157,6 +159,46 @@
       "status": 307
     }
   ],
+  "rules": [
+    {
+      "path": "/api/conformance/upload",
+      "methods": [
+        "POST"
+      ],
+      "bodyLimit": 8192,
+      "index": 0
+    },
+    {
+      "path": "/about",
+      "cache": "public, max-age=60",
+      "index": 1
+    },
+    {
+      "path": "/api/conformance/big/",
+      "methods": [
+        "GET",
+        "HEAD"
+      ],
+      "cache": "private, max-age=5",
+      "index": 2
+    },
+    {
+      "path": "/limited/**",
+      "rateLimit": {
+        "max": 2,
+        "windowMs": 3600000
+      },
+      "index": 3
+    },
+    {
+      "path": "/limited-too",
+      "rateLimit": {
+        "max": 2,
+        "windowMs": 3600000
+      },
+      "index": 3
+    }
+  ],
   "api": [
     {
       "method": "GET",
@@ -185,6 +227,14 @@
     {
       "method": "POST",
       "path": "/api/conformance/echo",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conformance/upload",
       "params": [],
       "auth": false,
       "permissions": [],

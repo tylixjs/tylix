@@ -22,6 +22,8 @@ export async function routes(router) {
     throw new Error('CONFORMANCE_BOOM')
   })
   router.post('/api/conformance/echo', async (req, res) => res.json({ body: req.body, raw: req.rawBody }))
+  // router.rules gives it a bodyLimit above MAX_BODY_BYTES (http.rules.*).
+  router.post('/api/conformance/upload', async (req, res) => res.json({ bytes: Buffer.byteLength(req.rawBody) }))
   router.post('/api/conformance/signup', async (req, res) => {
     const result = validate(req.body, signupSchema)
     if (!result.valid) return res.status(422).json({ errors: result.errors })

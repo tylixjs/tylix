@@ -113,6 +113,80 @@ The vectors give a table and request targets (a path and a query string), each w
 
 Checked by the CLI, never by servers (`tylix routes:check`, `tylix build`): `to-path`, `to-param`, `status`, `loop` (it leads back to itself) and `unknown-id` are errors; `unreachable`, `chain` (it leads to another redirect), `shadowed-by-redirect` (a page it hides) and `redirect-shadowed-by-api` are warnings. A server leaves out a redirect it can't use safely.
 
+## Route rules (`rules`)
+
+`router.rules` in `tylix.config` declares settings per route, applied by every backend to every request whose path a rule covers (API routes, pages, files):
+
+```js
+router: {
+  rules: [
+    { path: '/api/uploads', methods: ['POST'], bodyLimit: '20mb', rateLimit: '10/m' },
+    { path: '/docs/**', cache: 'public, max-age=300' },
+  ],
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `path` | A pattern or a list of them, as `frontend.protected` has them: `/x` exactly, `/x/*` one non-empty segment below `/x`, `/x/**` `/x` and everything below it, `:name` any one non-empty segment. Matched against the raw path (still percent-encoded, no query string) with trailing slashes removed (except `/`), so `/api/uploads/` can't step around a limit. |
+| `methods` | The methods it covers (all when absent). `GET` covers `HEAD`. |
+| `cache` | The `Cache-Control` of a `GET` or `HEAD` answer with status 200 to 299 or 304. It replaces whatever the route or server set. |
+| `rateLimit` | `"count/window"` (`"20/m"`, `"5/10s"`; `s`, `m`, `h`, `d`) or `{ max, window }`. At most `max` requests per client address in any `window` (sliding, counted in each server process), per rule: the paths of one rule share a count, and each rule keeps its own (a rule with a short window never clears a longer one's). One more is answered `429` with `Retry-After` (whole seconds, at least 1) and `{"error":"Too many requests"}`, before the route runs. |
+| `bodyLimit` | The largest request body, in place of `MAX_BODY_BYTES`: a size (`"20mb"`, `"512kb"`, 1024-based) or bytes, at most `1gb`. Over it, the answer is the usual `413`. |
+
+For each setting, the **first** rule that covers the request and sets it wins, so a broad rule goes last. The client address is the one the server logs (`X-Forwarded-For` only with `TRUST_PROXY=true`).
+
+The CLI checks the rules (`tylix routes:check`, `tylix build`): `rules-type`, `rule-type`, `rule-key`, `rule-path`, `rule-method`, `rule-cache`, `rule-rate`, `rule-body` and `rule-empty` are errors, and so is `cache-public-guarded`: a `cache` with `public` or `s-maxage` on a page with `permissions` or `meta auth`, or on a `GET` API route that needs a login.
+
+**Servers** read the result, not the config. Node normalizes `tylix.config` itself (`@tylix/router/rules`); the Rust and Go servers read `config.router.rules` in `.tylix/config.json`, which `tylix dev` and `tylix build` write before every backend build (and a release binary embeds): `[{ path, methods, cache, rateLimit: { max, windowMs }, bodyLimit, index }]`, one entry per path, `methods` upper-case (`HEAD` added to `GET`) or absent, sizes in bytes, windows in milliseconds, and `index` the rule's place in the config (the count's key). Rules with mistakes are not written.
+
+The vectors give rules in that form and requests (`method`, `target`), each with the settings that apply: `{ cache, rateLimit: { max, windowMs, index }, bodyLimit }`, absent ones left out. `contract/http` checks `429`, `413` and `Cache-Control` on the fixture app (`http.rules.*`).
+
+## Sitemap
+
+`sitemap` in `tylix.config` (`true`, or `{ baseUrl, exclude, robots }`) gives the app a `sitemap.xml` and a `robots.txt`, made by the CLI from the route table; servers only serve files.
+
+- **Listed pages.** Every page route with no `permissions`, no `meta auth` and no `meta sitemap false` (or `meta noindex true`), in route order. A page with params is listed once for each entry of its `export.paths` (below), and never by its pattern. `Home.tyx` is listed at `/` only. `exclude` takes coverage patterns (as rules do) or regular expressions.
+- **Entries.** `<loc>` is `baseUrl` (else `app.url`; one of them is required) plus the path, XML-escaped. `meta priority` (0 to 1) and `meta changefreq` (`always` ... `never`) add those elements. Past 50,000 URLs, `sitemap.xml` is a `<sitemapindex>` of `sitemap-1.xml`, `sitemap-2.xml`, ...
+- **robots.txt.** `User-agent: *`, `Disallow: /api/`, and a `Sitemap:` line with the sitemap's address. `robots` may give the file's own text (the `Sitemap:` line is added unless it has one) or `false` for none.
+- **`export.paths` per route.** An object from route ID (or path) to a list of params, or a function returning one (it may be async; it runs in `tylix build`): `{ 'posts.$id': async () => (await Post.all()).map((p) => ({ id: p.id })) }`. A page with one param may list plain values. `tylix export` exports the same paths. The list and function forms (URLs) still work for the export.
+
+`tylix build` writes the files into `.tylix/public/`. **Every server serves `.tylix/public/` like `public/`, right after it** (and before a hosted frontend's `dist/client`), so a file the app has in `public/` wins; a release binary embeds the folder. `tylix dev` makes the files on each request, with the request's host when no address is set. `contract/http` checks them on the fixture (`http.sitemap.*`).
+
+## Offline pages
+
+A page with `offline true` in its `meta` (`export const meta = { offline: true }` in a hosted frontend) works offline when the app has `pwa` in `tylix.config`. Only public pages: one with `permissions` or `meta auth` is an `offline-guarded` error (`tylix routes:check`) and is left out.
+
+- The CLI writes the pages into the service worker's config (`offlinePages`): paths of pages without params (`urls`) and a regular expression per page with params (`patterns`, `:name` as `[^/]+`). The worker is built once, so every backend serves the same one (`http.pwa.offline-pages`).
+- The worker keeps an anonymous copy of each page: fetched **without cookies**, so it never holds a signed-in visitor's data, and not kept when the answer is not HTML or says `no-store`. Pages in `urls` are fetched when the worker installs; the others after a visit, refreshed at most every five minutes while online.
+- Online, a navigation goes to the network as before. When the network fails, an offline page gets its copy; any other page gets the offline page. Client navigation that fails falls back to a document load, which the worker answers.
+
+## Plugin routes
+
+A plugin's `routes()` hook registers API routes on the Node server, after the app's own and auth's and before pages (the first match wins, so the app always wins a tie). A plugin route is **not registered**, with a warning at startup and a `plugin-protected` error in `tylix routes:check`, when it could answer for something it must not:
+
+- a route of the app's that needs a login or permissions, of the same method, when the two patterns could match one URL (each segment equal, or a param on either side): a plugin uses its own prefix;
+- a page of the app's with `permissions` or `meta auth`, for a `GET` route (the page guard would never run);
+- Tylix's own paths, served after plugin routes: `/_tylix/...`, `/health`, `/ready`, `/metrics`, `/sw.js`, `/manifest.webmanifest` (any pattern that could match them, such as `/:slug`), and auth's: a route under `/api/auth/` or `/api/_tylix/`, or `/api/me` itself.
+
+The Rust and Go servers have no plugin hooks. A plugin's routes are checked in the order it registers them.
+
+## Locale prefixes (`locales`)
+
+With `i18n: { prefix: true }` in `tylix.config` (and translations in `app/lang`), page URLs carry the locale: `/fr/about` is the page `/about` in `fr`, and the default locale has no prefix. With `prefix: 'all'`, every locale has one (`/en/about`). The locales are `i18n.locales` (else the `app/lang` files) and the default is `i18n.default`.
+
+For a `GET` or `HEAD` request that no API route, redirect or file took, a server finds the page like this (`matchLocalized`):
+
+1. When the path's first segment is one of the locales (exactly; `pt-br` is not `pt-BR`), its rest (`/fr` and `/fr/` give `/`) is matched against the pages. A page there is served in that locale, unless the locale is the default and the default has no prefix: then the answer is `301` to the rest, query string kept (`/en/about?x=1` -> `/about?x=1`).
+2. Otherwise the path is matched as written (so a page of the app's own at `/fr/legal` still works). With `prefix: 'all'` and no locale segment, a page there is answered `302` to the default locale's URL (`/about` -> `/en/about`, `/` -> `/en`).
+3. No page: the not-found lookup on the path as written, as before.
+
+A redirect's `Location` is escaped as a redirect built from the request is (each segment and the query string; a `\` becomes `%5C`), so it can never point off-site. A bad escape in the rest is a `400`, as for any page. API routes and files never carry a locale. The page bundle's `localePrefix` (`{ locales, default, mode }`, `mode` `except-default` or `all`) tells Rust and Go; Node reads the config.
+
+In the page, the URL decides the locale (before the `tylix_locale` cookie and the browser's languages), on the server render too (`<html data-tylix-locale-prefix>`); `href()` gives the page in the current locale, `setLocale()` goes to the page's URL in the new one, and client navigation between locales updates `t()` everywhere, layouts included. The sitemap lists every page once per locale.
+
+The vectors give the settings, a route table and request targets, each with `{ route, params, locale }` (or `error: "bad-escape"`), `{ redirect: { status, location } }` or `null`. `contract/http` checks them on the fixture (`http.locales.*`). Hosted frontends don't have locale prefixes yet.
+
 ## Layouts
 
 A page renders in the nearest `_layout` file in its folder or above it, as it always did.

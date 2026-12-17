@@ -136,6 +136,9 @@ type Router struct {
 	patterns []string
 	names    [][]string
 	ids      map[string]int
+	// Paths without params that the tree answers with that route: a
+	// lookup found here skips the tree.
+	exact map[string]int
 }
 
 // Error is a table Validate finds errors in.
@@ -171,7 +174,7 @@ func NewWithRoutes(routes []Route) (*Router, error) {
 	if len(errs) > 0 {
 		return nil, &Error{errs}
 	}
-	r := &Router{root: newNode(), ids: map[string]int{}}
+	r := &Router{root: newNode(), ids: map[string]int{}, exact: map[string]int{}}
 	for i, route := range routes {
 		r.root.add(*route.Path, i, i)
 		r.patterns = append(r.patterns, *route.Path)
@@ -180,6 +183,18 @@ func NewWithRoutes(routes []Route) (*Router, error) {
 			if _, ok := r.ids[route.ID]; !ok {
 				r.ids[route.ID] = i
 			}
+		}
+	}
+	for i, names := range r.names {
+		p := r.patterns[i]
+		if len(names) > 0 {
+			continue
+		}
+		if _, seen := r.exact[p]; seen {
+			continue
+		}
+		if f := r.root.find(strings.Split(p, "/"), nil); f != nil && f.entry.value == i {
+			r.exact[p] = i
 		}
 	}
 	return r, nil
@@ -194,6 +209,9 @@ func (r *Router) Pattern(index int) string { return r.patterns[index] }
 // FindRaw is the route that fits path and its params' raw (still encoded)
 // segments; ok is false when none fits.
 func (r *Router) FindRaw(path string) (index int, values []string, ok bool) {
+	if i, hit := r.exact[path]; hit {
+		return i, nil, true
+	}
 	f := r.root.find(strings.Split(path, "/"), nil)
 	if f == nil {
 		return 0, nil, false

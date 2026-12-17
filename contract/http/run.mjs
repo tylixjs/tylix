@@ -221,6 +221,88 @@ const CASES = [
   { id: 'http.redirects.get-only', req: { method: 'POST', path: '/legacy', headers: HTML, body: '' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
   { id: 'http.redirects.trailing-slash', req: { path: '/legacy/', headers: HTML }, expect: (r) => page(r, { status: 404, contains: ['<title>Not found</title>'] }) },
 
+  // Locale prefixes (contract/router, "Locale prefixes")
+  { id: 'http.locales.prefixed-page', req: { path: '/fr/about', headers: HTML }, expect: (r) => page(r, { contains: ['<title>About</title>', 'data-tylix-locale-prefix="except-default"'] }) },
+  { id: 'http.locales.prefixed-params', req: { path: '/fr/posts/42?tab=x', headers: HTML }, expect: (r) => page(r, { props: '{"id":"42"}' }) },
+  { id: 'http.locales.locale-root', req: { path: '/fr', headers: HTML }, expect: (r) => eq(r.status, 200, 'status') },
+  { id: 'http.locales.default-redirects', req: { path: '/en/about?x=1', headers: HTML }, expect: (r) => redirect(r, 301, '/about?x=1') },
+  { id: 'http.locales.default-root', req: { path: '/en' }, expect: (r) => redirect(r, 301, '/') },
+  { id: 'http.locales.bad-escape', req: { path: '/fr/posts/%E0%A4%A' }, expect: (r) => json(r, 400, { error: 'Bad request' }) },
+  { id: 'http.locales.case-kept', req: { path: '/FR/about', headers: NAV }, expect: (r) => eq(r.status, 404, 'status') },
+  { id: 'http.locales.no-page', req: { path: '/fr/nope', headers: NAV }, expect: (r) => eq(r.status, 404, 'status') },
+  { id: 'http.locales.api-untouched', req: { path: '/fr/api/conformance/small' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+
+  // Sitemap (contract/router, "Sitemap")
+  {
+    id: 'http.sitemap.xml',
+    req: { path: '/sitemap.xml' },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.headers['content-type'], 'application/xml', 'content-type')
+      for (const loc of ['https://conformance.example/', 'https://conformance.example/about', 'https://conformance.example/posts/1', 'https://conformance.example/posts/a%20b']) {
+        if (!r.text.includes(`<loc>${loc}</loc>`)) throw new Error(`no <loc>${loc}</loc> in ${r.text}`)
+      }
+      for (const loc of ['/marker<', '/home<', '/posts/:id']) if (r.text.includes(loc)) throw new Error(`${loc} is listed`)
+    },
+  },
+  {
+    // The fixture has a public/robots.txt of its own: it wins over the
+    // generated one.
+    id: 'http.sitemap.own-robots-wins',
+    req: { path: '/robots.txt' },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.headers['content-type'], 'text/plain', 'content-type')
+      eq(r.text, 'User-agent: *\n', 'body')
+    },
+  },
+
+  // Route rules (contract/router, "Route rules")
+  { id: 'http.rules.body-limit-raised', req: { method: 'POST', path: '/api/conformance/upload', headers: { 'content-type': 'text/plain' }, body: 'u'.repeat(5000) }, expect: (r) => json(r, 200, { bytes: 5000 }) },
+  {
+    id: 'http.rules.body-limit-over',
+    req: { method: 'POST', path: '/api/conformance/upload', headers: { 'content-type': 'text/plain' }, body: 'u'.repeat(9000) },
+    expect: (r) => json(r, 413, { error: 'Request body too large' }),
+  },
+  { id: 'http.rules.body-limit-other-route', req: { method: 'POST', path: '/api/conformance/echo', headers: { 'content-type': 'text/plain' }, body: 'u'.repeat(5000) }, expect: (r) => json(r, 413, { error: 'Request body too large' }) },
+  {
+    id: 'http.rules.cache-page',
+    req: { path: '/about', headers: HTML },
+    expect: (r) => {
+      page(r, { contains: ['<title>About</title>'] })
+      eq(r.headers['cache-control'], 'public, max-age=60', 'cache-control')
+    },
+  },
+  { id: 'http.rules.cache-head', req: { method: 'HEAD', path: '/about', headers: HTML }, expect: (r) => eq(r.headers['cache-control'], 'public, max-age=60', 'cache-control') },
+  {
+    id: 'http.rules.cache-api',
+    req: { path: '/api/conformance/big' },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.headers['cache-control'], 'private, max-age=5', 'cache-control')
+    },
+  },
+  {
+    id: 'http.rules.cache-not-on-errors',
+    req: { path: '/about/', headers: NAV },
+    expect: (r) => {
+      eq(r.status, 404, 'status')
+      if (r.headers['cache-control'] === 'public, max-age=60') throw new Error('a 404 got the rule\'s Cache-Control')
+    },
+  },
+  { id: 'http.rules.rate-first', req: { path: '/limited/a' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+  { id: 'http.rules.rate-second', req: { path: '/limited-too' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+  {
+    id: 'http.rules.rate-over',
+    req: { path: '/limited/b/c' },
+    expect: (r) => {
+      json(r, 429, { error: 'Too many requests' })
+      const after = Number(r.headers['retry-after'])
+      if (!(after >= 3590 && after <= 3600)) throw new Error(`Retry-After ${r.headers['retry-after']}`)
+      eq(r.headers['cache-control'], 'no-store', 'cache-control')
+    },
+  },
+
   // Not found
   { id: 'http.not-found.folder', req: { path: '/docs/nope', headers: NAV }, expect: (r) => page(r, { status: 404, contains: ['<title>No such doc</title>'], props: '{}' }) },
   { id: 'http.not-found.lowercased', req: { path: '/DOCS/Nope', headers: NAV }, expect: (r) => page(r, { status: 404, contains: ['<title>No such doc</title>'] }) },
@@ -538,6 +620,11 @@ const CASES = [
     },
   },
   {
+    id: 'http.pwa.offline-pages',
+    req: { path: '/sw.js' },
+    expect: (r) => check(/"offlinePages": \{\s*"urls": \[\s*"\/about"\s*\]/.test(r.text), 'the worker keeps /about (meta offline true) for offline use'),
+  },
+  {
     id: 'http.pwa.offline',
     req: { path: '/_tylix/offline' },
     expect: (r) => {
@@ -752,6 +839,9 @@ function prepare(dir) {
     cwd: dir,
     env: { ...process.env, NODE_ENV: 'production' },
   })
+  // .tylix/config.json, as tylix build writes it for an app with a Rust or
+  // Go backend (the fixture names none): router.rules reach them through it.
+  run(process.execPath, ['--input-type=module', '-e', `import { readUserConfig, writeBackendConfig } from ${JSON.stringify(pathToFileURL(path.join(root, 'packages', 'cli', 'src', 'server', 'backendConfig.js')).href)}; await writeBackendConfig(process.cwd(), await readUserConfig(process.cwd()))`], { cwd: dir })
 }
 
 async function waitUntilUp(base, child, label) {

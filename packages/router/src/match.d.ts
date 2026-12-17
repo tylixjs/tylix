@@ -48,6 +48,9 @@ export function paramNames(pattern: string): string[]
 /** Decoded params, or null when one has a bad percent escape. */
 export function decodeParams(names: string[], values: string[]): Record<string, string> | null
 /** "/posts/:id" + { id: 7 } -> "/posts/7". Throws on a missing or empty param. */
+/** One path segment (`search` false) or a query string with its `?` (true), escaped for a Location built from the request. */
+export function encodeLocation(text: string, search: boolean): string
+
 export function buildPath(pattern: string, params?: Record<string, unknown>, search?: string | Record<string, unknown>): string
 
 export interface ParsedLocation {

@@ -193,8 +193,19 @@ export interface UserConfig {
     export?: {
         /** Default dist/static. */
         outDir?: string;
-        /** Extra pages to export, e.g. ones with parameters. */
-        paths?: string[] | ((info: { pageRoutes: string[]; routes: Array<{ method: string; pattern: string }> }) => string[] | Promise<string[]>);
+        /**
+         * Extra pages to export, e.g. ones with parameters: URLs, a function
+         * giving them, or params per route ID or path, which the sitemap
+         * uses too: `{ 'posts.$id': async () => [{ id: 1 }] }`.
+         */
+        paths?:
+            | string[]
+            | ((info: { pageRoutes: string[]; routes: Array<{ method: string; pattern: string }> }) => string[] | Promise<string[]>)
+            | Record<
+                  string,
+                  | Array<Record<string, string | number> | string | number>
+                  | ((info: { route: { id: string; path: string; params: string[] } }) => Array<Record<string, string | number> | string | number> | Promise<Array<Record<string, string | number> | string | number>>)
+              >;
         /** Paths (and everything below them) or patterns to leave out. */
         exclude?: Array<string | RegExp>;
         /** Follow links found in pages. Default true. */
@@ -239,14 +250,42 @@ export interface UserConfig {
          * answers 404 (the app still shows its _not-found page). Default false.
          */
         strictNotFound?: boolean;
+        /**
+         * Settings per route, applied by every backend: `cache`
+         * (Cache-Control for 2xx GET/HEAD answers), `rateLimit` ("20/m",
+         * per client), `bodyLimit` ("20mb", in place of MAX_BODY_BYTES).
+         * For each setting the first rule that covers the request wins.
+         */
+        rules?: Array<{
+            path: string | string[];
+            methods?: string | string[];
+            cache?: string;
+            rateLimit?: string | { max: number; window: string | number };
+            bodyLimit?: string | number;
+        }>;
+        /** The page routes as a table, in match order (contract/router, "Route table"). */
+        routes?: unknown[];
     };
+    /**
+     * sitemap.xml and robots.txt from the public pages (and export.paths for
+     * pages with params). Needs app.url, or `baseUrl`.
+     */
+    sitemap?: boolean | { baseUrl?: string; exclude?: Array<string | RegExp>; robots?: boolean | string };
     /**
      * .tyx pages: translations in app/lang/<locale>.json, used with t().
      * `default` is the locale others fall back to (default: "en" when there
      * is en.json, else the first file); `locales` limits and orders them
      * (default: every file).
      */
-    i18n?: { default?: string; locales?: string[] };
+    i18n?: {
+        default?: string;
+        locales?: string[];
+        /**
+         * Page URLs carry the locale: `true` for /fr/about (the default
+         * locale has no prefix), "all" for /en/about too.
+         */
+        prefix?: boolean | "all";
+    };
     store?: Partial<StoreConfig>;
     database?: Partial<DatabaseConfig>;
     auth?: Partial<AuthConfig> & Record<string, unknown>;

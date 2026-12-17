@@ -22,6 +22,12 @@
 //                             timings { fetch, prepare, show })
 //   snapshot().router         { routes, current, prefetch: { hovered, used,
 //                             navigations, hitRate } } for the Routes view
+//   hook.routeSnapshot()      { version, takenAt, url, route, page: { name, state } }:
+//                             the page on screen and its state, as JSON to keep
+//   hook.restore(snapshot)    goes to its URL and puts its state back
+//   hook.replay(urls, delay)  client-navigates through the URLs one by one
+//                             (no URLs: the recorded navigations);
+//                             snapshot().replay has the progress and timings
 // From the console: __TYLIX_DEVTOOLS_HOOK__.find("Counter")
 ;(function () {
   if (typeof window === 'undefined' || window.__TYLIX_DEVTOOLS_HOOK__) return
@@ -37,6 +43,7 @@
   var routeTable = [] // [{ id, path, file? }] from the router
   var currentRoute = null // { id, path, layouts? }
   var counts = { hovered: 0, used: 0, navigations: 0 } // prefetch hit rate
+  var replayState = null // { running, steps: [{ url, status, ms }], total, error }
 
   var hook = {
     version: 0,
@@ -151,7 +158,94 @@
           },
         },
         url: location.href,
+        replay: replayState ? JSON.parse(JSON.stringify(replayState)) : null,
       }
+    },
+
+    // The page on screen and its state fields, as plain JSON.
+    routeSnapshot: function () {
+      var page = null
+      records.forEach(function (rec) {
+        if (rec.kind === 'page' && (!rec.node || rec.node.isConnected !== false)) page = rec
+      })
+      var state = {}
+      if (page && page.instance.__state) {
+        keysOf(page.instance.__state).forEach(function (k) {
+          try {
+            var value = JSON.parse(JSON.stringify(plainOf(page.instance[k])))
+            if (value !== undefined) state[k] = value
+          } catch (e) {
+            // A value JSON can't hold (a function, a cycle) is left out.
+          }
+        })
+      }
+      return {
+        version: 1,
+        takenAt: new Date().toISOString(),
+        url: location.pathname + location.search + location.hash,
+        route: currentRoute,
+        page: page ? { name: page.name, state: state } : null,
+      }
+    },
+
+    // Goes to the snapshot's URL (a client navigation when the app has
+    // one) and assigns its state to the page there when it is the same page.
+    restore: function (snap) {
+      if (typeof snap === 'string') {
+        try {
+          snap = JSON.parse(snap)
+        } catch (e) {
+          return { ok: false, error: 'Not valid JSON: ' + e.message }
+        }
+      }
+      if (!snap || typeof snap.url !== 'string' || !sameSite(snap.url)) {
+        return { ok: false, error: 'A snapshot has a url on this site.' }
+      }
+      var apply = function () {
+        if (!snap.page || !snap.page.state) return
+        records.forEach(function (rec) {
+          if (rec.kind !== 'page' || rec.name !== snap.page.name) return
+          Object.keys(snap.page.state).forEach(function (k) {
+            try {
+              rec.instance[k] = snap.page.state[k]
+            } catch (e) {}
+          })
+        })
+        bump()
+      }
+      var here = location.pathname + location.search + location.hash
+      if (here === snap.url) apply()
+      else visit(snap.url, 10000).then(apply)
+      return { ok: true }
+    },
+
+    // Client-navigates through `urls` (default: the recorded navigations),
+    // waiting for each to finish, `delay` ms apart.
+    replay: function (urls, delay) {
+      if (replayState && replayState.running) return { ok: false, error: 'A replay is running.' }
+      var list = Array.isArray(urls) && urls.length
+        ? urls
+        : navigations.filter(function (e) { return e.type === 'navigate' && e.url }).map(function (e) { return e.url })
+      list = list.filter(sameSite)
+      if (!list.length) return { ok: false, error: 'Nothing to replay: no navigations recorded.' }
+      replayState = { running: true, steps: [], total: list.length, error: null }
+      bump()
+      var wait = typeof delay === 'number' && delay >= 0 ? delay : 300
+      var step = function (i) {
+        if (i >= list.length) {
+          replayState.running = false
+          bump()
+          return
+        }
+        var started = performance.now()
+        visit(list[i], 10000).then(function (status) {
+          replayState.steps.push({ url: list[i], status: status, ms: Math.round(performance.now() - started) })
+          bump()
+          setTimeout(function () { step(i + 1) }, wait)
+        })
+      }
+      step(0)
+      return { ok: true, total: list.length }
     },
 
     inspect: function (id) {
@@ -279,6 +373,50 @@
 
   function bump() {
     hook.version++
+  }
+
+  // A URL that stays on this origin once the browser reads it ("/\\x" and
+  // "//x" don't).
+  function sameSite(url) {
+    try {
+      return new URL(url, location.href).origin === location.origin
+    } catch (e) {
+      return false
+    }
+  }
+
+  // Follows a same-site URL the way a click on a link does (the client
+  // router takes it when the app has one), and resolves with how it ended:
+  // 'completed', 'failed' or 'timeout'.
+  function visit(url, timeoutMs) {
+    return new Promise(function (resolve) {
+      var done = false
+      var timer = null
+      var finish = function (status) {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        window.removeEventListener('tylix:navigate', ok)
+        window.removeEventListener('tylix:navigateerror', bad)
+        resolve(status)
+      }
+      var ok = function () { finish('completed') }
+      var bad = function () { finish('failed') }
+      window.addEventListener('tylix:navigate', ok)
+      window.addEventListener('tylix:navigateerror', bad)
+      timer = setTimeout(function () { finish('timeout') }, timeoutMs)
+      var a = document.createElement('a')
+      a.href = url
+      a.style.display = 'none'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    })
+  }
+
+  // A reactive value as plain data (the page's proxies unwrapped).
+  function plainOf(value) {
+    return runtime && runtime.toRaw ? runtime.toRaw(value) : value
   }
 
   function lookup(id) {

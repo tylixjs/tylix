@@ -20,6 +20,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { normalizeRouteRules, routeRulesFile } from '@tylix/router/rules'
 import { loadAppPermissions } from './permissions.js'
 
 export const BACKEND_CONFIG_FILE = path.join('.tylix', 'config.json')
@@ -164,6 +165,11 @@ export async function backendConfig(baseDir, userConfig = {}) {
     const value = plain(read(userConfig, key))
     if (value !== undefined) write(config, key, value)
   }
+
+  // router.rules, normalized (contract/router/README.md, "Route rules"):
+  // the binary matches and applies them, it doesn't parse "20mb".
+  const { rules } = normalizeRouteRules(read(userConfig, 'router.rules'))
+  if (rules.length) write(config, 'router.rules', routeRulesFile(rules).rules)
 
   // Roles and permissions (tylix make:permissions): the options the
   // binary needs to answer /api/me with the user's access.

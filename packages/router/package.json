@@ -48,6 +48,14 @@
       "types": "./src/table.d.ts",
       "default": "./src/table.js"
     },
+    "./locales": {
+      "types": "./src/locales.d.ts",
+      "default": "./src/locales.js"
+    },
+    "./rules": {
+      "types": "./src/rules.d.ts",
+      "default": "./src/rules.js"
+    },
     "./client": {
       "types": "./src/client.d.ts",
       "default": "./src/client.js"

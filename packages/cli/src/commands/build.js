@@ -12,6 +12,8 @@ import {
 import { runCheck } from './check.js'
 import { BUNDLE_DIR, PageBundleError, buildPageBundle, pageRenderSettings } from '../server/pageBundle.js'
 import { createPwa } from '../server/pwa.js'
+import { normalizeRouteRules } from '@tylix/router/rules'
+import { sitemapSettings, writeSeoFiles } from '../server/sitemap.js'
 import { preparePlugins } from '../server/plugins.js'
 import { backendDriver } from '../server/backends/index.js'
 import { buildBackend, describeBackend, describedRoutes } from '../server/backends/compiled.js'
@@ -205,6 +207,37 @@ async function buildCompiledBackend(baseDir, config, driver) {
   }
 }
 
+// router.rules: a rule with a mistake fails the build (the dev server
+// leaves it out with a warning). The compiled backends get the valid ones
+// in .tylix/config.json (backendConfig.js).
+export function checkRouteRules(config) {
+  const { problems } = normalizeRouteRules(config?.router?.rules)
+  for (const p of problems) console.log(`✘ ${p.message}`)
+  return problems.length === 0
+}
+
+// sitemap in tylix.config: sitemap.xml and robots.txt in .tylix/public,
+// which every backend serves after public/ (a release binary embeds them).
+// A sitemap with no address fails the build; a bad export.paths entry too.
+async function buildSitemap(baseDir, config) {
+  if (!sitemapSettings(config)) {
+    await writeSeoFiles(baseDir, {}, [])
+    return true
+  }
+  try {
+    const { collectRoutes } = await import('./routes.js')
+    const { pages } = await collectRoutes(baseDir, { api: false, config })
+    const { written, problems, count } = await writeSeoFiles(baseDir, config, pages)
+    for (const p of problems) console.log(`✘ ${p}`)
+    if (problems.length) return false
+    if (written.length) console.log(`✔ Sitemap: ${count} URL(s); ${written.join(', ')} written to .tylix/public.`)
+    return true
+  } catch (err) {
+    console.log(`✘ Sitemap: ${err.message}`)
+    return false
+  }
+}
+
 // Typechecks a hosted frontend against app/views/tsconfig.json with the
 // checker its adapter names (tsc for React, svelte-check for Svelte), run
 // from the project's own node_modules. Skipped when the tsconfig or the
@@ -281,6 +314,8 @@ export async function build() {
     }
   }
 
+  if (config && !results.includes(false)) results.push(checkRouteRules(config))
+
   if (driver === NATIVE_DRIVER) {
     if (config && !results.includes(false)) results.push(await refreshRouteRules(baseDir, config))
     // Every .tyx file is parsed (so a syntax error fails the build in
@@ -290,6 +325,7 @@ export async function build() {
     if (!results.includes(false) && config) {
       results.push(await bundlePages(baseDir, config))
     }
+    if (!results.includes(false) && config) results.push(await buildSitemap(baseDir, config))
     const backend = backendDriver(config?.backend)
     if (!results.includes(false) && backend) {
       results.push(await buildCompiledBackend(baseDir, config, backend))
@@ -302,6 +338,7 @@ export async function build() {
     if (!results.includes(false)) {
       results.push(await bundleFrontend(baseDir, driver, config))
     }
+    if (!results.includes(false) && config) results.push(await buildSitemap(baseDir, config))
     // A compiled backend serves the frontend itself (rfcs/0003): its
     // release build packs dist/client and .tylix/frontend.
     const backend = backendDriver(config?.backend)

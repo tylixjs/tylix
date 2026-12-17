@@ -390,6 +390,26 @@ pub fn pack_app(app_dir: &Path, options: &PackOptions) -> io::Result<(Vec<u8>, P
             root: "public/".into(),
         });
 
+        // What `tylix build` generates (sitemap.xml, robots.txt), after the
+        // app's own files.
+        let generated = app_dir.join(".tylix").join("public");
+        if generated.is_dir() {
+            let mut files = Vec::new();
+            walk(&generated, &mut files)?;
+            for file in files {
+                let name = format!("generated/{}", relative(&generated, &file));
+                jobs.push(Job {
+                    codec: codec_for(&name),
+                    name,
+                    raw: fs::read(&file)?,
+                });
+            }
+            mounts.push(Mount {
+                prefix: "/".into(),
+                root: "generated/".into(),
+            });
+        }
+
         // A hosted frontend's build (React, Vue, ...): its files, served
         // after public/ as the Node server does, and its document.
         let frontend = app_dir.join(".tylix").join("frontend");
@@ -600,7 +620,7 @@ pub fn build_script() {
             app_dir.join(".tylix").join("pages").display()
         );
         println!("cargo:rerun-if-changed={}", app_dir.join("public").display());
-        for watched in [".tylix/config.json", ".tylix/frontend", "dist/client", "resources/mail"] {
+        for watched in [".tylix/config.json", ".tylix/frontend", ".tylix/public", "dist/client", "resources/mail"] {
             println!("cargo:rerun-if-changed={}", app_dir.join(watched).display());
         }
     }

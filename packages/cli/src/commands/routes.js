@@ -13,6 +13,8 @@ import path from 'node:path'
 import { detectLanguage } from '@tylix/shared'
 import { createMatcher, createRedirects, parseLocation } from '@tylix/router/match'
 import { tableFromPages } from '@tylix/router/table'
+import { checkRuleCoverage, matchRouteRules, normalizeRouteRules, routeRulesFile } from '@tylix/router/rules'
+import { localePrefixSettings, localizePath } from '@tylix/router/locales'
 import { apiRouteEntries, apiRouteProblems, pageRouteTable, redirectProblems, resolveRedirects } from '../server/pageRoutes.js'
 import { discoverPages, filePathToRoute, pickNotFound } from '../server/pageSources.js'
 
@@ -33,6 +35,18 @@ async function project(baseDir) {
 }
 
 // { pages, api, problems }. api is null with { api: false }.
+// The locale prefix settings for an app with i18n.prefix (its app/lang
+// files), or null.
+async function guardedLocales(baseDir, config) {
+  try {
+    const { loadTranslations } = await import('../server/i18n.js')
+    const translations = loadTranslations(baseDir, config.i18n)
+    return translations ? localePrefixSettings({ ...config.i18n, default: translations.default }, translations.locales) : null
+  } catch {
+    return null
+  }
+}
+
 export async function collectRoutes(baseDir, { api = true, config } = {}) {
   config ??= await project(baseDir)
   const { withRouteRules } = await import('../server/routeRules.js')
@@ -51,6 +65,9 @@ export async function collectRoutes(baseDir, { api = true, config } = {}) {
     const app = await routesApp(baseDir, config)
     try {
       apiRoutes = apiRouteEntries(app.routes)
+      for (const r of app.refusedRoutes ?? []) {
+        problems.push({ code: 'plugin-protected', severity: 'error', message: `plugin ${r.plugin ?? ''} route ${r.method} ${r.pattern} is not served: ${r.reason}`, file: null, line: null, column: null })
+      }
     } finally {
       await app.close()
     }
@@ -62,7 +79,29 @@ export async function collectRoutes(baseDir, { api = true, config } = {}) {
   for (const p of resolved.problems) problems.push({ ...p, ...at(config.router?.redirects?.[p.index]?.from) })
   problems.push(...redirectProblems(resolved.redirects, table.routes, apiRoutes ?? []))
   const redirects = resolved.redirects.map((r) => ({ type: 'redirect', method: 'GET', ...r }))
-  return { pages: table.routes, api: apiRoutes, redirects, problems, config }
+  // router.rules: Cache-Control, rate limits and body limits per route.
+  const ruleSet = normalizeRouteRules(config.router?.rules)
+  const rulePath = (index) => {
+    const path = config.router?.rules?.[index]?.path
+    return Array.isArray(path) ? path[0] : path
+  }
+  for (const p of ruleSet.problems) problems.push({ ...p, severity: 'error', ...at(rulePath(p.index)) })
+  // With i18n.prefix a guarded page is also at /fr/..., which a rule can
+  // cover too.
+  const localized = config.i18n?.prefix ? await guardedLocales(baseDir, config) : null
+  const coverage = checkRuleCoverage(ruleSet.rules, {
+    pages: table.routes.flatMap((r) => {
+      const guarded = r.permissions?.length > 0 || r.auth === true || r.meta?.auth === true
+      const paths = guarded && localized ? [...new Set(localized.locales.map((l) => localizePath(localized, r.path, l)))] : [r.path]
+      return paths.map((path) => ({ path, guarded }))
+    }),
+    api: (apiRoutes ?? []).map((r) => ({ method: r.method, path: r.path, auth: r.auth === true })),
+  })
+  for (const p of coverage) problems.push({ ...p, severity: 'error', ...at(rulePath(p.index)) })
+  // meta offline on a page that needs a signed-in visitor.
+  const { offlinePageRoutes } = await import('../server/pwa.js')
+  problems.push(...offlinePageRoutes(table.routes).problems)
+  return { pages: table.routes, api: apiRoutes, redirects, rules: ruleSet.rules, problems, config }
 }
 
 // A hosted page (app/views/pages) as a row of the route table.
@@ -114,7 +153,7 @@ async function configLocator(baseDir) {
 }
 
 // The route manifest (contract/router/manifest.md).
-export function routeManifest({ pages, api, redirects }) {
+export function routeManifest({ pages, api, redirects, rules }) {
   return {
     version: ROUTE_MANIFEST_VERSION,
     pages: pages.map((r) => ({
@@ -133,6 +172,7 @@ export function routeManifest({ pages, api, redirects }) {
       ...(r.alias ? { alias: r.alias } : {}),
     })),
     ...(redirects?.length ? { redirects: redirects.map((r) => ({ from: r.from, to: r.to, status: r.status, ...(r.target !== r.to ? { target: r.target } : {}) })) } : {}),
+    ...(rules?.length ? { rules: routeRulesFile(rules).rules } : {}),
     ...(api ? { api: api.map(({ type, ...r }) => r) } : {}),
   }
 }
@@ -171,7 +211,7 @@ export async function routes(args = []) {
   const onlyPages = args.includes('--pages')
   const onlyApi = args.includes('--api')
   const result = await collectRoutes(baseDir, { api: !onlyPages })
-  const shown = { pages: onlyApi ? [] : result.pages, api: result.api, redirects: onlyApi ? [] : result.redirects }
+  const shown = { pages: onlyApi ? [] : result.pages, api: result.api, redirects: onlyApi ? [] : result.redirects, rules: result.rules }
   if (args.includes('--json')) {
     const manifest = routeManifest(shown)
     if (onlyApi) delete manifest.pages
@@ -184,7 +224,8 @@ export async function routes(args = []) {
     return
   }
   console.log(formatTable(['TYPE', 'METHOD', 'PATH', 'ID', 'AUTH', 'SOURCE'], rows))
-  const counts = [onlyApi ? null : `${result.pages.length} page route(s)`, result.api ? `${result.api.length} API route(s)` : null, !onlyApi && result.redirects.length ? `${result.redirects.length} redirect(s)` : null].filter(Boolean)
+  const ruleCount = new Set(result.rules.map((r) => r.index)).size
+  const counts = [onlyApi ? null : `${result.pages.length} page route(s)`, result.api ? `${result.api.length} API route(s)` : null, !onlyApi && result.redirects.length ? `${result.redirects.length} redirect(s)` : null, ruleCount ? `${ruleCount} route rule(s)` : null].filter(Boolean)
   console.log(`\n${counts.join(', ')}. API routes are matched first, then redirects, then pages, in this order.`)
   const errors = result.problems.filter((p) => p.severity === 'error').length
   const warnings = result.problems.length - errors
@@ -309,8 +350,9 @@ export async function routesCheck(args = []) {
 
 // What answers `url`, and why. Returns { url, pathname, matched, params,
 // error, alsoFits, notFound }.
-export async function explainRoute(baseDir, url, { pages, api, redirects = [] }) {
+export async function explainRoute(baseDir, url, { pages, api, redirects = [], rules = [] }) {
   const { pathname, search } = parseLocation(url.startsWith('/') ? url : `/${url}`)
+  const applied = matchRouteRules(rules, 'GET', pathname)
   const entries = [...(api ?? []).filter((r) => r.method === 'GET'), ...redirects.map((r) => ({ ...r, path: r.from })), ...pages]
   const matcher = createMatcher(entries.map((r) => ({ path: r.path, entry: r })))
   const hit = matcher.match(pathname)
@@ -330,7 +372,7 @@ export async function explainRoute(baseDir, url, { pages, api, redirects = [] })
     notFound = file ?? errorPage ?? null
     if (notFound) notFound = path.relative(baseDir, notFound).split(path.sep).join('/')
   }
-  return { url, pathname, matched: hit?.route.entry ?? null, params: hit?.params ?? null, error: hit?.error ?? null, alsoFits, notFound, redirect: redirect ? { status: redirect.status, location: redirect.location } : null }
+  return { url, pathname, matched: hit?.route.entry ?? null, params: hit?.params ?? null, error: hit?.error ?? null, alsoFits, notFound, redirect: redirect ? { status: redirect.status, location: redirect.location } : null, rules: applied }
 }
 
 const describeEntry = (r) =>
@@ -372,6 +414,28 @@ export async function routesExplain(args = []) {
     row('Guards', apiAuth(r) === 'no' ? 'none' : r.permissions.length ? `login, permissions ${r.permissions.join(', ')}` : 'login')
   }
   for (const [i, other] of e.alsoFits.entries()) row(i === 0 ? 'Beats' : '', `${describeEntry(other)}, which also fits but comes later`)
+  const rules = describeRules(e.rules)
+  if (rules) row('Rules', rules)
+}
+
+// What router.rules give a request, in words ("cache public, max-age=60;
+// at most 10 per 1m").
+export function describeRules(applied) {
+  const parts = []
+  if (applied?.cache !== undefined) parts.push(`Cache-Control ${applied.cache}`)
+  if (applied?.rateLimit) parts.push(`at most ${applied.rateLimit.max} per ${formatWindow(applied.rateLimit.windowMs)} per client (rule ${applied.rateLimit.index + 1})`)
+  if (applied?.bodyLimit) parts.push(`bodies up to ${formatBytes(applied.bodyLimit)}`)
+  return parts.join('; ')
+}
+
+function formatWindow(ms) {
+  for (const [unit, size] of [['d', 86_400_000], ['h', 3_600_000], ['m', 60_000], ['s', 1000]]) if (ms % size === 0) return `${ms / size}${unit}`
+  return `${ms}ms`
+}
+
+function formatBytes(bytes) {
+  for (const [unit, size] of [['gb', 1024 ** 3], ['mb', 1024 ** 2], ['kb', 1024]]) if (bytes % size === 0) return `${bytes / size}${unit}`
+  return `${bytes} bytes`
 }
 
 // tylix routes:graph: pages by layout.

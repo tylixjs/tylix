@@ -18,6 +18,50 @@ const __tylixI18n = { config: null, locale: null, holder: { v: 0 }, warned: new 
 export function __tylixI18nSetup(config) {
   __tylixI18n.config = config && Array.isArray(config.locales) && config.locales.length ? config : null
   __tylixI18n.locale = null
+  // i18n.prefix: the URL names the locale, so a navigation can change it
+  // (a layout kept mounted then shows the new locale's messages).
+  if (__tylixI18n.config && __tylixI18n.config.prefix && typeof window !== 'undefined' && window.addEventListener && !__tylixI18n.listening) {
+    __tylixI18n.listening = true
+    const follow = () => {
+      const locale = __tylixUrlLocale(location.pathname)
+      if (!locale || locale === __tylixI18n.locale) return
+      __tylixI18n.locale = locale
+      try {
+        document.documentElement.lang = locale
+        window.dispatchEvent(new CustomEvent('tylix:locale', { detail: { locale } }))
+      } catch {}
+      trigger(__tylixI18n.holder, 'v', 'set')
+    }
+    window.addEventListener('tylix:navigate', follow)
+    window.addEventListener('popstate', follow)
+  }
+}
+
+// i18n.prefix: the locale a path names (/fr/about -> "fr"), the default
+// for a path without one, or null without prefixes.
+function __tylixUrlLocale(pathname) {
+  const config = __tylixI18n.config
+  if (!config || !config.prefix) return null
+  const first = String(pathname || '/').split('/')[1]
+  return config.locales.indexOf(first) !== -1 ? first : config.default || config.locales[0]
+}
+
+// The path without its locale prefix (/fr/about -> /about, /fr -> /).
+function __tylixStripLocale(pathname) {
+  const config = __tylixI18n.config
+  const parts = String(pathname || '/').split('/')
+  if (!config || !config.prefix || config.locales.indexOf(parts[1]) === -1) return pathname
+  return '/' + parts.slice(2).join('/')
+}
+
+// A page path for a locale (the current one when none is given):
+// /about -> /fr/about; the default has no prefix unless every locale has.
+function __tylixLocalizePath(path, locale) {
+  const config = __tylixI18n.config
+  if (!config || !config.prefix) return path
+  const l = locale || __tylixCurrentLocale()
+  if (config.prefix !== 'all' && l === (config.default || config.locales[0])) return path
+  return path === '/' ? '/' + l : '/' + l + path
 }
 
 function __tylixLocaleCookie() {
@@ -44,6 +88,11 @@ function __tylixPickLocale() {
   const config = __tylixI18n.config
   if (!config) return 'en'
   const locales = config.locales
+  // i18n.prefix: the URL decides.
+  if (config.prefix && typeof location !== 'undefined') {
+    const fromUrl = __tylixUrlLocale(location.pathname)
+    if (fromUrl) return fromUrl
+  }
   // On the server: the locale renderOnServer chose for the <html lang> it
   // already sent.
   const chosen = typeof window !== 'undefined' && window.__TYLIX_RENDER_LOCALE__ ? __tylixMatchLocale(window.__TYLIX_RENDER_LOCALE__, locales) : null
@@ -98,6 +147,13 @@ export function setLocale(locale) {
     document.cookie = `tylix_locale=${encodeURIComponent(found)}; path=/; max-age=31536000; samesite=lax`
   } catch {}
   if (found === __tylixCurrentLocale()) return found
+  // i18n.prefix: the locale lives in the URL, so go to this page's URL in it.
+  if (config.prefix && typeof location !== 'undefined') {
+    const target = __tylixLocalizePath(__tylixStripLocale(location.pathname), found) + location.search + location.hash
+    if (typeof navigateTo === 'function') navigateTo(target)
+    else location.assign(target)
+    return found
+  }
   __tylixI18n.locale = found
   try {
     document.documentElement.lang = found

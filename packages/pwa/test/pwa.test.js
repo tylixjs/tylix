@@ -153,3 +153,102 @@ test('client: an inert instance without a window', async () => {
   instance.subscribe(() => calls++)()
   assert.equal(calls, 1)
 })
+
+// The worker in a sandbox: fake caches, fetch and events.
+function runWorker(options, network) {
+  const store = new Map() // cache name -> Map(key -> Response)
+  const listeners = {}
+  const keyOf = (r) => (typeof r === 'string' ? r : new URL(r.url).pathname + new URL(r.url).search)
+  const cacheApi = (name) => {
+    if (!store.has(name)) store.set(name, new Map())
+    const m = store.get(name)
+    return {
+      put: async (r, res) => void m.set(keyOf(r), res),
+      match: async (r) => m.get(keyOf(r))?.clone(),
+      add: async (r) => m.set(keyOf(r), await sandbox.fetch(r)),
+      keys: async () => [...m.keys()],
+      delete: async (k) => m.delete(k),
+    }
+  }
+  const requests = []
+  const sandbox = {
+    console,
+    URL,
+    Request: class extends Request {
+      constructor(input, init) {
+        super(new URL(input, 'https://app.test'), init)
+      }
+    },
+    Response,
+    self: { location: new URL('https://app.test/'), addEventListener: (t, f) => (listeners[t] = f), skipWaiting() {}, clients: { claim: async () => {} } },
+    caches: {
+      open: async (n) => cacheApi(n),
+      match: async (r) => {
+        for (const n of store.keys()) {
+          const hit = await cacheApi(n).match(r)
+          if (hit) return hit
+        }
+      },
+      keys: async () => [...store.keys()],
+      delete: async (n) => store.delete(n),
+    },
+    fetch: async (r) => {
+      const req = r instanceof Request ? r : new Request(new URL(r, 'https://app.test'))
+      requests.push({ path: new URL(req.url).pathname, credentials: req.credentials })
+      const res = await network(req)
+      Object.defineProperty(res, 'type', { value: 'basic' })
+      return res
+    },
+  }
+  vm.runInNewContext(serviceWorker(options), sandbox)
+  const pending = []
+  const fire = async (type, extra = {}) => {
+    let responded
+    const event = { ...extra, waitUntil: (p) => pending.push(p), respondWith: (p) => (responded = p) }
+    listeners[type](event)
+    await Promise.all(pending.splice(0))
+    const res = await responded
+    await Promise.all(pending.splice(0))
+    return res
+  }
+  const navigate = (path) => {
+    const request = new Request(`https://app.test${path}`)
+    Object.defineProperty(request, 'mode', { value: 'navigate' })
+    return fire('fetch', { request })
+  }
+  return { fire, navigate, requests, store }
+}
+
+const html = (body, headers = {}) => new Response(body, { headers: { 'Content-Type': 'text/html', ...headers } })
+
+test('worker: offline pages are cached without cookies and served offline', async () => {
+  let online = true
+  const sw = runWorker({ offline: null, offlinePages: { urls: ['/about'], patterns: ['^/docs/[^/]+$'] } }, async (req) => {
+    if (!online) throw new TypeError('offline')
+    const path = new URL(req.url).pathname
+    return html(`${path} ${req.credentials === 'omit' ? 'guest' : 'signed-in'}`)
+  })
+  await sw.fire('install')
+  assert.deepEqual(
+    sw.requests.filter((r) => r.path === '/about').map((r) => r.credentials),
+    ['omit'],
+  )
+  // Online: the network's answer, with the visitor's cookies.
+  assert.equal(await (await sw.navigate('/about')).text(), '/about signed-in')
+  // A page with params is cached after a visit.
+  assert.equal(await (await sw.navigate('/docs/intro')).text(), '/docs/intro signed-in')
+  online = false
+  assert.equal(await (await sw.navigate('/about')).text(), '/about guest')
+  assert.equal(await (await sw.navigate('/docs/intro')).text(), '/docs/intro guest')
+  // Other pages get the offline page.
+  const other = await sw.navigate('/account')
+  assert.equal(other.status, 503)
+  const unseen = await sw.navigate('/docs/other')
+  assert.equal(unseen.status, 503)
+})
+
+test('worker: a no-store page is not kept', async () => {
+  const sw = runWorker({ offline: null, offlinePages: { urls: ['/about'] } }, async () => html('x', { 'Cache-Control': 'no-store' }))
+  await sw.fire('install')
+  assert.equal([...(sw.store.get([...sw.store.keys()].find((k) => k.startsWith('tylix-offline-'))) ?? new Map()).keys()].length, 0)
+})

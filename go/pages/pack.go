@@ -374,6 +374,22 @@ func BuildPack(appDir string, options PackOptions) ([]byte, PackSummary, error) 
 		}
 		mounts = append(mounts, Mount{"/", "public/"})
 
+		// What tylix build generates (sitemap.xml, robots.txt), after the
+		// app's own files.
+		generated := filepath.Join(appDir, ".tylix", "public")
+		if isDir(generated) {
+			files, err := walk(generated)
+			if err != nil {
+				return nil, summary, err
+			}
+			for _, file := range files {
+				if err := add("generated/"+relative(generated, file), file, ""); err != nil {
+					return nil, summary, err
+				}
+			}
+			mounts = append(mounts, Mount{"/", "generated/"})
+		}
+
 		// A hosted frontend's build: its files, served after public/ as
 		// the Node server does, and its document.
 		frontend := filepath.Join(appDir, ".tylix", "frontend")

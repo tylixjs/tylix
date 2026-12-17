@@ -76,6 +76,8 @@ function __tylixHref(to, params, search) {
     })
     .join('/')
   if (missing.length) throw new Error('href("' + to + '") needs ' + missing.map(function (m) { return '"' + m + '"' }).join(', '))
+  // i18n.prefix: the page in the current locale (/fr/posts/7).
+  if (typeof __tylixLocalizePath === 'function') path = __tylixLocalizePath(path)
   return path + query
 }
 

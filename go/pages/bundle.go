@@ -185,6 +185,29 @@ func (b *Bundle) MatchPage(path string) (*Match, error) {
 	return matchPage(b.routes, path)
 }
 
+// LocatePage is the page for a request path with i18n.prefix
+// (contract/router/README.md, "Locale prefixes"): the page and its
+// locale, or a redirect (Status not 0). Without locale settings it is
+// MatchPage. ok false: no page.
+func (b *Bundle) LocatePage(path, search string) (res router.Localized[*Match], ok bool, err error) {
+	var settings *router.LocalePrefix
+	if lp := b.manifest.LocalePrefix; lp != nil && len(lp.Locales) > 0 {
+		settings = lp
+	}
+	res, ok = router.MatchLocalized(settings, func(p string) (*Match, bool) {
+		if err != nil {
+			return nil, false
+		}
+		m, e := matchPage(b.routes, p)
+		if e != nil {
+			err = e
+			return nil, true
+		}
+		return m, m != nil
+	}, path, search)
+	return res, ok, err
+}
+
 // RedirectFor is the redirect for a GET or HEAD request no app route took,
 // checked before pages: its status and Location (the query string kept).
 func (b *Bundle) RedirectFor(path, search string) (status int, location string, ok bool) {

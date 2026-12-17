@@ -26,6 +26,11 @@
         </section>
         <section>
           <h2>Routes</h2>
+          <div class="route-tools">
+            <button id="route-snapshot" type="button" title="The page on screen and its state, as JSON to keep or restore">Snapshot</button>
+            <button id="route-replay" type="button" title="Client-navigate again through the navigations recorded below">Replay navigations</button>
+          </div>
+          <div id="route-replay-status" class="route-replay" aria-live="polite"></div>
           <div id="route-current" class="route-current"></div>
           <ul id="routes" class="routes"></ul>
         </section>

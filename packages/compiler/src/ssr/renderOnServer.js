@@ -216,6 +216,23 @@ function documentLocales(html, end) {
   return locales.length ? locales : null
 }
 
+// i18n.prefix ("except-default" or "all"): the URL names the locale.
+function documentLocalePrefix(html, end) {
+  const tag = HTML_TAG.exec(html.slice(0, end))
+  const mode = tag && /\sdata-tylix-locale-prefix="(except-default|all)"/i.exec(tag[0])
+  return mode ? mode[1] : null
+}
+
+// /fr/about -> "fr" when fr is a locale; the default (the first) otherwise.
+function urlLocale(locales, url) {
+  let pathname = '/'
+  try {
+    pathname = new URL(url, 'http://localhost').pathname
+  } catch {}
+  const first = pathname.split('/')[1]
+  return locales.includes(first) ? first : locales[0]
+}
+
 function pickLocale(locales, cookie, languages) {
   const fromCookie = matchLocale(cookie, locales)
   if (fromCookie) return fromCookie
@@ -266,7 +283,7 @@ export async function renderPageOnServer({
   const visitorLocale = typeof locale === 'string' && /^[A-Za-z0-9-]{1,35}$/.test(locale) ? locale : ''
   const languages = acceptedLanguages(language)
   const locales = documentLocales(html, page.app)
-  const renderLocale = locales ? pickLocale(locales, visitorLocale, languages) : ''
+  const renderLocale = locales ? (documentLocalePrefix(html, page.app) ? urlLocale(locales, url) : pickLocale(locales, visitorLocale, languages)) : ''
   if (head && renderLocale) head.head = withLang(head.head, renderLocale)
   // Sent before the render, unless the page holds it: with required loads
   // its answer may be an error page instead (codegen/generateHead.js).

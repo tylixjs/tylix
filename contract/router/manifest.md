@@ -70,6 +70,10 @@ its own `route`, `file` and `params`.
 
 `redirects` lists `router.redirects` (README.md, "Redirects"), the valid ones, in order, with `to` as a path. `target` is the route ID it was written as, when it was one. Absent when there are none. The page bundle carries them too, as `{ from, to, status }`, for servers.
 
+## Rules
+
+`rules` lists `router.rules` (README.md, "Route rules"), the valid ones, in the form servers read: one entry per path, with `index` the rule's place in the config. Absent when there are none. `tylix routes:explain` shows the settings a URL gets.
+
 ## API routes
 
 `api` lists the API routes in registration order (first registered wins).
@@ -102,6 +106,10 @@ one.
 | `api-unreachable` | warning | An earlier API route of the same method matches every URL this one does. |
 | `to-path`, `to-param`, `status`, `loop`, `unknown-id` | error | A redirect that can't be used (README.md, "Redirects"). |
 | `chain`, `shadowed-by-redirect`, `redirect-shadowed-by-api` | warning | A redirect to another redirect, a page a redirect hides, a redirect an API route hides. |
+| `rules-type`, `rule-type`, `rule-key`, `rule-path`, `rule-method`, `rule-cache`, `rule-rate`, `rule-body`, `rule-empty` | error | A rule that can't be used (README.md, "Route rules"). |
+| `plugin-protected` | error | A plugin route that was not registered (README.md, "Plugin routes"). |
+| `offline-guarded` | error | `meta offline` on a page that needs a signed-in visitor (README.md, "Offline pages"). |
+| `cache-public-guarded` | error | A rule's shared-cache `Cache-Control` on a page or `GET` API route that needs a signed-in visitor. |
 
 `tylix routes:check --compare` matches sampled URLs with both the way
 pages have always been served (`contract/pages`: the list scanned in order)

@@ -28,6 +28,7 @@ use crate::maintenance::{MAINTENANCE_FILE, Maintenance};
 use crate::render::{LoadFuture, PagePart, RenderOptions, RenderOutcome, RenderPool};
 use crate::request::{RequestInfo, request_host, request_info};
 use crate::router::Router;
+use crate::rules::{RuleCounts, rules_from_config};
 use crate::status_page::{StatusPage, Tone};
 
 /// A browser navigation for a hosted frontend's document (see
@@ -52,6 +53,10 @@ type Layer = Box<dyn FnOnce(axum::Router) -> axum::Router + Send>;
 
 pub(crate) struct Inner {
     pub(crate) config: ServerConfig,
+    // router.rules (contract/router/README.md, "Route rules"), from
+    // .tylix/config.json, and the requests counted against them.
+    pub(crate) rules: tylix_router::RouteRules,
+    rule_counts: RuleCounts,
     pages: Option<Bundle>,
     assets: Assets,
     checks: Vec<(String, Check)>,
@@ -409,7 +414,7 @@ impl Inner {
         if pages.redirect_for(path, "").is_some() {
             return not_found();
         }
-        let Ok(Some(page)) = pages.match_page(path) else { return not_found() };
+        let Ok(Some(tylix_router::Localized::Page(page, _))) = pages.locate_page(path, "") else { return not_found() };
         // Server-Timing: `page` builds the document, `render` runs it with
         // its loads (as Node and Go).
         let started = std::time::Instant::now();
@@ -790,9 +795,19 @@ impl Inner {
                 }
             }
             if let Some(pages) = &self.pages {
-                match pages.match_page(&info.path) {
+                let search = info.url.find('?').map_or("", |at| &info.url[at..]);
+                match pages.locate_page(&info.path, search) {
                     Err(_) => return failure_response(Failure::BadRequest),
-                    Ok(Some(page)) => {
+                    // i18n.prefix: the URL with (or without) the locale.
+                    Ok(Some(tylix_router::Localized::Redirect(status, location))) => {
+                        let mut res = Response::new(Body::empty());
+                        *res.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::FOUND);
+                        if let Ok(location) = HeaderValue::from_str(&location) {
+                            res.headers_mut().insert(header::LOCATION, location);
+                        }
+                        return res;
+                    }
+                    Ok(Some(tylix_router::Localized::Page(page, _))) => {
                         // The page's `permissions` block, on client
                         // navigation (contract/pages/guards.md).
                         if !page.permissions.is_empty()
@@ -949,11 +964,22 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
     req.extensions_mut().insert(info.clone());
     let request_headers = req.headers().clone();
 
+    let applied = shared.rules.find(info.method.as_str(), &info.path);
+    let rule_cache = applied.cache.filter(|_| info.method == Method::GET || info.method == Method::HEAD);
     let mut res = if shared.is_cross_site_write(req.method(), req.headers()) {
         json_response(StatusCode::FORBIDDEN, json!({ "error": "Cross-site request blocked." }))
     } else if let Some(down) = shared.maintenance.holds(&info, req.headers()) {
         // "tylix off": the site is offline and this visitor isn't let through.
         shared.maintenance.respond(down, &info, req).await
+    } else if let Some(retry_after) = applied
+        .rate_limit
+        .and_then(|(limit, index)| shared.rule_counts.check(index, limit, &info.ip).err())
+    {
+        // A rule's rate limit is used up for this client.
+        let mut res = json_response(StatusCode::TOO_MANY_REQUESTS, json!({ "error": "Too many requests" }));
+        res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        res
     } else {
         match AssertUnwindSafe(next.run(req)).catch_unwind().await {
             Ok(res) => res,
@@ -999,6 +1025,13 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
         };
     }
     shared.apply_security_headers(&info, res.headers_mut());
+    // A rule's Cache-Control replaces whatever the route or server set.
+    if let Some(cache) = rule_cache
+        && (res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED)
+        && let Ok(value) = HeaderValue::from_str(cache)
+    {
+        res.headers_mut().insert(header::CACHE_CONTROL, value);
+    }
     let res = compress_json(res, &request_headers, shared.config.compress_min_bytes).await;
     if res.extensions().get::<Streamed>().is_some() {
         let (parts, body) = res.into_parts();
@@ -1411,6 +1444,15 @@ impl App {
         let dir = dir.as_ref();
         self.maintenance_file = dir.join(MAINTENANCE_FILE);
         self.app_root = Some(dir.to_path_buf());
+        // The folder's resolved tylix.config (router.rules,
+        // frontend.protected, ...), when tylix dev or tylix build wrote one.
+        if dir != Path::new(".") {
+            match AppConfig::load(dir) {
+                Some(Ok(config)) => self.apply_config(config),
+                Some(Err(err)) => self.errors.push(err),
+                None => {}
+            }
+        }
         let pages = dir.join(".tylix").join("pages");
         if pages.join("manifest.json").exists() {
             match Bundle::from_dir(&pages) {
@@ -1492,6 +1534,7 @@ impl App {
         if !self.errors.is_empty() {
             return Err(io::Error::other(self.errors.join("\n")));
         }
+        let rules = rules_from_config(self.env.config("router.rules")).map_err(io::Error::other)?;
         // APP_DEBUG: crashes are placed (file, line, stack) in their answer.
         if self.config.debug {
             crate::trace::enable();
@@ -1566,6 +1609,8 @@ impl App {
         }
         let shared = Shared(Arc::new(Inner {
             config: self.config,
+            rules,
+            rule_counts: RuleCounts::default(),
             pages: self.pages,
             assets: self.assets,
             checks: self.checks,

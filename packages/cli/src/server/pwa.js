@@ -62,6 +62,53 @@ async function precacheList(baseDir, { production }) {
   return out
 }
 
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+// Pages with `meta offline true` (RT10): { urls, patterns, problems }.
+// Pages without params are cached when the worker installs, the others
+// after a visit. A page that needs a signed-in visitor can't be offline
+// (`offline-guarded`): its copy is fetched without cookies.
+export function offlinePageRoutes(pages) {
+  const urls = []
+  const patterns = []
+  const problems = []
+  for (const route of pages) {
+    if (route.meta?.offline !== true) continue
+    if (route.permissions?.length || route.auth === true || route.meta?.auth === true) {
+      if (!route.alias) {
+        problems.push({
+          code: 'offline-guarded',
+          severity: 'error',
+          message: `${route.source ?? route.path}: "offline" works for public pages only; this one needs a signed-in visitor (its offline copy is fetched without cookies)`,
+          file: route.source ?? null,
+          line: 1,
+          column: 1,
+        })
+      }
+      continue
+    }
+    if (route.params?.length) {
+      patterns.push('^' + route.path.split('/').map((seg) => (seg.startsWith(':') ? '[^/]+' : escapeRegExp(seg))).join('/') + '$')
+    } else {
+      urls.push(route.path)
+    }
+  }
+  return { urls: [...new Set(urls)], patterns: [...new Set(patterns)], problems }
+}
+
+async function offlinePages(baseDir, config) {
+  try {
+    const { collectRoutes } = await import('../commands/routes.js')
+    const { pages } = await collectRoutes(baseDir, { api: false, config })
+    const { urls, patterns, problems } = offlinePageRoutes(pages)
+    for (const p of problems) console.warn(`[pwa] ${p.message}. It is left out.`)
+    return { urls, patterns }
+  } catch (err) {
+    console.warn(`[pwa] Offline pages could not be listed: ${err.message}`)
+    return { urls: [], patterns: [] }
+  }
+}
+
 export async function createPwa(baseDir, config, { production }) {
   if (!config?.pwa) return null
   const userOptions = config.pwa === true ? {} : config.pwa
@@ -87,9 +134,11 @@ export async function createPwa(baseDir, config, { production }) {
 
   const files = await precacheList(baseDir, { production })
   const precache = [...files.map((f) => f.url), ...(userOptions.precache ?? [])]
+  // Only a worker that runs needs them (production, or pwa.dev).
+  const offlineRoutes = production || userOptions.dev === true ? await offlinePages(baseDir, config) : { urls: [], patterns: [] }
   const version = crypto
     .createHash('sha256')
-    .update(JSON.stringify({ files, userOptions }))
+    .update(JSON.stringify({ files, userOptions, offlineRoutes }))
     .digest('hex')
     .slice(0, 12)
 
@@ -101,6 +150,10 @@ export async function createPwa(baseDir, config, { production }) {
     offline,
     precache,
     version,
+    offlinePages: {
+      urls: [...offlineRoutes.urls, ...(userOptions.offlinePages?.urls ?? [])],
+      patterns: [...offlineRoutes.patterns, ...(userOptions.offlinePages?.patterns ?? [])],
+    },
   })
   const registerWorker = production || options.dev
 

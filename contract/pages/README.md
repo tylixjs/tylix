@@ -99,6 +99,7 @@ every platform.
 | `ssr` | `true` with `ssr: true` in `tylix.config`: pages are rendered on the server (below). Absent or `false` otherwise. |
 | `builtWith`, `fingerprint`, `inputs`, `extraInputs`, `stylesheets` | Freshness, for servers that run next to the sources (below). |
 | `redirects` | `router.redirects`, route IDs turned into paths: `[{ "from", "to", "status" }]`. Apply them to `GET` and `HEAD` before pages, as `contract/router/README.md` ("Redirects") says. Absent when there are none (bundles built after 2.6.0). |
+| `localePrefix` | `i18n.prefix`: `{ "locales", "default", "mode" }`. Page URLs may start with a locale (`contract/router/README.md`, "Locale prefixes"). Absent without it (bundles built after 2.6.0). |
 | `buildId` | Names the build: the first 16 characters of `fingerprint`, so the same sources and settings give the same ID (bundles built after 2.6.0). |
 
 ## The props slot

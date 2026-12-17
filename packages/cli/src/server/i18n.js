@@ -80,7 +80,9 @@ export function loadTranslations(baseDir, i18nConfig = undefined) {
   if (!locales.includes(fallback)) throw new Error(`tylix.config i18n.default: "${fallback}" is not one of the locales (${locales.join(', ')})`)
   // The default first: it is the one every other falls back to.
   const ordered = [fallback, ...locales.filter((l) => l !== fallback)]
-  return { default: fallback, locales: ordered, messages: Object.fromEntries(ordered.map((l) => [l, messages[l]])) }
+  // i18n.prefix: page URLs carry the locale (/fr/about; "all": /en/about too).
+  const prefix = i18nConfig?.prefix ? (i18nConfig.prefix === 'all' ? 'all' : 'except-default') : null
+  return { default: fallback, locales: ordered, ...(prefix ? { prefix } : {}), messages: Object.fromEntries(ordered.map((l) => [l, messages[l]])) }
 }
 
 // For tylix check: keys the other locales lack (they fall back to the

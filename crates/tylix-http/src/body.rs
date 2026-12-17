@@ -80,7 +80,12 @@ pub(crate) async fn read_body(State(shared): State<Shared>, req: Request, next: 
         parts.extensions.insert(JsonBody(json!({})));
         return next.run(Request::from_parts(parts, Body::empty())).await;
     }
-    let max = shared.config.max_body_bytes;
+    // router.rules' bodyLimit for this route, else MAX_BODY_BYTES.
+    let max = shared
+        .rules
+        .find(parts.method.as_str(), parts.uri.path())
+        .body_limit
+        .map_or(shared.config.max_body_bytes, |n| n as usize);
     let declared = parts
         .headers
         .get(header::CONTENT_LENGTH)

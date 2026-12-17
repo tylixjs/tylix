@@ -123,6 +123,9 @@ func AssetsFromDir(appDir string) *Assets {
 		}
 	}
 	a.mounts = append(a.mounts, mount{prefix: "/", dir: filepath.Join(appDir, "public")})
+	// What tylix build generates (sitemap.xml, robots.txt), after the app's
+	// own files.
+	a.mounts = append(a.mounts, mount{prefix: "/", dir: filepath.Join(appDir, ".tylix", "public")})
 	if isFile(filepath.Join(appDir, ".tylix", "frontend", "manifest.json")) {
 		a.mounts = append(a.mounts, mount{prefix: "/", dir: filepath.Join(appDir, "dist", "client")})
 	}

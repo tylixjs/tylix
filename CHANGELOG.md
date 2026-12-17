@@ -293,6 +293,48 @@ All Tylix packages share one version number and are released together.
   is a route group in Tylix, not a private folder) and "Coming from
   Laravel".
 
+### New: route rules, sitemaps, locale prefixes and offline pages
+- `router.rules` in `tylix.config` sets a `Cache-Control`, a rate limit
+  or a body limit per route, and Node, Rust and Go all apply it:
+  ```js
+  router: {
+    rules: [
+      { path: '/api/uploads', methods: ['POST'], bodyLimit: '20mb', rateLimit: '10/m' },
+      { path: '/docs/**', cache: 'public, max-age=300' },
+    ],
+  }
+  ```
+  Over the limit, the answer is `429` with `Retry-After`. A body that's
+  too big gets the usual `413`. `tylix routes:check` and `tylix build`
+  report mistakes, including a public cache on a guarded page.
+  `routes:explain` lists the rules that apply to a URL.
+- `sitemap: true` (or `{ baseUrl, exclude, robots }`) makes `sitemap.xml`
+  and `robots.txt` from the public pages. A page with params is listed
+  once for each entry of its `export.paths`, which now also accepts an
+  object keyed by route ID: `{ 'posts.$id': async () => [...] }`.
+  `tylix build` writes the files to `.tylix/public`, and every backend
+  serves that folder after `public/`. `tylix export` exports the same
+  paths.
+- `i18n: { prefix: true }` puts the locale in page URLs: `/fr/about`.
+  The default locale has no prefix, unless you set `prefix: 'all'`. All
+  three backends serve them and redirect `/en/about` to `/about`. In the
+  page, the URL decides the locale. `href()` stays in the current locale,
+  `setLocale()` goes to the same page in the new one, and the sitemap
+  lists each page once per locale. Native `.tyx` pages only for now.
+- `meta offline true` on a public page keeps a copy of it in the service
+  worker, so it opens offline. The copy is fetched without cookies, so it
+  never holds a signed-in visitor's data. Needs `pwa` in `tylix.config`.
+- A plugin's `routes()` can no longer register a route that could answer
+  for a guarded app route or page, or for Tylix's own paths (`/_tylix`,
+  `/health`, `/api/auth/...`, ...). Such a route is skipped with a warning
+  and reported by `tylix routes:check`.
+- Tylix DevTools: Snapshot copies the URL, the route and the page's state
+  as JSON. Restore goes back to it, including after a reload or from a
+  snapshot someone else sent you. Replay navigations runs the recorded
+  client navigations again and times each one.
+- Rust and Go: an app served from another folder (`.app_dir(dir)` in
+  Rust, `app.AppDir(dir)` in Go) now reads that folder's `.tylix/config.json`.
+
 ### Editor: folder icons for 82 kinds of folder
 - The **Tylix Icons** theme in the VS Code extension gives folders a
   colour and a glyph per kind: pages, components, layouts, routes, API,

@@ -30,13 +30,17 @@ func toWellFormed(b []byte) []byte {
 // readBody reads the body of a request a route matched, once, as readBody
 // in @tylix/core does: 413 over MAX_BODY_BYTES, 400 for invalid JSON. The
 // response is nil when the body was read.
-func (s *server) readBody(r *http.Request) (raw []byte, body any, res *response) {
+func (s *server) readBody(r *http.Request, path string) (raw []byte, body any, res *response) {
 	empty := &ordered.Object{}
 	// HTTP/1.1: a request has a body only when it says so.
 	if r.ContentLength == 0 {
 		return nil, empty, nil
 	}
+	// router.rules' bodyLimit for this route, else MAX_BODY_BYTES.
 	max := s.config.MaxBodyBytes
+	if limit := s.rules.Find(r.Method, path).BodyLimit; limit != nil {
+		max = *limit
+	}
 	if r.ContentLength > max {
 		return nil, nil, tooLarge()
 	}

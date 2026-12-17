@@ -196,6 +196,7 @@ function runtimeFor(engine) {
 function i18nSetup(i18n) {
   if (!i18n || !Array.isArray(i18n.locales) || i18n.locales.length === 0) return ''
   const config = { default: i18n.default ?? i18n.locales[0], locales: i18n.locales, messages: i18n.messages ?? {}, warn: i18n.warn === true }
+  if (i18n.prefix === 'all' || i18n.prefix === 'except-default') config.prefix = i18n.prefix
   return `__tylixI18nSetup(${JSON.stringify(config).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')});`
 }
 
@@ -224,7 +225,9 @@ function withLocales(shell, i18n) {
   return shell.replace(/<html(?=[\s>])[^>]*>/i, (tag) => {
     if (/\sdata-tylix-locales\s*=/i.test(tag)) return tag
     const lang = /\slang\s*=/i.test(tag) ? '' : ` lang="${fallback}"`
-    return tag.replace(/^<html/i, `<html${lang} data-tylix-locales="${locales.join(' ')}"`)
+    // i18n.prefix: the locale comes from the URL (/fr/about).
+    const prefix = i18n.prefix === 'all' || i18n.prefix === 'except-default' ? ` data-tylix-locale-prefix="${i18n.prefix}"` : ''
+    return tag.replace(/^<html/i, `<html${lang} data-tylix-locales="${locales.join(' ')}"${prefix}`)
   })
 }
 

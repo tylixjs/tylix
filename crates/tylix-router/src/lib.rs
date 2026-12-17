@@ -24,15 +24,51 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
+mod locales;
+mod rules;
 mod text;
+
+pub use locales::{LocaleMode, LocalePrefix, Localized, match_localized};
+pub use rules::{Applied, RateLimit, RouteRule, RouteRules, rule_path_matches};
 
 pub use text::{decode_uri_component, encode_uri_component, parse_query, stringify_query};
 
 // ---- the tree ----
 
+// The tree's static children. Only the app's own patterns are ever
+// inserted, so a request path can't crowd a bucket: a fast fixed hash
+// (Fx, as rustc uses) is safe here and much cheaper than SipHash on short
+// segments.
+#[derive(Debug, Default, Clone, Copy)]
+struct FxHasher(u64);
+
+impl std::hash::Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for c in chunks {
+            let word = u64::from_le_bytes(*c);
+            self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(K);
+        }
+        for &b in rest {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(K);
+        }
+    }
+
+    fn write_u8(&mut self, b: u8) {
+        self.write(&[b]);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FxBuild = std::hash::BuildHasherDefault<FxHasher>;
+
 #[derive(Debug, Clone, Default)]
 struct Node {
-    statics: HashMap<String, Node>,
+    statics: HashMap<String, Node, FxBuild>,
     param: Option<Box<Node>>,
     /// (order, value): the route of this shape with the lowest order.
     entry: Option<(usize, usize)>,
@@ -131,6 +167,9 @@ pub struct Router {
     patterns: Vec<String>,
     names: Vec<Vec<String>>,
     ids: HashMap<String, usize>,
+    // Paths without params that the tree answers with that route: a
+    // lookup found here skips the tree.
+    exact: HashMap<String, usize>,
 }
 
 /// A table [`validate_routes`] finds errors in.
@@ -207,6 +246,18 @@ impl Router {
             }
             router.patterns.push(path);
         }
+        for index in 0..router.patterns.len() {
+            let path = &router.patterns[index];
+            if !router.names[index].is_empty() || router.exact.contains_key(path) {
+                continue;
+            }
+            let segments: Vec<&str> = path.split('/').collect();
+            if let Some(((_, found), _)) = router.root.find(&segments, &mut Vec::new())
+                && found == index
+            {
+                router.exact.insert(path.clone(), index);
+            }
+        }
         Ok(router)
     }
 
@@ -226,6 +277,9 @@ impl Router {
 
     /// The route at `index` and its params' raw (still encoded) segments.
     pub fn find_raw<'p>(&self, path: &'p str) -> Option<(usize, Vec<&'p str>)> {
+        if let Some(&index) = self.exact.get(path) {
+            return Some((index, Vec::new()));
+        }
         let segments: Vec<&str> = path.split('/').collect();
         self.root
             .find(&segments, &mut Vec::new())

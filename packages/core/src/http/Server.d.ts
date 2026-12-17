@@ -75,6 +75,23 @@ export interface ServerOptions {
   maxBodyBytes?: number
 
   /**
+   * `router.rules`, as `normalizeRouteRules` from `@tylix/router/rules`
+   * gives them: Cache-Control, rate limits and body limits per route.
+   */
+  routeRules?: import('@tylix/router/rules').RouteRule[]
+
+  /**
+   * A GET or HEAD request routed by another path than its own (i18n.prefix:
+   * `/fr/about` is the page `/about`, `req.locale` "fr"), or redirected.
+   */
+  resolveTarget?: (req: any) =>
+    | null
+    | undefined
+    | { target: string; locale?: string | null }
+    | { redirect: { status: number; location: string } }
+    | Promise<null | undefined | { target: string; locale?: string | null } | { redirect: { status: number; location: string } }>
+
+  /**
    * How long an idle keep-alive connection stays open, in ms (headers
    * must arrive within this plus a second). Keep it above the idle
    * timeout of any load balancer in front. Default KEEP_ALIVE_TIMEOUT_MS,

@@ -66,7 +66,7 @@ async function build(source = Page, i18n = I18N, { shellFile = missing } = {}) {
   return { assets, html, readAsset }
 }
 
-async function open(html, assets, { languages = ['en-US'], cookie = '' } = {}) {
+async function open(html, assets, { languages = ['en-US'], cookie = '', url = 'http://localhost/' } = {}) {
   const files = new Map([
     [ASSETS_PATH + assets.runtime.file, assets.runtime.code],
     [ASSETS_PATH + assets.app.file, assets.app.code],
@@ -77,7 +77,7 @@ async function open(html, assets, { languages = ['en-US'], cookie = '' } = {}) {
   for (const level of ['error', 'warn']) virtualConsole.on(level, (...a) => logs.push(level + ' ' + a.join(' ')))
   const dom = new JSDOM(html, {
     runScripts: 'dangerously',
-    url: 'http://localhost/',
+    url,
     pretendToBeVisual: true,
     virtualConsole,
     resources: {
@@ -304,4 +304,21 @@ test('without translations the document is unchanged', async () => {
   const { html } = await build(Page, null)
   assert.match(html, /<html>/)
   assert.doesNotMatch(html, /data-tylix-locales/)
+})
+
+test('i18n.prefix: the URL names the locale, in the browser and on the server', async () => {
+  const i18n = { ...I18N, prefix: 'except-default' }
+  const { html, assets, readAsset } = await build(Page, i18n)
+  assert.match(html, /data-tylix-locale-prefix="except-default"/)
+  // The browser's language and the cookie don't matter: the URL does.
+  const fr = await open(html, assets, { languages: ['en'], cookie: 'tylix_locale=pt-BR', url: 'http://localhost/fr/about' })
+  assert.equal(fr.text('#locale'), 'fr')
+  assert.equal(fr.text('#title'), 'Articles')
+  const plain = await open(html, assets, { languages: ['fr'], url: 'http://localhost/about' })
+  assert.equal(plain.text('#locale'), 'en')
+  // The server render picks the same one.
+  const rendered = await renderPageOnServer({ html, url: '/pt-BR/about', readAsset, language: 'fr', locale: 'fr' })
+  assert.equal(rendered.rendered, true)
+  assert.match(rendered.html, /<html[^>]* lang="pt-BR"/)
+  assert.match(rendered.html, /Postagens/)
 })

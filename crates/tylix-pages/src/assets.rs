@@ -124,6 +124,13 @@ impl Assets {
             root: Root::Dir(app_dir.join("public")),
             package: false,
         });
+        // What `tylix build` generates (sitemap.xml, robots.txt), after the
+        // app's own files.
+        mounts.push(Mount {
+            prefix: "/".into(),
+            root: Root::Dir(app_dir.join(".tylix").join("public")),
+            package: false,
+        });
         // A hosted frontend's build, after public/ (as the Node server
         // serves them), when `tylix build` prepared it for Rust.
         if app_dir.join(".tylix").join("frontend").join("manifest.json").is_file() {

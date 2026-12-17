@@ -14,6 +14,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
+import { matchRouteRules } from '../../packages/router/src/rules.js'
+import { matchLocalized } from '../../packages/router/src/locales.js'
 import { buildPath, createMatcher, createRedirects, pageRoute, pageRouteId, parseLocation, rankPages, validateRoutes } from '../../packages/router/src/match.js'
 import { selectBackends, wanted } from '../lib/backends.mjs'
 
@@ -36,6 +38,8 @@ export function expected(v) {
     ranking: v.ranking.map((c) => c.ranked),
     validation: v.validation.map((c) => c.expect),
     redirects: v.redirects.map(cases),
+    rules: v.rules.map(cases),
+    locales: v.locales.map(cases),
   }
 }
 
@@ -73,6 +77,20 @@ export function nodeAnswers(v) {
         return hit ? { status: hit.status, location: hit.location } : null
       })
     }),
+    rules: v.rules.map((group) => group.cases.map((c) => matchRouteRules(group.rules, c.method, c.target))),
+    locales: v.locales.map((group) => {
+      const matcher = createMatcher(group.routes.map((p) => ({ path: p })))
+      const matchPage = (p) => {
+        const hit = matcher.match(p)
+        if (!hit) return null
+        const route = group.routes.indexOf(hit.route.path)
+        return hit.error ? { route, error: hit.error } : { route, params: hit.params }
+      }
+      return group.cases.map((c) => {
+        const r = matchLocalized(group.settings, matchPage, ...splitTarget(c.target))
+        return r === null ? null : r.redirect ? { redirect: r.redirect } : { ...r.page, locale: r.locale }
+      })
+    }),
   })
 }
 
@@ -90,7 +108,7 @@ export function compare(answers, want) {
 
 const want = expected(vectors)
 // matching and redirects are groups of cases; every other module is a list.
-const GROUPED = new Set(['matching', 'redirects'])
+const GROUPED = new Set(['matching', 'redirects', 'rules', 'locales'])
 const size = (module, cases) => (GROUPED.has(module) ? cases.flat(1).length : cases.length)
 const total = Object.entries(want).reduce((n, [m, cases]) => n + size(m, cases), 0)
 const counts = Object.entries(want)

@@ -2,6 +2,9 @@ page About
 
 title "About"
 
+meta
+    offline true
+
 template
   <main>
     <h1>About</h1>

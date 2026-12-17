@@ -12,7 +12,7 @@ use crate::routes::{
     CompiledNotFound, CompiledRoutes, PageMatch, RouteError, compile_not_found, compile_routes, match_page,
     pick_not_found,
 };
-use tylix_router::{DEFAULT_REDIRECT_STATUS, Redirect, Redirects};
+use tylix_router::{DEFAULT_REDIRECT_STATUS, LocaleMode, LocalePrefix, Localized, Redirect, Redirects, match_localized};
 
 /// How much page HTML a bundle keeps in memory (as `tylix start` does).
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -79,6 +79,7 @@ pub struct Bundle {
     manifest: Manifest,
     routes: CompiledRoutes,
     redirects: Redirects,
+    locales: Option<LocalePrefix>,
     not_found: Vec<CompiledNotFound>,
     source: Source,
     cache: Mutex<Cache>,
@@ -160,6 +161,11 @@ impl Bundle {
                     })
                     .collect(),
             ),
+            locales: manifest.locale_prefix.as_ref().filter(|l| !l.locales.is_empty()).map(|l| LocalePrefix {
+                locales: l.locales.clone(),
+                default: l.default.clone(),
+                mode: if l.mode == "all" { LocaleMode::All } else { LocaleMode::ExceptDefault },
+            }),
             not_found: compile_not_found(&manifest.not_found),
             manifest,
             source,
@@ -175,6 +181,29 @@ impl Bundle {
     /// matches, with its params. `Err` when a param has a bad `%` escape.
     pub fn match_page(&self, path: &str) -> Result<Option<PageMatch>, RouteError> {
         match_page(&self.routes, path)
+    }
+
+    /// The page for a request path with `i18n.prefix` (contract/router
+    /// README.md, "Locale prefixes"): the page and its locale, or a
+    /// redirect (to the path without the default locale, or with it).
+    /// Without locale settings it is [`Bundle::match_page`].
+    pub fn locate_page(&self, path: &str, search: &str) -> Result<Option<Localized<PageMatch>>, RouteError> {
+        let found = match_localized(
+            self.locales.as_ref(),
+            |p| match match_page(&self.routes, p) {
+                Ok(Some(page)) => Some(Ok(page)),
+                Ok(None) => None,
+                Err(err) => Some(Err(err)),
+            },
+            path,
+            search,
+        );
+        match found {
+            None => Ok(None),
+            Some(Localized::Redirect(status, location)) => Ok(Some(Localized::Redirect(status, location))),
+            Some(Localized::Page(Ok(page), locale)) => Ok(Some(Localized::Page(page, locale))),
+            Some(Localized::Page(Err(err), _)) => Err(err),
+        }
     }
 
     /// The redirect for a GET or HEAD request no app route took, checked

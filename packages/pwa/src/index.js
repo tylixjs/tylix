@@ -69,6 +69,15 @@ export function resolveOptions(input = {}) {
     //                    and right for pages that show a signed-in user)
     //   'network-first'  from the network, falling back to the last copy seen
     pages: o.pages ?? 'network-only',
+    // Pages that work offline (RT10; a page's `meta offline true`, which the
+    // CLI collects): `urls` are cached when the worker installs, `patterns`
+    // (regular expression sources, for pages with params) after a visit.
+    // The copies are fetched without cookies, so they never hold a signed-in
+    // visitor's data; online, navigations still go to the network.
+    offlinePages: {
+      urls: [...new Set((o.offlinePages?.urls ?? []).map(String))],
+      patterns: (o.offlinePages?.patterns ?? []).map((p) => (p instanceof RegExp ? p.source : String(p))),
+    },
     exclude: [...DEFAULT_EXCLUDE, ...(o.exclude ?? []).map((p) => (p instanceof RegExp ? p.source : String(p)))],
     // [{ match: '^/images/', strategy: 'cache-first' | 'stale-while-revalidate' | 'network-first' | 'network-only', maxEntries, maxAgeSeconds }]
     runtimeCaching: (o.runtimeCaching ?? []).map((r) => ({
@@ -186,6 +195,7 @@ export function serviceWorker(input) {
     offline: o.offline || null,
     builtinOffline: o.offline ? null : offlinePage(o),
     pages: o.pages,
+    offlinePages: o.offlinePages,
     exclude: o.exclude,
     runtime: o.runtimeCaching,
   }
@@ -200,27 +210,61 @@ const STATIC = 'tylix-static-' + CONFIG.version;
 const RUNTIME = 'tylix-runtime';
 const PAGES = 'tylix-pages';
 const PAGE_ASSETS = 'tylix-page-assets';
+const OFFLINE = 'tylix-offline-' + CONFIG.version;
+const OFFLINE_URLS = new Set(CONFIG.offlinePages.urls);
+const OFFLINE_RE = CONFIG.offlinePages.patterns.map((p) => new RegExp(p));
+// When each offline page's copy was last refreshed (lost when the worker
+// sleeps, which only means one more refresh).
+const REFRESHED = new Map();
+const REFRESH_EVERY = 5 * 60 * 1000;
 const EXCLUDE = CONFIG.exclude.map((p) => new RegExp(p));
 const RULES = CONFIG.runtime.map((r) => ({ ...r, re: new RegExp(r.match) }));
 const ASSET = /\.(?:js|mjs|css|woff2?|ttf|otf|png|jpe?g|gif|svg|webp|avif|ico)$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(STATIC).then((cache) =>
-      Promise.all(
-        [...CONFIG.precache, CONFIG.offline]
-          .filter(Boolean)
-          .map((url) => cache.add(new Request(url, { cache: 'reload' })).catch((err) => console.warn('[pwa] could not precache', url, err))),
+    Promise.all([
+      caches.open(STATIC).then((cache) =>
+        Promise.all(
+          [...CONFIG.precache, CONFIG.offline]
+            .filter(Boolean)
+            .map((url) => cache.add(new Request(url, { cache: 'reload' })).catch((err) => console.warn('[pwa] could not precache', url, err))),
+        ),
       ),
-    ),
+      Promise.all([...OFFLINE_URLS].map((path) => storeOfflineCopy(path))),
+    ]),
   );
 });
+
+function isOfflinePage(path) {
+  return OFFLINE_URLS.has(path) || OFFLINE_RE.some((re) => re.test(path));
+}
+
+// The page as a visitor with no session sees it, kept for offline use.
+async function storeOfflineCopy(path) {
+  REFRESHED.set(path, Date.now());
+  try {
+    const response = await fetch(new Request(path, { credentials: 'omit', cache: 'reload', redirect: 'manual' }));
+    const type = response.headers.get('Content-Type') || '';
+    if (!response.ok || response.type !== 'basic' || !/text\/html/i.test(type) || /no-store/i.test(response.headers.get('Cache-Control') || '')) return;
+    const cache = await caches.open(OFFLINE);
+    await cache.put(path, response);
+  } catch (err) {
+    // Offline or refused: the copy stays as it was.
+  }
+}
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('tylix-static-') && k !== STATIC).map((k) => caches.delete(k))))
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => (k.startsWith('tylix-static-') && k !== STATIC) || (k.startsWith('tylix-offline-') && k !== OFFLINE))
+            .map((k) => caches.delete(k)),
+        ),
+      )
       .then(() => self.clients.claim()),
   );
 });
@@ -302,11 +346,20 @@ async function offlineResponse() {
   });
 }
 
-async function navigate(request) {
+async function navigate(request, event) {
+  const path = new URL(request.url).pathname;
+  const offlinePage = isOfflinePage(path);
   try {
-    if (CONFIG.pages === 'network-first') return await networkFirst(request, PAGES);
-    return await fetch(request);
+    const response = CONFIG.pages === 'network-first' ? await networkFirst(request, PAGES) : await fetch(request);
+    if (offlinePage && response.ok && Date.now() - (REFRESHED.get(path) || 0) > REFRESH_EVERY) {
+      event.waitUntil(storeOfflineCopy(path));
+    }
+    return response;
   } catch (err) {
+    if (offlinePage) {
+      const cached = await (await caches.open(OFFLINE)).match(path);
+      if (cached) return cached;
+    }
     return offlineResponse();
   }
 }
@@ -337,7 +390,7 @@ self.addEventListener('fetch', (event) => {
   if (!sameOrigin) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith(navigate(request));
+    event.respondWith(navigate(request, event));
     return;
   }
   if (CONFIG.precache.includes(url.pathname + url.search) || CONFIG.precache.includes(url.pathname) || url.pathname.startsWith('/assets/')) {

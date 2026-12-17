@@ -1294,5 +1294,757 @@
         }
       ]
     }
+  ],
+  "rules": [
+    {
+      "name": "exact paths, trailing slashes ignored, case kept",
+      "rules": [
+        {
+          "path": "/api/uploads",
+          "methods": [
+            "POST"
+          ],
+          "bodyLimit": 20971520,
+          "index": 0
+        }
+      ],
+      "cases": [
+        {
+          "method": "POST",
+          "target": "/api/uploads",
+          "expect": {
+            "bodyLimit": 20971520
+          }
+        },
+        {
+          "method": "POST",
+          "target": "/api/uploads/",
+          "expect": {
+            "bodyLimit": 20971520
+          }
+        },
+        {
+          "method": "POST",
+          "target": "/api/uploads//",
+          "expect": {
+            "bodyLimit": 20971520
+          }
+        },
+        {
+          "method": "POST",
+          "target": "/api/uploads?x=1",
+          "expect": {
+            "bodyLimit": 20971520
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/api/uploads",
+          "expect": {}
+        },
+        {
+          "method": "POST",
+          "target": "/API/uploads",
+          "expect": {}
+        },
+        {
+          "method": "POST",
+          "target": "/api/uploads/x",
+          "expect": {}
+        },
+        {
+          "method": "POST",
+          "target": "/api/uploadsx",
+          "expect": {}
+        },
+        {
+          "method": "post",
+          "target": "/api/uploads",
+          "expect": {
+            "bodyLimit": 20971520
+          }
+        }
+      ]
+    },
+    {
+      "name": "one segment below (*) and everything below (**)",
+      "rules": [
+        {
+          "path": "/a/*",
+          "cache": "one",
+          "index": 0
+        },
+        {
+          "path": "/b/**",
+          "cache": "all",
+          "index": 1
+        }
+      ],
+      "cases": [
+        {
+          "method": "GET",
+          "target": "/a",
+          "expect": {}
+        },
+        {
+          "method": "GET",
+          "target": "/a/",
+          "expect": {}
+        },
+        {
+          "method": "GET",
+          "target": "/a/x",
+          "expect": {
+            "cache": "one"
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/a/x/",
+          "expect": {
+            "cache": "one"
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/a/x/y",
+          "expect": {}
+        },
+        {
+          "method": "GET",
+          "target": "/a//",
+          "expect": {}
+        },
+        {
+          "method": "GET",
+          "target": "/b",
+          "expect": {
+            "cache": "all"
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/b/",
+          "expect": {
+            "cache": "all"
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/b/x/y/z",
+          "expect": {
+            "cache": "all"
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/bb",
+          "expect": {}
+        },
+        {
+          "method": "GET",
+          "target": "/b%2Fx",
+          "expect": {}
+        }
+      ]
+    },
+    {
+      "name": "params take one non-empty raw segment",
+      "rules": [
+        {
+          "path": "/posts/:id/edit",
+          "rateLimit": {
+            "max": 5,
+            "windowMs": 10000
+          },
+          "index": 0
+        }
+      ],
+      "cases": [
+        {
+          "method": "GET",
+          "target": "/posts/7/edit",
+          "expect": {
+            "rateLimit": {
+              "max": 5,
+              "windowMs": 10000,
+              "index": 0
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/posts/%E2%9C%93/edit",
+          "expect": {
+            "rateLimit": {
+              "max": 5,
+              "windowMs": 10000,
+              "index": 0
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/posts/%zz/edit",
+          "expect": {
+            "rateLimit": {
+              "max": 5,
+              "windowMs": 10000,
+              "index": 0
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/posts//edit",
+          "expect": {}
+        },
+        {
+          "method": "GET",
+          "target": "/posts/7",
+          "expect": {}
+        },
+        {
+          "method": "GET",
+          "target": "/posts/7/edit/more",
+          "expect": {}
+        }
+      ]
+    },
+    {
+      "name": "the first rule that sets a setting wins, per setting",
+      "rules": [
+        {
+          "path": "/api/admin/**",
+          "rateLimit": {
+            "max": 10,
+            "windowMs": 60000
+          },
+          "index": 0
+        },
+        {
+          "path": "/api/admin/reports",
+          "methods": [
+            "GET",
+            "HEAD"
+          ],
+          "cache": "private, max-age=60",
+          "index": 1
+        },
+        {
+          "path": "/api/**",
+          "rateLimit": {
+            "max": 100,
+            "windowMs": 60000
+          },
+          "bodyLimit": 2048,
+          "cache": "no-store",
+          "index": 2
+        }
+      ],
+      "cases": [
+        {
+          "method": "GET",
+          "target": "/api/admin/reports",
+          "expect": {
+            "rateLimit": {
+              "max": 10,
+              "windowMs": 60000,
+              "index": 0
+            },
+            "cache": "private, max-age=60",
+            "bodyLimit": 2048
+          }
+        },
+        {
+          "method": "HEAD",
+          "target": "/api/admin/reports",
+          "expect": {
+            "rateLimit": {
+              "max": 10,
+              "windowMs": 60000,
+              "index": 0
+            },
+            "cache": "private, max-age=60",
+            "bodyLimit": 2048
+          }
+        },
+        {
+          "method": "POST",
+          "target": "/api/admin/reports",
+          "expect": {
+            "rateLimit": {
+              "max": 10,
+              "windowMs": 60000,
+              "index": 0
+            },
+            "cache": "no-store",
+            "bodyLimit": 2048
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/api/posts",
+          "expect": {
+            "cache": "no-store",
+            "rateLimit": {
+              "max": 100,
+              "windowMs": 60000,
+              "index": 2
+            },
+            "bodyLimit": 2048
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/apis",
+          "expect": {}
+        },
+        {
+          "method": "GET",
+          "target": "/",
+          "expect": {}
+        }
+      ]
+    },
+    {
+      "name": "one rule, several paths, one count",
+      "rules": [
+        {
+          "path": "/login",
+          "methods": [
+            "POST"
+          ],
+          "rateLimit": {
+            "max": 5,
+            "windowMs": 60000
+          },
+          "index": 0
+        },
+        {
+          "path": "/api/auth/login",
+          "methods": [
+            "POST"
+          ],
+          "rateLimit": {
+            "max": 5,
+            "windowMs": 60000
+          },
+          "index": 0
+        }
+      ],
+      "cases": [
+        {
+          "method": "POST",
+          "target": "/login",
+          "expect": {
+            "rateLimit": {
+              "max": 5,
+              "windowMs": 60000,
+              "index": 0
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "target": "/api/auth/login",
+          "expect": {
+            "rateLimit": {
+              "max": 5,
+              "windowMs": 60000,
+              "index": 0
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/login",
+          "expect": {}
+        }
+      ]
+    },
+    {
+      "name": "the whole site and the root",
+      "rules": [
+        {
+          "path": "/",
+          "cache": "root",
+          "index": 0
+        },
+        {
+          "path": "/**",
+          "bodyLimit": 1000,
+          "index": 1
+        }
+      ],
+      "cases": [
+        {
+          "method": "GET",
+          "target": "/",
+          "expect": {
+            "cache": "root",
+            "bodyLimit": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "target": "//",
+          "expect": {
+            "cache": "root",
+            "bodyLimit": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/x",
+          "expect": {
+            "bodyLimit": 1000
+          }
+        },
+        {
+          "method": "DELETE",
+          "target": "/x/y",
+          "expect": {
+            "bodyLimit": 1000
+          }
+        }
+      ]
+    }
+  ],
+  "locales": [
+    {
+      "name": "the default locale without a prefix",
+      "settings": {
+        "locales": [
+          "en",
+          "fr",
+          "pt-BR"
+        ],
+        "default": "en",
+        "mode": "except-default"
+      },
+      "routes": [
+        "/",
+        "/about",
+        "/posts/:id",
+        "/fr/legal"
+      ],
+      "cases": [
+        {
+          "target": "/",
+          "expect": {
+            "route": 0,
+            "params": {},
+            "locale": "en"
+          }
+        },
+        {
+          "target": "/about",
+          "expect": {
+            "route": 1,
+            "params": {},
+            "locale": "en"
+          }
+        },
+        {
+          "target": "/fr",
+          "expect": {
+            "route": 0,
+            "params": {},
+            "locale": "fr"
+          }
+        },
+        {
+          "target": "/fr/",
+          "expect": {
+            "route": 0,
+            "params": {},
+            "locale": "fr"
+          }
+        },
+        {
+          "target": "/fr/about",
+          "expect": {
+            "route": 1,
+            "params": {},
+            "locale": "fr"
+          }
+        },
+        {
+          "target": "/fr/about?x=1",
+          "expect": {
+            "route": 1,
+            "params": {},
+            "locale": "fr"
+          }
+        },
+        {
+          "target": "/pt-BR/posts/7",
+          "expect": {
+            "route": 2,
+            "params": {
+              "id": "7"
+            },
+            "locale": "pt-BR"
+          }
+        },
+        {
+          "target": "/pt-br/about",
+          "expect": null
+        },
+        {
+          "target": "/FR/about",
+          "expect": null
+        },
+        {
+          "target": "/en",
+          "expect": {
+            "redirect": {
+              "status": 301,
+              "location": "/"
+            }
+          }
+        },
+        {
+          "target": "/en/about?q=a%20b",
+          "expect": {
+            "redirect": {
+              "status": 301,
+              "location": "/about?q=a%20b"
+            }
+          }
+        },
+        {
+          "target": "/en/nope",
+          "expect": null
+        },
+        {
+          "target": "/fr/nope",
+          "expect": null
+        },
+        {
+          "target": "/fr/legal",
+          "expect": {
+            "route": 3,
+            "params": {},
+            "locale": "en"
+          }
+        },
+        {
+          "target": "/fr/posts/%E0%A4%A",
+          "expect": {
+            "route": 2,
+            "error": "bad-escape",
+            "locale": "fr"
+          }
+        },
+        {
+          "target": "/de/about",
+          "expect": null
+        },
+        {
+          "target": "/fr/about/",
+          "expect": null
+        },
+        {
+          "target": "/frabout",
+          "expect": null
+        }
+      ]
+    },
+    {
+      "name": "every locale with a prefix",
+      "settings": {
+        "locales": [
+          "en",
+          "fr"
+        ],
+        "default": "en",
+        "mode": "all"
+      },
+      "routes": [
+        "/",
+        "/about",
+        "/posts/:id",
+        "/fr/legal"
+      ],
+      "cases": [
+        {
+          "target": "/",
+          "expect": {
+            "redirect": {
+              "status": 302,
+              "location": "/en"
+            }
+          }
+        },
+        {
+          "target": "/?a=1",
+          "expect": {
+            "redirect": {
+              "status": 302,
+              "location": "/en?a=1"
+            }
+          }
+        },
+        {
+          "target": "/about",
+          "expect": {
+            "redirect": {
+              "status": 302,
+              "location": "/en/about"
+            }
+          }
+        },
+        {
+          "target": "/about?x=1",
+          "expect": {
+            "redirect": {
+              "status": 302,
+              "location": "/en/about?x=1"
+            }
+          }
+        },
+        {
+          "target": "/en",
+          "expect": {
+            "route": 0,
+            "params": {},
+            "locale": "en"
+          }
+        },
+        {
+          "target": "/en/about",
+          "expect": {
+            "route": 1,
+            "params": {},
+            "locale": "en"
+          }
+        },
+        {
+          "target": "/fr/posts/9",
+          "expect": {
+            "route": 2,
+            "params": {
+              "id": "9"
+            },
+            "locale": "fr"
+          }
+        },
+        {
+          "target": "/fr/legal",
+          "expect": {
+            "route": 3,
+            "params": {},
+            "locale": "en"
+          }
+        },
+        {
+          "target": "/nope",
+          "expect": null
+        },
+        {
+          "target": "/en/nope",
+          "expect": null
+        }
+      ]
+    },
+    {
+      "name": "no locale settings",
+      "settings": null,
+      "routes": [
+        "/",
+        "/about",
+        "/posts/:id",
+        "/fr/legal"
+      ],
+      "cases": [
+        {
+          "target": "/fr/about",
+          "expect": null
+        },
+        {
+          "target": "/about",
+          "expect": {
+            "route": 1,
+            "params": {},
+            "locale": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a redirect built from the request never points off-site",
+      "settings": {
+        "locales": [
+          "en",
+          "fr"
+        ],
+        "default": "en",
+        "mode": "except-default"
+      },
+      "routes": [
+        "/:slug",
+        "/:a/:b"
+      ],
+      "cases": [
+        {
+          "target": "/en/\\evil.example",
+          "expect": {
+            "redirect": {
+              "status": 301,
+              "location": "/%5Cevil.example"
+            }
+          }
+        },
+        {
+          "target": "/en/%5Cevil.example",
+          "expect": {
+            "redirect": {
+              "status": 301,
+              "location": "/%5Cevil.example"
+            }
+          }
+        },
+        {
+          "target": "/en/a b/c\"d?x=<1>",
+          "expect": {
+            "redirect": {
+              "status": 301,
+              "location": "/a%20b/c%22d?x=%3C1%3E"
+            }
+          }
+        },
+        {
+          "target": "/en//evil.example",
+          "expect": null
+        }
+      ]
+    },
+    {
+      "name": "prefix all: the redirect to the default locale is escaped too",
+      "settings": {
+        "locales": [
+          "en",
+          "fr"
+        ],
+        "default": "en",
+        "mode": "all"
+      },
+      "routes": [
+        "/:slug"
+      ],
+      "cases": [
+        {
+          "target": "/\\evil.example",
+          "expect": {
+            "redirect": {
+              "status": 302,
+              "location": "/en/%5Cevil.example"
+            }
+          }
+        }
+      ]
+    }
   ]
 }

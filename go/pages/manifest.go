@@ -44,6 +44,10 @@ type Manifest struct {
 	// client navigation (contract/pages/guards.md). Bundles built after
 	// 2.6.0.
 	PermissionsEnforced bool `json:"permissionsEnforced"`
+	// LocalePrefix: i18n.prefix, page URLs may start with a locale
+	// (contract/router/README.md, "Locale prefixes"). Bundles built after
+	// 2.6.0.
+	LocalePrefix *router.LocalePrefix `json:"localePrefix,omitempty"`
 }
 
 // BuiltWith is the manifest's builtWith.

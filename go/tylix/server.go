@@ -205,10 +205,20 @@ func (a *App) withPack(p *pages.Pack, err error, publicDir string) *App {
 func (a *App) PackHandle() *pages.Pack { return a.pack }
 
 // AppDir serves an app folder from disk: its .tylix/pages (when built),
-// public/, and a hosted frontend's build (.tylix/frontend and dist/client). The maintenance file, resources/mail and a relative SQLite
+// public/, a hosted frontend's build (.tylix/frontend and dist/client) and its
+// resolved tylix.config (.tylix/config.json). The maintenance file, resources/mail and a relative SQLite
 // DATABASE_FILENAME are looked for there too.
 func (a *App) AppDir(dir string) *App {
 	a.baseDir = dir
+	// The folder's resolved tylix.config (router.rules, frontend.protected,
+	// ...), when tylix dev or tylix build wrote one.
+	if dir != "." {
+		if config, err := env.LoadConfig(dir); err != nil {
+			a.errs = append(a.errs, err.Error())
+		} else if config != nil {
+			a.applyConfig(config)
+		}
+	}
 	a.maintenance = filepath.Join(dir, MaintenanceFile)
 	pagesDir := filepath.Join(dir, ".tylix", "pages")
 	if _, err := os.Stat(filepath.Join(pagesDir, "manifest.json")); err == nil {
@@ -284,6 +294,10 @@ type server struct {
 	// Native .tyx pages rendered on the server too (the bundle's ssr): the
 	// same pool as renderer.
 	pageRenderer *renderPool
+	// router.rules (contract/router/README.md, "Route rules") and the
+	// requests counted against them.
+	rules      *router.RouteRules
+	ruleCounts ruleCounts
 }
 
 // Handler is the finished server as an http.Handler. Serve it with a
@@ -320,7 +334,12 @@ func (a *App) Handler() (http.Handler, error) {
 		renderer = pageRenderer
 		a.renderer = renderer
 	}
+	rules, err := rulesFromConfig(a.env.Config())
+	if err != nil {
+		return nil, err
+	}
 	return &server{
+		rules:           rules,
 		services:        a.services,
 		documents:       a.Documents(),
 		config:          a.config,
@@ -343,6 +362,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	info := requestInfo(r, s.rawTarget(r), s.config.TrustProxy)
 
+	applied := s.rules.Find(r.Method, info.Path)
 	var res *response
 	if s.crossSiteWrite(r) {
 		res = jsonResponse(403, ordered.New("error", "Cross-site request blocked."))
@@ -350,6 +370,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// "tylix off": the site is offline and this visitor isn't let
 		// through.
 		res = s.maintenance.respond(down, &info, r)
+	} else if ok, retry := s.allowedByRule(applied, &info); !ok {
+		// A rule's rate limit is used up for this client.
+		res = tooManyRequests(retry)
 	} else if route, params := s.router.match(r.Method, info.Path); route != nil {
 		if route.raw != nil {
 			s.serveRaw(w, r, &info, route, params, started)
@@ -363,6 +386,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		res = s.renderFailure(&info, r, res.failure)
 	}
 	s.applySecurityHeaders(&info, res.header)
+	// A rule's Cache-Control replaces whatever the route or server set.
+	if applied.Cache != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		((res.status >= 200 && res.status < 300) || res.status == 304) {
+		res.header.Set("Cache-Control", *applied.Cache)
+	}
 	compressJSON(res, r, s.config.CompressMinBytes)
 
 	h := w.Header()
@@ -395,7 +423,7 @@ func (s *server) runRoute(r *http.Request, info *RequestInfo, route *Route, raw 
 		return failureResponse(&failure{badRequest: true})
 	}
 	cookies := parseCookies(r)
-	rawBody, body, early := s.readBody(r)
+	rawBody, body, early := s.readBody(r, info.Path)
 	if early != nil {
 		return early
 	}
@@ -775,10 +803,11 @@ func (s *server) navigationData(info *RequestInfo, r *http.Request) *response {
 	if _, _, ok := s.pages.RedirectFor(path, ""); ok {
 		return notFound()
 	}
-	page, err := s.pages.MatchPage(path)
-	if err != nil || page == nil {
+	found, ok, err := s.pages.LocatePage(path, "")
+	if err != nil || !ok || found.Status != 0 {
 		return notFound()
 	}
+	page := found.Page
 	// Server-Timing: page builds the document, render runs it with its
 	// loads (as Node and Rust).
 	started := time.Now()
@@ -1124,11 +1153,19 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 			}
 		}
 		if s.pages != nil {
-			page, err := s.pages.MatchPage(info.Path)
+			search := ""
+			if at := strings.IndexByte(info.URL, '?'); at >= 0 {
+				search = info.URL[at:]
+			}
+			found, ok, err := s.pages.LocatePage(info.Path, search)
 			if err != nil {
 				return failureResponse(&failure{badRequest: true})
 			}
-			if page != nil {
+			// i18n.prefix: the URL with (or without) the locale.
+			if ok && found.Status != 0 {
+				return &response{status: found.Status, header: http.Header{"Location": {found.Location}}}
+			}
+			if page := found.Page; ok && page != nil {
 				// The page's `permissions` block, on client navigation
 				// (contract/pages/guards.md).
 				if len(page.Permissions) > 0 && s.pages.Manifest().PermissionsEnforced && r.Header.Get("X-Tylix-Navigation") != "" {

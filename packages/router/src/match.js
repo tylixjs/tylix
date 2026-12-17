@@ -134,27 +134,27 @@ export function createMatcher(routes) {
   const tree = new RouteTree()
   const byId = new Map()
   // Paths without params also go in a Map: a lookup that finds one there
-  // skips the tree, unless a route with params comes before it.
+  // skips the tree. Only paths the tree itself answers with that route are
+  // kept, so an earlier route with params still wins.
   const exact = new Map()
-  let firstParam = Infinity
   const compiled = routes.map((route, index) => {
     const entry = { route, names: paramNames(route.path), index }
     tree.add(route.path, entry, index)
-    if (entry.names.length === 0) {
-      if (!exact.has(route.path)) exact.set(route.path, entry)
-    } else if (index < firstParam) {
-      firstParam = index
-    }
+    if (entry.names.length === 0 && !exact.has(route.path)) exact.set(route.path, entry)
     if (route.id != null) byId.set(route.id, route)
     return entry
   })
+  for (const [path, entry] of exact) {
+    const found = tree.find(path)
+    if (!found || found.value !== entry) exact.delete(path)
+  }
 
   return {
     routes,
     // { route, params } | { route, params: null, error: 'bad-escape' } | null
     match(pathname) {
       const hit = exact.get(pathname)
-      if (hit && hit.index < firstParam) return { route: hit.route, params: {} }
+      if (hit) return { route: hit.route, params: {} }
       const found = tree.find(pathname)
       if (!found) return null
       const { route, names } = found.value
@@ -477,6 +477,12 @@ export const DEFAULT_REDIRECT_STATUS = 302
 // quotes) is percent-encoded, so a redirect can never point off-site.
 const LOCATION_SAFE = /[A-Za-z0-9\-._~!$&'()*+,;=:@%]/
 const LOCATION_SAFE_SEARCH = /[A-Za-z0-9\-._~!$&'()*+,;=:@%/?]/
+
+// One path segment (search false) or a query string with its "?" (true),
+// escaped for a Location built from the request.
+export function encodeLocation(text, search) {
+  return encodeOutside(text, search ? LOCATION_SAFE_SEARCH : LOCATION_SAFE)
+}
 
 function encodeOutside(text, safe) {
   let out = ''

@@ -52,6 +52,20 @@ pub struct Manifest {
     /// (contract/pages/guards.md). Bundles built after 2.6.0.
     #[serde(default)]
     pub permissions_enforced: bool,
+    /// `i18n.prefix`: page URLs may start with a locale (contract/router
+    /// README.md, "Locale prefixes"). Bundles built after 2.6.0.
+    #[serde(default)]
+    pub locale_prefix: Option<LocalePrefixEntry>,
+}
+
+/// `localePrefix`: the locales, the default one, and `mode`
+/// (`except-default` or `all`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct LocalePrefixEntry {
+    pub locales: Vec<String>,
+    pub default: String,
+    #[serde(default)]
+    pub mode: String,
 }
 
 /// A redirect: `to` uses `from`'s params; `status` is 302 when absent.

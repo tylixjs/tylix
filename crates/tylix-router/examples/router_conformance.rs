@@ -7,8 +7,9 @@
 
 use serde_json::{Map, Value, json};
 use tylix_router::{
-    Match, Redirect, Redirects, RouteDef, Router, Search, build_path, page_route, page_route_id, parse_location,
-    rank_pages, validate_routes,
+    LocaleMode, LocalePrefix, Localized, Match, RateLimit, Redirect, Redirects, RouteDef, RouteRule, RouteRules,
+    Router, Search, build_path, match_localized, page_route, page_route_id, parse_location, rank_pages,
+    validate_routes,
 };
 
 fn js_string(value: &Value) -> Option<String> {
@@ -187,7 +188,111 @@ pub fn answers(vectors: &Value) -> Value {
         })
         .collect();
 
+    let rules: Vec<Value> = list("rules")
+        .iter()
+        .map(|group| {
+            let table = RouteRules::new(
+                group["rules"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| RouteRule {
+                        path: r["path"].as_str().unwrap().to_string(),
+                        methods: r["methods"]
+                            .as_array()
+                            .map(|m| m.iter().map(|x| x.as_str().unwrap().to_string()).collect()),
+                        cache: r["cache"].as_str().map(String::from),
+                        rate_limit: r["rateLimit"].as_object().map(|o| RateLimit {
+                            max: o["max"].as_u64().unwrap(),
+                            window_ms: o["windowMs"].as_u64().unwrap(),
+                        }),
+                        body_limit: r["bodyLimit"].as_u64(),
+                        index: r["index"].as_u64().unwrap() as usize,
+                    })
+                    .collect(),
+            );
+            Value::Array(
+                group["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|case| {
+                        let got = table.find(case["method"].as_str().unwrap(), case["target"].as_str().unwrap());
+                        let mut out = Map::new();
+                        if let Some(cache) = got.cache {
+                            out.insert("cache".into(), json!(cache));
+                        }
+                        if let Some((rate, index)) = got.rate_limit {
+                            out.insert(
+                                "rateLimit".into(),
+                                json!({ "max": rate.max, "windowMs": rate.window_ms, "index": index }),
+                            );
+                        }
+                        if let Some(bytes) = got.body_limit {
+                            out.insert("bodyLimit".into(), json!(bytes));
+                        }
+                        Value::Object(out)
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+
+    let locales: Vec<Value> = list("locales")
+        .iter()
+        .map(|group| {
+            let routes: Vec<String> = group["routes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_str().unwrap().to_string())
+                .collect();
+            let router = Router::new(routes).expect("a valid table");
+            let settings = group["settings"].as_object().map(|s| LocalePrefix {
+                locales: s["locales"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|l| l.as_str().unwrap().to_string())
+                    .collect(),
+                default: s["default"].as_str().unwrap().to_string(),
+                mode: if s["mode"] == "all" {
+                    LocaleMode::All
+                } else {
+                    LocaleMode::ExceptDefault
+                },
+            });
+            Value::Array(
+                group["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|case| {
+                        let target = case["target"].as_str().unwrap();
+                        let (path, search) = target.split_at(target.find('?').unwrap_or(target.len()));
+                        match match_localized(settings.as_ref(), |p| router.find(p), path, search) {
+                            None => Value::Null,
+                            Some(Localized::Redirect(status, location)) => {
+                                json!({ "redirect": { "status": status, "location": location } })
+                            }
+                            Some(Localized::Page(Match::BadEscape { index }, locale)) => {
+                                json!({ "route": index, "error": "bad-escape", "locale": locale })
+                            }
+                            Some(Localized::Page(Match::Found { index, params }, locale)) => {
+                                let params: Map<String, Value> =
+                                    params.into_iter().map(|(k, v)| (k, json!(v))).collect();
+                                json!({ "route": index, "params": params, "locale": locale })
+                            }
+                        }
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+
     json!({
+        "locales": locales,
+        "rules": rules,
         "matching": matching,
         "building": building,
         "location": location,

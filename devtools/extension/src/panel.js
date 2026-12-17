@@ -18,12 +18,16 @@
     navigations: $('navigations'),
     routes: $('routes'),
     routeCurrent: $('route-current'),
+    routeSnapshot: $('route-snapshot'),
+    routeReplay: $('route-replay'),
+    routeReplayStatus: $('route-replay-status'),
     details: $('details'),
     nohook: $('nohook'),
   }
 
   let snapshot = null
-  let selected = null // instance id or 'cap:Name'
+  let selected = null // instance id, 'cap:Name' or SNAPSHOT
+  const SNAPSHOT = 'route:snapshot'
   let lastVersion = -2
   let editing = null // key being edited in the details pane
 
@@ -123,7 +127,25 @@
     }
     if (!els.capabilities.children.length) els.capabilities.append(noneRow('None used on this page'))
     renderRoutes()
+    renderReplay()
     renderNavigations()
+  }
+
+  // Progress of hook.replay(): which URL it is on and how each went.
+  function renderReplay() {
+    const replay = snapshot.replay
+    els.routeReplay.disabled = !!(replay && replay.running)
+    if (!replay) {
+      els.routeReplayStatus.textContent = ''
+      return
+    }
+    const done = replay.steps.length
+    const slow = replay.steps.reduce((m, s) => Math.max(m, s.ms), 0)
+    const failed = replay.steps.filter((s) => s.status !== 'completed')
+    els.routeReplayStatus.textContent = replay.running
+      ? `Replaying ${done + 1} of ${replay.total}…`
+      : `Replayed ${done} navigation(s), slowest ${slow} ms` +
+        (failed.length ? `; ${failed.length} did not complete (${failed.map((s) => `${pathOf(s.url)}: ${s.status}`).join(', ')})` : '')
   }
 
   // The router's view (snapshot.router): the page on screen with its route
@@ -277,6 +299,7 @@
   async function renderDetails() {
     // Don't yank an editor out from under the user.
     if (editing !== null && els.details.contains(document.activeElement)) return
+    if (selected === SNAPSHOT) return renderSnapshot()
     const { result } = await hookCall('inspect', selected)
     if (!result) {
       els.details.replaceChildren(para('This instance is gone (it unmounted). Pick another.', 'empty'))
@@ -414,6 +437,64 @@
     return [h2, ul]
   }
 
+  // A route snapshot (hook.routeSnapshot()): the URL, route and the page's
+  // state as JSON. Copy keeps it; Restore goes back to it, also after a
+  // reload or with a snapshot pasted from someone else.
+  let snapshotText = null
+  async function renderSnapshot() {
+    const area = els.details.querySelector('textarea.snapshot-json')
+    if (area && document.activeElement === area) return
+    if (snapshotText === null) {
+      const { result } = await hookCall('routeSnapshot')
+      snapshotText = result ? JSON.stringify(result, null, 2) : ''
+    }
+    const header = document.createElement('header')
+    const h1 = document.createElement('h1')
+    h1.textContent = 'Route snapshot'
+    header.append(h1)
+    const text = document.createElement('textarea')
+    text.className = 'snapshot-json'
+    text.spellcheck = false
+    text.setAttribute('aria-label', 'Snapshot JSON')
+    text.value = snapshotText
+    text.addEventListener('input', () => (snapshotText = text.value))
+    const out = para('', 'snapshot-out')
+    out.setAttribute('aria-live', 'polite')
+    const button = (label, onClick) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.textContent = label
+      b.addEventListener('click', onClick)
+      return b
+    }
+    const actions = document.createElement('div')
+    actions.className = 'snapshot-actions'
+    actions.append(
+      button('Take again', async () => {
+        snapshotText = null
+        await renderSnapshot()
+      }),
+      button('Copy', () => {
+        text.select()
+        // The panel can't always use navigator.clipboard.
+        const ok = document.execCommand('copy')
+        out.textContent = ok ? 'Copied.' : 'Select the text and copy it.'
+      }),
+      button('Restore', async () => {
+        let parsed
+        try {
+          parsed = JSON.parse(text.value)
+        } catch (e) {
+          out.textContent = `Not valid JSON: ${e.message}`
+          return
+        }
+        const { result, error } = await hookCall('restore', parsed)
+        out.textContent = error ? error : result && result.ok ? `Restoring ${parsed.url}…` : (result && result.error) || 'The page has no hook.'
+      }),
+    )
+    els.details.replaceChildren(header, text, actions, out)
+  }
+
   function para(text, cls) {
     const p = document.createElement('p')
     if (cls) p.className = cls
@@ -464,6 +545,14 @@
   // ------------------------------------------------------------- startup
 
   els.filter.addEventListener('input', () => snapshot && renderTree())
+  els.routeSnapshot.addEventListener('click', () => {
+    snapshotText = null
+    select(SNAPSHOT)
+  })
+  els.routeReplay.addEventListener('click', async () => {
+    const { result, error } = await hookCall('replay', null, 300)
+    if (error || !result || !result.ok) els.routeReplayStatus.textContent = error || (result && result.error) || 'The page has no hook.'
+  })
   els.refresh.addEventListener('click', () => {
     lastVersion = -2
     refresh()

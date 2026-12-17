@@ -50,6 +50,11 @@ There are no catch-all page segments today. The three server matchers already ag
 10. **Groups are `_name` folders.** An underscore already means "not part of the URL" for page files (`_layout`, `_not-found`, `_loading`); groups apply the same rule to folders. `(name)` folders (Next.js, SvelteKit) need quoting in shells (`(x)` is a glob qualifier in zsh and a subshell in bash). The cost is that a `_name` folder used to be served at `/_name/...`; no starter, fixture or docs page has one, and the CHANGELOG says so. Next.js readers expect `_folder` to be private: the Tylix equivalent is a `components` folder, which the "Coming from Next" guide says.
 11. **The route table lives in `router.routes`.** It sits next to `router.redirects` and `router.strictNotFound`, as `ROUTER-API.md` 5.6 has it, and the tools that need it (the CLI, the bundle) already read `tylix.config`. A large table can live in its own file that `tylix.config` imports. A hosted table later reaches the browser as a module the CLI generates, not by importing the config.
 
+## Decisions taken in RT10 (taken as recommended 2026-12-17, pending review)
+
+12. **What stays out of 2.x (RG6).** In 2.x: offline routes, locale prefixes (native pages), route rules, sitemaps and `export.paths` per route, plugin-route protection, and DevTools route snapshots and replay. Deferred: host-aware (multi-tenant) routing, wizard routes and feature-flag routes. Host-aware routing changes the matching key in the contract and on every backend. The other two are page patterns or need a flag source on every backend. None of the three blocks anything shipped, so each can come in a later minor release.
+13. **Rules are coverage patterns, not routes.** A rule covers paths the way `frontend.protected` does (`/x`, `/x/*`, `/x/**`, `:name`), on the raw path with trailing slashes removed. One rule can then cover pages, API routes and files, and a trailing slash can't step around a limit. The first rule that sets a setting wins, as the first route that fits wins.
+
 ## RT1 result
 
 - **`@tylix/router/match`**: `createMatcher`, `RouteTree`, `buildPath`, `parseLocation`, `parseQuery`, `stringifyQuery`, `pageRoute`, `pageRouteId`, `rankPages` and `validateRoutes`. It is 13 KB of source and has no dependencies.

@@ -68,6 +68,10 @@ func main() {
 		tylix.Post(r, "/api/conformance/echo", func(c *tylix.Ctx) (*ordered.Object, error) {
 			return ordered.New("body", c.Body(), "raw", string(c.RawBody())), nil
 		})
+		// router.rules gives it a bodyLimit above MAX_BODY_BYTES (http.rules.*).
+		tylix.Post(r, "/api/conformance/upload", func(c *tylix.Ctx) (*ordered.Object, error) {
+			return ordered.New("bytes", len(c.RawBody())), nil
+		})
 		tylix.PostJSON(r, "/api/conformance/signup", func(_ *tylix.Ctx, in signup) (signup, error) {
 			return in, nil
 		})

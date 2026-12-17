@@ -365,7 +365,7 @@ export function createNavigator(host) {
       if (!current()) return result('superseded')
       if (!shown) return result('failed', { reason: 'the page did not show' })
       // The page may have set its own title in onMount.
-      announce(doc.title || page.title)
+      announce(doc.title || page.title || headingText())
       const timings = { fetch: fetchedAt - fetchStart, prepare: preparedAt - fetchedAt, show: Date.now() - preparedAt }
       report(Object.assign({ type: 'navigate', url: loc.href, from, trigger, ms: Date.now() - startedAt, prefetched: usedPrefetch, timings }, page.devtools))
       emit('tylix:navigate', { url: loc.href, from, trigger }, false)
@@ -395,8 +395,16 @@ export function createNavigator(host) {
     } catch {}
   }
 
+  // A page without a title is announced by its first heading.
+  function headingText() {
+    const h1 = doc.querySelector('#app h1') || doc.querySelector('h1')
+    return h1 ? h1.textContent.replace(/\s+/g, ' ').trim() : ''
+  }
+
   // Screen readers hear the new page's title, as they would on a load.
+  let announcing = 0
   function announce(title) {
+    if (!title) return
     let region = doc.getElementById('tylix-route-announcer')
     if (!region) {
       region = doc.createElement('div')
@@ -407,7 +415,17 @@ export function createNavigator(host) {
         'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0'
       doc.body.appendChild(region)
     }
-    region.textContent = title
+    const turn = ++announcing
+    if (region.textContent !== title) {
+      region.textContent = title
+      return
+    }
+    // The same words again (two pages with one title): a live region only
+    // reads a change, so empty it first and say them a moment later.
+    region.textContent = ''
+    win.setTimeout(() => {
+      if (turn === announcing) region.textContent = title
+    }, 100)
   }
 
   return {

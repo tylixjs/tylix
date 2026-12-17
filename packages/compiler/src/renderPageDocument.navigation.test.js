@@ -192,6 +192,8 @@ async function app({ navigation = true, viewTransitions = false, engine = 'class
     '/b': await renderPageDocument(PageB, { Badge }, { ...options, props: { id: '7' } }),
     '/slow': await renderPageDocument(Slow, { Badge }, options),
     '/plain': await renderPageDocument(Plain, { Badge }, { ...options, layout: null }),
+    // Page B again: the same title.
+    '/b2': await renderPageDocument(PageB, { Badge }, { ...options, props: { id: '8' } }),
     // Built from different files (another deploy): needs a reload.
     '/c': (await renderPageDocument(PageB, { Badge }, { ...options, props: { id: 'c' } })).replace(
       assets.app.file,
@@ -848,5 +850,25 @@ template
   window.router.prefetch('/b')
   await settle()
   assert.deepEqual(calls, ['GET /b'])
+  assert.deepEqual(errors, [])
+})
+
+test('the router engine announces a page with the same title as the last one again', async () => {
+  const { assets, pages } = await app({ engine: 'router' })
+  const { dom, errors } = await open(pages['/a'], { assets, pages })
+  const { document } = dom.window
+  click(dom, '#to-b')
+  await until(() => document.querySelector('#b'))
+  const region = document.getElementById('tylix-route-announcer')
+  await until(() => region.textContent === 'Page B')
+  const heard = []
+  new dom.window.MutationObserver(() => heard.push(region.textContent)).observe(region, { childList: true, characterData: true, subtree: true })
+  const link = document.createElement('a')
+  link.href = '/b2'
+  link.id = 'to-b2'
+  document.body.append(link)
+  click(dom, '#to-b2')
+  await until(() => dom.window.location.pathname === '/b2' && heard.includes('Page B'))
+  assert.deepEqual(heard, ['', 'Page B'])
   assert.deepEqual(errors, [])
 })

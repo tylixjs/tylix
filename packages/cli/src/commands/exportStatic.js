@@ -115,7 +115,21 @@ export async function exportStatic({ outDir: outFlag } = {}) {
   const seeds = new Set(['/'])
   for (const route of app.pageRoutes ?? []) if (!route.includes(':')) seeds.add(route)
   let extra = settings.paths ?? []
-  if (typeof extra === 'function') extra = await extra({ pageRoutes: app.pageRoutes, routes: app.routes })
+  // { 'posts.$id': () => [{ id: 1 }, ...] }: params per route ID or path.
+  let routePages = null
+  if (extra && typeof extra === 'object' && !Array.isArray(extra)) {
+    const { collectRoutes } = await import('./routes.js')
+    routePages = (await collectRoutes(baseDir, { api: false, config: app.config })).pages
+    const { routePaths } = await import('../server/sitemap.js')
+    const expanded = await routePaths(app.config, routePages)
+    if (expanded.problems.length) {
+      await app.close()
+      throw new Error(expanded.problems.join('\n'))
+    }
+    extra = expanded.paths.map((p) => p.path)
+  } else if (typeof extra === 'function') {
+    extra = await extra({ pageRoutes: app.pageRoutes, routes: app.routes })
+  }
   for (const p of extra) seeds.add(p)
 
   console.log(`Exporting to ${path.relative(baseDir, outDir) || '.'}...`)
@@ -177,6 +191,19 @@ export async function exportStatic({ outDir: outFlag } = {}) {
   }
 
   const publicCount = await copyDir(path.join(baseDir, 'public'), outDir, { overwrite: false })
+  // sitemap.xml and robots.txt (sitemap in tylix.config), unless the app
+  // has its own.
+  const { seoFiles, sitemapSettings, withLocales } = await import('../server/sitemap.js')
+  if (sitemapSettings(app.config)) {
+    const { collectRoutes } = await import('./routes.js')
+    routePages ??= (await collectRoutes(baseDir, { api: false, config: app.config })).pages
+    const { files, problems } = await seoFiles(withLocales(baseDir, app.config), routePages)
+    for (const p of problems) console.log(`⚠ ${p}`)
+    for (const [name, text] of Object.entries(files)) {
+      const file = path.join(outDir, name)
+      if (!(await exists(file))) await fs.writeFile(file, text)
+    }
+  }
   const clientCount = app.frontend.host ? await copyDir(path.join(baseDir, 'dist', 'client'), outDir, { overwrite: false }) : 0
 
   console.log(`✔ ${pages.length} page(s), ${assets.length + publicCount + clientCount} asset file(s).`)

@@ -374,3 +374,22 @@ test('route groups: a `_name` folder adds no segment; its layout and not-found p
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('router.rules: a public cache over a guarded page is an error, at its locale-prefixed URL too', async () => {
+  const dir = await project({
+    'package.json': JSON.stringify({ name: 'app', type: 'module' }),
+    'tylix.config.js': 'export default { i18n: { default: "en", prefix: true }, router: { rules: [{ path: "/fr/**", cache: "public, max-age=60" }, { path: "/about", cache: "public, max-age=60" }] } }\n',
+    'app/lang/en.json': '{"hi":"Hi"}',
+    'app/lang/fr.json': '{"hi":"Salut"}',
+    'app/pages/About.tyx': page('About'),
+    'app/pages/Admin.tyx': page('Admin', 'permissions\n    admin.view\n'),
+  })
+  try {
+    const result = await collectRoutes(dir, { api: false })
+    const found = result.problems.filter((p) => p.code === 'cache-public-guarded')
+    assert.equal(found.length, 1)
+    assert.match(found[0].message, /router\.rules\[0\].*\/fr\/admin/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

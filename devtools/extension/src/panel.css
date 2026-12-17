@@ -190,3 +190,9 @@ input:focus, textarea:focus { outline: 1px solid var(--accent); border-color: va
 .route { display: flex; gap: 8px; padding: 2px 8px; font-size: 12px; }
 .route .detail { opacity: 0.7; font-family: ui-monospace, monospace; }
 .route-current-row { background: color-mix(in srgb, currentColor 10%, transparent); font-weight: 600; }
+
+.route-tools { display: flex; gap: 6px; margin: 4px 0 6px; }
+.route-replay:empty { display: none; }
+.route-replay { margin-bottom: 6px; color: var(--muted, inherit); }
+.snapshot-json { width: 100%; min-height: 220px; box-sizing: border-box; resize: vertical; }
+.snapshot-actions { display: flex; gap: 6px; margin: 6px 0; }
