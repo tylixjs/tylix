@@ -2,7 +2,7 @@
 
 All Tylix packages share one version number and are released together.
 
-## Unreleased
+## 3.0.0
 
 ### Upgrading from 2.x
 3.0 makes the Tylix router the default for client navigation. Most apps
