@@ -55,6 +55,10 @@ There are no catch-all page segments today. The three server matchers already ag
 12. **What stays out of 2.x (RG6).** In 2.x: offline routes, locale prefixes (native pages), route rules, sitemaps and `export.paths` per route, plugin-route protection, and DevTools route snapshots and replay. Deferred: host-aware (multi-tenant) routing, wizard routes and feature-flag routes. Host-aware routing changes the matching key in the contract and on every backend. The other two are page patterns or need a flag source on every backend. None of the three blocks anything shipped, so each can come in a later minor release.
 13. **Rules are coverage patterns, not routes.** A rule covers paths the way `frontend.protected` does (`/x`, `/x/*`, `/x/**`, `:name`), on the raw path with trailing slashes removed. One rule can then cover pages, API routes and files, and a trailing slash can't step around a limit. The first rule that sets a setting wins, as the first route that fits wins.
 
+## Decided by the user in RT11 (2026-12-17)
+
+14. **The router engine becomes the default in 3.0 (RG7).** Classic stays available as `navigation.engine: "classic"` through 3.x and goes no earlier than 4.0. The flip waits on four checks: navigation speed, `routes:check --compare` on real apps, the e2e suite on every backend, and the upgrade guide (ROUTER.md, RT11 notes).
+
 ## RT1 result
 
 - **`@tylix/router/match`**: `createMatcher`, `RouteTree`, `buildPath`, `parseLocation`, `parseQuery`, `stringifyQuery`, `pageRoute`, `pageRouteId`, `rankPages` and `validateRoutes`. It is 13 KB of source and has no dependencies.

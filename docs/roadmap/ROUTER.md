@@ -1,6 +1,6 @@
 # Tylix Router: end-to-end plan
 
-Status: RT0 to RT10 done (2026-12-17, unreleased; RT8 without a hosted route table or per-folder error pages; RT10 without the items RG6 deferred); RT11 next. Effort scale: S (days), M (1-2 weeks), L (3-6 weeks), XL (6+ weeks).
+Status: RT0 to RT10 done (2026-12-17, unreleased; RT8 without a hosted route table or per-folder error pages; RT10 without the items RG6 deferred; RT11 mostly done, with the router engine's navigation speed open). Effort scale: S (days), M (1-2 weeks), L (3-6 weeks), XL (6+ weeks).
 Step IDs use the prefix RT so they do not collide with R0-R6 (Rust), G0-G6 (Go), F0-F5 (hosted frontends) or T1-T4 (native pages).
 Names and API examples: `docs/roadmap/ROUTER-API.md`.
 
@@ -19,7 +19,7 @@ Names and API examples: `docs/roadmap/ROUTER-API.md`.
 | RT8 | **Done 2026-12-17, except a route table for hosted frontends and per-folder error pages (RT8 notes).** Nested layouts, opt-in per layout (`meta` / `nested true` in a `_layout.tyx`; `export const meta = { nested: true }` in a hosted `_layout`): the chain goes up while each layout says nested; client navigation keeps the shared prefix mounted (both engines; `layout.N` dev source units). Route groups: a `_name` folder adds no path or ID segment (router `pageSegments`, CLI, Rust and Go; 6 new page vectors); a `_not-found` in a group stands for the folder above, the folder's own file winning a tie on every backend. The route table: `router.routes` in tylix.config (`@tylix/router/table`, `normalizeRouteTable`): `page`, `path`, `id`, `layout` (file, list or null), `meta`, `permissions`, `group` + `children`, `path` + `children` with relative paths; its order is the match order and unlisted pages are no routes. Dev, the bundle (stale when the table changes), `tylix routes` / `routes:check` / `check` / `build`, `--compare` and `render()` all read it; `routes:export --table` prints a folder app's table. Per-folder loading: the nearest `_loading.tyx` replaces `app/loading.tyx`, kept between pages that share it and swapped otherwise. Hosted adapters: `layouts` in the state, React `<Outlet />` and Vue `<RouterView />` by depth, Svelte `useView().layouts` (a recursive snippet), Angular `injectOutlet()`. Size: page.js ships without its comment lines now, so the router runtime is 62.6 KB gzip (+6.5% on RT0) and the classic one 57.9 KB, with nesting and loading swaps in. |
 | RT9 | **Done 2026-12-17.** Language server: route-ID completion (paths after `/`), hover (path and file, or "no page has the route ID") and go to definition in `href()`, `navigateTo()`, `router.navigate()` and `{ to }`, from `router.d.ts` (each entry now carries `/** file */`) or the pages folder. `tylix router:compat` (`--json`): native pages the router engine treats differently and pages moved by groups; hosted apps get the upgrade plan. `tylix upgrade` (`--write`): reads React Router JSX, vue-router, `@angular/router` and the old Svelte starter's route list with the TypeScript parser, moves routed components to folder pages, writes `meta` from wrappers and guards, rewrites relative imports everywhere, and lists the manual steps and framework router imports; checked on every 2.6.0 starter. DevTools: the hook's `snapshot().router` (route table, current route with layouts, prefetch hit rate), navigation entries with route, guard and fetch/prepare/show timings, redirects; a Routes section in the panel; the hook in hosted dev pages. `Server-Timing: page, render` on `/_tylix/nav` on Node, Rust and Go (HTTP contract). Guides: Coming from React Router, Next.js, Laravel. Size: router engine 63.0 KB gzip (+7.2% on RT0), classic 58.1 KB. |
 | RT10 | **Done 2026-12-17, the six items RG6 kept (RT10 notes).** RG6 taken as recommended, pending review: offline routes, locale prefixes, route rules, sitemap and `export.paths`, plugin-route protection, and DevTools snapshots and replay ship in 2.x; host-aware routing, wizard routes and feature-flag routes are deferred. **Route rules:** `router.rules` (`@tylix/router/rules`: `cache`, `rateLimit`, `bodyLimit` per coverage pattern and method; the first rule per setting wins), applied by Node, Rust and Go to every request (429 with `Retry-After`, 413, `Cache-Control` on 2xx/304 `GET`/`HEAD`); Rust and Go read them from `.tylix/config.json`; `routes:check`, `build` and `routes:explain` know them; 39 vectors, 10 HTTP cases. **Sitemap:** `sitemap` gives `sitemap.xml` (an index past 50,000) and `robots.txt` from public pages, params from `export.paths` by route ID; written to `.tylix/public`, which every backend serves after `public/` (packs embed it); `tylix export` uses the same paths. **Offline pages:** `meta offline true` plus `pwa`: the worker keeps a cookie-less copy (`offlinePages`), `offline-guarded` for guarded pages. **Plugin routes:** a plugin route that overlaps a guarded app route (same method), a guarded page (`GET`) or Tylix's own paths is refused with a warning and `plugin-protected`. **Locale prefixes:** `i18n.prefix` (`true` or `'all'`): `matchLocalized` on Node, Rust and Go (30 vectors, 9 HTTP cases), the bundle's `localePrefix`, URL-first locale in the runtime, `href()` and `setLocale()` keep or change the prefix, sitemap per locale; native pages only. **DevTools:** `hook.routeSnapshot()` / `restore()` / `replay()` and Snapshot / Replay in the Routes section. Size: router engine 63.7 KB gzip (+8.3% on RT0), classic 58.7 KB. |
-| RT11 | Not started. |
+| RT11 | **Mostly done 2026-12-17 (RT11 notes).** Benchmarks with their method in `bench/router/README.md`: JS matcher against find-my-way and path-to-regexp (heap too), Go against `net/http` ServeMux (`go/router/bench_test.go`), Rust against the old scan (`examples/bench.rs`), and client navigation in Chromium (`bench/router/navigation.mjs`: classic, router, document loads). Matcher work: a checked static-path map in JS, Go and Rust (static lookups 4.6 to 8.6 times find-my-way, 2.4 to 3 times ServeMux) and a fixed hash in Rust's tree. Security review: four fixes (locale redirect `Location`, Rust/Go rate-limit counts, the localized `cache-public-guarded` check, DevTools restore); 5 new vectors (216 per backend). Accessibility audit: same-title pages announced again and a heading fallback (router engine); classic's missing focus handling recorded. RG7 decided by the user: the router engine is the default in 3.0, once its conditions hold. **Open:** the router engine navigates about 2 ms (8%) slower than classic (RG7 condition 1); competitor client routers and `matchit` aren't measured. Size: router engine 63.9 KB gzip (+8.7% on RT0), classic 58.7 KB. |
 
 **Gates.** RG1 and RG2 were taken as recommended, pending review (RFC 0004, "Decisions"):
 - Names as in ROUTER-API.md.
@@ -27,7 +27,7 @@ Names and API examples: `docs/roadmap/ROUTER-API.md`.
 - No trailing-slash or case normalization.
 - A bad escape is a result, never an exception.
 
-RG8 (Angular) was taken as recommended in RT6: replace `@angular/router`. RG6 (advanced features) was taken as recommended in RT10, pending review: host-aware, wizard and feature-flag routes stay out of 2.x. RG10 (tool dependencies) has a recommendation and is not closed.
+RG8 (Angular) was taken as recommended in RT6: replace `@angular/router`. RG6 (advanced features) was taken as recommended in RT10, pending review: host-aware, wizard and feature-flag routes stay out of 2.x. RG7 was decided by the user on 2026-12-17: the router engine becomes the default in 3.0, with classic kept as `navigation.engine: "classic"` through 3.x and removed no earlier than 4.0. The flip waits on four conditions, listed in the RT11 notes. RG10 (tool dependencies) has a recommendation and is not closed.
 
 RG3 was taken as recommended, pending review: the new fields were added to bundle format 2, with no format 3. The Rust and Go readers ignore fields they don't know (serde's default; `encoding/json`), and the HTTP contract passes unchanged on all five targets.
 
@@ -73,7 +73,7 @@ RG3 was taken as recommended, pending review: the new fields were added to bundl
   | the deployer's 124 pages | 27M | 3.2M | 0.8M |
 
   Core's `Router` before RT1 measured the same within noise. Note for RT3: the Rust and Go page matchers scan the list in order, so they slow down linearly with the number of pages.
-- **Competitors.** `find-my-way` and `path-to-regexp` are optional dependencies of `bench/router` and need a manual `npm install` there. They have not been measured yet.
+- **Competitors.** `find-my-way` and `path-to-regexp` are optional dependencies of `bench/router` and need a manual `npm install` there. Measured in RT11: see section 10 and `bench/router/README.md`.
 
 ## 1. Vision, goals, non-goals
 
@@ -341,6 +341,11 @@ RT3 and RT4 can run in parallel after RT2. RT7 and RT8 can run in parallel after
 - **DevTools restore assigns state fields;** it doesn't replay actions, so derived data that came from a `load` is fetched again by the page. Replay drives the real router through link clicks, so guards, redirects and prefetch behave as for a visitor.
 
 **RT11 notes**
+- **RG7, decided 2026-12-17: the router engine is the default in 3.0.** Why: the same navigation tests pass on both engines, the contract passes on Node, Rust and Go, only the router engine moves focus after a navigation, guarded pages and route data need it, and hosted apps already use it. Cost: 5 KB gzip more than classic. Classic stays opt-in through 3.x, so going back is one line, and goes no earlier than 4.0. **Conditions for the flip** (checked when 3.0 is cut):
+  1. The client navigation benchmark shows the router engine no slower than classic, allowing for run-to-run variation. **Not met yet:** 27.4 ms against 25.4 ms at the median (p90 46 against 35) on the RT11 machine.
+  2. `tylix routes:check --compare` finds no difference on Flux and tylix-docs.
+  3. The e2e suite passes on Node, Rust and Go with the router engine as the default.
+  4. The 3.0 upgrade guide says to run `tylix router:compat` first and how to go back to classic.
 - **Security review (2026-12-17).** Read for off-site redirects, path tricks around rules and guards, and data leaking through caches:
   - *Fixed:* the locale redirect (`/en/about` to `/about`) copied the request path into `Location` unescaped, so a raw `/en/\evil.example` answered `Location: /\evil.example`, which browsers read as `//evil.example`. Browsers turn `\` into `/` before sending, so a link can't trigger it, but a raw client or proxy can, and a 301 is cacheable. It now escapes like `router.redirects` (`%5C`) on Node, Rust and Go, with 5 new vectors.
   - *Fixed:* Rust and Go kept every rule's rate-limit counts in one map, and the cleanup used the window of the rule that ran it. A `10/s` rule then wiped a `2/1h` rule's counts every second, so the hourly limit never applied. Each entry now carries its rule's window (tests on both). Node keeps one limiter per rule and was right.
@@ -353,6 +358,21 @@ RT3 and RT4 can run in parallel after RT2. RT7 and RT8 can run in parallel after
   - *Fixed:* two pages with the same title in a row (`/posts/1`, `/posts/2`) weren't announced, since a live region only reads a change; it now empties and refills. A page without a title is announced by its first heading.
   - *Classic engine:* announces the title but never moves focus, so focus is left on the link the old page removed (`body`). It isn't changed here, because classic must not change behavior. It is one more reason to make the router engine the default (RG7).
   - *Open:* on Back, focus goes to the page's heading, not to the link the visitor used on that page; most routers do the same. The region is `assertive`: the visitor asked for the change, so it interrupts nothing they didn't ask for.
+
+**Proposed for later releases (after RT11, not scheduled)**
+- **Locale prefixes for hosted frontends:** the adapters, the frontend manifest and typed routes learn `i18n.prefix`, so React, Vue, Svelte and Angular apps get `/fr/about` like `.tyx` pages.
+- **Shared rate-limit counts:** `rateLimit` with `store: 'shared'` (Redis or the app's store) so instances behind a balancer count together, as `createRateLimiter` already does on Node.
+- **Router engine navigation speed (blocks RG7):** profile the 2 ms the router engine spends over classic per navigation (the click handler, the fetch and parse, the swap, focus and announcement) and close it.
+- **Faster param lookups:** the matchers allocate per lookup (split segments, decoded params); find-my-way is 1.5 to 1.8 times faster on param lookups in JS, ServeMux 1.25 to 1.6 times in Go. A segment cursor with no split, and decoding only params that have a `%`, should close most of it.
+- **Competitor benchmarks still missing:** React Router, TanStack Router, Vue Router and Angular's router (the same app per framework), and `matchit` in Rust (a separate bench crate).
+- **Host-aware routing (deferred by RG6):** a `host` key on routes and rules for multi-tenant apps (`{tenant}.acme.dev`), in the contract first.
+- **Wizard and feature-flag routes (deferred by RG6):** a step helper over `search` state, and `meta.flag` checked against a flag source on every backend.
+- **A route table for hosted frontends and per-folder error pages (left from RT8).**
+- **Focus on Back:** return focus to the link the visitor used on that page, not its heading.
+- **The classic engine's focus:** if classic outlives 3.0 for long, give it the router engine's focus handling behind an option.
+- **Per-route code chunks:** revisit for apps several times the size of Flux (T2 measured little gain).
+- **Rate-limit headers:** `RateLimit-Limit` / `RateLimit-Remaining` (the IETF draft) on limited routes.
+- **Sitemap `lastmod`:** from `export.paths` entries that give a date.
 
 ### RT10: Advanced routing (XL, each optional)
 Each item is its own gated step:
@@ -382,6 +402,11 @@ Deferred: per-route code chunks. T2 measured the saving as small; revisit for ap
 - **Client navigation:** in headless Chromium, extending `bench/client`, with one shared route table. Against React Router, TanStack Router, Vue Router and Angular's router, plus Tylix classic as the baseline.
 - **Size and memory:** runtime bytes gzip and brotli, heap after N navigations.
 - **SSR route resolution** per request.
+
+**Results (RT11, 2026-12-17).** In `bench/router/README.md`, with the machine, versions and method. In short:
+- **Matching:** static paths are the fastest of every router measured. Params trail find-my-way (1.5 to 1.8 times) and ServeMux (1.25 to 1.6 times). Misses are 6 times faster than ServeMux.
+- **Building:** 10,000 routes build in 87 ms in JS (find-my-way takes 1.6 s), with 40% of its heap.
+- **Navigation:** client navigation is 3.4 to 3.6 times faster than document loads with either engine. The router engine is 2 ms behind classic, and neither engine leaks.
 
 **Rules.** Documented hardware and browser version, pinned versions, median of N runs with the spread reported, competitors configured idiomatically, same fixtures, raw data and methodology published. CI compares only Tylix against its own stored baseline, and the run-to-run noise of the harness is documented. No blanket claims; numbers per runtime.
 
@@ -427,7 +452,7 @@ Deferred: per-route code chunks. T2 measured the saving as small; revisit for ap
 | RG4 | Before RT5 ships | May guarded pages navigate without a reload? |
 | RG5 | Before RT6 | Which frontend first? |
 | RG6 | Before RT10 | Which advanced features stay out of 2.x? |
-| RG7 | Before 3.0 | Does the router become the default engine? |
+| RG7 | Before 3.0 | Does the router become the default engine? **Decided 2026-12-17: yes, in 3.0, with the conditions in the RT11 notes.** |
 | RG8 | End of RT0 spike | Does the Angular adapter replace or wrap `@angular/router`? |
 | RG9 | At 3.0 | Is folder discovery ever deprecated? (recommendation: no) |
 | RG10 | End of RT0 | Which build-time tools and editor libraries get an exception? |

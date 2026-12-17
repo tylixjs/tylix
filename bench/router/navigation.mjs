@@ -148,19 +148,27 @@ const browser = await chromium.launch({ executablePath, headless: true })
 const version = browser.version()
 const results = []
 try {
-  for (const mode of ['classic', 'router', 'documents']) {
+  // Every mode's site is served at once, and each run measures the modes
+  // in turn, so a slow patch of the machine (thermal, other work) hits all
+  // of them rather than one.
+  const modes = ['classic', 'router', 'documents']
+  const sites = {}
+  for (const mode of modes) {
     const site = await build(mode)
     const server = await serve(site)
-    const origin = `http://127.0.0.1:${server.address().port}`
-    const medians = []
-    const p90s = []
-    const growth = []
-    for (let r = 0; r < RUNS; r++) {
-      const { times, heapBefore, heapAfter } = await measure(browser, origin)
-      medians.push(median(times))
-      p90s.push(pct(times, 0.9))
-      growth.push(heapAfter - heapBefore)
+    sites[mode] = { site, server, origin: `http://127.0.0.1:${server.address().port}`, medians: [], p90s: [], growth: [] }
+  }
+  for (let r = 0; r < RUNS; r++) {
+    for (const mode of r % 2 ? [...modes].reverse() : modes) {
+      const s = sites[mode]
+      const { times, heapBefore, heapAfter } = await measure(browser, s.origin)
+      s.medians.push(median(times))
+      s.p90s.push(pct(times, 0.9))
+      s.growth.push(heapAfter - heapBefore)
     }
+  }
+  for (const mode of modes) {
+    const { site, server, medians, p90s, growth } = sites[mode]
     server.close()
     results.push({
       mode,
