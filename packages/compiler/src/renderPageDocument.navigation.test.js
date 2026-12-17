@@ -231,10 +231,13 @@ test('the app file hash follows its contents; the runtime hash does not change w
   const two = await renderSharedAssets({ components: { Badge: Badge.replace('badge', 'pill') }, capabilitiesDir: missing })
   assert.notEqual(one.app.hash, two.app.hash)
   assert.equal(one.runtime.hash, two.runtime.hash)
-  // The engine is in the runtime file: one file per engine.
+  // The engine is in the runtime file: one file per engine. The router
+  // engine is the default since 3.0.
   const router = await renderSharedAssets({ components: { Badge }, capabilitiesDir: missing, navigationEngine: 'router' })
-  assert.notEqual(router.runtime.hash, one.runtime.hash)
-  assert.equal(router.app.hash, one.app.hash)
+  assert.equal(router.runtime.hash, one.runtime.hash)
+  const classic = await renderSharedAssets({ components: { Badge }, capabilitiesDir: missing, navigationEngine: 'classic' })
+  assert.notEqual(classic.runtime.hash, one.runtime.hash)
+  assert.equal(classic.app.hash, one.app.hash)
   await assert.rejects(renderSharedAssets({ capabilitiesDir: missing, navigationEngine: 'fast' }), /navigation\.engine must be "classic" or "router", got "fast"/)
 })
 

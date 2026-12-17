@@ -218,11 +218,12 @@ export interface UserConfig {
      * without a reload; a layout both pages share stays mounted. "document"
      * (the default): every link loads the page. The object form adds
      * `viewTransitions: true`: the swap animates with the View Transitions
-     * API (style it with ::view-transition-* CSS). `engine: "router"`
-     * uses the Tylix router's navigation engine (@tylix/router/native):
-     * navigateTo() resolves to a status, `router.block()` guards, focus
-     * moves to the new page, and `tylix:navigateerror`. "classic" (the
-     * default in 2.x) is the engine from before.
+     * API (style it with ::view-transition-* CSS). `engine`: "router"
+     * (the default since 3.0) is the Tylix router's navigation engine
+     * (@tylix/router/native): navigateTo() resolves to a status,
+     * `router.block()` guards, focus moves to the new page, and
+     * `tylix:navigateerror`. "classic" is the 2.x engine, kept through 3.x
+     * so going back is one line.
      */
     navigation?:
       | "client"

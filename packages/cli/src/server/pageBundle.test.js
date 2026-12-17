@@ -271,11 +271,13 @@ test('a page that fails to compile fails the build and keeps the previous bundle
 test('navigation.engine picks the runtime file; changing it makes the bundle stale', async () => {
   const dir = await makeApp()
   try {
-    const classic = await settingsFor(dir, { navigation: 'client' })
-    assert.equal('navigationEngine' in classic, false, 'the default leaves settings as they were')
-    assert.equal((await settingsFor(dir, { navigation: { mode: 'client', engine: 'classic' } })).navigationEngine, undefined)
-    const router = await settingsFor(dir, { navigation: { mode: 'client', engine: 'router' } })
+    // The router engine is the default since 3.0, and settings always
+    // name the engine: a 2.x bundle (classic, no navigationEngine) is stale.
+    const router = await settingsFor(dir, { navigation: 'client' })
     assert.equal(router.navigationEngine, 'router')
+    assert.equal((await settingsFor(dir, { navigation: { mode: 'client', engine: 'router' } })).navigationEngine, 'router')
+    const classic = await settingsFor(dir, { navigation: { mode: 'client', engine: 'classic' } })
+    assert.equal(classic.navigationEngine, 'classic')
     await assert.rejects(settingsFor(dir, { navigation: { mode: 'client', engine: 'fast' } }), /navigation\.engine must be "classic" or "router", got "fast"/)
 
     const runtimeOf = async (manifest) => {

@@ -14,7 +14,7 @@ const DEFAULTS = {
   protected: [],
   loginPath: '/login',
   // Who routes a hosted frontend: "own" (the app's own router, as before
-  // 2.7) or "tylix" (@tylix/router: pages from app/views/pages, which the
+  // 3.0) or "tylix" (@tylix/router: pages from app/views/pages, which the
   // server also reads for protected paths and 404s).
   router: 'own',
   // Extra Vite config for hosted frontends, merged last.

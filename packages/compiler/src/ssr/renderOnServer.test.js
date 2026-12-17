@@ -227,8 +227,8 @@ test('the server renders the page and its layout, with what the browser needs', 
 })
 
 test('the router navigation engine renders on the server and adopts the same way', async () => {
-  const classic = await build()
-  const router = await build(Home, { navigationEngine: 'router' })
+  const classic = await build(Home, { navigationEngine: 'classic' })
+  const router = await build()
   assert.notEqual(router.assets.runtime.file, classic.assets.runtime.file)
   const render = async ({ html, readAsset }) => {
     const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })

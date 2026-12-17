@@ -4,14 +4,48 @@ All Tylix packages share one version number and are released together.
 
 ## Unreleased
 
-### New package: `@tylix/router` (preview)
-- The first step of the Tylix router (docs/roadmap/ROUTER.md, RFC 0004):
-  one routing model for native `.tyx` pages, React, Vue, Svelte and
-  Angular, on every backend, with no third-party dependencies. This
-  release has the matcher: `import { createMatcher } from
+### Upgrading from 2.x
+3.0 makes the Tylix router the default for client navigation. Most apps
+upgrade without a change; these are the ones that need a look.
+
+1. Upgrade every `@tylix/*` package to `^3` together
+   (`npm install @tylix/cli@^3 @tylix/core@^3 …`).
+2. Run `npx tylix router:compat` first. It lists each page that behaves
+   differently on the router engine and each URL that changes with route
+   groups. To ship the upgrade before checking those pages, set
+   `navigation: { mode: 'client', engine: 'classic' }` and remove it
+   later.
+3. Run `npx tylix routes:check --compare` (it must report no difference)
+   and `npx tylix build`: page bundles from 2.x are rebuilt.
+
+What changes:
+- **Client navigation uses the router engine** (`navigation: 'client'`
+  apps only; with `"document"`, the default, every link still loads the
+  page). See "the router's navigation engine" below: `navigateTo()`
+  resolves to `{ status }`, a newer navigation supersedes one in flight,
+  focus moves to the new page, pages with `permissions` navigate in place
+  after the server checks the visitor, and with `ssr: true` a page's data
+  comes from `/_tylix/nav`. The runtime file is 5 KB larger gzipped
+  (63.9 KB against 58.7 KB). To go back, one line:
+  `navigation: { mode: 'client', engine: 'classic' }`. Classic is kept
+  through 3.x and removed no earlier than 4.0.
+- **Route groups**: a page folder named `_name` no longer appears in
+  URLs (`_marketing/Pricing.tyx` is `/pricing`, not `/_marketing/pricing`).
+  Rename the folder, or send the old URLs on with `router.redirects`.
+- **Plugin routes** that could answer for a guarded app route or page, or
+  for Tylix's own paths, are skipped with a warning.
+- Nothing changes for React, Vue, Svelte and Angular apps until they opt
+  into the Tylix router (`frontend.router: 'tylix'`, `tylix upgrade`), or
+  for Rust and Go servers, which read 2.x and 3.0 bundles alike.
+
+### New package: `@tylix/router`
+- The Tylix router (docs/roadmap/ROUTER.md, RFC 0004): one routing model
+  for native `.tyx` pages, React, Vue, Svelte and Angular, on every
+  backend, with no third-party dependencies. The sections below cover
+  each part. The matcher: `import { createMatcher } from
   "@tylix/router/match"`, with route IDs, `href()`, `parseLocation()`,
   `rankPages()` and `validateRoutes()`.
-- The matching rules are a contract (`contract/router`, 86 vectors). They
+- The matching rules are a contract (`contract/router`). They
   pin what Node, Rust and Go already did, so no app changes behavior:
   - the earliest route that fits wins;
   - `:param` takes any non-empty segment;
@@ -82,7 +116,7 @@ All Tylix packages share one version number and are released together.
   of a scan of every page in order. Nothing changes for apps: the HTTP
   contract passes unchanged on all five targets.
 
-### New: the router's navigation engine for `.tyx` pages (opt-in)
+### New: the router's navigation engine for `.tyx` pages (the default)
 - `navigation: { mode: 'client', engine: 'router' }` moves client
   navigation to `@tylix/router/native`, the engine every Tylix frontend
   will share. Links, back and forward, prefetch, View Transitions,
@@ -118,9 +152,11 @@ All Tylix packages share one version number and are released together.
   next page's data. The server renders the page for the visitor and sends
   back what it loaded, while the page itself downloads, so the browser
   doesn't make those calls again. Served by Node, Rust and Go.
-- `"classic"` stays the default in 2.x. The runtime file carries one
-  engine or the other. With the router engine it is 3.5 KB larger gzipped
-  (62.3 KB).
+- It is the default since 3.0 (`"classic"` was the 2.x default and stays
+  available through 3.x). The runtime file carries one engine or the
+  other: with the router engine it is 63.9 KB gzipped, 5.2 KB more than
+  classic. It navigates within about 2 ms of classic (27.4 ms against
+  25.4 ms median in `bench/router/navigation.mjs`).
 
 ### New: the Tylix router for React, Vue, Svelte and Angular apps
 - Hosted frontends can route with `@tylix/router`, by the same folder

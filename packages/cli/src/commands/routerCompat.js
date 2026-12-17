@@ -8,7 +8,7 @@
 //
 // Native .tyx apps: what the router engine (navigation.engine: "router")
 // does differently from the classic one for each page, and pages whose URL
-// changed with route groups (2.7). Hosted frontends on their framework's
+// changed with route groups (3.0). Hosted frontends on their framework's
 // router: what `tylix upgrade` would do and which router APIs need a
 // person. Hosted frontends on the Tylix router: pages in groups.
 import fs from 'node:fs/promises'
@@ -20,7 +20,7 @@ import { applyRouterUpgrade, planRouterUpgrade, routerImports } from '../upgrade
 const posix = (p) => p.split(path.sep).join('/')
 const isGroup = (segment) => segment.length > 1 && segment.startsWith('_')
 
-// A page file's path before route groups (2.7): every folder counted.
+// A page file's path before route groups (3.0): every folder counted.
 export function pathBeforeGroups(page) {
   const parts = page.replace(/\.[^./]+$/, '').split('/')
   const segments = parts
@@ -29,10 +29,12 @@ export function pathBeforeGroups(page) {
   return `/${segments.join('/')}`
 }
 
+// The engine is "router" unless the config names "classic" (the 2.x
+// default); `explicit` says whether the config names one at all.
 function navigationOf(config) {
   const nav = config.navigation
-  if (typeof nav === 'string' || nav == null) return { mode: nav ?? 'document', engine: 'classic' }
-  return { mode: nav.mode ?? 'document', engine: nav.engine ?? 'classic' }
+  if (typeof nav === 'string' || nav == null) return { mode: nav ?? 'document', engine: 'router', explicit: false }
+  return { mode: nav.mode ?? 'document', engine: nav.engine ?? 'router', explicit: nav.engine != null }
 }
 
 // { kind: 'native' | 'hosted' | 'none', engine, mode, pages: [{ page,
@@ -44,7 +46,7 @@ export async function collectCompat(baseDir) {
   const hasNative = await fs.access(nativeDir).then(() => true, () => false)
 
   if (hasNative) {
-    const { mode, engine } = navigationOf(config)
+    const { mode, engine, explicit } = navigationOf(config)
     const ssr = config.ssr === true || config.ssr?.enabled === true
     const { routes } = await pageRouteTable(baseDir, { language: config.compiler })
     const pages = []
@@ -63,7 +65,7 @@ export async function collectCompat(baseDir) {
       }
       const folders = route.page.split('/').slice(0, -1)
       if (folders.some(isGroup)) {
-        changes.push({ when: 'since 2.7', change: `its URL is ${route.path}; before route groups it was ${pathBeforeGroups(route.page)}` })
+        changes.push({ when: 'since 3.0', change: `its URL is ${route.path}; before route groups it was ${pathBeforeGroups(route.page)}` })
       }
       if (changes.length) pages.push({ page: route.source, path: route.path, changes })
     }
@@ -78,8 +80,13 @@ export async function collectCompat(baseDir) {
         'tylix:navigateerror (503, offline) and tylix:updateavailable (a new deploy) can be listened for',
         'hover prefetch stops with Save-Data or on 2G, and keeps 20 pages at most',
       )
+    } else if (explicit) {
+      notes.push('navigation.engine is "router": the changes above are how pages behave now')
     } else {
-      notes.push('navigation.engine is already "router": the changes above are how pages behave now')
+      notes.push(
+        'the router engine is the default since 3.0: the changes above are how pages behave now',
+        'to keep the 2.x behavior for a while, set navigation: { mode: "client", engine: "classic" } (supported through 3.x)',
+      )
     }
     return { kind: 'native', engine, mode, pages, notes }
   }
@@ -90,7 +97,7 @@ export async function collectCompat(baseDir) {
     const table = await hostedPageTable(baseDir)
     const pages = table.pages
       .filter((p) => !p.alias && p.file.split('/').slice(0, -1).some(isGroup))
-      .map((p) => ({ page: posix(path.relative(baseDir, path.join(viewsDir, 'pages', p.file))), path: p.path, changes: [{ when: 'since 2.7', change: `its URL is ${p.path}; before route groups it was ${pathBeforeGroups(p.file)}` }] }))
+      .map((p) => ({ page: posix(path.relative(baseDir, path.join(viewsDir, 'pages', p.file))), path: p.path, changes: [{ when: 'since 3.0', change: `its URL is ${p.path}; before route groups it was ${pathBeforeGroups(p.file)}` }] }))
     return { kind: 'hosted', engine: 'tylix', mode: 'client', pages, notes: ['the frontend routes with the Tylix router already'] }
   }
 

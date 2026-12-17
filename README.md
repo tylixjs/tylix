@@ -37,9 +37,10 @@ first feature. With Tylix they already work together.
 
 ---
 
-**Status: stable (2.6).** Tylix follows [semantic versioning](https://semver.org):
-2.x releases add features and fix bugs without breaking your app; anything
-that would break it waits for 3.0. See the [changelog](CHANGELOG.md), and
+**Status: stable (3.0).** Tylix follows [semantic versioning](https://semver.org):
+3.x releases add features and fix bugs without breaking your app; anything
+that would break it waits for 4.0. See the [changelog](CHANGELOG.md),
+[Upgrading from 2.x](#upgrading-from-2x) and
 [Upgrading from 1.x](#upgrading-from-1x).
 
 ---
@@ -826,6 +827,7 @@ Each folder has a README saying what goes there and which command makes it.
 * React, Vue, Svelte and Angular on Rust and Go, with server rendering ([RFC 0003](rfcs/0003-hosted-frontends-on-every-backend.md))
 * Native `.tyx` pages: keyed lists, server rendering with streaming, client navigation, lazy components, template cloning, scoped styles, `watch`, snippets, `provide` / `inject`, error boundaries, transitions, virtual lists, typed forms, refs, actions, `{{#key}}`, `load` (`required`, `stream`, `every`), dynamic title and head, persisted state, portals, custom transitions and `crossfade`, forms from the route, measured virtual rows, translations, component tests with `render()` (2.6)
 * A dev error overlay that places frontend and backend (Node, Rust, Go) errors on their exact file and line (2.6)
+* The Tylix router ([RFC 0004](rfcs/0004-tylix-router.md)): one matcher for Node, Rust and Go, the default client navigation engine for `.tyx` pages, folder pages for React, Vue, Svelte and Angular, nested layouts, route groups, redirects, route rules, sitemaps, locale prefixes, offline pages, `tylix routes` and DevTools routes (3.0)
 
 ## In progress
 
@@ -833,6 +835,32 @@ Each folder has a README saying what goes there and which command makes it.
 * Java backend, planned ([RFC 0002](rfcs/0002-go-and-java-backends.md), [docs/roadmap/BACKENDS.md](docs/roadmap/BACKENDS.md))
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the whole plan.
+
+---
+
+# Upgrading from 2.x
+
+```bash
+npm install @tylix/cli@^3 @tylix/core@^3 @tylix/orm@^3 @tylix/shared@^3   # and any other @tylix/* you use
+npx tylix router:compat                            # first: what changes, page by page
+npx tylix routes:check --compare && npx tylix build
+```
+
+* **Client navigation uses the router engine.** Only apps with
+  `navigation: 'client'` notice: `navigateTo()` resolves to `{ status }`,
+  focus moves to the new page, and pages with `permissions` navigate in
+  place after the server checks the visitor. To keep the 2.x engine for
+  now, set `navigation: { mode: 'client', engine: 'classic' }` (kept
+  through 3.x).
+* **Route groups:** a page folder named `_name` is no longer part of the
+  URL (`_marketing/Pricing.tyx` is `/pricing`). Rename the folder or add
+  `router.redirects` for the old URLs.
+* **Plugin routes** that overlap a guarded route or Tylix's own paths are
+  skipped with a warning.
+* React, Vue, Svelte and Angular apps keep their own router until they run
+  `tylix upgrade`. Rust and Go servers read 2.x and 3.0 page bundles.
+
+See the [changelog](CHANGELOG.md) for everything new in 3.0.
 
 ---
 

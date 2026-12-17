@@ -80,9 +80,9 @@ function navigationSettings(value) {
   if (typeof options !== 'object' || !['client', 'document'].includes(options.mode ?? 'document')) {
     throw new Error(`tylix.config: navigation must be "client", "document" or { mode: "client", viewTransitions: true }, got ${JSON.stringify(value)}`)
   }
-  // engine: "classic" (T2's, the 2.x default) or "router"
-  // (@tylix/router/native). Only the object form names it.
-  const engine = options.engine ?? 'classic'
+  // engine: "router" (@tylix/router/native, the default since 3.0) or
+  // "classic" (T2's, the 2.x default). Only the object form names it.
+  const engine = options.engine ?? 'router'
   if (!['classic', 'router'].includes(engine)) {
     throw new Error(`tylix.config: navigation.engine must be "classic" or "router", got ${JSON.stringify(options.engine)}`)
   }
@@ -90,8 +90,9 @@ function navigationSettings(value) {
   return {
     navigation: client,
     viewTransitions: client && options.viewTransitions === true,
-    // Only when it isn't the default, so earlier bundles stay current.
-    ...(engine !== 'classic' ? { navigationEngine: engine } : {}),
+    // Always written: a bundle from 2.x (classic, which wrote nothing)
+    // is stale under 3.0 and gets rebuilt with the router engine.
+    navigationEngine: engine,
   }
 }
 

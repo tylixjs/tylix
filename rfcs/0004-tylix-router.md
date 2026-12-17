@@ -57,7 +57,7 @@ There are no catch-all page segments today. The three server matchers already ag
 
 ## Decided by the user in RT11 (2026-12-17)
 
-14. **The router engine becomes the default in 3.0 (RG7).** Classic stays available as `navigation.engine: "classic"` through 3.x and goes no earlier than 4.0. The flip waits on four checks: navigation speed, `routes:check --compare` on real apps, the e2e suite on every backend, and the upgrade guide (ROUTER.md, RT11 notes).
+14. **The router engine becomes the default in 3.0 (RG7).** Classic stays available as `navigation.engine: "classic"` through 3.x and goes no earlier than 4.0. The flip waited on four checks: navigation speed, `routes:check --compare` on real apps, the e2e suite on every backend, and the upgrade guide (ROUTER.md, RT11 notes). It was made on 2026-12-17 for 3.0: the last three passed, and the user accepted the router engine's 2 ms navigation gap.
 
 ## RT1 result
 

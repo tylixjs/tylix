@@ -559,7 +559,7 @@ export function registerBundleRoutes(router, bundle, { ssr = null, compiler = nu
 export async function registerPageRoutes(
   router,
   baseDir,
-  { hotReloadCompiler, production, compilerOptions, i18n: i18nOption = null, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, navigation = false, viewTransitions = false, navigationEngine = 'classic', events, backend = null, ssr = null },
+  { hotReloadCompiler, production, compilerOptions, i18n: i18nOption = null, loadingBar = true, channelsPort = 6001, permissionsEnforced = false, extraHead = '', loadingScreen = true, navigation = false, viewTransitions = false, navigationEngine = 'router', events, backend = null, ssr = null },
 ) {
   const pagesDir = path.join(baseDir, 'app', 'pages')
   if (!(await pathExists(pagesDir))) {

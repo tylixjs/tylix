@@ -1,6 +1,6 @@
 # @tylix/router
 
-**Preview.** The Tylix router: one routing model for native `.tyx` pages, React, Vue, Svelte and Angular, on the Node, Rust and Go backends. The plan is in [docs/roadmap/ROUTER.md](../../docs/roadmap/ROUTER.md).
+The Tylix router: one routing model for native `.tyx` pages, React, Vue, Svelte and Angular, on the Node, Rust and Go backends. The plan is in [docs/roadmap/ROUTER.md](../../docs/roadmap/ROUTER.md).
 
 It has the matcher, redirects, the client navigation engine, and routers for React, Vue, Svelte and Angular apps.
 

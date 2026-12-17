@@ -187,7 +187,7 @@ const RUNTIMES = Object.fromEntries(
 const RUNTIME_CODE = RUNTIMES.classic.code
 
 function runtimeFor(engine) {
-  const runtime = RUNTIMES[engine ?? 'classic']
+  const runtime = RUNTIMES[engine ?? 'router']
   if (!runtime) throw new Error(`navigation.engine must be ${NAVIGATION_ENGINES.map((e) => `"${e}"`).join(' or ')}, got ${JSON.stringify(engine)}`)
   return runtime
 }
@@ -1140,8 +1140,8 @@ export async function renderSharedAssets({
   // Dev only: source markers, so the dev server can place browser errors.
   sourceMarkers = false,
   // navigation.engine: which client navigation the runtime file carries,
-  // 'classic' (the default) or 'router' (@tylix/router/native).
-  navigationEngine = 'classic',
+  // 'router' (@tylix/router/native, the default since 3.0) or 'classic'.
+  navigationEngine = 'router',
 } = {}) {
   const runtime = runtimeFor(navigationEngine)
   const language = normalizeLanguageOptions(languageOption ?? {})

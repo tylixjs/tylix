@@ -227,10 +227,20 @@ test('tylix router:compat: native pages that behave differently on the router en
     assert.deepEqual(byPath, {
       '/admin': ['router engine'],
       '/posts': ['router engine with ssr'],
-      '/pricing': ['router engine', 'since 2.7'],
+      '/pricing': ['router engine', 'since 3.0'],
     })
     assert.match(result.pages.find((p) => p.path === '/pricing').changes[1].change, /before route groups it was \/_marketing\/pricing/)
     assert.ok(result.notes.some((n) => n.startsWith('navigateTo() and router.navigate() resolve to { status }')))
+    // No engine named: the router engine, the default since 3.0, and how to go back.
+    const plain = await project({ 'tylix.config.js': "export default { navigation: 'client' }\n", 'app/pages/Home.tyx': page('Home') })
+    try {
+      const upgraded = await collectCompat(plain)
+      assert.equal(upgraded.engine, 'router')
+      assert.ok(upgraded.notes.some((n) => n.includes('the default since 3.0')))
+      assert.ok(upgraded.notes.some((n) => n.includes('engine: "classic"')))
+    } finally {
+      await fs.rm(plain, { recursive: true, force: true })
+    }
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }
