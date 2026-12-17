@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 import { exists as pathExists } from '@tylix/shared'
 import { resolveStylesheets } from './assetVersion.js'
 import { hasAppPermissions } from './permissions.js'
-import { assemblePage, discoverPages, loadApiHelpers, loadComponents, pickNotFound } from './pageSources.js'
+import { assemblePage, discoverPages, findLoadingFile, loadApiHelpers, loadComponents, pickNotFound } from './pageSources.js'
 import { pageRouteTable, resolveRedirects } from './pageRoutes.js'
 import { withRouteRules } from './routeRules.js'
 import { loadTranslations } from './i18n.js'
@@ -63,6 +63,8 @@ export async function pageRenderSettings(baseDir, config, { extraHead = '' } = {
     // router.redirects, as written: part of the fingerprint, so a bundle
     // built before a change is stale. The bundle keeps them resolved.
     ...(config.router?.redirects?.length ? { redirects: config.router.redirects } : {}),
+    // router.routes, likewise: a changed table makes the bundle stale.
+    ...(config.router?.routes ? { routeTable: config.router.routes } : {}),
   }
   // app/lang/<locale>.json (i18n.js), read again when a file changes, so
   // dev follows edits without a restart.
@@ -242,11 +244,16 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
   const { extractImports, resolveImportedComponents, renderPageBundleEntry, renderSharedAssets, transpileTsToJs, PROPS_SLOT, ASSETS_PATH } = compiler
   const pagesDir = path.join(baseDir, 'app', 'pages')
 
-  const found = await discoverPages(pagesDir)
+  const found = await discoverPages(pagesDir, settings.routeTable ? { routes: settings.routeTable } : {})
+  if (found.table?.problems.some((p) => p.severity === 'error')) {
+    const lines = found.table.problems.filter((p) => p.severity === 'error').map((p) => `  ${p.message}`)
+    throw new Error(`${found.table.configFile}: router.routes has problems:\n${lines.join('\n')}`)
+  }
+  const tableRoutes = new Map(found.pages.filter((p) => p.route).map((p) => [p.filePath, p.route]))
   const loaded = await loadComponents(pagesDir, { baseDir, extractImports, resolveImportedComponents })
   const apiHelpers = await loadApiHelpers(baseDir, transpileTsToJs)
   const stylesheets = await resolveStylesheets(baseDir)
-  const { language, redirects: redirectConfig, ...renderOptions } = settings
+  const { language, redirects: redirectConfig, routeTable, ...renderOptions } = settings
   const options = {
     ...renderOptions,
     language,
@@ -293,7 +300,7 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
     // What each route is (contract/router/manifest.md): its ID, layout,
     // guards and hints; the app file gets the IDs, paths and search rules
     // for href() and route IDs in navigateTo().
-    const table = await pageRouteTable(baseDir, { language })
+    const table = await pageRouteTable(baseDir, { language, ...(routeTable ? { routes: routeTable } : {}) })
     const assets = await renderSharedAssets({
       components: sharedComponents(loaded),
       apiHelpers,
@@ -327,8 +334,11 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
           loaded,
           extractImports,
           resolveImportedComponents,
+          layoutFiles: tableRoutes.get(filePath)?.layouts ?? null,
         })
-        const { html, slot } = await renderPageBundleEntry(source, components, { ...options, layout })
+        const permissions = tableRoutes.get(filePath)?.permissions ?? []
+        const loadingFile = await findLoadingFile(baseDir, pagesDir, filePath)
+        const { html, slot } = await renderPageBundleEntry(source, components, { ...options, layout, permissions, loadingFile })
         const name = bundleFileName(pagesDir, filePath)
         await fs.mkdir(path.dirname(path.join(tmpDir, name)), { recursive: true })
         await fs.writeFile(path.join(tmpDir, name), html)

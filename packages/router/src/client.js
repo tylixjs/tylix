@@ -32,7 +32,7 @@
 //
 // On the server (no window, or `url` given) the router is a memory router:
 // ready() resolves the URL once, and nothing listens to the browser.
-import { createMatcher, buildPath, nearestFile, pageTable, parseLocation, parseQuery, stringifyQuery } from './match.js'
+import { createMatcher, buildPath, nearestFile, pageTable, parseLocation, parseQuery, stringifyQuery, withoutGroups } from './match.js'
 import { createNavigator, NAVIGATION_STATUSES } from './native.js'
 import { normalizeSearchRules, parseSearch, serializeSearch } from './search.js'
 
@@ -171,6 +171,23 @@ export function createRouter(options = {}) {
     return results
   }
 
+  // The layouts around a page, outermost first, with their modules: the
+  // nearest _layout, then the one above it for as long as each says
+  // `export const meta = { nested: true }`.
+  async function layoutChain(from) {
+    const chain = []
+    let file = nearestFile(source.layouts, from)
+    while (file) {
+      const module = await source.load(file)
+      chain.unshift({ file, module })
+      if (!(module && module.meta && module.meta.nested)) break
+      const folder = file.split('/').slice(0, -1)
+      if (folder.length === 0) break
+      file = nearestFile(source.layouts, folder.slice(0, -1).join('/') + '/')
+    }
+    return chain
+  }
+
   // A URL -> the next state, with its modules loaded. Throws when a
   // module can't load; resolves { redirect } when the guard says so.
   async function resolve(href, { signal } = {}) {
@@ -178,9 +195,8 @@ export function createRouter(options = {}) {
     const hit = matcher.match(loc.pathname)
     const route = hit && hit.params ? hit.route : null
     const params = route ? hit.params : {}
-    const pageFile = route ? route.file : nearestFile(source.notFound, folderOf(loc.pathname))
-    const layoutFile = nearestFile(source.layouts, pageFile ?? folderOf(loc.pathname))
-    const [pageModule, layoutModule] = await Promise.all([pageFile ? source.load(pageFile) : null, layoutFile ? source.load(layoutFile) : null])
+    const pageFile = route ? route.file : nearestNotFound(source.notFound, folderOf(loc.pathname))
+    const [pageModule, chain] = await Promise.all([pageFile ? source.load(pageFile) : null, layoutChain(pageFile ?? folderOf(loc.pathname))])
     const meta = (pageModule && pageModule.meta) || {}
     // The page's search rules type the query string (./search.js); keys
     // without a rule stay strings.
@@ -195,8 +211,8 @@ export function createRouter(options = {}) {
     }
     const needs = route && pageModule && typeof pageModule.needs === 'function' ? pageModule.needs({ params, search }) : null
     const results = await loadNeeds(needs, signal)
-    const matches = []
-    if (layoutFile) matches.push({ id: null, path: null, file: layoutFile, params, meta: (layoutModule && layoutModule.meta) || {} })
+    const matches = chain.map(({ file, module }) => ({ id: null, path: null, file, params, meta: (module && module.meta) || {} }))
+    const layouts = chain.map(({ module }) => (module ? module.default ?? null : null)).filter(Boolean)
     if (pageFile) matches.push({ id, path: route ? route.path : null, file: pageFile, params, meta })
     return {
       location: { pathname: loc.pathname, search: loc.search, hash: loc.hash, href: url },
@@ -207,7 +223,9 @@ export function createRouter(options = {}) {
       meta,
       matches,
       page: pageModule ? pageModule.default ?? null : null,
-      layout: layoutModule ? layoutModule.default ?? null : null,
+      // Outermost first; `layout` is the outermost, as before nesting.
+      layouts,
+      layout: layouts[0] ?? null,
       data: shapeResults(needs, results),
       notFound: !route,
       navigation: IDLE,
@@ -405,6 +423,20 @@ export function createRouter(options = {}) {
     },
   }
   return router
+}
+
+// The not-found page nearest a URL's folder. One in a group stands for
+// the folder above the group; when two stand for one folder, the one with
+// fewer folders wins (the page outside the group).
+function nearestNotFound(files, folder) {
+  const byUrl = new Map()
+  const shallowFirst = [...files].sort((a, b) => a.split('/').length - b.split('/').length)
+  for (const file of shallowFirst) {
+    const key = withoutGroups(file)
+    if (!byUrl.has(key)) byUrl.set(key, file)
+  }
+  const hit = nearestFile([...byUrl.keys()], folder)
+  return hit === null ? null : byUrl.get(hit)
 }
 
 // "/admin/users" -> "admin/users/", for the nearest not-found page or

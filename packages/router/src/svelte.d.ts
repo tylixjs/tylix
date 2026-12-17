@@ -15,7 +15,7 @@ export function setRouter(router: Router): Router
 export function useRouter(): Router
 
 /** The components to render now. */
-export function useView(): Readable<{ layout: Component<any> | null; page: Component<any> | null; notFound: boolean }>
+export function useView(): Readable<{ layout: Component<any> | null; layouts: Component<any>[]; page: Component<any> | null; notFound: boolean }>
 export function useNavigate(): Router['navigate']
 export function useParams<T extends PageId | Record<string, string> = Record<string, string>>(): Readable<ParamsOf<T>>
 export function useLocation(): Readable<RouteLocation>

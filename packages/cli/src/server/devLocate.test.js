@@ -49,3 +49,23 @@ test('frames of a .tyx document and the shared app file land in the .tyx files',
   assert.equal(card.file, path.join('app', 'pages', 'components', 'admin', 'Card.tyx'))
   assert.equal(other, null)
 })
+
+test('nested layouts: "layout" is the nearest _layout.tyx, "layout.1" the one above it', async () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-locate-'))
+  const pages = path.join(baseDir, 'app', 'pages')
+  fs.mkdirSync(path.join(pages, 'dash'), { recursive: true })
+  fs.writeFileSync(path.join(pages, '_layout.tyx'), 'component Root\n\ntemplate\n  <div data-tylix-slot></div>\n')
+  fs.writeFileSync(path.join(pages, 'dash', '_layout.tyx'), 'component Dash\n\nmeta\n  nested true\n\ntemplate\n  <div data-tylix-slot></div>\n')
+  fs.writeFileSync(path.join(pages, 'dash', 'Index.tyx'), 'page Dash\n\ntemplate\n  <p></p>\n')
+  const doc = ['<script>', 'a(/*@layout.1:4*/x)', 'b(/*@layout:6*/y)', '</script>'].join('\n')
+  const locator = createDevLocator({ baseDir, generated: () => ({ text: doc, pageFile: path.join(pages, 'dash', 'Index.tyx') }) })
+  const [outer, inner] = await locator.locate([
+    { url: 'http://localhost:3000/dash', line: 2, column: 20 },
+    { url: 'http://localhost:3000/dash', line: 3, column: 18 },
+  ])
+  assert.equal(outer.file, path.join('app', 'pages', '_layout.tyx'))
+  assert.equal(outer.line, 4)
+  assert.equal(inner.file, path.join('app', 'pages', 'dash', '_layout.tyx'))
+  assert.equal(inner.line, 6)
+  fs.rmSync(baseDir, { recursive: true, force: true })
+})

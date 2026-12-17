@@ -43,6 +43,7 @@ import {
   assemblePage,
   collectNotFoundFiles,
   discoverPages,
+  findLoadingFile,
   errorPageCandidates,
   labelError,
   loadApiHelpers,
@@ -505,6 +506,14 @@ export async function registerPageRoutes(
   }
 
   const discovered = await discoverPages(pagesDir)
+  // router.routes: what the table gives each page file besides the file
+  // itself (its layouts, its extra permissions).
+  const tableRoutes = new Map(discovered.pages.filter((p) => p.route).map((p) => [p.filePath, p.route]))
+  if (discovered.table) {
+    for (const p of discovered.table.problems) {
+      if (p.severity === 'error') console.warn(`[tylix] ${discovered.table.configFile}: router.routes: ${p.message}`)
+    }
+  }
 
   // A page's `permissions` block, checked on client navigation
   // (pageGuard.js) when the app has roles and permissions. Read from the
@@ -523,6 +532,7 @@ export async function registerPageRoutes(
     } catch {
       // A page that doesn't parse renders its error page anyway.
     }
+    permissions = [...new Set([...permissions, ...(tableRoutes.get(filePath)?.permissions ?? [])])]
     permissionsCache.set(filePath, { mtimeMs, permissions })
     return permissions
   }
@@ -623,6 +633,7 @@ export async function registerPageRoutes(
       loaded: componentsCache.value,
       extractImports,
       resolveImportedComponents,
+      layoutFiles: tableRoutes.get(filePath)?.layouts ?? null,
     })
 
     const apiHelpers = await loadApiHelpers(baseDir, transpileTsToJs)
@@ -642,6 +653,7 @@ export async function registerPageRoutes(
       apiHelpers,
       channelsPort,
       stylesheets,
+      loadingFile: await findLoadingFile(baseDir, pagesDir, filePath),
     }
   }
 
@@ -776,6 +788,7 @@ export async function registerPageRoutes(
         prepared.components,
         {
           layout: prepared.layout,
+          permissions: tableRoutes.get(filePath)?.permissions ?? [],
           props: params,
           apiHelpers: prepared.apiHelpers,
           channelsPort: prepared.channelsPort,
@@ -796,7 +809,7 @@ export async function registerPageRoutes(
           capabilitiesDir: path.join(baseDir, 'app', 'capabilities'),
           headFile: path.join(baseDir, 'app', 'head.html'),
           shellFile: path.join(baseDir, 'app', 'index.html'),
-          loadingFile: path.join(baseDir, 'app', 'loading.tyx'),
+          loadingFile: prepared.loadingFile,
         },
       )
       if (production) return { html, ok: true }

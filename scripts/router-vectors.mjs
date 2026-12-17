@@ -215,6 +215,13 @@ const PAGES = [
   ['pages/Posts.tsx', '/pages/posts', 'pages.posts'],
   ['posts/[id].vue', '/posts/:id', 'posts.$id'],
   ['posts/[id].svelte', '/posts/:id', 'posts.$id'],
+  // Route groups: a `_name` folder adds no segment.
+  ['_marketing/Pricing.tyx', '/pricing', 'pricing'],
+  ['_marketing/Index.tyx', '/', 'index'],
+  ['_app/settings/[tab].tyx', '/settings/:tab', 'settings.$tab'],
+  ['admin/_reports/_daily/Index.tsx', '/admin', 'admin.index'],
+  ['_/About.tyx', '/_/about', '_.about'],
+  ['_Help.tyx', '/_help', '_help'],
 ]
 
 // [routes in discovery order, routes in match order]

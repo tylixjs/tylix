@@ -70,6 +70,8 @@ const VALIDATION_SOURCE = (() => {
   return `var __tylixRules = (function () {\n${bodies.join('\n')}\nreturn { ${names.join(', ')} };\n})();`
 })()
 
+const posixPath = (p) => String(p).split('\\').join('/')
+
 // href() and route IDs in navigation (runtime/routes.js), without its
 // comment lines: every page loads it (the router's size budget).
 const ROUTES_SOURCE = fs
@@ -85,8 +87,11 @@ const SEARCH_SOURCE = (() => {
   return `var __tylixSearch = typeof __tylixSearch !== "undefined" ? __tylixSearch : (function () {\n${body}\nreturn { normalizeSearchRules: normalizeSearchRules, parseSearch: parseSearch, serializeSearch: serializeSearch };\n})();`
 })()
 
+// Mounting and swapping pages (runtime/page.js), without its comment
+// lines, as routes.js: every page loads it (the router's size budget).
 const PAGE_SOURCE = fs
   .readFileSync(path.join(__dirname, 'runtime', 'page.js'), 'utf-8')
+  .replace(/^\s*\/\/.*\n/gm, '')
   .replace(/export\s+/g, '')
 
 // Client navigation: one engine per runtime file (navigation.engine). The
@@ -365,6 +370,13 @@ const loadingCache = new Map() // loadingFile -> { mtimeMs, source }
 // like a layout (<script> and <template>). A missing file returns null and
 // the built-in top bar is used instead. Cached by modified time like
 // head.html and index.html.
+// app/loading.tyx, or a page folder's _loading.tyx, for messages.
+function loadingLabel(loadingFile) {
+  const parts = loadingFile.split(/[\\/]+/)
+  const at = parts.lastIndexOf('app')
+  return at === -1 ? parts[parts.length - 1] : parts.slice(at).join('/')
+}
+
 async function loadLoadingPage(loadingFile) {
   let stat
   try {
@@ -663,6 +675,9 @@ async function renderDocument(
     // (runtime/routes.js): [{ id, path, search }]. With `assets` they are
     // in the app file instead (renderSharedAssets' `routes`).
     routes = null,
+    // Permissions the page needs besides its own `permissions` block: the
+    // route table's (router.routes, a group's or the route's own).
+    permissions: extraPermissions = [],
   } = {},
   // The page's props as JavaScript: their JSON, or PROPS_SLOT.
   propsCode = '{}',
@@ -745,27 +760,33 @@ async function renderDocument(
         sourceMarkers ? 'loading' : null,
       )
     } catch (err) {
-      err.message = `In app/loading.tyx: ${err.message}`
+      err.message = `In ${loadingLabel(loadingFile)}: ${err.message}`
       throw err
     }
     loadingClassSource = loadingCompiled.classSource
     loadingCompiledStyle = loadingCompiled.style ?? ''
-    loadingDef = `function (document) {
+    // The key tells pages with the same loading page apart from those with
+    // another (runtime/page.js, __tylixShowLoading).
+    const loadingKey = crypto.createHash('sha256').update(loadingSource).digest('hex').slice(0, 12)
+    loadingDef = `{ key: "${loadingKey}", mount: function (document) {
     try {
       const loadingInstance = __tylixExpose(new ${loadingCompiled.className}({ loading: __tylixLoading }), ${loadingCompiled.className}, { kind: "loading", name: "Loading" });
-      (function (document, instance) {
+      const node = (function (document, instance) {
 ${loadingCompiled.code}
         document.body.appendChild(${loadingCompiled.rootVar});
+        return ${loadingCompiled.rootVar};
       })(document, loadingInstance);
       if (typeof loadingInstance.__onMount === "function") {
         Promise.resolve(loadingInstance.__onMount()).catch((err) => {
           console.error("loading page onMount failed:", err);
         });
       }
+      return { instance: loadingInstance, node };
     } catch (err) {
       console.error("loading page failed:", err);
+      return null;
     }
-  }`
+  } }`
   }
 
   // Each child is compiled exactly once, under a unique class name
@@ -783,34 +804,56 @@ ${loadingCompiled.code}
   const childClassSources = ownChildren.map((c) => c.compiled.classSource).join('\n\n')
   const childRegistrations = registrationCode(ownChildren)
 
+  // The layout, or nested layouts outermost first (contract/router/
+  // README.md, "Layouts"): each a source, or { source, file } (file
+  // relative to app/pages, for messages). One layout compiles as it always
+  // did; nested ones become { key, layers } (runtime/page.js).
   let layoutClassSource = ''
   let layoutCompiledStyle = ''
   let layoutDef = 'null'
-  if (layout !== null) {
-    let layoutCompiled
-    try {
-      layoutCompiled = compileComponentSource(layout, '__Layout', language, sourceMarkers ? 'layout' : null)
-    } catch (err) {
-      err.message = `In _layout.tyx: ${err.message}`
-      throw err
-    }
-    layoutClassSource = layoutCompiled.classSource
-    layoutCompiledStyle = layoutCompiled.style ?? ''
-    // Two pages with the same layout source keep it mounted between them
-    // when navigating.
-    layoutDef = `{
-    key: ${JSON.stringify(shortHash(layout))},
+  const layoutList = (Array.isArray(layout) ? layout : layout === null || layout === undefined ? [] : [layout]).map((l) =>
+    typeof l === 'string' ? { source: l, file: null } : { source: l.source, file: l.file ?? null },
+  )
+  if (layoutList.length) {
+    const classSources = []
+    const styles = []
+    const defs = layoutList.map((entry, i) => {
+      const inner = layoutList.length - 1 - i
+      const className = layoutList.length === 1 ? '__Layout' : `__Layout${i}`
+      // Source markers: "layout" is the nearest _layout.tyx, "layout.1"
+      // the one it renders in, and so on (cli/src/server/devLocate.js).
+      const unit = sourceMarkers ? (inner === 0 ? 'layout' : `layout.${inner}`) : null
+      let compiled
+      try {
+        compiled = compileComponentSource(entry.source, className, language, unit)
+      } catch (err) {
+        err.message = `In ${entry.file ? posixPath(entry.file) : '_layout.tyx'}: ${err.message}`
+        throw err
+      }
+      classSources.push(compiled.classSource)
+      styles.push(compiled.style ?? '')
+      // Two pages with the same layout source keep it mounted between them
+      // when navigating.
+      return `{
+    key: ${JSON.stringify(shortHash(entry.source))},
     create() {
-      return __tylixExpose(new ${layoutCompiled.className}(), ${layoutCompiled.className}, { kind: "layout", name: "Layout" });
+      return __tylixExpose(new ${compiled.className}(), ${compiled.className}, { kind: "layout", name: "Layout" });
     },
     render(document, instance, components) {
       return renderingAs(instance, () => {
-${layoutCompiled.code}
-      __tylixAttach(instance, ${layoutCompiled.rootVar});
-      return ${layoutCompiled.rootVar};
+${compiled.code}
+      __tylixAttach(instance, ${compiled.rootVar});
+      return ${compiled.rootVar};
       });
     },
   }`
+    })
+    layoutClassSource = classSources.join('\n\n')
+    layoutCompiledStyle = styles.filter(Boolean).join('\n')
+    layoutDef =
+      defs.length === 1
+        ? defs[0]
+        : `{ key: ${JSON.stringify(shortHash(layoutList.map((l) => shortHash(l.source)).join(' ')))}, layers: [${defs.join(', ')}] }`
   }
 
   const channelsPortScript =
@@ -820,7 +863,7 @@ ${layoutCompiled.code}
 
   // The page's `permissions` block, checked once the page's needs are
   // ready and before anything renders.
-  const requiredPermissions = (pageNode.permissions ?? []).map((p) => p.name)
+  const requiredPermissions = [...new Set([...(pageNode.permissions ?? []).map((p) => p.name), ...(extraPermissions ?? [])])]
 
   // The page itself: its classes, then a description of it for
   // __tylixPage (runtime/page.js), which mounts it. Wrapped in a function

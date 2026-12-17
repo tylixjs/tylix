@@ -84,6 +84,8 @@ export interface PageMeta {
   guest?: boolean
   permissions?: string[]
   viewTransition?: boolean
+  /** In a _layout: render inside the layout above instead of replacing it. */
+  nested?: boolean
   [key: string]: unknown
 }
 
@@ -131,9 +133,12 @@ export interface RouterState<C = unknown> {
   /** Search values that broke their rule (the default was used): key -> message. */
   searchErrors: Record<string, string>
   meta: PageMeta
-  /** The layout first, then the page. */
+  /** The layouts (outermost first), then the page. */
   matches: RouteMatch[]
   page: C | null
+  /** The layouts around the page, outermost first: the nearest _layout, and those above it while each has `meta.nested`. */
+  layouts: C[]
+  /** The outermost layout (layouts[0]). */
   layout: C | null
   /** The page's `needs` results, in the shape needs() returned. */
   data: any

@@ -385,12 +385,25 @@ enum PageSegment {
     Text { text: String, index: bool },
 }
 
+/// A route group folder: `_` and at least one more character.
+fn is_group_folder(segment: &str) -> bool {
+    segment.len() > 1 && segment.starts_with('_')
+}
+
 fn page_segments(file: &str) -> Vec<PageSegment> {
     let file = PAGE_EXTENSIONS
         .iter()
         .find_map(|ext| file.strip_suffix(ext))
         .unwrap_or(file);
-    let parts: Vec<&str> = file.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    let all: Vec<&str> = file.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    // A `_name` folder is a route group: no segment in the path or the ID.
+    let file_at = all.len().saturating_sub(1);
+    let parts: Vec<&str> = all
+        .into_iter()
+        .enumerate()
+        .filter(|&(i, segment)| i == file_at || !is_group_folder(segment))
+        .map(|(_, segment)| segment)
+        .collect();
     let last = parts.len().saturating_sub(1);
     parts
         .iter()

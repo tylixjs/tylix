@@ -2,7 +2,7 @@
 // tylix routes:check [--pages] [--format=pretty|json|github] [--compare]
 // tylix routes:explain <url> [--pages]
 // tylix routes:graph [--format=text|mermaid|dot]
-// tylix routes:export [--pages] [--out <file>]
+// tylix routes:export [--pages | --table] [--out <file>]
 //
 // The app's routes as one table (contract/router/manifest.md): its pages
 // (app/pages, the same on every backend) and its API routes (as the Node
@@ -12,6 +12,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { detectLanguage } from '@tylix/shared'
 import { createMatcher, createRedirects, parseLocation } from '@tylix/router/match'
+import { tableFromPages } from '@tylix/router/table'
 import { apiRouteEntries, apiRouteProblems, pageRouteTable, redirectProblems, resolveRedirects } from '../server/pageRoutes.js'
 import { discoverPages, filePathToRoute, pickNotFound } from '../server/pageSources.js'
 
@@ -248,7 +249,8 @@ export async function compareRoutes(baseDir, pages) {
   classic.forEach((c, i) => {
     const r = pages[i]
     if (!r || r.source !== c.file || r.path !== c.path) differences.push(`route ${i + 1}: classic ${c.path} (${c.file}), router ${r ? `${r.path} (${r.source})` : 'nothing'}`)
-    const derived = filePathToRoute(pagesDir, path.join(baseDir, c.file))
+    // A route table (router.routes) names its own paths.
+    const derived = found.table ? c.path : filePathToRoute(pagesDir, path.join(baseDir, c.file))
     if (c.path !== '/' && derived !== c.path) differences.push(`${c.file}: classic path ${derived}, router ${c.path}`)
   })
   const matcher = createMatcher(pages.map((r) => ({ ...r, id: r.alias ? undefined : r.id })))
@@ -418,11 +420,16 @@ export async function routesGraph(args = []) {
   console.log(result.pages.length ? routeGraph(result.pages, format) : 'No pages.')
 }
 
-// tylix routes:export [--pages] [--out <file>]
+// tylix routes:export [--pages | --table] [--out <file>]
+//
+// --table: the pages as `router.routes` (contract/router/README.md, "Route
+// table"), to move a folder app to an explicit table without changing a
+// route. Layouts stay with the folders.
 export async function routesExport(args = []) {
   const baseDir = process.cwd()
-  const result = await collectRoutes(baseDir, { api: !args.includes('--pages') })
-  const text = JSON.stringify(routeManifest(result), null, 2) + '\n'
+  const table = args.includes('--table')
+  const result = await collectRoutes(baseDir, { api: !table && !args.includes('--pages') })
+  const text = JSON.stringify(table ? tableFromPages(result.pages) : routeManifest(result), null, 2) + '\n'
   const out = option(args, '--out')
   if (!out) {
     process.stdout.write(text)
@@ -430,5 +437,5 @@ export async function routesExport(args = []) {
   }
   await fs.mkdir(path.dirname(path.resolve(baseDir, out)), { recursive: true })
   await fs.writeFile(path.resolve(baseDir, out), text)
-  console.log(`✔ ${result.pages.length} page and ${result.api?.length ?? 0} API route(s) written to ${out}.`)
+  console.log(table ? `✔ ${result.pages.length} route(s) written to ${out}: put them in router.routes in tylix.config.` : `✔ ${result.pages.length} page and ${result.api?.length ?? 0} API route(s) written to ${out}.`)
 }

@@ -142,7 +142,8 @@ export function usePrefetch() {
   return useRouter().prefetch
 }
 
-// The layout at the top, the page inside the layout's own <RouterView />.
+// The layouts, outermost first, each inside the one above's <RouterView />,
+// and the page inside the innermost's.
 // With a default slot it hands the component over instead:
 //   <RouterView v-slot="{ Component }"><Transition><component :is="Component" /></Transition></RouterView>
 export const RouterView = defineComponent({
@@ -154,7 +155,7 @@ export const RouterView = defineComponent({
     return () => {
       const state = router.current.value
       if (!state) return null
-      const View = [state.layout, state.page].filter(Boolean)[depth] ?? null
+      const View = [...(state.layouts ?? []), state.page].filter(Boolean)[depth] ?? null
       if (slots.default) return slots.default({ Component: View, route: state })
       return View ? h(View) : null
     }

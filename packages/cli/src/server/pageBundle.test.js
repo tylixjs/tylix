@@ -300,3 +300,111 @@ test('navigation.engine picks the runtime file; changing it makes the bundle sta
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('nested layouts: a layout with `nested true` renders inside the one above it', async () => {
+  const dir = await makeApp({
+    'package.json': JSON.stringify({ name: 'bundle-nested' }),
+    'app/pages/_layout.tyx': 'component Root\n\ntemplate\n  <div class="root"><main data-tylix-slot="true"></main></div>\n',
+    'app/pages/dash/_layout.tyx': 'component Dash\n\nmeta\n  nested true\n\ntemplate\n  <section class="dash"><div data-tylix-slot="true"></div></section>\n',
+    'app/pages/dash/Index.tyx': 'page DashIndex\n\ntemplate\n  <h1>Dash</h1>\n',
+    'app/pages/other/_layout.tyx': 'component Other\n\ntemplate\n  <section class="other"><div data-tylix-slot="true"></div></section>\n',
+    'app/pages/other/Index.tyx': 'page OtherIndex\n\ntemplate\n  <h1>Other</h1>\n',
+    'app/pages/Home.tyx': 'page Home\n\ntemplate\n  <h1>Home</h1>\n',
+  })
+  try {
+    const settings = await settingsFor(dir)
+    const { manifest } = await buildPageBundle(dir, { settings })
+    const layouts = Object.fromEntries(manifest.pages.map((p) => [p.route, p.layouts]))
+    assert.deepEqual(layouts['/dash'], ['_layout.tyx', 'dash/_layout.tyx'])
+    // Without `nested`, a layout replaces the one above it, as before.
+    assert.deepEqual(layouts['/other'], ['other/_layout.tyx'])
+    assert.deepEqual(layouts['/home'], ['_layout.tyx'])
+
+    const loaded = await loadPageBundle(dir, { settings })
+    const bundleRouter = new Router()
+    const bundled = registerBundleRoutes(bundleRouter, loaded.bundle)
+    const compiledRouter = new Router()
+    const compiled = await registerPageRoutes(compiledRouter, dir, { production: true, compilerOptions: settings.language, ...settings })
+    for (const url of ['/dash', '/other', '/home']) assert.deepEqual(await get(bundleRouter, bundled, url), await get(compiledRouter, compiled, url), url)
+    const dash = (await get(bundleRouter, bundled, '/dash')).body
+    assert.match(dash, /layers: \[/)
+    assert.match(dash, /class __Layout0\b/)
+    assert.match(dash, /class __Layout1\b/)
+    assert.doesNotMatch((await get(bundleRouter, bundled, '/other')).body, /layers: \[/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('router.routes: the table gives pages their paths, layouts and permissions, in the bundle and the compiled server alike', async () => {
+  const routes = [
+    { group: 'dash', layout: ['_layout.tyx', 'dash/_shell.tyx'], permissions: ['dash.view'], children: [{ id: 'dash', path: '/dashboard', page: 'dash/Index' }] },
+    { path: '/', page: 'Home', layout: null },
+  ]
+  const dir = await makeApp({
+    'package.json': JSON.stringify({ name: 'bundle-table', type: 'module' }),
+    'tylix.config.js': `export default { router: { routes: ${JSON.stringify(routes)} } }\n`,
+    'app/pages/_layout.tyx': 'component Root\n\ntemplate\n  <div class="root"><main data-tylix-slot="true"></main></div>\n',
+    // Any file can be a layout in a table; this one has no `nested`.
+    'app/pages/dash/_shell.tyx': 'component Shell\n\ntemplate\n  <section class="shell"><div data-tylix-slot="true"></div></section>\n',
+    'app/pages/dash/Index.tyx': 'page DashIndex\n\ntemplate\n  <h1>Dash</h1>\n',
+    'app/pages/Home.tyx': 'page Home\n\ntemplate\n  <h1>Home</h1>\n',
+    'app/pages/Unlisted.tyx': 'page Unlisted\n\ntemplate\n  <h1>Unlisted</h1>\n',
+  })
+  try {
+    const settings = await settingsFor(dir, { router: { routes } })
+    const { manifest } = await buildPageBundle(dir, { settings })
+    assert.deepEqual(
+      manifest.pages.map((p) => [p.route, p.id, p.layouts, p.permissions]),
+      [
+        ['/dashboard', 'dash', ['_layout.tyx', 'dash/_shell.tyx'], ['dash.view']],
+        ['/', 'home', [], []],
+      ],
+    )
+    const loaded = await loadPageBundle(dir, { settings })
+    const bundleRouter = new Router()
+    const bundled = registerBundleRoutes(bundleRouter, loaded.bundle)
+    const compiledRouter = new Router()
+    const compiled = await registerPageRoutes(compiledRouter, dir, { production: true, compilerOptions: settings.language, ...settings })
+    for (const url of ['/dashboard', '/']) assert.deepEqual(await get(bundleRouter, bundled, url), await get(compiledRouter, compiled, url), url)
+    const dash = (await get(bundleRouter, bundled, '/dashboard')).body
+    assert.match(dash, /class __Layout1\b/)
+    assert.match(dash, /dash\.view/)
+    assert.doesNotMatch((await get(bundleRouter, bundled, '/')).body, /__Layout/)
+    // A page the table doesn't list is no route.
+    assert.equal((await get(bundleRouter, bundled, '/unlisted'))?.status ?? 404, 404)
+
+    // A changed table makes the bundle stale.
+    const changed = await settingsFor(dir, { router: { routes: routes.slice(1) } })
+    assert.notDeepEqual(changed.routeTable, settings.routeTable)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('_loading.tyx: the nearest one replaces app/loading.tyx for the pages below it, and is no route', async () => {
+  const dir = await makeApp({
+    'package.json': JSON.stringify({ name: 'bundle-loading' }),
+    'app/loading.tyx': 'component Loading\n\ntemplate\n  <div class="main-loading"></div>\n',
+    'app/pages/admin/_loading.tyx': 'component AdminLoading\n\ntemplate\n  <div class="admin-loading"></div>\n',
+    'app/pages/admin/users/Index.tyx': 'page Users\n\ntemplate\n  <h1>Users</h1>\n',
+    'app/pages/Home.tyx': 'page Home\n\ntemplate\n  <h1>Home</h1>\n',
+  })
+  try {
+    const settings = await settingsFor(dir)
+    const { manifest } = await buildPageBundle(dir, { settings })
+    assert.deepEqual(manifest.pages.map((p) => p.route), ['/home', '/admin/users', '/'])
+    const loaded = await loadPageBundle(dir, { settings })
+    const bundleRouter = new Router()
+    const bundled = registerBundleRoutes(bundleRouter, loaded.bundle)
+    const compiledRouter = new Router()
+    const compiled = await registerPageRoutes(compiledRouter, dir, { production: true, compilerOptions: settings.language, ...settings })
+    for (const url of ['/admin/users', '/home']) assert.deepEqual(await get(bundleRouter, bundled, url), await get(compiledRouter, compiled, url), url)
+    const users = (await get(bundleRouter, bundled, '/admin/users')).body
+    assert.match(users, /admin-loading/)
+    assert.doesNotMatch(users, /main-loading/)
+    assert.match((await get(bundleRouter, bundled, '/home')).body, /main-loading/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

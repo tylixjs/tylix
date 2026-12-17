@@ -230,6 +230,36 @@ All Tylix packages share one version number and are released together.
 - The runtime grows by about 1.1 KB gzipped. The search rules themselves
   only ship in the pages that have a `search` section.
 
+### New: nested layouts, route groups and a route table
+- A `_layout.tyx` with `nested true` in its `meta` section renders inside
+  the layout above it instead of replacing it. With client navigation,
+  layouts both pages share stay mounted and keep their state; only the
+  ones that differ are swapped. Layouts without `nested` work as before.
+- Route groups: a folder named `_name` adds nothing to its pages' URLs or
+  route IDs, so `_marketing/Pricing.tyx` is `/pricing`. Use one to give
+  some pages a layout. **This changes URLs** for apps that had `_name`
+  folders, which used to be served at `/_name/...`.
+- `router.routes` in `tylix.config` lists the pages instead of letting
+  folders name them: each route's path, ID, layouts and permissions, with
+  `group` and `children` for shared layouts and permissions, and relative
+  child paths. The table's order is the match order, and pages it doesn't
+  list are not routes. `tylix routes:check`, `tylix check` and
+  `tylix build` report its mistakes. `tylix routes:export --table` prints
+  the table a folder app's routes would need.
+- A `_loading.tyx` in a page folder replaces `app/loading.tyx` for the
+  pages below it, the nearest one winning. Client navigation keeps it
+  mounted between pages that share it.
+- The page bundle carries the result, so Rust and Go serve table routes,
+  nested layouts and folder loading pages unchanged. The Rust and Go
+  routers follow the group rule too (contract vectors, 142 cases each).
+- React, Vue, Svelte and Angular apps on the Tylix router get nested
+  layouts (`export const meta = { nested: true }` in a `_layout`) and
+  groups. The router state has `layouts`, outermost first, and a match
+  for each. React's `<Outlet />` and Vue's `<RouterView />` render the
+  chain as they are; Svelte's `useView()` has `layouts`, and Angular gets
+  `injectOutlet()`. A `_not-found` inside a group stands for the folder
+  above it. Apps without nested layouts render as before.
+
 ### Fix: logging out in one tab while another tab is still loading
 - A tab that was still loading when another tab logged out could come up
   signed in, from the session in its own HTML. It now notices the logout

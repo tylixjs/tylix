@@ -298,3 +298,79 @@ test('collectRoutes lists the pages of a hosted frontend on the Tylix router, an
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('router.routes: the table names paths, ids, layouts and permissions; --compare and the bundle follow it', async () => {
+  const dir = await project({
+    ...APP,
+    'app/pages/admin/_shell.tyx': 'page Shell\ntemplate\n  <div class="shell"><slot /></div>\n',
+    'tylix.config.js': `export default { router: { routes: [
+      { id: 'home', path: '/', page: 'Home' },
+      { group: 'admin', layout: ['_layout.tyx', 'admin/_layout.tyx'], permissions: ['admin.view'], meta: { area: 'admin' }, children: [
+        { path: '/manage', children: [
+          { id: 'users.edit', path: 'users/:id', page: 'admin/users/[id]/Edit' },
+        ] },
+      ] },
+      { path: '/posts/:id', page: 'posts/[id]', layout: null },
+      { path: '/about-us', page: 'About' },
+    ] } }\n`,
+  })
+  try {
+    const { routes, problems } = await pageRouteTable(dir)
+    assert.deepEqual(problems, [])
+    assert.deepEqual(
+      routes.map((r) => [r.id, r.path, r.layouts.join(','), r.idFrom]),
+      [
+        ['home', '/', '_layout.tyx', 'table'],
+        ['users.edit', '/manage/users/:id', '_layout.tyx,admin/_layout.tyx', 'table'],
+        ['posts.show', '/posts/:id', '', 'meta'],
+        ['about', '/about-us', '_layout.tyx', 'file'],
+      ],
+    )
+    const edit = routes[1]
+    assert.deepEqual(edit.permissions, ['admin.view'])
+    assert.deepEqual(edit.meta, { area: 'admin' })
+    assert.deepEqual(await compareRoutes(dir, routes).then((c) => c.differences), [])
+
+    // An unknown page is an error on tylix.config; a page listed twice
+    // with other layouts too (and, without ids, twice the same id).
+    const bad = await pageRouteTable(dir, { routes: [{ path: '/x', page: 'Nope' }, { path: '/a', page: 'About' }, { path: '/b', page: 'About', layout: null }] })
+    assert.deepEqual(bad.problems.map((p) => [p.code, p.file]), [['unknown-page', 'tylix.config'], ['page-conflict', 'tylix.config'], ['duplicate-id', 'app/pages/About.tyx']])
+    assert.deepEqual(bad.routes.map((r) => r.path), ['/a', '/b'])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('route groups: a `_name` folder adds no segment; its layout and not-found page apply, and --compare agrees', async () => {
+  const { discoverPages, pickNotFound } = await import('../server/pageSources.js')
+  const dir = await project({
+    'app/pages/Home.tyx': page('Home'),
+    'app/pages/_not-found.tyx': page('Missing'),
+    'app/pages/_marketing/_layout.tyx': 'page MarketingLayout\ntemplate\n  <main><slot /></main>\n',
+    'app/pages/_marketing/Pricing.tyx': page('Pricing'),
+    'app/pages/_marketing/_not-found.tyx': page('MarketingMissing'),
+    'app/pages/_app/settings/[tab].tyx': page('Settings'),
+    'app/pages/_app/settings/_not-found.tyx': page('SettingsMissing'),
+  })
+  try {
+    const { routes, problems } = await pageRouteTable(dir)
+    assert.deepEqual(problems, [])
+    assert.deepEqual(
+      routes.map((r) => [r.id, r.path, r.layouts.join(',')]),
+      [
+        ['home', '/home', ''],
+        ['pricing', '/pricing', '_marketing/_layout.tyx'],
+        ['settings.$tab', '/settings/:tab', ''],
+        ['home', '/', ''],
+      ],
+    )
+    assert.deepEqual(await compareRoutes(dir, routes).then((c) => c.differences), [])
+    const found = await discoverPages(path.join(dir, 'app', 'pages'))
+    const rel = (file) => path.relative(path.join(dir, 'app', 'pages'), file).split(path.sep).join('/')
+    // The page outside the group wins the tie at "/".
+    assert.equal(rel(pickNotFound(found.notFound, '/nope')), '_not-found.tyx')
+    assert.equal(rel(pickNotFound(found.notFound, '/settings/a/b')), '_app/settings/_not-found.tyx')
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

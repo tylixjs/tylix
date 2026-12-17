@@ -74,6 +74,7 @@ A page file under `app/pages` (or `app/views/pages`) gives a route and a route I
 - Either slash separates folders.
 - The extension (`.tyx`, `.tsx`, `.jsx`, `.ts`, `.js`, `.vue`, `.svelte`) is dropped.
 - Catch-all segments (`[...slug]`) are not part of version 1.
+- **Groups.** A folder whose name starts with `_` (`_marketing/`) adds nothing to the route or the ID: `_marketing/About.tyx` is `/about`, ID `about`. It groups pages under a layout, a not-found page or a table entry of their own. (Before RT8 such a folder was a segment, `/_marketing/about`.) `_layout`, `_not-found` and `_loading` are files, never groups.
 
 ## Ranking folder pages (`ranking`)
 
@@ -111,3 +112,27 @@ This is the order the CLI writes into the page bundle and registers in the serve
 The vectors give a table and request targets (a path and a query string), each with the expected `{ status, location }` or `null`. `contract/http` checks the same on the fixture app (`http.redirects.*`), byte for byte on every backend.
 
 Checked by the CLI, never by servers (`tylix routes:check`, `tylix build`): `to-path`, `to-param`, `status`, `loop` (it leads back to itself) and `unknown-id` are errors; `unreachable`, `chain` (it leads to another redirect), `shadowed-by-redirect` (a page it hides) and `redirect-shadowed-by-api` are warnings. A server leaves out a redirect it can't use safely.
+
+## Layouts
+
+A page renders in the nearest `_layout` file in its folder or above it, as it always did.
+
+- **Nested layouts.** A layout that asks for it renders inside the nearest layout above its own folder: in `.tyx`, `nested true` in the layout's `meta` section; in a hosted frontend, `export const meta = { nested: true }` from the layout module. That layout may ask in turn, so a page has a chain of layouts, outermost first. Without it, a layout replaces the ones above it (the behavior before RT8).
+- Between two pages, the layouts both chains share from the outside in stay mounted; the rest are replaced.
+- The manifest's `layouts` and the page bundle's `layouts` list the chain, relative to the pages folder.
+
+## Route table
+
+An app may list its pages in `router.routes` (`tylix.config`) instead of letting folders name them. Then the table is the page routes, in its order (the earliest route that fits wins, with `unreachable` warnings as for any table), and folder pages that it doesn't list are not routes. Not-found and error pages still come from the folders.
+
+| Key | Meaning |
+|---|---|
+| `page` | The page file, relative to the pages folder, with or without its extension. |
+| `path` | The route. In `children`, a path that doesn't start with `/` is joined to the parent's (`''` is the parent's own). |
+| `id` | The route ID; the page file's ID when absent. |
+| `layout` | A layout file, a list (nested, outermost first), or `null` for none. Absent: the folders decide (above). |
+| `meta`, `permissions` | Added to the page's own sections; for a `meta` key both name, the table's value wins. |
+| `group` + `children` | Nesting without a segment: the group's `layout`, `meta` and `permissions` apply to every child. |
+| `path` + `children` | Nesting with a segment. |
+
+`@tylix/router/table` (`normalizeRouteTable`) turns the table into flat routes and its problems. A page keeps its own `search` section. Errors (`unknown-page`, `unknown-layout`, `path-type`, `page-and-children`, `group-children`, `entry-type`, `table-type`, `children-type`, `page-type`, `layout-type`, plus the validation codes above), and `page-conflict` (one page file listed twice with other layouts or permissions; servers compile a page file once) fail `tylix routes:check` and `tylix build`; unknown keys are warnings. Servers only see the result, in the page bundle. `tylix routes:export --table` writes the table a folder app's routes would need.

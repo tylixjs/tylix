@@ -895,6 +895,36 @@
       "file": "posts/[id].svelte",
       "route": "/posts/:id",
       "id": "posts.$id"
+    },
+    {
+      "file": "_marketing/Pricing.tyx",
+      "route": "/pricing",
+      "id": "pricing"
+    },
+    {
+      "file": "_marketing/Index.tyx",
+      "route": "/",
+      "id": "index"
+    },
+    {
+      "file": "_app/settings/[tab].tyx",
+      "route": "/settings/:tab",
+      "id": "settings.$tab"
+    },
+    {
+      "file": "admin/_reports/_daily/Index.tsx",
+      "route": "/admin",
+      "id": "admin.index"
+    },
+    {
+      "file": "_/About.tyx",
+      "route": "/_/about",
+      "id": "_.about"
+    },
+    {
+      "file": "_Help.tyx",
+      "route": "/_help",
+      "id": "_help"
     }
   ],
   "ranking": [

@@ -14,14 +14,20 @@
 //     setRouter(router)
 //     const view = useView()
 //   </script>
-//   {#if $view.layout}
-//     {@const Layout = $view.layout}
-//     {@const Page = $view.page}
-//     <Layout><Page /></Layout>
-//   {:else if $view.page}
-//     {@const Page = $view.page}
-//     <Page />
-//   {/if}
+//   {#snippet nest(i)}
+//     {#if i < $view.layouts.length}
+//       {@const Layout = $view.layouts[i]}
+//       <Layout>{@render nest(i + 1)}</Layout>
+//     {:else if $view.page}
+//       {@const Page = $view.page}
+//       <Page />
+//     {/if}
+//   {/snippet}
+//   {@render nest(0)}
+//
+// $view.layouts are the page's layouts, outermost first (nested layouts:
+// `export const meta = { nested: true }` in a _layout); each renders the
+// next with {@render children()}.
 //
 // Links are plain <a href>: the router takes plain clicks on any link.
 import { getContext, onDestroy, setContext, tick } from 'svelte'
@@ -70,7 +76,7 @@ function select(router, pick) {
 
 // { layout, page }: the components to render now (layout may be null).
 export function useView() {
-  return select(useRouter(), (s) => ({ layout: s.layout, page: s.page, notFound: s.notFound }))
+  return select(useRouter(), (s) => ({ layout: s.layout, layouts: s.layouts ?? [], page: s.page, notFound: s.notFound }))
 }
 
 export function useNavigate() {

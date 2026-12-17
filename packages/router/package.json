@@ -44,6 +44,10 @@
       "types": "./src/search.d.ts",
       "default": "./src/search.js"
     },
+    "./table": {
+      "types": "./src/table.d.ts",
+      "default": "./src/table.js"
+    },
     "./client": {
       "types": "./src/client.d.ts",
       "default": "./src/client.js"

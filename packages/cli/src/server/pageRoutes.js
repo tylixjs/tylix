@@ -6,25 +6,18 @@
 // same table today, which `tylix routes:check --compare` proves.
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { exists as pathExists } from '@tylix/shared'
 import { createRedirects, DEFAULT_REDIRECT_STATUS, pageRoute, pageRouteId, paramNames, rankPages, validateRedirects, validateRoutes } from '@tylix/router/match'
-import { discoverPages } from './pageSources.js'
+import { discoverPages, findLayoutsForFile } from './pageSources.js'
 
 // A route ID given in a page's `meta` section: dot-separated words.
 const ROUTE_ID = /^[A-Za-z0-9_$-]+(\.[A-Za-z0-9_$-]+)*$/
 
 const posix = (p) => p.split(path.sep).join('/')
 
-// The nearest _layout.tyx above the page, relative to app/pages. Layouts
-// don't nest (pageSources.js), so the chain has one entry at most.
+// The page's layouts, outermost first, relative to app/pages (nested
+// layouts: findLayoutsForFile).
 async function layoutChain(pagesDir, filePath) {
-  let dir = path.dirname(filePath)
-  while (true) {
-    const file = path.join(dir, '_layout.tyx')
-    if (await pathExists(file)) return [posix(path.relative(pagesDir, file))]
-    if (dir === pagesDir || !dir.startsWith(pagesDir)) return []
-    dir = path.dirname(dir)
-  }
+  return (await findLayoutsForFile(pagesDir, filePath)).map((l) => posix(path.relative(pagesDir, l.file)))
 }
 
 // { routes, problems } for the app at baseDir.
@@ -35,11 +28,18 @@ async function layoutChain(pagesDir, filePath) {
 //   page served at two paths (Home.tyx at /home and /); it shares the id.
 // problems: [{ code, severity, message, file, line, column, index?,
 //   other? }], file relative to baseDir.
-export async function pageRouteTable(baseDir, { language } = {}) {
+//
+// With router.routes in tylix.config (`routes` overrides it), the table's
+// routes in its order: the table's id wins over the page's `meta` id, its
+// meta keys over the page's, and its permissions add to the page's.
+export async function pageRouteTable(baseDir, { language, routes: tableOption } = {}) {
   const pagesDir = path.join(baseDir, 'app', 'pages')
   const { describePage, extractImports } = await import('@tylix/compiler')
   const problems = []
-  const found = await discoverPages(pagesDir)
+  const found = await discoverPages(pagesDir, tableOption === undefined ? {} : { routes: tableOption })
+  if (found.table) {
+    for (const p of found.table.problems) problems.push({ ...p, message: `router.routes: ${p.message}`, file: found.table.configFile, line: 1, column: 1 })
+  }
 
   // discoverPages' own order (fewest params first, then file order, Home
   // at "/" last) is what servers match; the router ranks the same files
@@ -62,7 +62,9 @@ export async function pageRouteTable(baseDir, { language } = {}) {
   }
 
   const entries = []
-  for (const filePath of files) {
+  // A table lists each route; folders list each file.
+  const listed = found.table ? found.pages : files.map((filePath) => ({ filePath, routePath: null, route: null }))
+  for (const { filePath, route: tableRoute } of listed) {
     const page = posix(path.relative(pagesDir, filePath))
     const { info, source } = described.get(filePath)
     let id = pageRouteId(page)
@@ -70,7 +72,10 @@ export async function pageRouteTable(baseDir, { language } = {}) {
     let line = 1
     let column = 1
     const override = info.meta.id
-    if (override !== undefined) {
+    if (tableRoute?.idFrom === 'table') {
+      id = tableRoute.id
+      idFrom = 'table'
+    } else if (override !== undefined) {
       const at = info.metaLines.id
       if (typeof override === 'string' && ROUTE_ID.test(override)) {
         id = override
@@ -81,7 +86,7 @@ export async function pageRouteTable(baseDir, { language } = {}) {
         problems.push({ code: 'bad-id', severity: 'error', message: `meta id ${JSON.stringify(override)} is not a route ID (words joined by ".", like "posts.show")`, file: source, line: at.line, column: at.column })
       }
     }
-    const routePath = pageRoute(page)
+    const routePath = tableRoute ? tableRoute.path : pageRoute(page)
     entries.push({
       type: 'page',
       method: 'GET',
@@ -90,10 +95,10 @@ export async function pageRouteTable(baseDir, { language } = {}) {
       params: paramNames(routePath),
       page,
       source,
-      layouts: await layoutChain(pagesDir, filePath),
+      layouts: tableRoute?.layouts ?? (await layoutChain(pagesDir, filePath)),
       title: info.title,
-      meta: info.meta,
-      permissions: info.permissions,
+      meta: tableRoute ? { ...info.meta, ...tableRoute.meta } : info.meta,
+      permissions: tableRoute ? [...new Set([...info.permissions, ...tableRoute.permissions])] : info.permissions,
       needs: info.needs,
       prefetch: info.prefetch,
       // The page's `search` section, normalized (codegen/searchRules.js).
@@ -104,7 +109,8 @@ export async function pageRouteTable(baseDir, { language } = {}) {
     })
   }
 
-  const routes = rankPages(entries)
+  // The table's order is the match order; folders are ranked.
+  const routes = found.table ? entries : rankPages(entries)
   if (homeFile) {
     const home = routes.find((r) => r.page === posix(path.relative(pagesDir, homeFile)))
     routes.push({ ...home, path: '/', params: [], alias: home.id })

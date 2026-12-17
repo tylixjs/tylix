@@ -271,8 +271,21 @@ export function stringifyQuery(query) {
 // it at "/").
 const PAGE_EXTENSION = /\.(tyx|tsx|jsx|ts|js|vue|svelte)$/
 
+// A route group: a `_name` folder adds no segment to the path or the ID
+// (contract/router/README.md, "Page files").
+const isGroupFolder = (segment) => segment.length > 1 && segment.startsWith('_')
+
+// A file under the pages folder with its group folders left out: the
+// folder of URLs it stands for ("_marketing/_not-found.tsx" ->
+// "_not-found.tsx").
+export function withoutGroups(file) {
+  const parts = String(file).replace(/\\/g, '/').split('/')
+  return parts.filter((segment, i) => i === parts.length - 1 || !isGroupFolder(segment)).join('/')
+}
+
 function pageSegments(file) {
-  const parts = String(file).replace(PAGE_EXTENSION, '').split(/[\\/]+/).filter(Boolean)
+  const all = String(file).replace(PAGE_EXTENSION, '').split(/[\\/]+/).filter(Boolean)
+  const parts = all.filter((segment, i) => i === all.length - 1 || !isGroupFolder(segment))
   return parts.map((segment, i) => {
     const param = /^\[(.+)\]$/.exec(segment)
     if (param) return { param: param[1] }
@@ -307,7 +320,9 @@ export function rankPages(pages) {
 // app's page table, by the same rules as native pages (the CLI's
 // discoverPages):
 //   - a "components" folder at any depth holds no pages;
-//   - _layout.* files are layouts, _not-found.* files not-found pages;
+//   - _layout.* files are layouts, _not-found.* files not-found pages,
+//     _loading.* files loading pages;
+//   - a `_name` folder is a route group: no segment in paths or IDs;
 //   - errors/<status or 4xx/5xx>.* at the top are error pages;
 //   - every other file is a page, ordered by rankPages(), and a top-level
 //     Home.* is also served at "/", after every other page.
@@ -326,6 +341,7 @@ export function pageTable(files) {
   const pages = []
   const layouts = []
   const notFound = []
+  const loading = []
   const errors = {}
   let home = null
   for (const file of list) {
@@ -335,6 +351,7 @@ export function pageTable(files) {
     const bare = file.replace(PAGE_EXTENSION, '')
     if (name === '_layout') layouts.push(file)
     else if (name === '_not-found') notFound.push(file)
+    else if (name === '_loading') loading.push(file)
     else if (ERROR_PAGE.test(bare)) errors[ERROR_PAGE.exec(bare)[1]] = file
     else {
       const entry = { id: pageRouteId(file), path: pageRoute(file), file }
@@ -344,7 +361,7 @@ export function pageTable(files) {
   }
   const ranked = rankPages(pages)
   if (home && !ranked.some((p) => p.path === '/')) ranked.push({ id: home.id, path: '/', file: home.file, alias: true })
-  return { pages: ranked, layouts, notFound, errors }
+  return { pages: ranked, layouts, notFound, loading, errors }
 }
 
 // Discovery order: each folder's entries sorted by UTF-16 code units, a

@@ -152,11 +152,16 @@ export async function render(target, options = {}) {
   const { imports, source } = extractImports(rawSource)
   const kind = kindOf(source)
 
+  // The app's pages, for href() and route IDs in navigateTo().
+  const pageRoutes = await pageRouteTable(baseDir, { language: compilerOptions }).then((t) => t.routes, () => [])
+  // With router.routes, the page's layouts are the table's.
+  const ownRoute = config?.router?.routes ? pageRoutes.find((r) => r.source === path.relative(baseDir, file).split(path.sep).join('/')) : null
+
   let pageSource
   let components
   let layout = null
   if (kind === 'page') {
-    const assembled = await assemblePage({ baseDir, pagesDir, filePath: file, pageImports: imports, loaded, extractImports, resolveImportedComponents })
+    const assembled = await assemblePage({ baseDir, pagesDir, filePath: file, pageImports: imports, loaded, extractImports, resolveImportedComponents, layoutFiles: ownRoute?.layouts ?? null })
     pageSource = source
     components = assembled.components
     if (withLayout) layout = assembled.layout
@@ -176,8 +181,6 @@ export async function render(target, options = {}) {
       throw new Error(`render(): locale "${locale}" is not one of the app's (${translations.locales.join(', ')})`)
     }
   }
-  // The app's pages, for href() and route IDs in navigateTo().
-  const pageRoutes = await pageRouteTable(baseDir, { language: compilerOptions }).then((t) => t.routes, () => [])
   const missing = path.join(baseDir, '.tylix', '__none__')
   const html = await compiler.renderPageDocument(pageSource, components, {
     routes: pageRoutes,

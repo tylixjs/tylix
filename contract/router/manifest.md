@@ -53,13 +53,13 @@ them, or a Rust or Go binary's `TYLIX_DESCRIBE` description
 | `params` | The path's `:name` segments, in order. |
 | `page` | The file, relative to `app/pages`, with `/`. |
 | `source` | The file, relative to the app, with `/`. |
-| `layouts` | The layouts the page renders in, outermost first, relative to `app/pages`. Today the nearest `_layout.tyx` only (layouts don't nest yet, RT8), so zero or one entry. |
+| `layouts` | The layouts the page renders in, outermost first, relative to `app/pages`: the nearest `_layout.tyx`, and the ones it is nested in (README.md, "Layouts"). |
 | `title` | The page's `title`, or `null`. |
 | `meta` | The page's `meta` section: keys to strings, numbers, booleans or durations (`"10m"`). |
 | `permissions` | The page's `permissions` section: what the viewer must have. |
 | `needs` | The page's `needs` section: capabilities, `Auth` among them. |
 | `prefetch` | The page's `prefetch` section, as `Capability.member`. |
-| `idFrom` | `"file"` or `"meta"`: where the ID came from. |
+| `idFrom` | `"file"`, `"meta"` or `"table"`: where the ID came from. |
 | `alias` | Only on the second entry of a page served at two paths: the ID it repeats. |
 
 The page bundle's entries have `id`, `source`, `layouts`, `title` (when not

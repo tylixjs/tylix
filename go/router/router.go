@@ -342,6 +342,11 @@ type pageSegment struct {
 	index bool
 }
 
+// isGroupFolder: a route group folder, "_" and at least one more character.
+func isGroupFolder(segment string) bool {
+	return len(segment) > 1 && segment[0] == '_'
+}
+
 func pageSegments(file string) []pageSegment {
 	for _, ext := range pageExtensions {
 		if trimmed, ok := strings.CutSuffix(file, ext); ok {
@@ -349,7 +354,14 @@ func pageSegments(file string) []pageSegment {
 			break
 		}
 	}
-	parts := strings.FieldsFunc(file, func(r rune) bool { return r == '/' || r == '\\' })
+	all := strings.FieldsFunc(file, func(r rune) bool { return r == '/' || r == '\\' })
+	// A `_name` folder is a route group: no segment in the path or the ID.
+	parts := make([]string, 0, len(all))
+	for i, segment := range all {
+		if i == len(all)-1 || !isGroupFolder(segment) {
+			parts = append(parts, segment)
+		}
+	}
 	out := make([]pageSegment, len(parts))
 	for i, segment := range parts {
 		if len(segment) > 2 && segment[0] == '[' && segment[len(segment)-1] == ']' {

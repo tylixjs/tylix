@@ -63,11 +63,15 @@ const pascal = (s) => s.replace(/(^|[-_ ])(\w)/g, (_, __, c) => c.toUpperCase())
 async function fileOfUnit(unit, { baseDir, pageFile }) {
   const appDir = path.join(baseDir, 'app')
   if (unit === 'loading') return path.join(appDir, 'loading.tyx')
-  if (unit === 'layout') {
+  // "layout" is the nearest _layout.tyx, "layout.1" the one it is nested
+  // in, and so on (renderPageDocument's nested layouts).
+  const layoutUnit = /^layout(?:\.(\d+))?$/.exec(unit)
+  if (layoutUnit) {
     if (!pageFile) return null
+    let skip = Number(layoutUnit[1] ?? 0)
     for (let dir = path.dirname(pageFile); dir.startsWith(appDir); dir = path.dirname(dir)) {
       const file = path.join(dir, '_layout.tyx')
-      if (await exists(file)) return file
+      if ((await exists(file)) && skip-- === 0) return file
       if (dir === appDir) break
     }
     return null

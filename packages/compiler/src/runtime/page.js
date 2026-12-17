@@ -53,7 +53,7 @@ async function __tylixShowPage(def, nav) {
   if (ssr) return __tylixShowServerPage(def, ssr)
   const instance = def.create()
   const components = __tylixComponents(def)
-  if (!nav && def.loading) def.loading(document)
+  __tylixShowLoading(def, true)
 
   // If __ready() rejects (a failed needs/prefetch call), log it and keep
   // going so the page still renders, instead of showing a blank screen.
@@ -85,53 +85,43 @@ async function __tylixShowPage(def, nav) {
 
   const app = document.getElementById('app')
   const previous = __tylixCurrent
-  // A layout with the same source as the one on screen stays; another one
-  // is mounted (its needs awaited) before anything on screen changes.
-  let layout = null
-  let newLayout = false
-  if (def.layout) {
-    if (previous && previous.layout && previous.layout.key === def.layout.key) {
-      layout = previous.layout
-    } else {
-      layout = await __tylixMountLayout(def.layout, components)
-      newLayout = true
-      if (nav && !nav.current()) {
-        layout.dispose()
-        disposePage()
-        destroyInstance(instance)
-        return false
-      }
-    }
+  // The layouts the page renders in, outermost first (nested layouts,
+  // contract/router/README.md). Those the page on screen also has, from
+  // the outside in, stay mounted; the rest are mounted (their needs
+  // awaited) before anything on screen changes.
+  const stack = def.layout ? await __tylixMountLayout(def.layout, components, previous && previous.layout) : null
+  if (stack && nav && !nav.current()) {
+    stack.disposeFrom(stack.kept)
+    disposePage()
+    destroyInstance(instance)
+    return false
   }
+  const kept = stack ? stack.kept : 0
 
   // Everything that changes the screen, in one synchronous step (a View
   // Transition animates between before and after it).
   const commit = () => {
     if (nav) nav.swap()
-    if (layout && !newLayout) {
+    if (stack) stack.slot.appendChild(pageRoot)
+    if (kept > 0) {
+      // The page, and the layouts the next page doesn't have, go; the
+      // first new layout (or the page) goes where they were.
       __tylixLeave(previous, false)
-      layout.slot.replaceChildren(pageRoot)
+      previous.layout.disposeFrom(kept)
+      stack.layers[kept - 1].slot.replaceChildren(kept < stack.layers.length ? stack.layers[kept].node : pageRoot)
     } else {
-      if (layout) layout.slot.appendChild(pageRoot)
       if (previous) __tylixLeave(previous, true)
-      app.replaceChildren(layout ? layout.node : pageRoot)
+      app.replaceChildren(stack ? stack.node : pageRoot)
     }
-    __tylixCurrent = { instance, disposePage, layout, disposeHead: __tylixMountHead(def, instance), headTags: Boolean(def.head) }
-    if (nav) nav.shown(layout ? layout.slot : app)
+    __tylixCurrent = { instance, disposePage, layout: stack, disposeHead: __tylixMountHead(def, instance), headTags: Boolean(def.head) }
+    if (nav) nav.shown(stack ? stack.slot : app)
   }
   // During a navigation the engine runs it, in a View Transition when the
   // page asks for one (runtime/navigation*.js).
   if (nav) await nav.commit(commit, def.viewTransitions)
   else commit()
 
-  if (newLayout && typeof layout.instance.__onMount === 'function') {
-    try {
-      keepMountCleanup(layout.instance, await layout.instance.__onMount())
-    } catch (err) {
-      console.error('layout onMount failed:', err)
-      if (typeof devReport === 'function') devReport(err, 'layout onMount failed')
-    }
-  }
+  if (stack) await __tylixLayoutsMounted(stack.layers.slice(kept))
   if (def.navigation) __tylixInstallNavigation()
   if (typeof instance.__onMount === 'function') {
     try {
@@ -151,16 +141,66 @@ function __tylixComponents(def) {
   return components
 }
 
-async function __tylixMountLayout(layoutDef, components) {
-  const instance = layoutDef.create()
-  if (typeof instance.__ready === 'function') {
+// A page's layouts: one layout def ({ key, create, render }), or nested
+// ones ({ key, layers: [def, ...] }, outermost first).
+function __tylixLayerDefs(layoutDef) {
+  return layoutDef ? layoutDef.layers || [layoutDef] : []
+}
+
+// The layouts, each inside the one before it: { key, layers, slot (the
+// innermost), node (the outermost), kept, dispose(), disposeFrom(i) }.
+// With `previous` (the stack on screen), its layers that match from the
+// outside in are reused (`kept` of them) and only the rest are mounted.
+async function __tylixMountLayout(layoutDef, components, previous) {
+  const defs = __tylixLayerDefs(layoutDef)
+  const old = previous ? previous.layers : []
+  let kept = 0
+  while (kept < defs.length && kept < old.length && old[kept].key === defs[kept].key) kept++
+  const layers = old.slice(0, kept)
+  for (let i = kept; i < defs.length; i++) {
+    const instance = defs[i].create()
+    if (typeof instance.__ready === 'function') {
+      try {
+        await instance.__ready()
+      } catch (err) {
+        console.error('layout ready failed:', err)
+      }
+    }
+    const layer = __tylixRenderLayout(defs[i], instance, components)
+    if (i > kept) layers[i - 1].slot.appendChild(layer.node)
+    layers.push(layer)
+  }
+  return __tylixLayoutStack(layoutDef.key, layers, kept)
+}
+
+function __tylixLayoutStack(key, layers, kept) {
+  return {
+    key,
+    layers,
+    kept,
+    slot: layers[layers.length - 1].slot,
+    node: layers[0].node,
+    dispose() {
+      this.disposeFrom(0)
+    },
+    // The layers from `i` in, innermost first.
+    disposeFrom(i) {
+      for (let k = layers.length - 1; k >= i; k--) layers[k].dispose()
+    },
+  }
+}
+
+// After the screen changed: each new layout's onMount, outermost first.
+async function __tylixLayoutsMounted(layers) {
+  for (const layer of layers) {
+    if (typeof layer.instance.__onMount !== 'function') continue
     try {
-      await instance.__ready()
+      keepMountCleanup(layer.instance, await layer.instance.__onMount())
     } catch (err) {
-      console.error('layout ready failed:', err)
+      console.error('layout onMount failed:', err)
+      if (typeof devReport === 'function') devReport(err, 'layout onMount failed')
     }
   }
-  return __tylixRenderLayout(layoutDef, instance, components)
 }
 
 function __tylixRenderLayout(layoutDef, instance, components) {
@@ -277,7 +317,16 @@ function __tylixBuild(def, instance, components) {
     disposePage = dispose
     return def.render(document, instance, components)
   })
-  const layout = def.layout ? __tylixRenderLayout(def.layout, def.layout.create(), components) : null
+  let layout = null
+  if (def.layout) {
+    const layers = []
+    for (const layerDef of __tylixLayerDefs(def.layout)) {
+      const layer = __tylixRenderLayout(layerDef, layerDef.create(), components)
+      if (layers.length) layers[layers.length - 1].slot.appendChild(layer.node)
+      layers.push(layer)
+    }
+    layout = __tylixLayoutStack(def.layout.key, layers, 0)
+  }
   return { instance, pageRoot, disposePage, layout }
 }
 
@@ -299,7 +348,23 @@ function __tylixDiscard(built) {
 // A page the server rendered: restore what it loaded, adopt its nodes
 // (runtime/hydrate.js), then go on as after any first render: init, needs,
 // onMount.
+// The loading page (app/loading.tyx, or the page's nearest _loading.tyx):
+// mounted on a normal load, and replaced during a navigation only when the
+// next page's is another one. A server-rendered first load shows none,
+// as before, but remembers which one it had.
+let __tylixLoadingNow = null // { key, instance, node }
+function __tylixShowLoading(def, mount) {
+  const key = def.loading ? def.loading.key : null
+  if (__tylixLoadingNow && __tylixLoadingNow.key === key) return
+  if (__tylixLoadingNow) {
+    if (__tylixLoadingNow.instance) destroyInstance(__tylixLoadingNow.instance)
+    if (__tylixLoadingNow.node) __tylixLoadingNow.node.remove()
+  }
+  __tylixLoadingNow = { key, ...((mount && def.loading && def.loading.mount(document)) || {}) }
+}
+
 async function __tylixShowServerPage(def, ssr) {
+  __tylixShowLoading(def, false)
   const states = {}
   for (const name of Object.keys(ssr.states || {})) states[name] = __tylixDecode(ssr.states[name])
   __tylixRestoreCapabilities(states)
@@ -353,7 +418,7 @@ async function __tylixShowServerPage(def, ssr) {
   }
   __tylixStartDeferredInits()
 
-  const layout = built.layout
+  const layers = built.layout ? built.layout.layers : []
   if (typeof instance.__ready === 'function') {
     try {
       await instance.__ready()
@@ -361,21 +426,15 @@ async function __tylixShowServerPage(def, ssr) {
       console.error('ready failed:', err)
     }
   }
-  if (layout && typeof layout.instance.__ready === 'function') {
+  for (const layer of layers) {
+    if (typeof layer.instance.__ready !== 'function') continue
     try {
-      await layout.instance.__ready()
+      await layer.instance.__ready()
     } catch (err) {
       console.error('layout ready failed:', err)
     }
   }
-  if (layout && typeof layout.instance.__onMount === 'function') {
-    try {
-      keepMountCleanup(layout.instance, await layout.instance.__onMount())
-    } catch (err) {
-      console.error('layout onMount failed:', err)
-      if (typeof devReport === 'function') devReport(err, 'layout onMount failed')
-    }
-  }
+  await __tylixLayoutsMounted(layers)
   if (def.navigation) __tylixInstallNavigation()
   if (typeof instance.__onMount === 'function') {
     try {

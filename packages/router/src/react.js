@@ -42,11 +42,12 @@ function useRouterState() {
   return useSyncExternalStore(router.subscribe, router.getState, router.getState)
 }
 
-// The layout at the top, the page inside the layout's own <Outlet />.
+// The layouts, outermost first, each inside the one above's <Outlet />,
+// and the page inside the innermost's.
 export function Outlet() {
   const state = useRouterState()
   const depth = useContext(DepthContext)
-  const views = [state.layout, state.page].filter(Boolean)
+  const views = [...(state.layouts ?? []), state.page].filter(Boolean)
   const View = views[depth]
   if (!View) return null
   return createElement(DepthContext.Provider, { value: depth + 1 }, createElement(View))

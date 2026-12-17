@@ -8,6 +8,7 @@ import { Parser } from './parser/Parser.js'
 import { normalizeLanguageOptions } from './parser/languageOptions.js'
 import { parsePageFile } from './parser/parsePageFile.js'
 import { pageSearchRules } from './codegen/searchRules.js'
+import { parseComponentFile } from './parser/parseComponentFile.js'
 
 // `source` is the page text with its import lines blanked out
 // (extractImports), as for renderPageDocument.
@@ -60,4 +61,19 @@ export function describePage(source, { language } = {}) {
     loads: (page?.load ?? []).map((l) => ({ name: l.name, required: Boolean(l.required), stream: Boolean(l.stream) })),
     search,
   }
+}
+
+// A `_layout.tyx`'s own settings, without compiling it: { name, meta,
+// nested }. `nested true` in its meta section renders it inside the
+// layout above it (contract/router/README.md, "Layouts"); without it, it
+// replaces that layout, as layouts always did.
+export function describeLayout(source, { language } = {}) {
+  // An old-style layout (<script> and <template>) has no meta section.
+  if (!/^\s*component\s+\w+/.test(source)) return { name: null, meta: {}, nested: false }
+  const { script } = parseComponentFile(source)
+  const node = script.trim().length > 0 ? new Parser(new Lexer(script).tokenize(), normalizeLanguageOptions(language ?? {})).parse() : null
+  const meta = {}
+  for (const entry of node?.meta ?? []) meta[entry.key] = entry.value
+  const name = /^\s*component\s+([A-Za-z_$][\w$]*)/.exec(source)?.[1] ?? null
+  return { name, meta, nested: meta.nested === true }
 }

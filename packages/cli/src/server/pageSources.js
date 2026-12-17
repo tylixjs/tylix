@@ -5,12 +5,14 @@
 // same rules (pageBundle.js).
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { detectLanguage, exists as pathExists, pascalCase } from '@tylix/shared'
+import { detectLanguage, exists as pathExists, loadConfig, pascalCase } from '@tylix/shared'
+import { normalizeRouteTable } from '@tylix/router/table'
 import { stripModuleSyntax } from './stripModuleSyntax.js'
 
 // Special page file. The closest one to the requested URL renders with a
 // 404 status. It is never a route itself.
 export const NOT_FOUND_FILE = '_not-found.tyx'
+export const LOADING_FILE = '_loading.tyx'
 
 // Error pages: app/pages/errors/<status>.tyx (404.tyx, 503.tyx, ...), with
 // errors/4xx.tyx and errors/5xx.tyx as the fallback for their family.
@@ -92,7 +94,8 @@ async function walkPagesDir(dir) {
     } else if (
       entry.name.endsWith('.tyx') &&
       entry.name !== '_layout.tyx' &&
-      entry.name !== NOT_FOUND_FILE
+      entry.name !== NOT_FOUND_FILE &&
+      entry.name !== LOADING_FILE
     ) {
       files.push(fullPath)
     }
@@ -104,6 +107,7 @@ async function walkPagesDir(dir) {
 // posts/Index.tyx        -> /posts
 // users/[id]/Profile.tyx -> /users/:id/profile
 // Home.tyx                -> /home (root "/" is handled separately below)
+// _marketing/Pricing.tyx  -> /pricing (a `_name` folder is a group)
 export function filePathToRoute(pagesDir, filePath) {
   const relative = path.relative(pagesDir, filePath).replace(/\.tyx$/, '')
   const segments = relative.split(path.sep)
@@ -112,6 +116,7 @@ export function filePathToRoute(pagesDir, filePath) {
     .map((segment, i) => {
       const isLast = i === segments.length - 1
       if (isLast && segment === 'Index') return null
+      if (!isLast && isGroupFolder(segment)) return null
 
       const dynamicMatch = /^\[(.+)\]$/.exec(segment)
       if (dynamicMatch) return `:${dynamicMatch[1]}`
@@ -122,6 +127,12 @@ export function filePathToRoute(pagesDir, filePath) {
 
   const routePath = '/' + routeSegments.join('/')
   return routePath.length > 1 ? routePath.replace(/\/$/, '') : routePath
+}
+
+// A route group (contract/router/README.md, "Page files"): a folder named
+// `_name` adds nothing to its pages' paths or route IDs.
+export function isGroupFolder(name) {
+  return name.length > 1 && name.startsWith('_')
 }
 
 // Registration order matters for Router.match() (first match wins), so
@@ -143,18 +154,46 @@ function bySpecificity(a, b) {
 // Returns { source, imports, file }. `file` is the layout's own path:
 // relative imports inside a layout resolve against ITS folder, not the
 // page's.
-async function findLayoutForFile(pagesDir, filePath, extractImports) {
+// The layouts a page renders in, outermost first (contract/router/
+// README.md, "Layouts"): the nearest _layout.tyx, then, while a layout's
+// meta section says `nested true`, the nearest one above its folder.
+// Without `nested`, a layout replaces the ones above it, as layouts
+// always did.
+export async function findLayoutsForFile(pagesDir, filePath, extractImports = (raw) => ({ imports: [], source: raw })) {
+  const { describeLayout } = await import('@tylix/compiler')
+  const chain = []
   let dir = path.dirname(filePath)
   while (true) {
     const layoutPath = path.join(dir, '_layout.tyx')
     if (await pathExists(layoutPath)) {
       const raw = await fs.readFile(layoutPath, 'utf-8')
       const { imports, source } = extractImports(raw)
-      return { source, imports, file: layoutPath }
+      chain.unshift({ source, imports, file: layoutPath })
+      let nested = false
+      try {
+        nested = describeLayout(source).nested
+      } catch {
+        // A layout that doesn't parse says so when it compiles.
+      }
+      if (!nested) return chain
     }
-    if (dir === pagesDir) return null
+    if (dir === pagesDir || !dir.startsWith(pagesDir)) return chain
     dir = path.dirname(dir)
   }
+}
+
+// The loading page a page shows while it starts and makes requests: the
+// nearest _loading.tyx in its folder or above, up to app/pages, else
+// app/loading.tyx.
+export async function findLoadingFile(baseDir, pagesDir, filePath) {
+  let dir = path.dirname(filePath)
+  while (dir.startsWith(pagesDir)) {
+    const file = path.join(dir, LOADING_FILE)
+    if (await pathExists(file)) return file
+    if (dir === pagesDir) break
+    dir = path.dirname(dir)
+  }
+  return path.join(baseDir, 'app', 'loading.tyx')
 }
 
 // Adds "In <label>: " to an error message once, so a failure inside a
@@ -305,17 +344,20 @@ export async function loadComponents(
   return { components, imported }
 }
 
+// A folder's own file comes before those of its subfolders, so for a
+// group (which adds no segment) the folder above wins a tie.
 export async function collectNotFoundFiles(dir, segments = [], found = []) {
   const entries = await readDirSorted(dir).catch(() => [])
+  if (entries.some((entry) => entry.isFile() && entry.name === NOT_FOUND_FILE)) {
+    found.push({ segments, file: path.join(dir, NOT_FOUND_FILE) })
+  }
   for (const entry of entries) {
-    if (entry.isFile() && entry.name === NOT_FOUND_FILE) {
-      found.push({ segments, file: path.join(dir, entry.name) })
-    } else if (entry.isDirectory() && entry.name !== 'components') {
+    if (entry.isDirectory() && entry.name !== 'components') {
       const dynamic = /^\[(.+)\]$/.exec(entry.name)
       const segment = dynamic ? `:${dynamic[1]}` : entry.name.toLowerCase()
       await collectNotFoundFiles(
         path.join(dir, entry.name),
-        [...segments, segment],
+        isGroupFolder(entry.name) ? segments : [...segments, segment],
         found,
       )
     }
@@ -353,17 +395,31 @@ export function pickNotFound(found, urlPath) {
 // Every page of a native app, in the order the server registers them
 // (fewest ":param" segments first, Home.tyx also at "/" last), the
 // _not-found.tyx files, and the error pages by name ("404", "4xx", ...).
-export async function discoverPages(pagesDir) {
+// `routes`: router.routes as written (contract/router/README.md, "Route
+// table"); read from the app's tylix.config when not given. With a table,
+// the pages are its routes in its order, each with `route` (the
+// normalized entry: id, layouts, meta, permissions), and `table` holds
+// { routes, problems, configFile }.
+export async function discoverPages(pagesDir, { routes } = {}) {
   if (!(await pathExists(pagesDir))) return { pages: [], homeFile: null, notFound: [], errorPages: {} }
 
-  const files = (await walkPagesDir(pagesDir)).filter((f) => !isErrorPageFile(pagesDir, f))
-  const pages = files
-    .map((filePath) => ({ filePath, routePath: filePathToRoute(pagesDir, filePath) }))
-    .sort(bySpecificity)
+  const configured = routes === undefined ? await configuredRoutes(pagesDir) : { routes, configFile: 'tylix.config' }
+  let pages
+  let homeFile = null
+  let table
+  if (configured.routes != null) {
+    table = { ...(await normalizePageTable(pagesDir, configured.routes)), configFile: configured.configFile }
+    pages = table.routes.map((route) => ({ filePath: path.join(pagesDir, ...route.page.split('/')), routePath: route.path, route }))
+  } else {
+    const files = (await walkPagesDir(pagesDir)).filter((f) => !isErrorPageFile(pagesDir, f))
+    pages = files
+      .map((filePath) => ({ filePath, routePath: filePathToRoute(pagesDir, filePath) }))
+      .sort(bySpecificity)
 
-  const home = path.join(pagesDir, 'Home.tyx')
-  const homeFile = files.includes(home) ? home : null
-  if (homeFile) pages.push({ filePath: homeFile, routePath: '/' })
+    const home = path.join(pagesDir, 'Home.tyx')
+    homeFile = files.includes(home) ? home : null
+    if (homeFile) pages.push({ filePath: homeFile, routePath: '/' })
+  }
 
   const errorPages = {}
   const errorsDir = path.join(pagesDir, ERRORS_DIR)
@@ -373,7 +429,46 @@ export async function discoverPages(pagesDir) {
     }
   }
 
-  return { pages, homeFile, notFound: await collectNotFoundFiles(pagesDir), errorPages }
+  return { pages, homeFile, notFound: await collectNotFoundFiles(pagesDir), errorPages, ...(table ? { table } : {}) }
+}
+
+// router.routes from the tylix.config of the app whose pages are at
+// pagesDir (<app>/app/pages), with the config file's name for messages.
+async function configuredRoutes(pagesDir) {
+  const baseDir = path.dirname(path.dirname(pagesDir))
+  const language = await detectLanguage(baseDir)
+  const configFile = `tylix.config.${language === 'typescript' ? 'ts' : 'js'}`
+  if (!(await pathExists(path.join(baseDir, configFile)))) return { routes: undefined, configFile }
+  const config = await loadConfig(baseDir, language)
+  return { routes: config.router?.routes, configFile }
+}
+
+// Every .tyx file under the pages folder, relative, "/"-separated: what a
+// table's `page` and `layout` may name.
+async function allPageFiles(dir, prefix = '') {
+  const out = []
+  for (const entry of await readDirSorted(dir).catch(() => [])) {
+    if (entry.isDirectory()) out.push(...(await allPageFiles(path.join(dir, entry.name), `${prefix}${entry.name}/`)))
+    else if (entry.name.endsWith('.tyx')) out.push(prefix + entry.name)
+  }
+  return out
+}
+
+// The table's routes and problems (@tylix/router/table), plus one the
+// server needs: a page file is compiled once, so every entry that lists
+// it must give it the same layouts and permissions.
+export async function normalizePageTable(pagesDir, routes) {
+  const { routes: list, problems } = normalizeRouteTable(routes, { files: await allPageFiles(pagesDir) })
+  const first = new Map()
+  for (const route of list) {
+    const key = JSON.stringify([route.layouts, [...route.permissions].sort()])
+    const seen = first.get(route.page)
+    if (seen === undefined) first.set(route.page, { key, path: route.path })
+    else if (seen.key !== key) {
+      problems.push({ code: 'page-conflict', severity: 'error', message: `route ${route.path}: page "${route.page}" is also at ${seen.path} with other layouts or permissions; a page file has one set of each` })
+    }
+  }
+  return { routes: list, problems }
 }
 
 // The layout and the components a page is compiled with. `pageImports`
@@ -386,12 +481,23 @@ export async function discoverPages(pagesDir) {
 //      (a project can always override a package component by adding
 //      its own file)
 //   3. what the page or its layout imports explicitly
-export async function assemblePage({ baseDir, pagesDir, filePath, pageImports, loaded, extractImports, resolveImportedComponents }) {
+//
+// `layoutFiles`: the layouts a route table gives the page (relative to
+// pagesDir, outermost first; [] for none). Absent or null: the folders.
+export async function assemblePage({ baseDir, pagesDir, filePath, pageImports, loaded, extractImports, resolveImportedComponents, layoutFiles = null }) {
   const pageLabel = path.relative(baseDir, filePath)
 
-  let layoutResult
+  let layouts
   try {
-    layoutResult = await findLayoutForFile(pagesDir, filePath, extractImports)
+    layouts = layoutFiles
+      ? await Promise.all(
+          layoutFiles.map(async (name) => {
+            const file = path.join(pagesDir, ...name.split('/'))
+            const { imports, source } = extractImports(await fs.readFile(file, 'utf-8'))
+            return { source, imports, file }
+          }),
+        )
+      : await findLayoutsForFile(pagesDir, filePath, extractImports)
   } catch (err) {
     throw labelError(err, `the layout for ${pageLabel}`)
   }
@@ -410,13 +516,13 @@ export async function assemblePage({ baseDir, pagesDir, filePath, pageImports, l
   } catch (err) {
     throw labelError(err, pageLabel)
   }
-  if (layoutResult) {
-    const layoutLabel = path.relative(baseDir, layoutResult.file)
+  for (const layout of layouts) {
+    const layoutLabel = path.relative(baseDir, layout.file)
     try {
       mergeComponents(
         explicit,
         explicitFrom,
-        await resolveImportedComponents(layoutResult.imports, { baseDir, fromFile: layoutResult.file }),
+        await resolveImportedComponents(layout.imports, { baseDir, fromFile: layout.file }),
         layoutLabel,
       )
     } catch (err) {
@@ -425,7 +531,14 @@ export async function assemblePage({ baseDir, pagesDir, filePath, pageImports, l
   }
 
   return {
-    layout: layoutResult ? layoutResult.source : null,
+    // One layout as its source, as before; nested ones outermost first,
+    // each with its file (relative to the app, for messages).
+    layout:
+      layouts.length === 0
+        ? null
+        : layouts.length === 1
+          ? layouts[0].source
+          : layouts.map((l) => ({ source: l.source, file: path.relative(baseDir, l.file).split(path.sep).join('/') })),
     components: { ...loaded.imported, ...loaded.components, ...explicit },
   }
 }

@@ -18,6 +18,7 @@ import {
   ApplicationRef,
   DestroyRef,
   InjectionToken,
+  Injector,
   computed,
   inject,
   makeEnvironmentProviders,
@@ -85,7 +86,24 @@ export function injectPage() {
 // render injectPage() itself.
 export function injectView() {
   const state = stateOf(injectRouter())
-  return computed(() => ({ layout: state()?.layout ?? null, page: state()?.page ?? null, notFound: Boolean(state()?.notFound) }))
+  return computed(() => ({ layout: state()?.layout ?? null, layouts: state()?.layouts ?? [], page: state()?.page ?? null, notFound: Boolean(state()?.notFound) }))
+}
+
+// The view at this depth: the outermost layout in the app component, the
+// next layout inside it, and so on, then the page. Each level renders it
+// with the injector, which tells the next level its depth:
+//   protected readonly outlet = injectOutlet()
+//   <ng-container *ngComponentOutlet="outlet.component(); injector: outlet.injector" />
+const OUTLET_DEPTH = new InjectionToken('tylix router outlet depth')
+export function injectOutlet() {
+  const state = stateOf(injectRouter())
+  const depth = inject(OUTLET_DEPTH, { optional: true }) ?? 0
+  const injector = Injector.create({ providers: [{ provide: OUTLET_DEPTH, useValue: depth + 1 }], parent: inject(Injector) })
+  const component = computed(() => {
+    const s = state()
+    return s ? [...(s.layouts ?? []), s.page].filter(Boolean)[depth] ?? null : null
+  })
+  return { component, injector }
 }
 
 export function injectNavigate() {
