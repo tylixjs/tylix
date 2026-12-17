@@ -211,9 +211,9 @@ export function createRouter(options = {}) {
     }
     const needs = route && pageModule && typeof pageModule.needs === 'function' ? pageModule.needs({ params, search }) : null
     const results = await loadNeeds(needs, signal)
-    const matches = chain.map(({ file, module }) => ({ id: null, path: null, file, params, meta: (module && module.meta) || {} }))
+    const matches = chain.map(({ file, module }) => ({ kind: 'layout', id: null, path: null, file, params, meta: (module && module.meta) || {} }))
     const layouts = chain.map(({ module }) => (module ? module.default ?? null : null)).filter(Boolean)
-    if (pageFile) matches.push({ id, path: route ? route.path : null, file: pageFile, params, meta })
+    if (pageFile) matches.push({ kind: route ? 'page' : 'not-found', id, path: route ? route.path : null, file: pageFile, params, meta })
     return {
       location: { pathname: loc.pathname, search: loc.search, hash: loc.hash, href: url },
       route: route ? { id, path: route.path, file: route.file, search: rules } : null,
@@ -255,11 +255,16 @@ export function createRouter(options = {}) {
         console.error('Tylix: the page could not load:', next.failed)
         return { reason: 'the page could not load', update: true }
       }
-      if (next.redirect) return { redirect: next.redirect }
+      if (next.redirect) return { redirect: next.redirect, devtools: { guard: 'redirect' } }
       const transition = next.meta.viewTransition ?? options.viewTransitions ?? false
       return {
         url: url.href,
         title: next.meta.title,
+        // For the devtools' navigation entries.
+        devtools: {
+          route: next.route ? { id: next.route.id, path: next.route.path, file: next.route.file } : null,
+          layouts: next.matches.filter((m) => m.kind === 'layout').map((m) => m.file),
+        },
         async show(nav) {
           await nav.commit(() => flush(() => set({ ...next, navigation: state.navigation })), transition)
           if (!nav.current()) return false
@@ -279,6 +284,16 @@ export function createRouter(options = {}) {
       const hook = typeof window !== 'undefined' && window.__TYLIX_DEVTOOLS_HOOK__
       if (hook && typeof hook.navigation === 'function') hook.navigation(event)
     },
+  }
+
+  // The devtools' route table (devtoolsHook.js, routes()).
+  if (browser) {
+    const hook = window.__TYLIX_DEVTOOLS_HOOK__
+    if (hook && typeof hook.routes === 'function') {
+      try {
+        hook.routes(source.pages.filter((p) => !p.alias).map((p) => ({ id: p.id, path: p.path, file: p.file })))
+      } catch {}
+    }
   }
 
   const startUrl = () => (browser ? window.location.pathname + window.location.search + window.location.hash : options.url ?? '/')

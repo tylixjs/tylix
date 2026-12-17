@@ -30,7 +30,9 @@
 //                            the page and resolves true once it is up.
 //                            nav = { current(), commit(update, transition),
 //                            shown(container) }
-//   report(event)            optional: devtools entries
+//   report(event)            optional: devtools entries; a prepared page's
+//                            `devtools` ({ route, layouts, guard }) is
+//                            added to its navigate (or redirect) entry
 //   start(), end()           optional: around the request (loading bar)
 //   setState(state)          optional: { status, to, from } changed
 //   blocked(info)            optional: a guard held a navigation; info is
@@ -280,6 +282,9 @@ export function createNavigator(host) {
       const usedPrefetch = Boolean(early && Date.now() - early.at < PREFETCH_MS)
       let fetched = null
       let failure = null
+      // Phase timings for the devtools: fetch, prepare (the page's script
+      // and the guard answer), show (mounting, needs, onMount).
+      const fetchStart = Date.now()
       if (host.start) host.start()
       try {
         fetched = await (usedPrefetch ? early.promise : host.fetch(url.href, { signal: controller ? controller.signal : undefined }))
@@ -293,12 +298,15 @@ export function createNavigator(host) {
         const offline = win.navigator && win.navigator.onLine === false
         return reload(url.href, offline ? 'the browser is offline' : 'the request failed', { error: failure, status: 0, offline })
       }
+      const fetchedAt = Date.now()
       const page = await host.prepare(fetched, url)
+      const preparedAt = Date.now()
       if (!current()) return result('superseded')
       // The server sends the visitor elsewhere (a guard's login page): a
       // navigation there, in place of this one.
       if (page.redirect) {
         const next = new URL(page.redirect, loc.href)
+        report(Object.assign({ type: 'redirect', url: url.href, to: next.href, trigger }, page.devtools))
         if (hops >= 5 || !inApp(next)) return reload(next.href, hops >= 5 ? 'too many redirects' : 'it redirects off the app')
         const after = await run(next, { mode: mode === 'pop' ? 'replace' : mode, trigger, transition, hops: hops + 1 })
         return after.status === 'completed' ? Object.assign(after, { status: 'redirected' }) : after
@@ -358,7 +366,8 @@ export function createNavigator(host) {
       if (!shown) return result('failed', { reason: 'the page did not show' })
       // The page may have set its own title in onMount.
       announce(doc.title || page.title)
-      report({ type: 'navigate', url: loc.href, from, trigger, ms: Date.now() - startedAt, prefetched: usedPrefetch })
+      const timings = { fetch: fetchedAt - fetchStart, prepare: preparedAt - fetchedAt, show: Date.now() - preparedAt }
+      report(Object.assign({ type: 'navigate', url: loc.href, from, trigger, ms: Date.now() - startedAt, prefetched: usedPrefetch, timings }, page.devtools))
       emit('tylix:navigate', { url: loc.href, from, trigger }, false)
       // `outcome`: the host showed something else than the page (a guard's
       // forbidden screen is `blocked`).

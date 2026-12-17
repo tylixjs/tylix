@@ -22,6 +22,7 @@ import {
   loadCompiler,
   readApiHelpers,
   readCompilerOptions,
+  readRouteIndex,
   resolveImport,
 } from './project.js'
 
@@ -85,6 +86,10 @@ export function startServer(connection = createConnection(ProposedFeatures.all))
     return {
       capabilities: project.capabilities(),
       resolveImport: (specifier) => resolveImport(file, specifier),
+      // Read when asked: only route strings need them.
+      get routes() {
+        return readRouteIndex(project.root).map((r) => ({ ...r, relative: path.relative(project.root, r.file).split(path.sep).join('/') }))
+      },
     }
   }
 
@@ -170,7 +175,7 @@ export function startServer(connection = createConnection(ProposedFeatures.all))
     return {
       capabilities: {
         textDocumentSync: TextDocumentSyncKind.Incremental,
-        completionProvider: { triggerCharacters: ['.', '<', '{', '#'] },
+        completionProvider: { triggerCharacters: ['.', '<', '{', '#', '"', "'", '`'] },
         hoverProvider: true,
         definitionProvider: true,
         documentSymbolProvider: true,
@@ -194,11 +199,11 @@ export function startServer(connection = createConnection(ProposedFeatures.all))
     connection.sendDiagnostics({ uri: document.uri, diagnostics: [] })
   })
 
-  connection.onCompletion(async ({ textDocument, position }) => {
+  connection.onCompletion(async ({ textDocument, position, context }) => {
     const doc = await current(textDocument.uri)
     if (!doc || doc.kind === 'other') return []
     const project = await projectFor(doc.file)
-    return completions(doc, position, projectView(project, doc.file))
+    return completions(doc, position, projectView(project, doc.file), { trigger: context?.triggerCharacter })
   })
 
   connection.onHover(async ({ textDocument, position }) => {

@@ -678,6 +678,9 @@ async function renderDocument(
     // Permissions the page needs besides its own `permissions` block: the
     // route table's (router.routes, a group's or the route's own).
     permissions: extraPermissions = [],
+    // The page's route for the devtools: { id, path, layouts } (the CLI's
+    // route table, contract/router/manifest.md).
+    route = null,
   } = {},
   // The page's props as JavaScript: their JSON, or PROPS_SLOT.
   propsCode = '{}',
@@ -883,6 +886,7 @@ ${loadingClassSource}
 
 __tylixPage({
   name: ${JSON.stringify(pageName)},
+  route: ${route ? JSON.stringify({ id: route.id, path: route.path, layouts: route.layouts ?? [] }) : 'null'},
   navigation: ${assets !== null && navigation === true},
   viewTransitions: ${viewTransitions === true},
   permissions: ${JSON.stringify(requiredPermissions)},

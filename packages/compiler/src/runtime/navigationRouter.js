@@ -46,7 +46,7 @@ const __tylixNavigator = __tylixRouterNative.createNavigator({
       if (!again && (await __tylixRefreshSession())) {
         return this.prepare(await __tylixFetchPage(url.href), url, true)
       }
-      return { redirect: guard.redirect || '/login?next=' + encodeURIComponent(url.pathname + url.search) }
+      return { redirect: guard.redirect || '/login?next=' + encodeURIComponent(url.pathname + url.search), devtools: { guard: 'login' } }
     }
     if (guard && guard.guard === 'forbidden') {
       const required = Array.isArray(guard.required) ? guard.required : []
@@ -56,6 +56,7 @@ const __tylixNavigator = __tylixRouterNative.createNavigator({
         title: page.title,
         outcome: 'blocked',
         reason: 'forbidden',
+        devtools: { guard: 'forbidden', required },
         show: (nav) => __tylixShowForbiddenPage(required, { commit: nav.commit, shown: nav.shown, swap: () => __tylixSwapHead(page) }),
       }
     }
@@ -71,6 +72,8 @@ const __tylixNavigator = __tylixRouterNative.createNavigator({
     return {
       url: fetched.url,
       title: page.title,
+      // For the devtools: the route, its layouts, and the server's check.
+      devtools: { route: def.route, layouts: def.route ? def.route.layouts : undefined, guard: def.permissions.length && def.enforced ? 'allowed' : undefined },
       show: (nav) =>
         __tylixShowPage(def, {
           current: nav.current,

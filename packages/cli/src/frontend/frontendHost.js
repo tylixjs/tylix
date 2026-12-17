@@ -7,6 +7,22 @@ import { FRONTEND_DRIVERS, resolveFrontendConfig, resolveViewsDir } from '@tylix
 import { MIME_TYPES } from '../utils/mime.js'
 import { OVERLAY_SCRIPT } from '../devOverlay.js'
 import { createProjectImporter, resolveFromProject } from './importFromProject.js'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+// @tylix/compiler's runtime/devtoolsHook.js as a <script>, read once.
+let devtoolsHookTag = null
+function withDevtoolsHook(html) {
+  if (devtoolsHookTag === null) {
+    try {
+      devtoolsHookTag = `<script>${readFileSync(fileURLToPath(import.meta.resolve('@tylix/compiler/src/runtime/devtoolsHook.js')), 'utf-8')}</script>`
+    } catch {
+      devtoolsHookTag = ''
+    }
+  }
+  const at = html.indexOf('<head>')
+  return devtoolsHookTag && at !== -1 ? html.slice(0, at + 6) + devtoolsHookTag + html.slice(at + 6) : html
+}
 import { assembleDocument, frontendSettings, readFrontendManifest, shellPositions, SSR_OUTLET, writeFrontendManifest } from './manifest.js'
 import { channelsPortScript, httpErrorScript, serverRenderScript, sessionScript } from './session.js'
 import { errorDocumentUrl, runServerRender } from './serverRender.js'
@@ -331,7 +347,9 @@ async function createDevHost(baseDir, options) {
 
   async function devDocument(req, { session, load, error = null, url = req.url, notFound = false }) {
     const raw = await fs.readFile(indexFile, 'utf-8')
-    const template = await server.transformIndexHtml(url, raw)
+    // The devtools hook first in <head>, so the Tylix router reports its
+    // routes and navigations to the Tylix panel (dev only).
+    const template = withDevtoolsHook(await server.transformIndexHtml(url, raw))
     let render = null
     if (serverEntry) {
       warnMissingOutlet(template, 'index.html')

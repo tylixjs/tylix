@@ -18,6 +18,10 @@
 //   hook.version              bumps whenever anything watched changes
 //   snapshot().navigations    the last 50 client navigations, prefetches
 //                             and full loads, with the reason for each
+//                             (navigate entries: route, layouts, guard,
+//                             timings { fetch, prepare, show })
+//   snapshot().router         { routes, current, prefetch: { hovered, used,
+//                             navigations, hitRate } } for the Routes view
 // From the console: __TYLIX_DEVTOOLS_HOOK__.find("Counter")
 ;(function () {
   if (typeof window === 'undefined' || window.__TYLIX_DEVTOOLS_HOOK__) return
@@ -30,6 +34,9 @@
   var watching = false
   var overlay = null
   var navigations = [] // newest last, at most 50
+  var routeTable = [] // [{ id, path, file? }] from the router
+  var currentRoute = null // { id, path, layouts? }
+  var counts = { hovered: 0, used: 0, navigations: 0 } // prefetch hit rate
 
   var hook = {
     version: 0,
@@ -69,6 +76,26 @@
     navigation: function (event) {
       navigations.push(event)
       if (navigations.length > 50) navigations.shift()
+      if (event.type === 'prefetch') counts.hovered++
+      if (event.type === 'navigate') {
+        counts.navigations++
+        if (event.prefetched) counts.used++
+        // A not-found or forbidden screen has no route.
+        currentRoute = event.route ? { id: event.route.id, path: event.route.path, file: event.route.file, layouts: event.layouts || event.route.layouts || [] } : null
+      }
+      bump()
+    },
+
+    // Called by the router with the app's pages (runtime/routes.js for
+    // .tyx pages, @tylix/router/client for hosted frontends).
+    routes: function (list) {
+      routeTable = Array.isArray(list) ? list.slice() : []
+      bump()
+    },
+
+    // The page on screen after a normal load (runtime/page.js).
+    current: function (route) {
+      currentRoute = route ? { id: route.id, path: route.path, file: route.file, layouts: route.layouts || [] } : null
       bump()
     },
 
@@ -113,6 +140,16 @@
         instances: items,
         capabilities: caps,
         navigations: navigations.slice(),
+        router: {
+          routes: routeTable.slice(),
+          current: currentRoute,
+          prefetch: {
+            hovered: counts.hovered,
+            used: counts.used,
+            navigations: counts.navigations,
+            hitRate: counts.navigations ? Math.round((counts.used / counts.navigations) * 100) : null,
+          },
+        },
         url: location.href,
       }
     },

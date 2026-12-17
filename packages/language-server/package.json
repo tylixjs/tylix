@@ -45,6 +45,7 @@
   },
   "dependencies": {
     "@tylix/compiler": "^2.6.0",
+    "@tylix/router": "^2.6.0",
     "vscode-languageserver": "^10.1.2",
     "vscode-languageserver-textdocument": "^1.0.16"
   }

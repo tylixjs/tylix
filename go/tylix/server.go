@@ -779,17 +779,42 @@ func (s *server) navigationData(info *RequestInfo, r *http.Request) *response {
 	if err != nil || page == nil {
 		return notFound()
 	}
+	// Server-Timing: page builds the document, render runs it with its
+	// loads (as Node and Rust).
+	started := time.Now()
 	html := s.renderPage(page.File, page.Props, info)
 	if html == nil {
 		return notFound()
 	}
+	built := time.Now()
 	out := s.pageRenderer.renderPage(r.Context(), target, s.pageOrigin(r), r.UserAgent(), r.Header.Get("Accept-Language"), localeCookie(r), html, s.pageLoader(r, info), nil)
+	timing := serverTiming([]timingPhase{{"page", built.Sub(started)}, {"render", time.Since(built)}})
+	plain := finish
+	finish = func(res *response) *response {
+		res = plain(res)
+		res.header.Set("Server-Timing", timing)
+		return res
+	}
 	if out.page {
 		if data := payloadData(out.html); data != nil {
 			return finish(jsonResponse(200, data))
 		}
 	}
 	return finish(&response{status: 204, header: http.Header{}})
+}
+
+type timingPhase struct {
+	name string
+	dur  time.Duration
+}
+
+// serverTiming: page 12.3ms, render 40ms → "page;dur=12.3, render;dur=40.0".
+func serverTiming(phases []timingPhase) string {
+	parts := make([]string, len(phases))
+	for i, p := range phases {
+		parts[i] = fmt.Sprintf("%s;dur=%.1f", p.name, float64(p.dur.Microseconds())/1000)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // navigationTarget: a /_tylix/nav url is a path on this site.

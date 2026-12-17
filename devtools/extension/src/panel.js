@@ -16,6 +16,8 @@
     instances: $('instances'),
     capabilities: $('capabilities'),
     navigations: $('navigations'),
+    routes: $('routes'),
+    routeCurrent: $('route-current'),
     details: $('details'),
     nohook: $('nohook'),
   }
@@ -120,7 +122,52 @@
       els.capabilities.append(treeRow(cap.id, cap.name, null, 0))
     }
     if (!els.capabilities.children.length) els.capabilities.append(noneRow('None used on this page'))
+    renderRoutes()
     renderNavigations()
+  }
+
+  // The router's view (snapshot.router): the page on screen with its route
+  // ID, path and layout chain, how often a navigation found its page
+  // already prefetched, and every route in match order.
+  function renderRoutes() {
+    const router = snapshot.router
+    els.routes.replaceChildren()
+    els.routeCurrent.replaceChildren()
+    if (!router || (!router.routes.length && !router.current)) {
+      els.routes.append(noneRow('No route table: pages without the Tylix router, or an older runtime.'))
+      return
+    }
+    const current = router.current
+    const line = (label, value) => {
+      const row = document.createElement('div')
+      const name = document.createElement('span')
+      name.className = 'label'
+      name.textContent = label
+      const text = document.createElement('span')
+      text.className = 'value'
+      text.textContent = value
+      row.append(name, text)
+      els.routeCurrent.append(row)
+    }
+    if (current) {
+      line('Route', `${current.id ?? '(no ID)'}  ${current.path ?? ''}`)
+      line('Layouts', current.layouts && current.layouts.length ? current.layouts.join(' › ') : 'none')
+    }
+    const p = router.prefetch
+    if (p && p.navigations) line('Prefetch', `${p.hitRate}% of ${p.navigations} navigation(s) found the page prefetched (${p.hovered} prefetched)`)
+    for (const route of router.routes) {
+      const li = document.createElement('li')
+      li.className = `route${current && current.id === route.id ? ' route-current-row' : ''}`
+      const id = document.createElement('span')
+      id.className = 'name'
+      id.textContent = route.id
+      const path = document.createElement('span')
+      path.className = 'detail'
+      path.textContent = route.path
+      li.append(id, path)
+      if (route.file) li.title = route.file
+      els.routes.append(li)
+    }
   }
 
   // Client navigations (navigation: "client"), newest first: what was
@@ -130,7 +177,16 @@
   // an 'island' event the same for a lazy component once it was seen. An
   // 'error' event is a {{#try}} block that caught an error and shows its
   // catch content.
-  const NAV_LABELS = { navigate: 'swap', prefetch: 'prefetch', reload: 'full load', cancelled: 'cancelled', blocked: 'blocked by a guard', failed: 'failed, page kept', error: 'caught error' }
+  const NAV_LABELS = { navigate: 'swap', prefetch: 'prefetch', reload: 'full load', cancelled: 'cancelled', blocked: 'blocked by a guard', failed: 'failed, page kept', error: 'caught error', redirect: 'redirected' }
+  const GUARD_LABELS = { allowed: 'guard: allowed', forbidden: 'guard: forbidden', login: 'guard: sign in first', redirect: 'guard redirect' }
+  // "120 ms (fetch 80, prepare 10, show 30), prefetched, posts.show, guard: allowed"
+  function navigateNote(e) {
+    const parts = [`${e.ms} ms${e.timings ? ` (fetch ${e.timings.fetch}, prepare ${e.timings.prepare}, show ${e.timings.show})` : ''}`]
+    if (e.prefetched) parts.push('prefetched')
+    if (e.route && e.route.id) parts.push(e.route.id)
+    if (e.guard) parts.push(GUARD_LABELS[e.guard] ?? e.guard)
+    return parts.join(', ')
+  }
   const kindOf = (e) =>
     e.type === 'hydrate' ? (e.adopted ? 'server HTML kept' : 'rendered again')
       : e.type === 'island' ? (e.adopted ? 'lazy, HTML kept' : 'lazy, rendered again')
@@ -148,7 +204,10 @@
       where.className = 'name'
       where.textContent = e.type === 'island' ? `<${e.component}>` : e.type === 'error' ? e.where : e.url ? pathOf(e.url) : e.page ?? ''
       li.append(kind, where)
-      const note = e.type === 'navigate' ? `${e.ms} ms${e.prefetched ? ', prefetched' : ''}` : e.type === 'error' ? e.message : e.reason
+      const note =
+        e.type === 'navigate' ? navigateNote(e)
+          : e.type === 'redirect' ? `to ${pathOf(e.to)}${e.guard ? ` (${GUARD_LABELS[e.guard] ?? e.guard})` : ''}`
+            : e.type === 'error' ? e.message : e.reason
       if (note) {
         const detail = document.createElement('span')
         detail.className = 'detail'

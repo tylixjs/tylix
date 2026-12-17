@@ -38,6 +38,12 @@ visitor's own.
 | the render gave no payload (it failed or timed out, or a `required` load answered an error) | 204 | empty |
 | otherwise | 200 | `{"page":"PostShow","loads":[…]}` |
 
+A 200 or 204 answer also has `Server-Timing: page;dur=<ms>, render;dur=<ms>`,
+with one decimal place: `page` is building the page's document, and `render`
+is running it with its loads. Browser devtools show these in the request's
+Timing tab. Servers send them in production too. They show only how long
+the work took.
+
 `page` is the page's name and `loads` is the payload's `loads`. Each entry
 is `[key, status, contentType, body, count]` (`render.md`). The keys are in
 this order.

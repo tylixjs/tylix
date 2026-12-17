@@ -260,3 +260,42 @@ for (const engine of ['classic', 'router']) {
     }
   })
 }
+
+// The devtools hook (runtime/devtoolsHook.js) sees the route table, the
+// page's route with its layouts, and per-navigation timings.
+const hookSource = (await import('node:fs')).readFileSync(new URL('./runtime/devtoolsHook.js', import.meta.url), 'utf-8')
+for (const engine of ['classic', 'router']) {
+  test(`devtools: the route table, the current route and its layouts [${engine}]`, async () => {
+    const routes = [
+      { id: 'a', path: '/a', source: 'app/pages/a.tyx' },
+      { id: 'b', path: '/b', source: 'app/pages/b.tyx' },
+    ]
+    const assets = await renderSharedAssets({ components: {}, capabilitiesDir: missing, navigationEngine: engine, routes })
+    const options = { ...base, assets, navigation: true }
+    const layout = [{ source: Root, file: '_layout.tyx' }, { source: Dash, file: 'dash/_layout.tyx' }]
+    const pages = {
+      '/a': await renderPageDocument(page('PageA', 'a'), {}, { ...options, layout, route: { id: 'a', path: '/a', layouts: ['app/pages/_layout.tyx', 'app/pages/dash/_layout.tyx'] } }),
+      '/b': await renderPageDocument(page('PageB', 'b'), {}, { ...options, layout: Root, route: { id: 'b', path: '/b', layouts: ['app/pages/_layout.tyx'] } }),
+    }
+    const html = pages['/a'].replace('<head>', `<head><script>${hookSource}</script>`)
+    const { dom, errors } = await open(html, 'http://localhost/a', { assets, pages })
+    const live = dom.window.__TYLIX_DEVTOOLS_HOOK__
+    // Plain objects, out of the page's realm.
+    const hook = { snapshot: () => JSON.parse(JSON.stringify(live.snapshot())) }
+    let router = hook.snapshot().router
+    assert.deepEqual(router.routes, [{ id: 'a', path: '/a' }, { id: 'b', path: '/b' }])
+    assert.deepEqual(router.current, { id: 'a', path: '/a', layouts: ['app/pages/_layout.tyx', 'app/pages/dash/_layout.tyx'] })
+
+    click(dom, '#to-b')
+    await until(() => dom.window.document.querySelector('#b'))
+    await until(() => hook.snapshot().router.current?.id === 'b')
+    router = hook.snapshot().router
+    assert.deepEqual(router.current.layouts, ['app/pages/_layout.tyx'])
+    assert.equal(router.prefetch.navigations, 1)
+    const nav = hook.snapshot().navigations.find((e) => e.type === 'navigate')
+    assert.equal(nav.route.id, 'b')
+    if (engine === 'router') assert.deepEqual(Object.keys(nav.timings), ['fetch', 'prepare', 'show'])
+    assert.deepEqual(errors, [])
+    dom.window.close()
+  })
+}

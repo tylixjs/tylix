@@ -338,7 +338,9 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
         })
         const permissions = tableRoutes.get(filePath)?.permissions ?? []
         const loadingFile = await findLoadingFile(baseDir, pagesDir, filePath)
-        const { html, slot } = await renderPageBundleEntry(source, components, { ...options, layout, permissions, loadingFile })
+        const relSource = path.relative(baseDir, filePath).split(path.sep).join('/')
+        const route = table.routes.find((r) => !r.alias && r.source === relSource) ?? null
+        const { html, slot } = await renderPageBundleEntry(source, components, { ...options, layout, permissions, loadingFile, route })
         const name = bundleFileName(pagesDir, filePath)
         await fs.mkdir(path.dirname(path.join(tmpDir, name)), { recursive: true })
         await fs.writeFile(path.join(tmpDir, name), html)

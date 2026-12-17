@@ -329,13 +329,24 @@ async function sendNavigationData(req, res, router, pages, ssr) {
   const source = match && pages?.pageSources?.get(match.route?.finalHandler)
   const renderPageOnServer = pages?.renderPageOnServer?.()
   if (!source || !renderPageOnServer) return res.status(404).json({ error: 'Not found' })
+  // Server-Timing (contract/pages/navigation-data.md): `page` builds the
+  // document, `render` runs it with its loads. The browser's devtools
+  // show both under the request's Timing tab.
+  const startedAt = performance.now()
   const html = await source(match.params)
+  const builtAt = performance.now()
   const data = html ? await ssr.navigationData(req, html, target, { renderPageOnServer, readAsset: pages.readAsset }) : null
+  res.setHeader('Server-Timing', serverTiming({ page: builtAt - startedAt, render: performance.now() - builtAt }))
   if (!data) {
     res.status(204)
     return res.end()
   }
   return res.json(data)
+}
+
+// { page: 12.3, render: 40 } → "page;dur=12.3, render;dur=40.0"
+export function serverTiming(phases) {
+  return Object.entries(phases).map(([name, ms]) => `${name};dur=${ms.toFixed(1)}`).join(', ')
 }
 
 // The props an error page receives (declare the ones it uses):
@@ -654,6 +665,8 @@ export async function registerPageRoutes(
       channelsPort,
       stylesheets,
       loadingFile: await findLoadingFile(baseDir, pagesDir, filePath),
+      // Its route, for the devtools (a not-found or error page has none).
+      route: (await appRoutes()).find((r) => !r.alias && r.source === path.relative(baseDir, filePath).split(path.sep).join('/')) ?? null,
     }
   }
 
@@ -669,14 +682,22 @@ export async function registerPageRoutes(
     return value ? { ...value, warn: !production } : null
   }
 
+  // The page routes, once per generation (any save under app/ makes a new
+  // one). A page that doesn't parse is left out; it shows its own error.
+  let routesCache = null // { generation, promise }
+  function appRoutes() {
+    if (!routesCache || routesCache.generation !== generation) {
+      routesCache = { generation, promise: pageRouteTable(baseDir, { language: compilerOptions }).then((table) => table.routes, () => []) }
+    }
+    return routesCache.promise
+  }
+
   function sharedAssetsFor(compiler, loaded, apiHelpers) {
     if (assetsCache && assetsCache.generation === generation && assetsCache.compiler === compiler) {
       return assetsCache.promise
     }
     // The pages by route ID, for href() and route IDs in navigateTo().
-    // A page that doesn't parse is left out here; it shows its own error.
-    const promise = pageRouteTable(baseDir, { language: compilerOptions })
-      .then((table) => table.routes, () => [])
+    const promise = appRoutes()
       .then((routes) => compiler.renderSharedAssets({
         components: sharedComponents(loaded),
         apiHelpers,
@@ -789,6 +810,7 @@ export async function registerPageRoutes(
         {
           layout: prepared.layout,
           permissions: tableRoutes.get(filePath)?.permissions ?? [],
+          route: prepared.route,
           props: params,
           apiHelpers: prepared.apiHelpers,
           channelsPort: prepared.channelsPort,

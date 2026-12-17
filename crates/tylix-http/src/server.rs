@@ -410,12 +410,24 @@ impl Inner {
             return not_found();
         }
         let Ok(Some(page)) = pages.match_page(path) else { return not_found() };
+        // Server-Timing: `page` builds the document, `render` runs it with
+        // its loads (as Node and Go).
+        let started = std::time::Instant::now();
         let Some(html) = self.render_page(&page.file, &page.props, info) else { return not_found() };
+        let built = std::time::Instant::now();
         let load = self.page_loader(info, headers);
         let (origin, visitor) = self.page_visitor(headers);
         let outcome = renderer
             .render_page(&target, &origin, (&visitor.0, &visitor.1, &visitor.2), &html, &load, None)
             .await;
+        let timing = server_timing(&[("page", built - started), ("render", built.elapsed())]);
+        let finish = |res: Response| {
+            let mut res = finish(res);
+            if let Ok(value) = HeaderValue::from_str(&timing) {
+                res.headers_mut().insert(HeaderName::from_static("server-timing"), value);
+            }
+            res
+        };
         let data = match outcome {
             RenderOutcome::Page { html, .. } => payload_data(&html),
             _ => None,
@@ -1703,6 +1715,16 @@ fn locale_cookie(header: &str) -> String {
         })
         .unwrap_or("")
         .to_string()
+}
+
+
+/// `[("page", 12.3ms), ("render", 40ms)]` → `page;dur=12.3, render;dur=40.0`.
+pub(crate) fn server_timing(phases: &[(&str, std::time::Duration)]) -> String {
+    phases
+        .iter()
+        .map(|(name, d)| format!("{name};dur={:.1}", d.as_secs_f64() * 1000.0))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]

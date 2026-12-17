@@ -38,6 +38,7 @@ export function __tylixPage(def) {
     return
   }
   const start = () => {
+    __tylixReportRoute(def)
     __tylixShowPage(def, null).catch((err) => console.error('Tylix: the page failed to mount:', err))
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start)
@@ -466,6 +467,16 @@ function __tylixReport(event) {
   if (hook && typeof hook.navigation === 'function') {
     try {
       hook.navigation(Object.assign({ at: Date.now() }, event))
+    } catch (err) {}
+  }
+}
+
+// The page's route on a normal load (navigations carry theirs).
+function __tylixReportRoute(def) {
+  const hook = typeof __tylixHook === 'function' ? __tylixHook() : undefined
+  if (hook && typeof hook.current === 'function' && def.route) {
+    try {
+      hook.current(def.route)
     } catch (err) {}
   }
 }

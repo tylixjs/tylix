@@ -281,3 +281,80 @@ template
   const tip = hover(doc, after(text, '<p transi'), {})
   assert.match(tip.contents.value, /fade/)
 })
+
+// Route IDs: completion, hover and go-to-route in href(), navigateTo(),
+// router.navigate() and `to:` strings.
+const ROUTES = [
+  { id: 'home', path: '/home', file: '/app/pages/Home.tyx', relative: 'app/pages/Home.tyx' },
+  { id: 'posts.index', path: '/posts', file: '/app/pages/posts/Index.tyx', relative: 'app/pages/posts/Index.tyx' },
+  { id: 'posts.show', path: '/posts/:id', file: '/app/pages/posts/[id].tyx', relative: 'app/pages/posts/[id].tyx' },
+]
+
+const ROUTE_PAGE = `page Nav
+
+actions
+  open(id: number) {
+    navigateTo("posts.show", { id })
+  }
+  back() {
+    router.navigate({ to: '/posts/7' })
+  }
+
+template
+  <a href="{{ href('posts.') }}">Posts</a>
+`
+
+test('route strings: completion offers route IDs (or paths after "/"), hover and definition find the page', () => {
+  const doc = docFor(ROUTE_PAGE)
+  const withRoutes = { ...project, routes: ROUTES }
+
+  const items = completions(doc, after(ROUTE_PAGE, "href('posts."), withRoutes)
+  assert.deepEqual(labels(items), ['home', 'posts.index', 'posts.show'])
+  // The edit replaces what is typed between the quotes.
+  assert.deepEqual(items[2].textEdit.range.start, after(ROUTE_PAGE, "href('"))
+  assert.equal(items[2].detail, '/posts/:id')
+
+  const paths = completions(doc, after(ROUTE_PAGE, "to: '/"), withRoutes)
+  assert.deepEqual(labels(paths), ['/home', '/posts', '/posts/:id'])
+
+  // A quote outside a route string completes nothing.
+  assert.deepEqual(completions(doc, after(ROUTE_PAGE, 'href="'), withRoutes, { trigger: '"' }), [])
+
+  const def = definition(doc, after(ROUTE_PAGE, 'navigateTo("posts.sh'), withRoutes)
+  assert.equal(def.uri, '/app/pages/posts/[id].tyx')
+  // A path finds the page that matches it.
+  assert.equal(definition(doc, after(ROUTE_PAGE, "to: '/posts/"), withRoutes).uri, '/app/pages/posts/[id].tyx')
+
+  const h = hover(doc, after(ROUTE_PAGE, 'navigateTo("posts'), withRoutes)
+  assert.match(h.contents.value, /\*\*posts\.show\*\* `\/posts\/:id`/)
+  assert.match(hover(doc, after(ROUTE_PAGE, "href('posts"), withRoutes).contents.value, /No page has the route ID `posts.`/)
+})
+
+test('readRouteIndex: app/types/router.d.ts first (meta ids, tables), the folders without it', async () => {
+  const { default: fs } = await import('node:fs/promises')
+  const { default: os } = await import('node:os')
+  const { default: path } = await import('node:path')
+  const { readRouteIndex } = await import('./project.js')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-ls-routes-'))
+  try {
+    for (const f of ['Home.tyx', 'posts/Index.tyx', 'posts/[id].tyx', '_layout.tyx', '_marketing/Pricing.tyx', 'components/Card.tyx']) {
+      await fs.mkdir(path.dirname(path.join(root, 'app/pages', f)), { recursive: true })
+      await fs.writeFile(path.join(root, 'app/pages', f), 'page X\n')
+    }
+    const folders = readRouteIndex(root)
+    assert.deepEqual(folders.map((r) => [r.id, r.path]), [['home', '/home'], ['pricing', '/pricing'], ['posts.index', '/posts'], ['posts.$id', '/posts/:id']])
+    assert.equal(folders.find((r) => r.id === 'posts.$id').file, path.join(root, 'app/pages/posts/[id].tyx'))
+
+    await fs.mkdir(path.join(root, 'app/types'), { recursive: true })
+    await fs.writeFile(
+      path.join(root, 'app/types/router.d.ts'),
+      '// Generated\ninterface TylixPages {\n  /** app/pages/posts/[id].tyx */\n  "posts.show": { path: "/posts/:id"; params: { id: string }; search: {} }\n  /** app/pages/Home.tyx */\n  home: { path: "/home"; params: {}; search: {} }\n}\n',
+    )
+    assert.deepEqual(readRouteIndex(root), [
+      { id: 'posts.show', path: '/posts/:id', file: path.join(root, 'app/pages/posts/[id].tyx') },
+      { id: 'home', path: '/home', file: path.join(root, 'app/pages/Home.tyx') },
+    ])
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})

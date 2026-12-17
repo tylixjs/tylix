@@ -1043,6 +1043,7 @@ const SSR_CASES = [
         ['/api/conformance/big', 200, 'application/json'],
       ], 'loads')
       eq(JSON.parse(data.loads[0][3]), { ok: true }, 'the answer itself')
+      check(/^page;dur=\d+\.\d, render;dur=\d+\.\d$/.test(r.headers['server-timing'] ?? ''), `Server-Timing page and render (${r.headers['server-timing']})`)
     },
   },
   {
@@ -1061,6 +1062,7 @@ const SSR_CASES = [
       eq(r.status, 204, 'status')
       eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
       eq(r.body.length, 0, 'body length')
+      check(/^page;dur=\d+\.\d, render;dur=\d+\.\d$/.test(r.headers['server-timing'] ?? ''), `Server-Timing page and render (${r.headers['server-timing']})`)
     },
   },
   {

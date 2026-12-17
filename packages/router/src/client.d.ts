@@ -111,6 +111,8 @@ export interface RouteLocation {
 }
 
 export interface RouteMatch {
+  /** A layout around the page, the page, or the not-found page. */
+  kind: 'layout' | 'page' | 'not-found'
   id: string | null
   path: string | null
   file: string

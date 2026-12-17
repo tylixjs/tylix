@@ -16,6 +16,13 @@ var __tylixRoutes = Object.create(null)
 
 function __tylixRoutesSetup(list) {
   for (var i = 0; i < list.length; i++) __tylixRoutes[list[i].id] = list[i]
+  // The devtools' route table.
+  var hook = typeof __tylixHook === 'function' ? __tylixHook() : undefined
+  if (hook && typeof hook.routes === 'function') {
+    try {
+      hook.routes(list.map(function (r) { return { id: r.id, path: r.path } }))
+    } catch (err) {}
+  }
 }
 
 function __tylixQueryString(query) {

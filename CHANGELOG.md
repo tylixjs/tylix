@@ -260,6 +260,39 @@ All Tylix packages share one version number and are released together.
   `injectOutlet()`. A `_not-found` inside a group stands for the folder
   above it. Apps without nested layouts render as before.
 
+### New: router tooling, `tylix upgrade` and DevTools routes
+- `tylix upgrade` moves a React, Vue, Svelte or Angular app's route list
+  (React Router, vue-router, `@angular/router`, or the old Svelte
+  starter's) to folder pages for the Tylix router. Without `--write` it
+  only prints the plan. With `--write` it moves each routed component to
+  its page file, updates every import so the app still runs on its old
+  router, and turns auth wrappers and guards into each page's `meta`.
+  It then lists the rest: providers around one route, dev-only routes,
+  the entry-file switch, and each framework router import with what it
+  becomes.
+- `tylix router:compat` lists what changes, page by page:
+  - for `.tyx` pages, what the router engine does differently, and pages
+    whose URL changed with route groups;
+  - for hosted apps, where `tylix upgrade` would move each page.
+  `--json` prints it as JSON.
+- The language server completes route IDs (or paths, after a `/`) in
+  `href()`, `navigateTo()`, `router.navigate()` and `{ to: … }`. Hover
+  shows the route's path and file, and go to definition opens the page.
+- Tylix DevTools has a Routes section:
+  - the route table, the page on screen with its layout chain, and the
+    prefetch hit rate;
+  - with the router engine and on hosted apps, each navigation shows its
+    route ID, the guard's answer and its fetch, prepare and show timings.
+  Hosted frontends in `tylix dev` now load the DevTools hook too.
+- `/_tylix/nav` answers carry `Server-Timing: page;dur=…, render;dur=…`
+  on Node, Rust and Go (checked by the HTTP contract).
+- `app/types/router.d.ts` gains a comment with each page's file, which
+  the language server reads. `tylix routes:types --check` reports
+  existing files as stale once: run `tylix routes:types` and commit.
+- Docs: "Coming from React Router", "Coming from Next.js" (a `_folder`
+  is a route group in Tylix, not a private folder) and "Coming from
+  Laravel".
+
 ### Fix: logging out in one tab while another tab is still loading
 - A tab that was still loading when another tab logged out could come up
   signed in, from the session in its own HTML. It now notices the logout

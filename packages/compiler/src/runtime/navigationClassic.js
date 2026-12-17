@@ -186,7 +186,7 @@ async function __tylixNavigate(url, { mode, scroll = 0, trigger }) {
   if (!shown || !current()) return
   // The page may have set its own title in onMount.
   __tylixAnnounce(document.title || page.title)
-  __tylixReport({ type: 'navigate', url: location.href, from, trigger, ms: Date.now() - startedAt, prefetched: usedPrefetch })
+  __tylixReport({ type: 'navigate', url: location.href, from, trigger, ms: Date.now() - startedAt, prefetched: usedPrefetch, route: def.route, layouts: def.route ? def.route.layouts : undefined })
   __tylixEmit('tylix:navigate', { url: location.href, from, trigger }, false)
 }
 

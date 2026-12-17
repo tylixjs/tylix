@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import { pageTable } from '@tylix/router/match'
 
 const CONFIG_NAMES = ['tylix.config.ts', 'tylix.config.js', 'tylix.config.mjs']
 
@@ -100,6 +101,40 @@ export function readApiHelpers(root) {
     // No page types yet: route IDs are not checked.
   }
   return sources.join('\n\n')
+}
+
+// The app's page routes for route IDs in the editor: [{ id, path, file }]
+// (file absolute). app/types/router.d.ts has them exactly (meta ids, the
+// route table), each with its page file in a comment; without it, the
+// folder rules of app/pages give them (@tylix/router/match).
+export function readRouteIndex(root) {
+  try {
+    const text = fs.readFileSync(path.join(root, 'app', 'types', 'router.d.ts'), 'utf-8')
+    const routes = []
+    for (const m of text.matchAll(/\/\*\* (\S[^*]*?) \*\/\s*\n\s*("(?:[^"\\]|\\.)*"|[\w$]+): \{ path: ("(?:[^"\\]|\\.)*")/g)) {
+      const id = m[2].startsWith('"') ? JSON.parse(m[2]) : m[2]
+      routes.push({ id, path: JSON.parse(m[3]), file: path.join(root, ...m[1].split('/')) })
+    }
+    if (routes.length) return routes
+  } catch {
+    // Not generated yet: the folders below.
+  }
+  const pagesDir = path.join(root, 'app', 'pages')
+  const files = []
+  const walk = (dir, prefix) => {
+    let entries = []
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (e.isDirectory()) walk(path.join(dir, e.name), `${prefix}${e.name}/`)
+      else if (e.name.endsWith('.tyx')) files.push(prefix + e.name)
+    }
+  }
+  walk(pagesDir, '')
+  return pageTable(files).pages.filter((p) => !p.alias).map((p) => ({ id: p.id, path: p.path, file: path.join(pagesDir, ...p.file.split('/')) }))
 }
 
 // The project's own @tylix/compiler when trusted and new enough (so the

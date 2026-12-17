@@ -5,7 +5,10 @@
 // `doc` is the analysis of the open file (diagnoseTyx output plus its
 // text); `project` describes the rest of the app:
 //   { capabilities: Map<name, { file, text, symbols }>,
-//     resolveImport(specifier) -> absolute .tyx path | null }
+//     resolveImport(specifier) -> absolute .tyx path | null,
+//     routes: [{ id, path, file }] (the app's pages, project.js) }
+
+import { createMatcher } from '@tylix/router/match'
 
 export const SECTION_KEYWORDS = {
   page: [
@@ -168,7 +171,7 @@ function eachVariablesAt(text, offset) {
 // ----------------------------------------------------------- completion
 
 // LSP CompletionItemKind numbers, so this file needs no LSP import.
-const KIND = { Method: 2, Function: 3, Field: 5, Variable: 6, Class: 7, Property: 10, Keyword: 14, Snippet: 15, Module: 9 }
+const KIND = { Method: 2, Function: 3, Field: 5, Variable: 6, Class: 7, Module: 9, Property: 10, Keyword: 14, Snippet: 15, File: 17, Reference: 18 }
 
 function memberItems(symbols) {
   const kindOf = { state: KIND.Field, computed: KIND.Property, action: KIND.Method, prop: KIND.Property, inject: KIND.Property, form: KIND.Variable, load: KIND.Variable }
@@ -236,7 +239,47 @@ const BLOCK_SNIPPETS = [
   { label: '{{@render}}', insertText: '{{@render ${1:name}(${2})}}', detail: 'render a snippet' },
 ]
 
-export function completions(doc, position, project) {
+// --------------------------------------------------------- route IDs
+//
+// A string that names a page: the first argument of href(), navigateTo()
+// or router.navigate(), or a `to:` value. Returns { value, start, end }
+// (offsets of the text between the quotes) when the cursor is inside one.
+const ROUTE_STRING = /(?:\b(?:href|navigateTo|navigate)\s*\(\s*|\bto\s*:\s*)(["'`])([^"'`\n]*)$/
+export function routeStringAt(text, offset) {
+  const lineStart = text.lastIndexOf('\n', offset - 1) + 1
+  const m = ROUTE_STRING.exec(text.slice(lineStart, offset))
+  if (!m) return null
+  const start = offset - m[2].length
+  let end = offset
+  while (end < text.length && text[end] !== m[1] && text[end] !== '\n') end++
+  return { value: text.slice(start, end), start, end }
+}
+
+function routeFor(value, routes) {
+  if (value.startsWith('/')) {
+    const pathname = value.split(/[?#]/)[0]
+    return routes.find((r) => r.path === pathname) ?? createMatcher(routes.map((r) => ({ ...r, id: undefined }))).match(pathname)?.route ?? null
+  }
+  return routes.find((r) => r.id === value) ?? null
+}
+
+function routeItems(literal, text, routes) {
+  const range = { start: positionAt(text, literal.start), end: positionAt(text, literal.end) }
+  const byPath = literal.value.startsWith('/')
+  return routes.map((r) => {
+    const label = byPath ? r.path : r.id
+    return {
+      label,
+      kind: KIND.Reference,
+      detail: byPath ? r.id : r.path,
+      documentation: r.relative ?? r.file,
+      filterText: label,
+      textEdit: { range, newText: label },
+    }
+  })
+}
+
+export function completions(doc, position, project, { trigger } = {}) {
   const text = doc.text
   const offset = offsetAt(text, position)
   const ctx = contextAt(text, offset)
@@ -244,6 +287,12 @@ export function completions(doc, position, project) {
   const symbols = doc.symbols ?? []
 
   if (ctx.section === 'style' || ctx.section === 'header') return []
+
+  // href("posts.|"), navigateTo('/po|'): the app's route IDs or paths.
+  const literal = routeStringAt(text, offset)
+  if (literal) return routeItems(literal, text, project?.routes ?? [])
+  // A quote opens a string: only a route string completes there.
+  if (trigger === '"' || trigger === "'" || trigger === '`') return []
 
   // Something.member
   if (qualifier) {
@@ -308,6 +357,17 @@ function symbolHover(sym, where) {
 export function hover(doc, position, project) {
   const text = doc.text
   const offset = offsetAt(text, position)
+
+  const literal = routeStringAt(text, offset)
+  if (literal && literal.value) {
+    const route = routeFor(literal.value, project?.routes ?? [])
+    const range = { start: positionAt(text, literal.start), end: positionAt(text, literal.end) }
+    const value = route
+      ? `**${route.id}** \`${route.path}\`\n\n${route.relative ?? route.file}`
+      : `No page ${literal.value.startsWith('/') ? 'has the path' : 'has the route ID'} \`${literal.value}\`.`
+    return { contents: { kind: 'markdown', value }, range }
+  }
+
   const { word, start, end, qualifier } = wordAt(text, offset)
   if (!word) return null
   const range = { start: positionAt(text, start), end: positionAt(text, end) }
@@ -358,6 +418,14 @@ function nameRange(text, line, name) {
 export function definition(doc, position, project) {
   const text = doc.text
   const offset = offsetAt(text, position)
+
+  // href("posts.$id") -> app/pages/posts/[id].tyx
+  const literal = routeStringAt(text, offset)
+  if (literal && literal.value) {
+    const route = routeFor(literal.value, project?.routes ?? [])
+    return route ? { uri: route.file, range: zeroRange() } : null
+  }
+
   const { word, start, qualifier } = wordAt(text, offset)
   if (!word) return null
 

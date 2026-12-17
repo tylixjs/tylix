@@ -36,6 +36,9 @@ export async function generateNativeRouterTypes(routes) {
   for (const route of routes ?? []) {
     if (route.alias || seen.has(route.id)) continue
     seen.add(route.id)
+    // The page file, for hover in editors and go-to-route in the language
+    // server (packages/language-server, project.js readRouteIndex).
+    if (route.source) lines.push(`  /** ${route.source} */`)
     lines.push(`  ${JSON.stringify(route.id)}: { path: ${JSON.stringify(route.path)}; params: ${paramsType(route.params)}; search: ${searchValuesType(route.search)} }`)
   }
   return `${HEADER}interface TylixPages {\n${lines.join('\n')}\n}\n`
