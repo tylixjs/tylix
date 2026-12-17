@@ -103,7 +103,11 @@ async function __tylixShowPage(def, nav) {
   // Transition animates between before and after it).
   const commit = () => {
     if (nav) nav.swap()
-    if (stack) stack.slot.appendChild(pageRoot)
+    // A page with several root nodes is a fragment, and a fragment empties
+    // when it is inserted: put the page in once. When every layout is kept,
+    // the replaceChildren below puts it in their slot.
+    const everyLayoutKept = stack && kept > 0 && kept === stack.layers.length
+    if (stack && !everyLayoutKept) stack.slot.appendChild(pageRoot)
     if (kept > 0) {
       // The page, and the layouts the next page doesn't have, go; the
       // first new layout (or the page) goes where they were.

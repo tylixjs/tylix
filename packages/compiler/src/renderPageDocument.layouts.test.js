@@ -173,6 +173,61 @@ for (const engine of ['classic', 'router']) {
   })
 }
 
+// A page whose template has more than one root node (or starts with an
+// {{#if}}) renders as a fragment, which empties once it is inserted.
+const fragmentPage = (name, id) => `
+page ${name}
+
+state
+  ready: false
+
+onMount {
+  this.ready = true
+}
+
+template
+{{#if ready}}
+  <p id="${id}">${name}</p>
+{{/if}}
+  <p id="${id}-tail">tail</p>
+`
+
+for (const engine of ['classic', 'router']) {
+  test(`a page with several root nodes shows up between pages that share every layout [${engine}]`, async () => {
+    const assets = await renderSharedAssets({ components: {}, capabilitiesDir: missing, navigationEngine: engine })
+    const options = { ...base, assets, navigation: true }
+    const pages = {
+      '/a': await renderPageDocument(page('PageA', 'a'), {}, { ...options, layout: Root }),
+      '/b': await renderPageDocument(fragmentPage('PageB', 'b'), {}, { ...options, layout: Root }),
+      '/plain': await renderPageDocument(fragmentPage('Plain', 'plain'), {}, { ...options, layout: [Root, Dash] }),
+    }
+    const { dom, errors } = await open(pages['/a'], 'http://localhost/a', { assets, pages })
+    const doc = dom.window.document
+    const root = doc.querySelector('.root')
+
+    // Root is kept and the page is a fragment.
+    click(dom, '#to-b')
+    await until(() => doc.querySelector('#b'))
+    assert.equal(doc.querySelector('.root'), root)
+    assert.ok(doc.querySelector('.root main > #b-tail'), doc.querySelector('main').innerHTML)
+    assert.equal(doc.querySelector('#a'), null)
+
+    // A fragment page inside a new nested layout, under the kept Root.
+    click(dom, '#to-plain')
+    await until(() => doc.querySelector('#plain'))
+    assert.ok(doc.querySelector('.root main > .dash .inner > #plain-tail'))
+    assert.equal(doc.querySelector('#b'), null)
+
+    // And back to the fragment page from a page that is one too.
+    click(dom, '#to-b')
+    await until(() => doc.querySelector('#b'))
+    assert.ok(doc.querySelector('.root main > #b-tail'))
+    assert.equal(doc.querySelector('.dash'), null)
+    assert.deepEqual(errors, [])
+    dom.window.close()
+  })
+}
+
 test('nested layouts render on the server and the browser adopts them', async () => {
   const assets = await renderSharedAssets({ components: {}, capabilitiesDir: missing })
   const html = await renderPageDocument(page('PageA', 'a'), {}, { ...base, assets, layout: [Root, Dash] })

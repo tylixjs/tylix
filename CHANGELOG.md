@@ -2,6 +2,16 @@
 
 All Tylix packages share one version number and are released together.
 
+## Unreleased (3.0.1)
+
+### Fixed
+- **Client navigation: a page with several root nodes disappeared** when
+  the next page shares every layout with the current one. A template that
+  starts with `{{#if}}`, or has two top-level elements, renders as a
+  fragment; the page was put into the layout's slot twice, and the second
+  time it was already empty, so the slot was cleared. Both engines
+  (router and classic). Found moving Tylix Flux to client navigation.
+
 ## 3.0.0
 
 ### Upgrading from 2.x
