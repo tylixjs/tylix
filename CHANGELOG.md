@@ -2,7 +2,7 @@
 
 All Tylix packages share one version number and are released together.
 
-## Unreleased (3.0.1)
+## 3.0.1
 
 ### Fixed
 - **Client navigation: a page with several root nodes disappeared** when

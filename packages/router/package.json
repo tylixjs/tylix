@@ -1,6 +1,6 @@
 {
   "name": "@tylix/router",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "The Tylix router: one path matcher for every Tylix backend and frontend, with route IDs, path building, location parsing, a client navigation engine and folder-page routers for React, Vue, Svelte and Angular, and no dependencies.",
   "license": "MIT",
   "author": "Mbiyrukzz",
