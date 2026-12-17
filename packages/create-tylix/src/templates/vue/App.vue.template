@@ -1,16 +1,14 @@
 <script setup__LANG__>
-import { ref } from 'vue'
-import { useRoute, useRouter as useAppRouter } from 'vue-router'
+import { useRoute } from '@tylix/router/vue'
 import { ErrorBoundary, useHttpError } from '@tylix/vue'
 // @if auth
 import { watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter } from '@tylix/router/vue'
 import { useAuth } from '@tylix/vue'
-import { nextPath } from './lib/next'
+import { nextPath } from './router'
 // @endif
 import Navbar from './components/Navbar.vue'
-import PageLoading from './components/PageLoading.vue'
-import ErrorPage from './pages/ErrorPage.vue'
+import ErrorPage from './components/ErrorPage.vue'
 import HttpErrorPage from './components/HttpErrorPage.vue'
 
 const route = useRoute()
@@ -18,25 +16,18 @@ const route = useRoute()
 // An error status the server sent with this page (abort(403), a crash,
 // maintenance) shows its page from pages/errors/ instead of the route.
 const httpError = useHttpError(() => route.path)
-
-// The first page can wait on the session (a guarded route). Until then
-// the loader shows instead of an empty page. A server-rendered page
-// already has its content, so it starts settled (and hydrates the same).
-const settled = ref(import.meta.env.SSR || Boolean(globalThis.__TYLIX_SSR__))
-useAppRouter().isReady().finally(() => {
-  settled.value = true
-})
 // @if auth
 const router = useRouter()
 const { isAuthenticated, loading } = useAuth()
 
-// The router guard runs on navigation. This covers the session changing
-// while a page is open: a logout in another tab, or a login finishing.
+// A page's meta is checked on navigation (router). This covers the session
+// changing while a page is open: a logout in another tab, or a login
+// finishing.
 watch([isAuthenticated, loading], () => {
   if (loading.value) return
-  if (route.meta.access === 'auth' && !isAuthenticated.value) {
-    router.replace({ path: '/login', query: { next: route.fullPath } })
-  } else if (route.meta.access === 'guest' && isAuthenticated.value) {
+  if (route.meta.auth && !isAuthenticated.value) {
+    router.replace(`/login?next=${encodeURIComponent(route.fullPath)}`)
+  } else if (route.meta.guest && isAuthenticated.value) {
     router.replace(nextPath(route.query.next))
   }
 })
@@ -51,7 +42,6 @@ watch([isAuthenticated, loading], () => {
            Keyed on the URL, so going to another page clears the error. -->
       <HttpErrorPage v-if="httpError" :error="httpError" />
       <ErrorBoundary v-else :reset-key="route.path">
-        <PageLoading v-if="!settled" />
         <RouterView />
         <template #fallback="{ error, reset }">
           <ErrorPage :error="error" :reset="reset" />

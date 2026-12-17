@@ -3,6 +3,7 @@ import { renderWithData } from '@tylix/svelte/server'
 import type { RenderOptions } from '@tylix/svelte/server'
 // @endif
 import App from './App.svelte'
+import { createAppRouter } from './router'
 
 // Server-side rendering (frontend.ssr in tylix.config). Tylix calls this
 // for every page request and puts the result in index.html's
@@ -14,15 +15,19 @@ import App from './App.svelte'
 //   error    set when the server answers with an error status (abort(403),
 //            a crash); App then shows its page from pages/errors/
 //
-// renderWithData renders, loads what useApi asked for, and renders again
-// until the page has its data. Components read the request's state with
-// useRoute()/useSession(), and can set the HTTP status or answer with a
-// redirect through useServerContext() (see NotFound, App).
+// The router loads the page's code and its `needs` first; a page's guard
+// answers with a redirect. renderWithData renders, loads what useApi asked
+// for, and renders again until the page has its data. Components can set
+// the HTTP status through useServerContext() (see pages/_not-found).
 // @if ts
-export function render({ url, session, load, error }: RenderOptions) {
+export async function render({ url, session, load, error }: RenderOptions) {
 // @endif
 // @if !ts
-export function render({ url, session, load, error }) {
+export async function render({ url, session, load, error }) {
 // @endif
-  return renderWithData(App, { url, session, load, error })
+  const router = createAppRouter({ url, load, session })
+  await router.ready()
+  if (router.redirect && !error) return { html: '', head: '', status: 302, redirect: router.redirect, data: {} }
+  const out = await renderWithData(App, { url, session, load, error, props: { router } })
+  return { ...out, data: { ...router.serverData(), ...out.data } }
 }

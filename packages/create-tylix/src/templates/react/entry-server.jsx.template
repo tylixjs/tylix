@@ -1,8 +1,9 @@
-import { StaticRouter } from 'react-router'
+import { RouterProvider } from '@tylix/router/react'
 import { renderWithData } from '@tylix/react/server'
 // @if ts
 import type { RenderOptions } from '@tylix/react/server'
 // @endif
+import { createAppRouter } from './router'
 import App from './App'
 
 // Server-side rendering (frontend.ssr in tylix.config). Tylix calls this
@@ -13,23 +14,27 @@ import App from './App'
 //   session  the visitor's session: { user } or { user: null }
 //   load     loads one /api/ URL in-process as this visitor
 //   error    set when the server answers with an error status (abort(403),
-//            a crash); Layout then shows its page from pages/errors/
+//            a crash); the layout then shows its page from pages/errors/
 //
-// renderWithData renders, loads what useApi asked for, and renders again
-// until the page has its data. Components can set the HTTP status or answer
-// with a redirect through useServerContext() (see NotFound, Redirects).
+// The router loads the page's code and its `needs` first. renderWithData
+// renders, loads what useApi asked for, and renders again until the page
+// has its data. A page's guard, or a <Navigate>, answers with a redirect.
 // @if ts
-export function render({ url, session, load, error }: { url: string } & RenderOptions) {
+export async function render({ url, session, load, error }: { url: string } & RenderOptions) {
 // @endif
 // @if !ts
-export function render({ url, session, load, error }) {
+export async function render({ url, session, load, error }) {
 // @endif
-  return renderWithData(
+  const router = createAppRouter({ url, load, session })
+  await router.ready()
+  if (router.redirect) return { html: '', redirect: router.redirect }
+  const out = await renderWithData(
     () => (
-      <StaticRouter location={url}>
+      <RouterProvider router={router}>
         <App />
-      </StaticRouter>
+      </RouterProvider>
     ),
     { session, load, error },
   )
+  return { ...out, redirect: out.redirect ?? router.redirect, data: { ...router.serverData(), ...out.data } }
 }

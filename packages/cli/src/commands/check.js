@@ -149,8 +149,15 @@ export async function runCheck({
     }
   }
 
+  // A hosted frontend on the Tylix router: route IDs written in its
+  // source must name a page, with its params and allowed search values
+  // (routes/routeRefs.js). Bad page meta or search rules are errors too.
+  const routeErrors = paths.length === 0 ? await hostedRouteErrors(baseDir, settings.config) : []
+  errorCount += routeErrors.length
+
   return {
     routeWarnings,
+    routeErrors,
     files: results,
     errorCount,
     checked,
@@ -158,6 +165,42 @@ export async function runCheck({
     settings,
     i18n: { error: i18nError, gaps: translationGaps(translations) },
   }
+}
+
+const SOURCE_FILE = /\.(jsx?|tsx?|mjs|vue|svelte)$/
+
+async function walkSources(dir, out = []) {
+  let entries = []
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (!SKIP_DIRS.has(entry.name)) await walkSources(full, out)
+    } else if (SOURCE_FILE.test(entry.name) && !/\.(d|generated)\.[jt]s$|\.generated\.d\.ts$/.test(entry.name)) out.push(full)
+  }
+  return out
+}
+
+// [{ file (relative), line, column, message }] for a hosted app on the
+// Tylix router; [] for any other app.
+export async function hostedRouteErrors(baseDir, config) {
+  const { usesTylixRouter, hostedPageTable } = await import('../frontend/hostedPages.js')
+  if (!usesTylixRouter(config)) return []
+  const { resolveViewsDir } = await import('@tylix/shared')
+  const { findRouteRefs, checkRouteRefs } = await import('../routes/routeRefs.js')
+  const viewsDir = resolveViewsDir(baseDir)
+  const table = await hostedPageTable(baseDir)
+  const rel = (file) => path.relative(baseDir, file).split(path.sep).join('/')
+  const out = table.problems.map((p) => ({ file: rel(path.join(viewsDir, 'pages', p.file)), line: 1, column: 1, message: p.message }))
+  for (const file of (await walkSources(viewsDir)).sort()) {
+    const source = await fs.readFile(file, 'utf8')
+    for (const p of checkRouteRefs(findRouteRefs(source), table.pages)) out.push({ file: rel(file), ...p })
+  }
+  return out
 }
 
 // The compiled backend's linter (cargo check, go vet), or null when the app has
@@ -223,6 +266,7 @@ export async function check(args = []) {
     if (lint && !lint.ok && lint.diagnostics.length === 0) out.push({ file: null, message: lint.output.trim(), origin: lint.command })
     if (result.i18n.error) out.push({ file: LANG_DIR, message: result.i18n.error, origin: 'i18n' })
     for (const w of result.routeWarnings) out.push({ file: w.file, line: w.line, column: w.column, severity: 'warning', message: w.message, origin: 'routes' })
+    for (const e of result.routeErrors) out.push({ file: e.file, line: e.line, column: e.column, severity: 'error', message: e.message, origin: 'routes' })
     console.log(JSON.stringify(out, null, 2))
   } else if (format === 'github') {
     for (const f of result.files) {
@@ -239,6 +283,7 @@ export async function check(args = []) {
     if (result.i18n.error) console.log(`::error title=tylix i18n::${escapeGithub(result.i18n.error)}`)
     for (const line of gapLines(result.i18n.gaps)) console.log(`::warning title=tylix i18n::${escapeGithub(line)}`)
     for (const w of result.routeWarnings) console.log(`::warning file=${w.file},line=${w.line},col=${w.column},title=tylix routes::${escapeGithub(w.message)}`)
+    for (const e of result.routeErrors) console.log(`::error file=${e.file},line=${e.line},col=${e.column},title=tylix routes::${escapeGithub(e.message)}`)
   } else {
     if (result.settings.configError) {
       console.log(`⚠ Could not load the project config (${result.settings.configError.message}); checking with default compiler options.`)
@@ -265,9 +310,13 @@ export async function check(args = []) {
       console.log('\n⚠ Page routes')
       for (const w of result.routeWarnings) console.log(`  ${w.file}:${w.line}:${w.column}: ${w.message}`)
     }
+    if (result.routeErrors.length) {
+      console.log('\n✘ Routes in app/views')
+      for (const e of result.routeErrors) console.log(`  ${e.file}:${e.line}:${e.column}: ${e.message}`)
+    }
     const bad = result.files.filter((f) => f.diagnostics.length > 0).length
     const what = result.typecheck ? 'parsed and typechecked' : 'parsed'
-    const tyxProblems = result.errorCount - (result.i18n.error ? 1 : 0)
+    const tyxProblems = result.errorCount - (result.i18n.error ? 1 : 0) - result.routeErrors.length
     if (tyxProblems === 0) {
       console.log(`${result.i18n.error ? '\n' : ''}✔ ${result.checked} .tyx file(s) ${what}, no problems.`)
     } else {
@@ -276,6 +325,7 @@ export async function check(args = []) {
       )
     }
     if (result.i18n.error) console.log(`1 problem in ${LANG_DIR}/.`)
+    if (result.routeErrors.length) console.log(`${result.routeErrors.length} route problem(s) in app/views.`)
     if (lint) {
       if (lint.ok) {
         console.log(`✔ ${lint.label} backend: ${lint.command}, no problems.`)

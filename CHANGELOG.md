@@ -122,6 +122,98 @@ All Tylix packages share one version number and are released together.
   engine or the other. With the router engine it is 3.5 KB larger gzipped
   (62.3 KB).
 
+### New: the Tylix router for React, Vue, Svelte and Angular apps
+- Hosted frontends can route with `@tylix/router`, by the same folder
+  rules as `.tyx` pages: every file in `app/views/pages` is a page and its
+  path is its URL (`pages/posts/[id].jsx` is `/posts/:id`). `_layout`
+  files wrap pages, `_not-found` shows for a URL no page has, and
+  `components/` folders hold no pages. Turn it on with
+  `frontend: { router: "tylix" }`. New apps from `create-tylix` use it
+  for every framework.
+- One core (`@tylix/router/client`), with each framework's own names on
+  top:
+  - `@tylix/router/react`: `RouterProvider`, `Outlet`, `Link`, `NavLink`,
+    `Navigate`, `useParams`, `useSearch`, `useNavigate` and more.
+  - `@tylix/router/vue`: `app.use(router)`, `RouterView`, `RouterLink`,
+    and a `useRoute()` vue-router users know.
+  - `@tylix/router/svelte`: `setRouter()` and stores (`useView`,
+    `useParams`, ...).
+  - `@tylix/router/angular`: `provideTylixRouter()`, signals
+    (`injectPage`, `injectParams`, ...), pages through `NgComponentOutlet`.
+    It replaces `@angular/router` rather than wrapping it.
+
+  All four have link prefetch, `useBlocker` / `injectBlocker`, route data
+  from a page's `needs`, View Transitions (opt-in) and focus on the new
+  page. A page that fails to load after a deploy reloads the app.
+- A page exports its `meta` as plain data:
+  ```js
+  export const meta = { auth: true }
+  ```
+  - `auth: true` pages are protected by the server too: guests are
+    redirected to `/login?next=` before any HTML is sent, on Node, Rust and
+    Go.
+  - `guest: true` pages (login, register) send signed-in visitors on.
+- `router.strictNotFound: true` makes a URL no page has answer with status
+  404, with or without SSR, on every backend. New apps have it on.
+- `router.redirects` now apply to hosted frontends too, on every backend.
+- `frontend.protected` patterns accept `:name` segments (`/posts/:id`).
+- `tylix make:page Settings --auth` writes `pages/settings.jsx` (or
+  `.vue`, `.svelte`, `.ts`) with its meta, and nothing else.
+  `tylix make:channel` writes its demo page the same way. `tylix routes`
+  lists the hosted pages.
+- The frontend manifest gains `pages`, `strictNotFound` and `redirects`
+  (still format version 1, `contract/frontend`). A backend that predates
+  them serves the app as before.
+- `@tylix/angular/core`: everything in `@tylix/angular` that doesn't need
+  `@angular/router`, for apps on the Tylix router. `@tylix/angular` is
+  unchanged for apps on `@angular/router`, which is now an optional peer
+  dependency.
+- `@tylix/svelte`'s `useHttpError(location)` follows the location store
+  you give it.
+- Existing apps are untouched: without `frontend.router: "tylix"` nothing
+  changes.
+
+### New: typed routes and search params for hosted frontends
+- A page can declare what its query string holds, as plain data next to
+  its component:
+  ```js
+  export const search = {
+    page: { type: 'integer', default: 1, min: 1 },
+    status: ['active', 'draft'],
+    tags: 'string[]',
+  }
+  ```
+  The router hands the page typed values (`?page=2` is the number `2`)
+  with defaults filled in. A value that breaks its rule falls back to the
+  default, and the message is in `state.searchErrors`. The messages are
+  `@tylix/shared/validation`'s. `setSearch()` leaves defaults out of the
+  URL. Keys without a rule stay strings.
+- `app/views/router.generated.ts` (`.d.ts` in a JavaScript app) lists the
+  app's pages as types, so a TypeScript editor and `tsc` check route IDs,
+  params and search wherever the app links: `router.href('posts.$id')`
+  without `{ id }` is an error, as is `<Link to="post.index">` or a search
+  value the rules don't allow. Strings only known at run time (a `next`
+  from the query) are accepted. `useParams<'posts.$id'>()` and
+  `useSearch<'posts.index'>()` give exact types. `tylix dev` writes the
+  file on start and when a page changes, `tylix build` and `tylix
+  routes:types` do too, and `tylix routes:types --check` fails when it
+  is out of date.
+- `tylix check` reports route IDs no page has, a page's params left out
+  and search values its rules don't allow, in JavaScript, TypeScript,
+  `.vue` and `.svelte` files.
+- Mistakes in a page's `search` rules are reported with the page's name,
+  in dev and by `tylix build`.
+
+### Fix: logging out in one tab while another tab is still loading
+- A tab that was still loading when another tab logged out could come up
+  signed in, from the session in its own HTML. It now notices the logout
+  and shows the visitor signed out.
+
+### Fix: Angular starter forms no longer drop text typed before hydration
+- Text typed into a server-rendered Angular form before the app had
+  started was cleared when it did. The starter's fields are now read-only
+  until then, like its buttons were already.
+
 ### Fix: new Rust apps compile again
 - A Rust app created now failed to build: `tylix-macros` used a `syn`
   feature that only other crates happened to turn on, and current

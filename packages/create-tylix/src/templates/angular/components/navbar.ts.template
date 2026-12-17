@@ -1,32 +1,29 @@
 import { Component, afterNextRender, effect, signal } from '@angular/core'
-import { RouterLink, RouterLinkActive } from '@angular/router'
+import { injectLocation, injectRouter } from '@tylix/router/angular'
 // @if auth
-import { inject } from '@angular/core'
-import { Router } from '@angular/router'
-import { injectAuth } from '@tylix/angular'
+import { injectAuth } from '@tylix/angular/core'
 // @endif
 
 const base = 'text-sm px-3.5 py-1.5 rounded-lg transition-colors '
 
 @Component({
   selector: 'app-navbar',
-  imports: [RouterLink, RouterLinkActive],
   template: `
     <header class="tx-nav">
       <nav class="max-w-6xl mx-auto h-16 px-6 flex items-center justify-between">
         <div class="flex items-center gap-8">
-          <a routerLink="/" class="flex items-center gap-2.5">
+          <a href="/" class="flex items-center gap-2.5">
             <img src="/logo-mark.svg" alt="" class="h-[22px] w-auto" />
             <span class="text-[17px] font-bold tracking-tight">__APP_NAME__</span>
           </a>
           <div class="hidden md:flex items-center gap-1">
-            <a routerLink="/" [class]="idle" [routerLinkActive]="active" [routerLinkActiveOptions]="{ exact: true }">Home</a>
+            <a href="/" [class]="linkClass('/', true)">Home</a>
             <!-- @if posts -->
-            <a routerLink="/posts" [class]="idle" [routerLinkActive]="active">Posts</a>
+            <a href="/posts" [class]="linkClass('/posts')">Posts</a>
             <!-- @endif -->
             <!-- @if auth -->
             @if (auth.isAuthenticated()) {
-              <a routerLink="/dashboard" [class]="idle" [routerLinkActive]="active">Dashboard</a>
+              <a href="/dashboard" [class]="linkClass('/dashboard')">Dashboard</a>
             }
             <!-- @endif -->
             <a href="https://tylix.dev/docs" [class]="idle">Docs</a>
@@ -53,13 +50,13 @@ const base = 'text-sm px-3.5 py-1.5 rounded-lg transition-colors '
             </button>
           } @else if (!auth.loading()) {
             <a
-              routerLink="/login"
+              href="/login"
               class="text-sm px-3.5 py-1.5 rounded-lg text-soft hover:bg-raised transition-colors"
             >
               Log in
             </a>
             <a
-              routerLink="/register"
+              href="/register"
               class="text-sm px-4 py-1.5 rounded-lg bg-brand text-white font-semibold hover:bg-brand-hover transition-colors"
             >
               Get started
@@ -75,8 +72,14 @@ export class Navbar {
   protected readonly idle =
     base +
     'text-soft hover:text-ink hover:bg-raised '
-  // Added on top of `idle` by routerLinkActive for the current page.
+  // Added on top of `idle` for the current page (or one below it).
   protected readonly active = '!text-ink bg-raised font-medium tx-nav-link-active'
+  private readonly router = injectRouter()
+  private readonly location = injectLocation()
+  protected linkClass(path: string, end = false) {
+    this.location() // re-checked when the page changes
+    return this.router.isActive(path, { end }) ? `${this.idle} ${this.active}` : this.idle
+  }
   // Unknown until rendered in the browser: the server has no document, and
   // the first browser render must match the server's. The script in
   // index.html has already applied the right class to <html> by then.
@@ -84,7 +87,6 @@ export class Navbar {
   private readonly themeKnown = signal(false)
   // @if auth
   protected readonly auth = injectAuth()
-  private readonly router = inject(Router)
   // @endif
 
   constructor() {
@@ -108,7 +110,7 @@ export class Navbar {
   protected async logOut() {
     // Leave the page first, so a protected page doesn't bounce to /login
     // the moment the session ends.
-    await this.router.navigateByUrl('/', { replaceUrl: true })
+    await this.router.replace('/')
     await this.auth.logout()
   }
   // @endif

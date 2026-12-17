@@ -34,11 +34,21 @@ const ROWS = [
   { adapter: 'svelte', label: 'Svelte 5 (latest)', deps: { svelte: '^5.0.0' } },
   { adapter: 'angular', label: 'Angular 20', deps: angular('^20.0.0') },
   { adapter: 'angular', label: 'Angular 22', deps: angular('^22.0.0') },
+  // @tylix/router's adapters (RT6), with only their own framework's tests.
+  { adapter: 'router', label: 'Router · React 18', tests: /^(client|react)\./, deps: { react: '^18.2.0', 'react-dom': '^18.2.0' } },
+  { adapter: 'router', label: 'Router · React 19', tests: /^react\./, deps: { react: '^19.0.0', 'react-dom': '^19.0.0' } },
+  { adapter: 'router', label: 'Router · Vue 3.4', tests: /^vue\./, deps: { vue: '~3.4.0' } },
+  { adapter: 'router', label: 'Router · Vue 3', tests: /^vue\./, deps: { vue: '^3.4.0' } },
+  { adapter: 'router', label: 'Router · Svelte 5', tests: /^svelte\./, deps: { svelte: '^5.0.0' } },
+  { adapter: 'router', label: 'Router · Angular 20', tests: /^angular\./, deps: angular('^20.0.0') },
+  { adapter: 'router', label: 'Router · Angular 22', tests: /^angular\./, deps: angular('^22.0.0') },
 ]
 
 const onlyArg = process.argv.indexOf('--only')
 const only = onlyArg > -1 ? process.argv[onlyArg + 1].split(',') : null
 const rows = ROWS.filter((r) => !only || only.includes(r.adapter))
+// The router depends on no other package; the framework adapters on @tylix/client.
+const companions = (row) => (row.adapter === 'router' ? [] : ['client'])
 
 function copy(from, to) {
   fs.cpSync(from, to, { recursive: true, filter: (src) => !src.includes(`${path.sep}node_modules`) })
@@ -51,14 +61,14 @@ for (const row of rows) {
   try {
     // Same layout as the monorepo: tests reach ../../client/src.
     copy(path.join(ROOT, 'packages', row.adapter), path.join(dir, 'packages', row.adapter))
-    copy(path.join(ROOT, 'packages', 'client'), path.join(dir, 'packages', 'client'))
+    for (const pkg of companions(row)) copy(path.join(ROOT, 'packages', pkg), path.join(dir, 'packages', pkg))
     fs.writeFileSync(
       path.join(dir, 'package.json'),
       JSON.stringify({
         name: 'tylix-compat',
         private: true,
         type: 'module',
-        dependencies: { ...row.deps, jsdom: JSDOM, '@tylix/client': 'file:./packages/client' },
+        dependencies: { ...row.deps, jsdom: JSDOM, ...Object.fromEntries(companions(row).map((pkg) => [`@tylix/${pkg}`, `file:./packages/${pkg}`])) },
       }),
     )
     const install = spawnSync('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: dir, encoding: 'utf8' })
@@ -66,7 +76,7 @@ for (const row of rows) {
     const versions = Object.keys(row.deps)
       .filter((d) => !d.startsWith('@angular/') || d === '@angular/core')
       .map((d) => `${d}@${JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', d, 'package.json'), 'utf8')).version}`)
-    const tests = fs.readdirSync(path.join(dir, 'packages', row.adapter, 'src')).filter((f) => f.endsWith('.test.js'))
+    const tests = fs.readdirSync(path.join(dir, 'packages', row.adapter, 'src')).filter((f) => f.endsWith('.test.js') && (!row.tests || row.tests.test(f)))
     const run = spawnSync(process.execPath, ['--test', ...tests.map((t) => `src/${t}`)], {
       cwd: path.join(dir, 'packages', row.adapter),
       encoding: 'utf8',

@@ -2,7 +2,6 @@ import { createContext, useContext } from 'react'
 // @if ts
 import type { ReactNode } from 'react'
 // @endif
-import { Outlet } from 'react-router'
 import { useApi } from '@tylix/react'
 import { mailUrls } from '../services/mail'
 // @if ts
@@ -22,11 +21,11 @@ export function MailLogProvider({ children }) {
   const result = useApi(mailUrls.logs)
 // @endif
   const value = { mails: result.data?.data ?? [], loading: result.loading, error: result.error, reload: result.reload }
-  return <MailLogContext.Provider value={value}>{children ?? <Outlet />}</MailLogContext.Provider>
+  return <MailLogContext.Provider value={value}>{children}</MailLogContext.Provider>
 }
 
 export function useMailLog() {
   const value = useContext(MailLogContext)
-  if (value === null) throw new Error('useMailLog() needs a <MailLogProvider> above it (see AppRoutes).')
+  if (value === null) throw new Error('useMailLog() needs a <MailLogProvider> above it (see pages/dev/mail).')
   return value
 }

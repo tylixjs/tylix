@@ -1,5 +1,4 @@
 import { createSSRApp } from 'vue'
-import { createMemoryHistory } from 'vue-router'
 import { createServerContext, renderWithData } from '@tylix/vue/server'
 import App from './App.vue'
 import { createAppRouter } from './router'
@@ -14,29 +13,23 @@ import { createAppRouter } from './router'
 //   error    set when the server answers with an error status (abort(403),
 //            a crash); App then shows its page from pages/errors/
 //
-// Every useApi GET is loaded with onServerPrefetch before the HTML is
-// produced. Components can set the HTTP status or answer with a redirect
-// through useServerContext() (see NotFound).
+// The router loads the page's code and its `needs` first. Every useApi GET
+// is then loaded with onServerPrefetch before the HTML is produced. A
+// page's guard answers with a redirect; components can set the HTTP status
+// through useServerContext() (see pages/_not-found).
 // @if ts
 export async function render({ url, session, load, error }: { url: string } & Parameters<typeof createServerContext>[0]) {
 // @endif
 // @if !ts
 export async function render({ url, session, load, error }) {
 // @endif
+  const router = createAppRouter({ url, load, session })
+  await router.ready()
+  if (router.redirect && !error) return { html: '', status: 302, redirect: router.redirect, data: {} }
+
   const server = createServerContext({ session, load, error })
   const app = createSSRApp(App)
-  const router = createAppRouter({
-    history: createMemoryHistory(),
-    getSession: async () => server.authState,
-  })
   app.use(router)
-
-  await router.push(url)
-  await router.isReady()
-
-  // A guard sent this visitor elsewhere: answer with a 302, not the page.
-  const route = router.currentRoute.value
-  if (route.redirectedFrom && !error) return { html: '', status: 302, redirect: route.fullPath, data: {} }
-
-  return renderWithData(app, server)
+  const out = await renderWithData(app, server)
+  return { ...out, data: { ...router.serverData(), ...out.data } }
 }

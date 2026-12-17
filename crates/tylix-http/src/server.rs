@@ -56,6 +56,9 @@ pub(crate) struct Inner {
     assets: Assets,
     checks: Vec<(String, Check)>,
     document: Option<DocumentFn>,
+    // The built hosted frontend, when the standard document serves it: its
+    // redirects (router.redirects) are answered before the document.
+    hosted: Option<Arc<Frontend>>,
     // SSR's render workers: an "ssr" readiness check and /metrics.
     renderer: Option<Arc<RenderPool>>,
     // Native .tyx pages rendered on the server too (the bundle's `ssr`):
@@ -837,6 +840,21 @@ impl Inner {
                 }
                 return res;
             }
+            // router.redirects of a hosted frontend: after its files, before
+            // the document, for any GET or HEAD (as Node).
+            if let Some(frontend) = &self.hosted
+                && !info.path.starts_with("/api/")
+            {
+                let search = info.url.find('?').map_or("", |at| &info.url[at..]);
+                if let Some((status, location)) = frontend.redirect_for(&info.path, search) {
+                    let mut res = Response::new(Body::empty());
+                    *res.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::FOUND);
+                    if let Ok(location) = HeaderValue::from_str(&location) {
+                        res.headers_mut().insert(header::LOCATION, location);
+                    }
+                    return res;
+                }
+            }
             // A hosted frontend: every other browser navigation gets its
             // document, and its own router decides what to show.
             if info.wants_html
@@ -1147,6 +1165,9 @@ fn hosted_document(
                     .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                 return Some(res);
             }
+            // router.strictNotFound: a URL no page has is a 404, whatever
+            // the render says.
+            let not_found = req.error.is_none() && frontend.not_found(&req.info.path);
             let mut scripts = vec![frontend.channels_port_script(channels_port_env.as_deref())];
             if let Some(session) = &session {
                 scripts.push(format!("window.__TYLIX_SESSION__={}", serialize_for_script(session)));
@@ -1189,7 +1210,11 @@ fn hosted_document(
                         data,
                     } => {
                         scripts.push(format!("window.__TYLIX_SSR__=true;window.__TYLIX_DATA__={data}"));
-                        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+                        let status = if not_found {
+                            StatusCode::NOT_FOUND
+                        } else {
+                            StatusCode::from_u16(status).unwrap_or(StatusCode::OK)
+                        };
                         let mut res = html_response(
                             status,
                             "text/html; charset=utf-8",
@@ -1205,7 +1230,8 @@ fn hosted_document(
                     _ => {}
                 }
             }
-            let mut res = html_response(StatusCode::OK, "text/html; charset=utf-8", frontend.document(&scripts));
+            let status = if not_found { StatusCode::NOT_FOUND } else { StatusCode::OK };
+            let mut res = html_response(status, "text/html; charset=utf-8", frontend.document(&scripts));
             res.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             Some(res)
@@ -1462,9 +1488,11 @@ impl App {
         // frontend's /api/me and its pages' loads), set once it is built.
         let in_process: Arc<OnceLock<InProcess>> = Arc::new(OnceLock::new());
         let mut pool = None;
+        let mut hosted = None;
         let document = match (self.document, self.frontend) {
             (Some(document), _) => Some(document),
             (None, Some(frontend)) => {
+                hosted = Some(frontend.clone());
                 // SSR: render workers, started now so the first page is
                 // rendered too (contract/frontend/render.md).
                 let renderer = frontend.manifest.ssr.then(|| {
@@ -1530,6 +1558,7 @@ impl App {
             assets: self.assets,
             checks: self.checks,
             document,
+            hosted,
             renderer: pool,
             page_renderer,
             page_assets: Arc::new(page_assets),

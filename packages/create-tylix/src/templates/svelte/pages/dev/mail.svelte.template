@@ -1,0 +1,15 @@
+<script__LANG__>
+  import MailLog from '../../components/MailLog.svelte'
+  import NotFound from '../_not-found.svelte'
+
+  // Development only: the mails MAIL_DRIVER=log recorded, so you can click
+  // verification and reset links without a mail server. A production build
+  // shows the 404 page here (the API behind it doesn't exist there).
+  const dev = import.meta.env.DEV
+</script>
+
+{#if dev}
+  <MailLog />
+{:else}
+  <NotFound />
+{/if}

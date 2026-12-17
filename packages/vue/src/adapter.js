@@ -8,7 +8,7 @@ export default {
   root: 'app/views',
 
   // One Vue runtime, one router and one session in the bundle.
-  dedupe: ['vue', 'vue-router', '@tylix/client', '@tylix/vue'],
+  dedupe: ['vue', 'vue-router', '@tylix/client', '@tylix/vue', '@tylix/router'],
 
   requires: ['vite', '@vitejs/plugin-vue', 'vue'],
 

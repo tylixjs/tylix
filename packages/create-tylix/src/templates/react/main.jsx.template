@@ -1,28 +1,34 @@
 import { StrictMode } from 'react'
 import { createRoot, hydrateRoot } from 'react-dom/client'
-import { BrowserRouter } from 'react-router'
+import { RouterProvider } from '@tylix/router/react'
 import { auth } from '@tylix/react'
 // @if tailwind
 import '../tailwind-input.css'
 // @endif
+import { createAppRouter } from './router'
 import App from './App'
 
 const container = document.getElementById('root')
 if (!container) throw new Error('index.html is missing <div id="root">.')
 
-const app = (
-  <StrictMode>
-    <BrowserRouter>
-      <App />
-    </BrowserRouter>
-  </StrictMode>
-)
+const router = createAppRouter()
 
-// Picks up the session the server put in the page, synchronously, so the
-// first render here matches the server's.
-auth.init()
-
-// With SSR (frontend.ssr in tylix.config) the server already rendered this
-// page: attach to its markup. Otherwise render from scratch.
-if (globalThis.__TYLIX_SSR__) hydrateRoot(container, app)
-else createRoot(container).render(app)
+// The first page's code (and data) loads before React renders, so the
+// first render, and hydration, show it at once.
+router.ready().then(() => {
+  // Picks up the session the server put in the page, synchronously, right
+  // before the first render, so that render matches the server's (a
+  // background check may change the session later, never before).
+  auth.init()
+  const app = (
+    <StrictMode>
+      <RouterProvider router={router}>
+        <App />
+      </RouterProvider>
+    </StrictMode>
+  )
+  // With SSR (frontend.ssr in tylix.config) the server already rendered
+  // this page: attach to its markup. Otherwise render from scratch.
+  if (globalThis.__TYLIX_SSR__) hydrateRoot(container, app)
+  else createRoot(container).render(app)
+})

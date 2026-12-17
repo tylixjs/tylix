@@ -13,6 +13,10 @@ const DEFAULTS = {
   // Page paths guests are redirected away from, to loginPath?next=...
   protected: [],
   loginPath: '/login',
+  // Who routes a hosted frontend: "own" (the app's own router, as before
+  // 2.7) or "tylix" (@tylix/router: pages from app/views/pages, which the
+  // server also reads for protected paths and 404s).
+  router: 'own',
   // Extra Vite config for hosted frontends, merged last.
   vite: {},
 }
@@ -56,6 +60,12 @@ export function resolveFrontendConfig(frontend = {}) {
   }
   if (typeof config.loginPath !== 'string' || !config.loginPath.startsWith('/')) {
     fail('loginPath', 'must be a path starting with "/", e.g. "/login".')
+  }
+  if (config.router !== 'own' && config.router !== 'tylix') {
+    fail('router', `must be "tylix" or "own", got ${JSON.stringify(config.router)}.`)
+  }
+  if (config.router === 'tylix' && config.driver === 'tylix') {
+    fail('router', 'is for hosted frontends (react, svelte, vue, angular). Native .tyx pages always route with Tylix.')
   }
   if (!isPlainObject(config.vite)) {
     fail('vite', 'must be an object of Vite options.')

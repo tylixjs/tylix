@@ -278,3 +278,23 @@ test('make:redirect adds to router.redirects, and refuses a wrong one', async ()
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('collectRoutes lists the pages of a hosted frontend on the Tylix router, and redirects resolve to them', async () => {
+  const dir = await project({
+    'package.json': JSON.stringify({ name: 'app', type: 'module' }),
+    'tylix.config.js': 'export default { frontend: { driver: "react", router: "tylix" }, router: { redirects: [{ from: "/old", to: "dashboard" }] } }\n',
+    'app/views/pages/Index.jsx': 'export default () => null\n',
+    'app/views/pages/Dashboard.jsx': 'export const meta = { auth: true, title: "Dashboard" }\nexport default () => null\n',
+    'app/views/pages/posts/[id].jsx': 'export default () => null\n',
+    'app/views/pages/components/Card.jsx': 'export default () => null\n',
+  })
+  try {
+    const result = await collectRoutes(dir, { api: false })
+    assert.deepEqual(result.pages.map((p) => [p.path, p.id]), [['/dashboard', 'dashboard'], ['/', 'index'], ['/posts/:id', 'posts.$id']])
+    const rows = routeRows(result)
+    assert.deepEqual(rows.find((r) => r[2] === '/dashboard'), ['page', 'GET', '/dashboard', 'dashboard', 'yes', 'app/views/pages/Dashboard.jsx'])
+    assert.deepEqual(result.redirects.map((r) => [r.from, r.to, r.target]), [['/old', '/dashboard', 'dashboard']])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

@@ -2,7 +2,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pascalCase, detectLanguage, loadConfig, loadEnv, exists, resolveViewsDir } from '@tylix/shared'
-import { channelPageFiles, registerRoute, routeFile, findRouteFile } from '../frontend/generateFiles.js'
+import { channelPageFiles, folderPage, registerRoute, routeFile, findRouteFile } from '../frontend/generateFiles.js'
+import { writeFolderPage } from './makePage.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PACKAGE_ROOT = path.resolve(__dirname, '..', '..')
@@ -51,7 +52,10 @@ export async function makeChannel(name) {
     }
     demoPath = `/${pageName.toLowerCase()}`
   } else {
-    demoPath = await writeHostedDemo(baseDir, frontend.driver, pageName, channelName, isTs)
+    demoPath =
+      frontend.router === 'tylix'
+        ? await writeFolderDemo(baseDir, frontend.driver, pageName, channelName, isTs)
+        : await writeHostedDemo(baseDir, frontend.driver, pageName, channelName, isTs)
   }
 
   // The channel itself: Go in server/channels/ for a Go app, Rust in
@@ -101,6 +105,17 @@ async function writeNodeChannel(baseDir, channelName, ext, isTs) {
     }
   }
 }
+
+// On the Tylix router (frontend.router: "tylix") the demo page is its file
+// in pages/, nothing to register. Returns its URL.
+async function writeFolderDemo(baseDir, driver, pageName, channelName, ts) {
+  const page = channelPageFiles(driver, pageName, channelName, { ts })
+  const written = await writeFolderPage(baseDir, driver, page, { ts, existing: 'keep' })
+  if (written) console.log(`✔ Demo page created: ${path.relative(baseDir, written.path)}`)
+  return written?.url ?? folderUrl(driver, page, ts)
+}
+
+const folderUrl = (driver, page, ts) => folderPage(driver, page, { ts }).url
 
 // Writes the hosted frontend's demo page and registers its route. Returns
 // the page's path, or null when the route could not be added.

@@ -80,11 +80,50 @@ func TestFrontendProtectedPatterns(t *testing.T) {
 		{[]string{"/x"}, "/x/a", false},
 		{[]string{"x"}, "/x", false},
 		{nil, "/x", false},
+		// Page paths: a ":name" segment is any one segment.
+		{[]string{"/posts/:id/edit"}, "/posts/7/edit", true},
+		{[]string{"/posts/:id/edit"}, "/posts/7/edit/", true},
+		{[]string{"/posts/:id/edit"}, "/posts//edit", false},
+		{[]string{"/posts/:id/edit"}, "/posts/7/8/edit", false},
+		{[]string{"/posts/:id"}, "/posts", false},
 	}
 	for _, c := range cases {
 		if got := IsProtectedPath(c.patterns, c.path); got != c.want {
 			t.Errorf("IsProtectedPath(%v, %q) = %v", c.patterns, c.path, got)
 		}
+	}
+}
+
+func TestFrontendPagesAndRedirectsFromTheManifest(t *testing.T) {
+	f, err := NewFrontend(testManifest(t, map[string]any{
+		"pages":          []map[string]string{{"id": "index", "path": "/"}, {"id": "posts.$id", "path": "/posts/:id"}},
+		"strictNotFound": true,
+		"redirects":      []map[string]any{{"from": "/old/:id", "to": "/posts/:id", "status": 301}, {"from": "/feed", "to": "/posts"}},
+	}), []byte(testShell))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{"/": false, "/posts/7": false, "/posts/%E0%A4%A": false, "/posts": true} {
+		if got := f.NotFound(path); got != want {
+			t.Errorf("NotFound(%q) = %v", path, got)
+		}
+	}
+	if status, location, ok := f.RedirectFor("/old/7", "?a=1"); !ok || status != 301 || location != "/posts/7?a=1" {
+		t.Errorf("/old/7: %d %q %v", status, location, ok)
+	}
+	if status, location, ok := f.RedirectFor("/feed", ""); !ok || status != 302 || location != "/posts" {
+		t.Errorf("/feed: %d %q %v", status, location, ok)
+	}
+	if _, _, ok := f.RedirectFor("/posts", ""); ok {
+		t.Error("/posts redirects")
+	}
+	// A manifest from before pages: no table, nothing is a 404.
+	old, err := NewFrontend(testManifest(t, nil), []byte(testShell))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.NotFound("/anything") {
+		t.Error("an old manifest answers 404")
 	}
 }
 

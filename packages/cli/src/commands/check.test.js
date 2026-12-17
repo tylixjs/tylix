@@ -108,3 +108,36 @@ test('runCheck reports translation keys the default locale lacks, and gaps', asy
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('runCheck: a hosted app on the Tylix router has its route IDs checked', async () => {
+  const dir = await project({
+    'tylix.config.js': 'export default { frontend: { driver: "react", router: "tylix" } }\n',
+    'app/views/pages/Index.jsx': "import { Link } from '@tylix/router/react'\nexport default () => <Link to=\"posts.$id\">x</Link>\n",
+    'app/views/pages/posts/[id].jsx': "export const search = { tab: ['a', 'b'] }\nexport default () => null\n",
+    'app/views/components/Nav.jsx': "export const go = (router) => router.navigate({ to: 'posts.$id', params: { id: 1 }, search: { tab: 'c' } })\nexport const ok = (router) => router.href('posts.$id', { id: 2 })\n",
+    'app/views/router.generated.d.ts': "router.navigate('ignored')\n",
+  })
+  try {
+    const result = await runCheck({ baseDir: dir })
+    assert.deepEqual(
+      result.routeErrors.map((e) => `${e.file}:${e.line}:${e.column} ${e.message}`),
+      [
+        'app/views/components/Nav.jsx:1:47 "posts.$id" search.tab: This field must be one of: a, b.',
+        'app/views/pages/Index.jsx:2:28 "posts.$id" (/posts/:id) needs params: id',
+      ],
+    )
+    assert.equal(result.errorCount, 2)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+  // Not on the Tylix router: nothing to check.
+  const other = await project({
+    'tylix.config.js': 'export default { frontend: { driver: "react" } }\n',
+    'app/views/components/Nav.jsx': "export const go = (navigate) => navigate('nope')\n",
+  })
+  try {
+    assert.deepEqual((await runCheck({ baseDir: other })).routeErrors, [])
+  } finally {
+    await fs.rm(other, { recursive: true, force: true })
+  }
+})

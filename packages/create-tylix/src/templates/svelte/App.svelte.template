@@ -1,98 +1,50 @@
 <script__LANG__>
-  import { matchPath, useHttpError, useRoute } from '@tylix/svelte'
+  import { useHttpError } from '@tylix/svelte'
+  import { setRouter, useLocation, useView } from '@tylix/router/svelte'
+  // @if ts
+  import type { Router } from '@tylix/router/svelte'
+  // @endif
   // @if auth
-  import { navigate, useServerContext, useSession } from '@tylix/svelte'
-  import { nextPath } from './lib/next'
+  import { useServerContext, useSession } from '@tylix/svelte'
+  import { nextPath } from './router'
   // @endif
   import Navbar from './components/Navbar.svelte'
-  import PageLoading from './components/PageLoading.svelte'
-  import Home from './pages/Home.svelte'
-  // @if auth
-  import Login from './pages/Login.svelte'
-  import Register from './pages/Register.svelte'
-  import ForgotPassword from './pages/ForgotPassword.svelte'
-  import ResetPassword from './pages/ResetPassword.svelte'
-  import Dashboard from './pages/Dashboard.svelte'
-  import DevMail from './pages/DevMail.svelte'
-  // @endif
-  // @if posts
-  import Posts from './pages/Posts.svelte'
-  import PostDetail from './pages/PostDetail.svelte'
-  // @endif
-  // tylix:imports (make:page adds page imports above this line)
-  import NotFound from './pages/NotFound.svelte'
-  import ErrorPage from './pages/ErrorPage.svelte'
+  import ErrorPage from './components/ErrorPage.svelte'
   import HttpErrorPage from './components/HttpErrorPage.svelte'
 
-  // Frontend routes only. Tylix serves the API (/api/*) itself, so those
-  // requests never reach this router. The first matching path wins.
-  //
-  // access: 'auth' pages need a logged-in user, 'guest' pages are for
-  // logged-out users only. That decides what to show; it doesn't protect
-  // data. The API routes behind requireAuth do. The server also redirects
-  // guests away from frontend.protected paths (tylix.config) before any
-  // HTML is sent.
-  const routes = [
-    { path: '/', page: Home, access: 'any' },
-    // @if posts
-    { path: '/posts', page: Posts, access: 'any' },
-    { path: '/posts/:id', page: PostDetail, access: 'any' },
-    // @endif
-    // @if auth
-    { path: '/login', page: Login, access: 'guest' },
-    { path: '/register', page: Register, access: 'guest' },
-    { path: '/forgot-password', page: ForgotPassword, access: 'guest' },
-    // Not guarded: the link in the reset email must work in any state.
-    { path: '/reset-password', page: ResetPassword, access: 'any' },
-    { path: '/dashboard', page: Dashboard, access: 'auth' },
-    // Development only: the mails MAIL_DRIVER=log recorded, so you can
-    // click verification and reset links without a mail server.
-    ...(import.meta.env.DEV ? [{ path: '/dev/mail', page: DevMail, access: 'any' }] : []),
-    // @endif
-    // tylix:routes (make:page adds routes above this line)
-  ]
-
-  // The request's location and session during SSR, the browser's otherwise.
-  const route = useRoute()
+  // The router (router.js), from main / entry-server. Every file in pages/
+  // is a page; the one for the URL renders below.
+  // @if ts
+  let { router }: { router: Router } = $props()
+  // @endif
+  // @if !ts
+  let { router } = $props()
+  // @endif
+  setRouter(router)
+  const view = useView()
+  const location = useLocation()
   // An error status the server sent with this page (abort(403), a crash,
-  // maintenance) shows its page from pages/errors/ instead of the route.
-  const httpError = useHttpError()
+  // maintenance) shows its page from pages/errors/ instead of the page.
+  const httpError = useHttpError(location)
   // @if auth
   const session = useSession()
-  const server = useServerContext()
-  // @endif
 
-  const current = $derived(routes.find((r) => matchPath(r.path, $route.path)) ?? null)
-  // @if auth
-  const allowed = $derived(
-    !current ||
-      current.access === 'any' ||
-      (current.access === 'auth' && $session.isAuthenticated) ||
-      (current.access === 'guest' && !$session.isAuthenticated && !$session.loading),
-  )
-
-  // Server rendering: the session is known, so a user who may not see this
-  // page gets a 302 to where they belong instead of the page.
-  if (server && current && !allowed) {
-    server.redirect =
-      current.access === 'auth'
-        ? `/login?next=${encodeURIComponent($route.path + $route.search)}`
-        : nextPath($route.query)
+  // A page's meta is checked on navigation (router). This covers the
+  // session changing while a page is open: a logout in another tab, or a
+  // login finishing. On the server the page's guard has already decided.
+  if (!useServerContext()) {
+    $effect(() => {
+      if ($session.loading) return
+      const signedIn = $session.isAuthenticated
+      const state = router.getState()
+      if (!state) return
+      if (state.meta.auth && !signedIn) {
+        router.replace(`/login?next=${encodeURIComponent(state.location.href)}`)
+      } else if (state.meta.guest && signedIn) {
+        router.replace(nextPath(state.search.next))
+      }
+    })
   }
-
-  // Sends users who may not see the current page where they belong, once
-  // the session is known.
-  $effect(() => {
-    if (!current || $session.loading) return
-    if (current.access === 'auth' && !$session.isAuthenticated) {
-      navigate(`/login?next=${encodeURIComponent($route.path + $route.search)}`, { replace: true })
-    } else if (current.access === 'guest' && $session.isAuthenticated) {
-      navigate(nextPath($route.query), { replace: true })
-    }
-  })
-  // @endif
-  // @if !auth
-  const allowed = true
   // @endif
 </script>
 
@@ -104,14 +56,15 @@
     {#if $httpError}
       <HttpErrorPage error={$httpError} />
     {:else}
-    {#key $route.path}
+    {#key $location.pathname}
       <svelte:boundary>
-        {#if !current}
-          <NotFound />
-        {:else if !allowed}
-          <PageLoading />
-        {:else}
-          <current.page />
+        {#if $view.layout}
+          {@const Layout = $view.layout}
+          {@const Page = $view.page}
+          <Layout><Page /></Layout>
+        {:else if $view.page}
+          {@const Page = $view.page}
+          <Page />
         {/if}
         {#snippet failed(error, reset)}
           <ErrorPage {error} {reset} />

@@ -57,6 +57,33 @@ pub struct Manifest {
     /// (contract/frontend/render.md).
     #[serde(default)]
     pub server_build: Option<String>,
+    /// The Tylix router's page table (`frontend.router: "tylix"`), in match
+    /// order, or `None` when the app routes itself.
+    #[serde(default)]
+    pub pages: Option<Vec<PageRef>>,
+    /// `router.strictNotFound`: a URL no page has answers 404.
+    #[serde(default)]
+    pub strict_not_found: bool,
+    /// `router.redirects`, `to` already a path.
+    #[serde(default)]
+    pub redirects: Vec<RedirectRef>,
+}
+
+/// A page in the manifest's table: its route ID and path pattern.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PageRef {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub path: String,
+}
+
+/// A redirect in the manifest (contract/router, "Redirects").
+#[derive(Debug, Clone, Deserialize)]
+pub struct RedirectRef {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub status: Option<u16>,
 }
 
 fn default_login() -> String {
@@ -68,6 +95,9 @@ fn default_login() -> String {
 pub struct Frontend {
     pub manifest: Manifest,
     shell: Vec<u8>,
+    /// The page table as a matcher, when the manifest has one.
+    pages: Option<tylix_router::Router>,
+    redirects: tylix_router::Redirects,
     /// The app folder (`.` for a pack): where `dist/server` is for SSR.
     pub dir: std::path::PathBuf,
 }
@@ -96,9 +126,29 @@ impl Frontend {
                 manifest.shell
             ));
         }
+        let pages = match &manifest.pages {
+            Some(list) => Some(
+                tylix_router::Router::new(list.iter().map(|p| p.path.clone()))
+                    .map_err(|e| format!("{FRONTEND_DIR}/manifest.json has a bad page table ({e}). Run `tylix build` again."))?,
+            ),
+            None => None,
+        };
+        let redirects = tylix_router::Redirects::new(
+            manifest
+                .redirects
+                .iter()
+                .map(|r| tylix_router::Redirect {
+                    from: r.from.clone(),
+                    to: r.to.clone(),
+                    status: r.status.unwrap_or(tylix_router::DEFAULT_REDIRECT_STATUS),
+                })
+                .collect(),
+        );
         Ok(Self {
             manifest,
             shell,
+            pages,
+            redirects,
             dir: ".".into(),
         })
     }
@@ -140,6 +190,17 @@ impl Frontend {
     /// "/x", "/x/*", "/x/**", trailing slashes ignored).
     pub fn is_protected(&self, path: &str) -> bool {
         is_protected(&self.manifest.protected, path)
+    }
+
+    /// `router.redirects` for a GET or HEAD request no route or file took:
+    /// its status and Location, the query string kept.
+    pub fn redirect_for(&self, path: &str, search: &str) -> Option<(u16, String)> {
+        self.redirects.find(path, search)
+    }
+
+    /// With `router.strictNotFound`: no page has this (raw) path.
+    pub fn not_found(&self, path: &str) -> bool {
+        self.manifest.strict_not_found && self.pages.as_ref().is_some_and(|pages| pages.find_raw(path).is_none())
     }
 
     /// Where a guest asking for `target` (path and query) is sent.
@@ -264,8 +325,27 @@ pub fn is_protected(patterns: &[String], pathname: &str) -> bool {
                 None => false,
             };
         }
-        path == pattern.trim_end_matches('/')
+        let pattern = match pattern.trim_end_matches('/') {
+            "" => "/",
+            p => p,
+        };
+        segments_match(pattern, path)
     })
+}
+
+// "/posts/:id/edit" against "/posts/7/edit": a ":name" segment matches any
+// one non-empty segment, the rest must be equal (session.js).
+fn segments_match(pattern: &str, path: &str) -> bool {
+    if !pattern.contains("/:") {
+        return path == pattern;
+    }
+    let want: Vec<&str> = pattern.split('/').collect();
+    let have: Vec<&str> = path.split('/').collect();
+    want.len() == have.len()
+        && want
+            .iter()
+            .zip(&have)
+            .all(|(w, h)| if w.len() > 1 && w.starts_with(':') { !h.is_empty() } else { w == h })
 }
 
 /// JSON safe inside `<script>`: `<`, `>`, `&`, U+2028 and U+2029 as
@@ -380,6 +460,33 @@ mod tests {
         assert!(!p(&["/x"], "/x/a"));
         assert!(!p(&["x"], "/x"));
         assert!(!p(&[], "/x"));
+        // Page paths: a ":name" segment is any one segment.
+        assert!(p(&["/posts/:id/edit"], "/posts/7/edit"));
+        assert!(p(&["/posts/:id/edit"], "/posts/7/edit/"));
+        assert!(!p(&["/posts/:id/edit"], "/posts//edit"));
+        assert!(!p(&["/posts/:id/edit"], "/posts/7/8/edit"));
+        assert!(!p(&["/posts/:id"], "/posts"));
+    }
+
+    #[test]
+    fn pages_and_redirects_from_the_manifest() {
+        let with = manifest(json!({
+            "pages": [{ "id": "index", "path": "/" }, { "id": "posts.$id", "path": "/posts/:id" }],
+            "strictNotFound": true,
+            "redirects": [{ "from": "/old/:id", "to": "/posts/:id", "status": 301 }, { "from": "/feed", "to": "/posts" }]
+        }));
+        let f = Frontend::new(&with, SHELL.as_bytes().to_vec()).unwrap();
+        assert!(!f.not_found("/"));
+        assert!(!f.not_found("/posts/7"));
+        assert!(!f.not_found("/posts/%E0%A4%A"));
+        assert!(f.not_found("/posts"));
+        assert_eq!(f.redirect_for("/old/7", "?a=1"), Some((301, "/posts/7?a=1".into())));
+        assert_eq!(f.redirect_for("/feed", ""), Some((302, "/posts".into())));
+        assert_eq!(f.redirect_for("/posts", ""), None);
+        // A manifest from before pages: no table, nothing is a 404.
+        let without = Frontend::new(&manifest(json!({})), SHELL.as_bytes().to_vec()).unwrap();
+        assert!(!without.not_found("/anything"));
+        assert_eq!(without.redirect_for("/feed", ""), None);
     }
 
     #[test]

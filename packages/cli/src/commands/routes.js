@@ -38,6 +38,13 @@ export async function collectRoutes(baseDir, { api = true, config } = {}) {
   const table = await pageRouteTable(baseDir, { language: withRouteRules(config.compiler, baseDir) })
   let apiRoutes = null
   const problems = [...table.problems]
+  // A hosted frontend on the Tylix router: its pages (app/views/pages) too.
+  const { hostedPageTable, usesTylixRouter } = await import('../frontend/hostedPages.js')
+  if (usesTylixRouter(config)) {
+    const hosted = await hostedPageTable(baseDir)
+    table.routes = [...table.routes, ...hosted.pages.map(hostedRoute)]
+    for (const p of hosted.problems) problems.push({ code: 'page-error', severity: 'error', message: p.message, file: `app/views/pages/${p.file}`, line: 1, column: 1 })
+  }
   if (api) {
     const { routesApp } = await import('./routesTypes.js')
     const app = await routesApp(baseDir, config)
@@ -55,6 +62,27 @@ export async function collectRoutes(baseDir, { api = true, config } = {}) {
   problems.push(...redirectProblems(resolved.redirects, table.routes, apiRoutes ?? []))
   const redirects = resolved.redirects.map((r) => ({ type: 'redirect', method: 'GET', ...r }))
   return { pages: table.routes, api: apiRoutes, redirects, problems, config }
+}
+
+// A hosted page (app/views/pages) as a row of the route table.
+function hostedRoute(page) {
+  const meta = page.meta ?? {}
+  return {
+    id: page.id,
+    path: page.path,
+    params: [...page.path.matchAll(/:([A-Za-z_]\w*)/g)].map((m) => m[1]),
+    page: page.file,
+    source: `app/views/pages/${page.file}`,
+    layouts: [],
+    title: typeof meta.title === 'string' ? meta.title : null,
+    meta,
+    permissions: Array.isArray(meta.permissions) ? meta.permissions : [],
+    auth: meta.auth === true,
+    needs: [],
+    prefetch: null,
+    idFrom: 'file',
+    ...(page.alias ? { alias: page.id } : {}),
+  }
 }
 
 // Where a redirect is written in tylix.config: { file, line, column } of
@@ -111,7 +139,8 @@ export function routeManifest({ pages, api, redirects }) {
 // A page's guard is its `permissions` block; `needs` only waits for
 // capabilities (a login page needs Auth too).
 function pageAuth(r) {
-  return r.permissions.length ? r.permissions.join(',') : 'no'
+  if (r.permissions.length) return r.permissions.join(',')
+  return r.auth ? 'yes' : 'no'
 }
 
 function apiAuth(r) {

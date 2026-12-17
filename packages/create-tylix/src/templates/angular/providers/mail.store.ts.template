@@ -1,5 +1,5 @@
 import { Injectable, computed } from '@angular/core'
-import { injectApi } from '@tylix/angular'
+import { injectApi } from '@tylix/angular/core'
 import { mailUrls } from '../services/mail'
 import type { MailLog } from '../services/mail'
 

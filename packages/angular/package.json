@@ -33,6 +33,10 @@
       "types": "./src/index.d.ts",
       "default": "./src/index.js"
     },
+    "./core": {
+      "types": "./src/core.d.ts",
+      "default": "./src/core.js"
+    },
     "./adapter": {
       "types": "./src/adapter.d.ts",
       "default": "./src/adapter.js"
@@ -67,6 +71,9 @@
   },
   "peerDependenciesMeta": {
     "@angular/platform-server": {
+      "optional": true
+    },
+    "@angular/router": {
       "optional": true
     }
   },

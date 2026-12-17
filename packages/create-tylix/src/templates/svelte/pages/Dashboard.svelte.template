@@ -1,3 +1,9 @@
+<script module__LANG__>
+  // Signed-in visitors only: the server redirects guests to /login before
+  // any HTML is sent, and the router does on navigation.
+  export const meta = { auth: true }
+</script>
+
 <script__LANG__>
   import { IconMail, IconServer, IconShieldCheck } from 'tylix-icons/svelte'
   import { useHydrated, useSession } from '@tylix/svelte'

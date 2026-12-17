@@ -125,6 +125,7 @@ export function createSessionResolver(router) {
 //   "/dashboard"     exactly that path
 //   "/dashboard/*"   one segment below it (not /dashboard itself)
 //   "/dashboard/**"  /dashboard and everything below it
+//   "/posts/:id"     a ":name" segment is any one segment (page paths)
 export function isProtectedPath(patterns, pathname) {
   if (!Array.isArray(patterns) || patterns.length === 0) return false
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
@@ -139,8 +140,17 @@ export function isProtectedPath(patterns, pathname) {
       const rest = path.startsWith(base + '/') ? path.slice(base.length + 1) : null
       return Boolean(rest) && !rest.includes('/')
     }
-    return path === pattern.replace(/\/+$/, '')
+    return segmentsMatch(pattern.replace(/\/+$/, '') || '/', path)
   })
+}
+
+// "/posts/:id/edit" against "/posts/7/edit": a ":name" segment matches any
+// one non-empty segment, the rest must be equal.
+function segmentsMatch(pattern, path) {
+  if (!pattern.includes('/:')) return path === pattern
+  const want = pattern.split('/')
+  const have = path.split('/')
+  return want.length === have.length && want.every((segment, i) => (segment.length > 1 && segment.startsWith(':') ? have[i] !== '' : segment === have[i]))
 }
 
 // Where a guest asking for `url` is sent. `next` brings them back after

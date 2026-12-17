@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 // @endif
 // Providers the whole app shares, around every route. Put app-wide state
 // here (theme, toasts, feature flags). Data for particular pages belongs
-// in a provider on those routes instead (see AppRoutes), so it loads only
+// in a provider that page wraps itself in (see pages/posts), so it loads only
 // where it is used.
 //
 // The session needs no provider: useAuth() from @tylix/react reads the

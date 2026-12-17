@@ -73,4 +73,4 @@ export function useChannel<T = unknown>(
 export function useHydrated(): Readable<boolean>
 
 /** The error status the server sent with this page, or null, as a store. */
-export function useHttpError(): { subscribe(run: (value: import('@tylix/client').HttpErrorInfo | null) => void): () => void }
+export function useHttpError(location?: { subscribe(run: (value: { pathname?: string; path?: string }) => void): () => void }): { subscribe(run: (value: import('@tylix/client').HttpErrorInfo | null) => void): () => void }

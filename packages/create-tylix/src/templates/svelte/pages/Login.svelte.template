@@ -1,12 +1,19 @@
+<script module__LANG__>
+  // Signed-in visitors go on to where they were headed (router).
+  export const meta = { guest: true }
+</script>
+
 <script__LANG__>
-  import { auth, navigate, useHydrated, useRoute, useSession } from '@tylix/svelte'
-  import { nextPath } from '../lib/next'
+  import { auth, useHydrated, useSession } from '@tylix/svelte'
+  import { useRouter, useSearch } from '@tylix/router/svelte'
+  import { nextPath } from '../router'
   import OAuthButtons from '../components/OAuthButtons.svelte'
   import { firstError } from '@tylix/shared/validation'
   import { validateLogin } from '../../validators/AuthValidator'
 
-  // The request's state during SSR, the browser's otherwise.
-  const route = useRoute()
+  const router = useRouter()
+  // ?next=: where the visitor was headed.
+  const [search] = useSearch()
   const session = useSession()
 
   const inputClass =
@@ -36,7 +43,7 @@
     submitting = true
     const result = await auth.login(email, password)
     if (result.ok) {
-      navigate(nextPath($route.query), { replace: true })
+      router.replace(nextPath($search.next))
       return
     }
 
@@ -86,7 +93,7 @@
           </div>
         {/if}
 
-        <OAuthButtons returnTo={nextPath($route.query)} />
+        <OAuthButtons returnTo={nextPath($search.next)} />
 
         <label for="email" class="tx-label">Email</label>
         <!-- svelte-ignore a11y_autofocus -->

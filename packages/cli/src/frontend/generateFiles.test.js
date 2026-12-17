@@ -96,3 +96,32 @@ test('channelPageFiles: a chat page per frontend, on the same file and route as 
     }
   }
 })
+
+test('folderPage: with the Tylix router a page is its file in pages/, kebab-case, default export, meta for --auth', async () => {
+  const { folderPage, channelPageFiles } = await import('./generateFiles.js')
+  const { readPageMeta } = await import('./hostedPages.js')
+  const files = { react: 'pages/admin/user-settings.jsx', vue: 'pages/admin/user-settings.vue', svelte: 'pages/admin/user-settings.svelte', angular: 'pages/admin/user-settings.ts' }
+  for (const [driver, file] of Object.entries(files)) {
+    const page = folderPage(driver, pageFiles(driver, 'admin/UserSettings'), {})
+    assert.equal(page.file, file)
+    assert.equal(page.url, '/admin/user-settings')
+    assert.equal(readPageMeta(page.content), null, driver)
+    assert.match(page.content, new RegExp(`app/views/${file.replace(/[.]/g, '\\.')}`), driver)
+
+    const guarded = folderPage(driver, pageFiles(driver, 'admin/UserSettings', { ts: true }), { ts: true, auth: true })
+    assert.deepEqual(readPageMeta(guarded.content), { auth: true }, driver)
+  }
+  assert.equal(folderPage('react', pageFiles('react', 'Settings'), { ts: true }).file, 'pages/settings.tsx')
+  assert.deepEqual(
+    (({ file, url }) => ({ file, url }))(folderPage('vue', pageFiles('vue', 'admin/Index'), {})),
+    { file: 'pages/admin/Index.vue', url: '/admin' },
+  )
+  // Angular: the component is the default export, from @tylix/angular/core.
+  const ng = folderPage('angular', channelPageFiles('angular', 'Chat', 'chat'), { auth: true })
+  assert.match(ng.content, /export default class Chat \{/)
+  assert.match(ng.content, /from '@tylix\/angular\/core'/)
+  assert.match(ng.content, /import \{ injectChannel \} from .*\n\n\/\/ Signed-in[^]*export const meta = \{ auth: true \}\n/)
+  // Vue and Svelte: meta in the module-level script, in the page's language.
+  assert.match(folderPage('vue', pageFiles('vue', 'X', { ts: true }), { ts: true, auth: true }).content, /^<script lang="ts">\n/)
+  assert.match(folderPage('svelte', pageFiles('svelte', 'X'), { auth: true }).content, /^<script module>\n/)
+})

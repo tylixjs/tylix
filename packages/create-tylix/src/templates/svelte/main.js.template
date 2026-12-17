@@ -4,14 +4,23 @@ import { auth } from '@tylix/svelte'
 import '../tailwind-input.css'
 // @endif
 import App from './App.svelte'
+import { createAppRouter } from './router'
 
 const target = document.getElementById('app')
 if (!target) throw new Error('index.html is missing <div id="app">.')
 
-// Picks up the session the server put in the page, synchronously, so the
-// first render here matches the server's.
-auth.init()
+const router = createAppRouter()
 
-// With SSR (frontend.ssr in tylix.config) the server already rendered this
-// page: hydrate attaches to its markup. Otherwise render from scratch.
-export default globalThis.__TYLIX_SSR__ ? hydrate(App, { target }) : mount(App, { target })
+// The first page's code (and data) loads before Svelte renders, so the
+// first render, and hydration, show it at once. With SSR (frontend.ssr in
+// tylix.config) the server already rendered this page: hydrate attaches to
+// its markup. Otherwise render from scratch.
+router.ready().then(() => {
+  // Picks up the session the server put in the page, synchronously, right
+  // before the first render, so that render matches the server's (a
+  // background check may change the session later, never before).
+  auth.init()
+  const props = { router }
+  if (globalThis.__TYLIX_SSR__) hydrate(App, { target, props })
+  else mount(App, { target, props })
+})

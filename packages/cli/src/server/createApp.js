@@ -59,7 +59,6 @@ export { errorPageCandidates, isErrorPageFile } from './pageSources.js'
 import {
   createInternalFetch,
   createSessionResolver,
-  isProtectedPath,
   loginRedirectLocation,
 } from '../frontend/session.js'
 
@@ -1144,7 +1143,6 @@ export async function createApp(
   const internalFetch = createInternalFetch(router)
   // From tylix.config here; a hosted frontend's host replaces them with
   // its settings (in production, .tylix/frontend/manifest.json).
-  let protectedPaths = config.frontend?.protected ?? []
   let loginPath = config.frontend?.loginPath ?? '/login'
 
   if (!frontend) {
@@ -1205,7 +1203,6 @@ export async function createApp(
       config,
       extraHead: pwa?.head ?? '',
     })
-    protectedPaths = frontendHost.settings.protected
     loginPath = frontendHost.settings.login
     // Error statuses on browser navigations (abort(403), a crash in
     // production, ...) render the app's own pages/errors/ page: its
@@ -1327,6 +1324,21 @@ export async function createApp(
       // its own router handles the URL (and its own 404 page).
       if (frontendHost && !String(req.url).startsWith('/api/')) {
         if (await frontendHost.handle(req, res)) return true
+        // The pages, protected paths and redirects (frontend/hostedPages.js):
+        // from the manifest in production, from the app's files in dev.
+        const routing = await frontendHost.routing()
+        const target = String(req.url)
+        const queryAt = target.indexOf('?')
+        // router.redirects: GET and HEAD, after files, before the document.
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          const hit = routing.redirect(queryAt === -1 ? target : target.slice(0, queryAt), queryAt === -1 ? '' : target.slice(queryAt))
+          if (hit) {
+            res.statusCode = hit.status
+            res.setHeader('Location', hit.location)
+            res.end()
+            return true
+          }
+        }
         if (wantsHtml(req)) {
           const pathname = String(req.url).split('?')[0]
           // A URL with a broken %-escape can't be routed by anyone. Thrown
@@ -1347,7 +1359,7 @@ export async function createApp(
           if (
             !session?.user &&
             pathname !== loginPath &&
-            isProtectedPath(protectedPaths, pathname)
+            routing.isProtected(pathname)
           ) {
             res.statusCode = 302
             res.setHeader('Location', loginRedirectLocation(loginPath, req.url))
@@ -1368,6 +1380,8 @@ export async function createApp(
           await frontendHost.serveHtml(req, res, {
             session,
             load: (url) => internalFetch(req, url),
+            // router.strictNotFound: no page has this URL.
+            notFound: routing.notFound(pathname),
           })
           return true
         }

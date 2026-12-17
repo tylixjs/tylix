@@ -1,0 +1,46 @@
+import { createRouter, pages, type RouterOptions } from '@tylix/router/angular'
+import { api } from '@tylix/angular/core'
+// @if auth
+import { auth, nextPath } from '@tylix/angular/core'
+// @endif
+
+// Every file in pages/ is a page, and its path is its URL (the same rules
+// as Tylix's own pages): pages/Index.ts is /, pages/posts/[id].ts is
+// /posts/:id, _not-found.ts shows for a URL no page has. A page's
+// component is its default export. "tylix make:page" adds one; "tylix
+// routes" lists them. errors/ and components/ folders hold no pages.
+const files = import.meta.glob(['./pages/**/*.ts', '!./pages/errors/**', '!./pages/**/components/**', '!./pages/**/*.spec.ts'])
+
+// The app's router. In the browser it follows the address bar; entry-server
+// makes one per request with the URL, the visitor's session and the
+// in-process loader.
+export function createAppRouter({ url, load, session }: { url?: string; load?: RouterOptions['load']; session?: { user: unknown } | null } = {}) {
+  // @if auth
+  // The request's session on the server. In the browser the shared one, or,
+  // until main has started it (just before the first render), the session
+  // the server put in the page.
+  const signedIn = () => {
+    if (session !== undefined) return Boolean(session?.user)
+    const state = auth.getState()
+    if (state.status === 'loading') return Boolean(globalThis.__TYLIX_SESSION__?.user)
+    return state.status === 'authenticated'
+  }
+  // @endif
+  return createRouter({
+    pages: pages(files),
+    url,
+    // A page's `needs` load through the API client (refreshing the session
+    // like any API call); on the server, in-process as the visitor.
+    load: load ?? ((path, { signal }) => api.get(path, { signal })),
+    // @if auth
+    // A page's meta decides who sees it: auth: true for signed-in visitors
+    // (the server protects those paths too), guest: true for login and
+    // register. Checked before the page shows, also on the server.
+    guard({ meta, url, search }) {
+      if (meta['auth'] && !signedIn()) return `/login?next=${encodeURIComponent(url)}`
+      if (meta['guest'] && signedIn()) return nextPath(search['next'])
+      return undefined
+    },
+    // @endif
+  })
+}

@@ -10,6 +10,9 @@ import { createProjectImporter, resolveFromProject } from './importFromProject.j
 import { assembleDocument, frontendSettings, readFrontendManifest, shellPositions, SSR_OUTLET, writeFrontendManifest } from './manifest.js'
 import { channelsPortScript, httpErrorScript, serverRenderScript, sessionScript } from './session.js'
 import { errorDocumentUrl, runServerRender } from './serverRender.js'
+import { createHostedRouter, hostedRouting, usesTylixRouter } from './hostedPages.js'
+import { writeRouterTypes } from './routerTypes.js'
+import { resolveRedirects } from '../server/pageRoutes.js'
 
 // Hosts a third-party frontend (React today) inside the Tylix server.
 //
@@ -83,7 +86,7 @@ function ssrEnabled(config, adapter) {
 // passed to the render and put in the page, so the app shows its error
 // page; the response status is the error's, whatever the render says.
 // `loadingScreen` is the loading screen's markup, or null for none.
-async function renderDocument(shell, positions, { render, url, session, load, onRenderError, fallback = '', channelsPort, extraHead = '', loadingScreen = null, error = null }) {
+async function renderDocument(shell, positions, { render, url, session, load, onRenderError, fallback = '', channelsPort, extraHead = '', loadingScreen = null, error = null, notFound = false }) {
   let outlet = fallback
   let renderHead = ''
   let data = null
@@ -119,7 +122,8 @@ async function renderDocument(shell, positions, { render, url, session, load, on
     loadingScreen: rendered ? null : loadingScreen,
     scripts,
   })
-  return { html, status: error ? error.status : status, renderError }
+  // router.strictNotFound: a URL no page has is a 404, whatever rendered.
+  return { html, status: error ? error.status : notFound ? 404 : status, renderError }
 }
 
 // Dev only: when server rendering failed, the page still works (the
@@ -297,7 +301,35 @@ async function createDevHost(baseDir, options) {
   }
   if (serverEntry) keepSsrModulesFresh(server)
 
-  async function devDocument(req, { session, load, error = null, url = req.url }) {
+  // The page table and what follows from it (hostedPages.js), worked out
+  // again after a file in the app changes.
+  let routing = null
+  server.watcher?.on('all', () => {
+    routing = null
+  })
+
+  // The pages as types (app/views/router.generated.ts): now, and again
+  // when a page is added, removed or changes its meta or search.
+  if (usesTylixRouter(options.config)) {
+    const pagesDir = path.join(resolveViewsDir(baseDir), 'pages') + path.sep
+    let timer = null
+    const writeTypes = () =>
+      writeRouterTypes(baseDir, options.config).then(
+        ({ changed }) => {
+          if (changed.length) console.log(`  Page types updated: ${changed.join(', ')}`)
+        },
+        (err) => console.warn(`⚠ Could not write the page types: ${err.message}`),
+      )
+    writeTypes()
+    server.watcher?.on('all', (event, file) => {
+      if (typeof file !== 'string' || !file.startsWith(pagesDir)) return
+      clearTimeout(timer)
+      timer = setTimeout(writeTypes, 100)
+      timer.unref?.()
+    })
+  }
+
+  async function devDocument(req, { session, load, error = null, url = req.url, notFound = false }) {
     const raw = await fs.readFile(indexFile, 'utf-8')
     const template = await server.transformIndexHtml(url, raw)
     let render = null
@@ -313,6 +345,7 @@ async function createDevHost(baseDir, options) {
       session,
       load,
       error,
+      notFound,
       fallback: options.settings.fallback,
       channelsPort: options.settings.channelsPort,
       extraHead: options.settings.extraHead,
@@ -337,6 +370,18 @@ async function createDevHost(baseDir, options) {
       return (await devDocument(req, { session, load, error, url: errorDocumentUrl(req.url) })).html
     },
     vite: server,
+    async routing() {
+      if (!routing) {
+        routing = hostedRouting(baseDir, options.config, { resolveRedirects }).then(async (found) => {
+          for (const p of found.problems) if (p.severity === 'error') console.warn(`[tylix] ${p.message}`)
+          return createHostedRouter(found)
+        })
+        routing.catch(() => {
+          routing = null
+        })
+      }
+      return routing
+    },
     // The app's files can change while dev runs (pages/errors appears).
     get settings() {
       return { ...options.settings, errors: frontendSettings(baseDir, {}, options.adapter).errors }
@@ -357,9 +402,9 @@ async function createDevHost(baseDir, options) {
         })
       })
     },
-    async serveHtml(req, res, { session = null, load } = {}) {
+    async serveHtml(req, res, { session = null, load, notFound = false } = {}) {
       try {
-        sendDocument(res, await devDocument(req, { session, load }))
+        sendDocument(res, await devDocument(req, { session, load, notFound }))
       } catch (err) {
         // index.html itself could not be prepared (a broken entry-server
         // import, a Vite plugin error): there is no page to fall back to,
@@ -444,6 +489,14 @@ async function createProductionHost(baseDir, { config, adapter, extraHead = '' }
     ;({ render } = await import(pathToFileURL(serverFile).href))
   }
   const options = { render, fallback, channelsPort, extraHead: documentExtraHead, loadingScreen }
+  // From the manifest: what `tylix build` saw. A manifest from before RT6
+  // has no pages or redirects, and its protected list is the config's.
+  const routing = createHostedRouter({
+    pages: settings.pages ?? null,
+    strictNotFound: settings.strictNotFound === true,
+    redirects: settings.redirects ?? [],
+    protected: settings.protected ?? [],
+  })
 
   return {
     mode: 'production',
@@ -477,9 +530,10 @@ async function createProductionHost(baseDir, { config, adapter, extraHead = '' }
       res.end(req.method === 'HEAD' ? undefined : await fs.readFile(filePath))
       return true
     },
-    async serveHtml(req, res, { session = null, load } = {}) {
-      sendDocument(res, await renderDocument(shell, positions, { ...options, url: req.url, session, load }))
+    async serveHtml(req, res, { session = null, load, notFound = false } = {}) {
+      sendDocument(res, await renderDocument(shell, positions, { ...options, url: req.url, session, load, notFound }))
     },
+    routing: () => routing,
     async renderErrorDocument(req, { error, session = null, load } = {}) {
       const result = await renderDocument(shell, positions, { ...options, url: errorDocumentUrl(req.url), session, load, error })
       return result.html
@@ -503,6 +557,7 @@ export async function createFrontendHost(baseDir, { driver, production, config, 
         settings: frontendSettings(baseDir, config, adapter, { extraHead }),
         adapter,
         importFromProject,
+        config,
         userVite: config?.frontend?.vite,
         ssr: ssrEnabled(config, adapter),
       })
@@ -541,11 +596,18 @@ export async function buildFrontend(baseDir, { driver, config, extraHead = '' })
       }),
     )
   }
+  // The pages, protected paths and redirects (hostedPages.js): a mistake
+  // in them stops the build, as one in native pages does.
+  const routing = await hostedRouting(baseDir, config, { resolveRedirects })
+  const errors = routing.problems.filter((p) => p.severity === 'error')
+  if (errors.length) throw new Error(`The frontend's routes have mistakes:\n  ${errors.map((p) => p.message).join('\n  ')}`)
+  const pageTypes = await writeRouterTypes(baseDir, config)
+  if (pageTypes.changed.length) console.log(`✔ Page types updated: ${pageTypes.changed.join(', ')}`)
   // What every backend serves the document from (contract/frontend).
   const manifest = await writeFrontendManifest(baseDir, {
     clientDir: outDir,
     serverDir: serverOutDir,
-    settings: frontendSettings(baseDir, config, adapter, { extraHead }),
+    settings: { ...frontendSettings(baseDir, config, adapter, { extraHead }), ...routing },
   })
   return { outDir, serverOutDir, manifest, label: adapter.label ?? driver }
 }

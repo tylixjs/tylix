@@ -1,17 +1,19 @@
 import { Component, computed, signal } from '@angular/core'
 import { FormsModule } from '@angular/forms'
-import { RouterLink } from '@angular/router'
-import { injectAuth, injectHydrated } from '@tylix/angular'
+import { injectAuth, injectHydrated } from '@tylix/angular/core'
 import { firstError } from '@tylix/shared/validation'
 import { MIN_PASSWORD_LENGTH, validateRegister } from '../../validators/AuthValidator'
 import { OAuthButtons } from '../components/oauth-buttons'
+
+// Signed-in visitors go on to where they were headed (router).
+export const meta = { guest: true }
 
 const inputClass =
   'tx-input'
 
 @Component({
   selector: 'app-register',
-  imports: [FormsModule, RouterLink, OAuthButtons],
+  imports: [FormsModule, OAuthButtons],
   template: `
     <div class="flex items-center justify-center px-6 py-16">
       <div class="tx-auth tx-glow">
@@ -38,14 +40,14 @@ const inputClass =
                 We sent a verification link to <span class="text-ink">{{ email() }}</span>. Click it, then log in.
               </p>
               <a
-                routerLink="/login"
+                href="/login"
                 class="tx-btn tx-btn-primary tx-btn-block"
               >
                 Go to login
               </a>
               @if (isDev) {
                 <p class="text-xs text-muted text-center mt-4">
-                  No mail server yet? <a routerLink="/dev/mail" class="tx-link">Open the dev mail log</a>
+                  No mail server yet? <a href="/dev/mail" class="tx-link">Open the dev mail log</a>
                 </p>
               }
             </div>
@@ -63,19 +65,19 @@ const inputClass =
               <app-oauth-buttons />
 
               <label for="name" class="tx-label">Name</label>
-              <input id="name" name="name" autocomplete="name" autofocus [(ngModel)]="name" [class]="inputClass" />
+              <input id="name" name="name" autocomplete="name" autofocus [(ngModel)]="name" [readonly]="!hydrated()" [class]="inputClass" />
 
               <label for="email" class="tx-label">Email</label>
-              <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" [(ngModel)]="email" [class]="inputClass" />
+              <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" [(ngModel)]="email" [readonly]="!hydrated()" [class]="inputClass" />
 
               <label for="password" class="tx-label">Password</label>
-              <input id="password" name="password" type="password" autocomplete="new-password" [(ngModel)]="password" [class]="inputClass" />
+              <input id="password" name="password" type="password" autocomplete="new-password" [(ngModel)]="password" [readonly]="!hydrated()" [class]="inputClass" />
               @if (password()) {
                 <p class="-mt-3 mb-4 text-xs text-muted">Strength: {{ strengthLabels[score()] }}</p>
               }
 
               <label for="confirmPassword" class="tx-label">Confirm password</label>
-              <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" [(ngModel)]="confirmPassword" [class]="inputClass" />
+              <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" [(ngModel)]="confirmPassword" [readonly]="!hydrated()" [class]="inputClass" />
 
               <label class="flex items-center gap-2 text-sm text-muted mb-6">
                 <input type="checkbox" name="terms" [(ngModel)]="agreed" class="rounded border-line-strong" />
@@ -91,7 +93,7 @@ const inputClass =
               </button>
 
               <p class="text-sm text-muted text-center mt-6">
-                Already have an account? <a routerLink="/login" class="tx-link">Log in</a>
+                Already have an account? <a href="/login" class="tx-link">Log in</a>
               </p>
             </form>
           }
@@ -100,8 +102,9 @@ const inputClass =
     </div>
   `,
 })
-export class Register {
-  // Submitting before hydration would reload the page; see injectHydrated.
+export default class Register {
+  // Until Angular hydrates, the fields are read-only and the button is off:
+  // text typed before would be cleared, and a submit would reload the page.
   protected readonly hydrated = injectHydrated()
 
   protected readonly inputClass = inputClass

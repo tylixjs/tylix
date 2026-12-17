@@ -1,0 +1,70 @@
+import { createRouter, pages } from '@tylix/router/react'
+// @if ts
+import type { RouterOptions } from '@tylix/router/client'
+// @endif
+import { api } from '@tylix/react'
+// @if auth
+import { auth } from '@tylix/react'
+// @endif
+
+// Every file in pages/ is a page, and its path is its URL (the same rules
+// as Tylix's own pages): pages/Index.jsx is /, pages/posts/[id].jsx is
+// /posts/:id, _layout.jsx wraps the pages, _not-found.jsx shows for a URL
+// no page has. "tylix make:page" adds one; "tylix routes" lists them.
+// errors/ and components/ folders hold no pages.
+const files = import.meta.glob(['./pages/**/*.{jsx,tsx}', '!./pages/errors/**', '!./pages/**/components/**'])
+
+// @if auth
+// Where to go after logging in: the ?next= the login page was opened with
+// (by a protected page, or by the server for a protected URL), else the
+// dashboard. Only same-site paths: "//evil.com" would leave the site.
+// @if ts
+export function nextPath(next: string | string[] | undefined | null) {
+// @endif
+// @if !ts
+export function nextPath(next) {
+// @endif
+  const value = Array.isArray(next) ? next[0] : next
+  if (value && value.startsWith('/') && !value.startsWith('//') && !value.startsWith('/\\')) return value
+  return '/dashboard'
+}
+
+// @endif
+// The app's router. In the browser it follows the address bar; entry-server
+// makes one per request with the URL, the visitor's session and the
+// in-process loader.
+// @if ts
+export function createAppRouter({ url, load, session }: { url?: string; load?: RouterOptions['load']; session?: { user: unknown } | null } = {}) {
+// @endif
+// @if !ts
+export function createAppRouter({ url, load, session } = {}) {
+// @endif
+// @if auth
+  // The request's session on the server. In the browser the shared one, or,
+  // until main has started it (just before the first render), the session
+  // the server put in the page.
+  const signedIn = () => {
+    if (session !== undefined) return Boolean(session?.user)
+    const state = auth.getState()
+    if (state.status === 'loading') return Boolean(globalThis.__TYLIX_SESSION__?.user)
+    return state.status === 'authenticated'
+  }
+// @endif
+  return createRouter({
+    pages: pages(files),
+    url,
+    // A page's `needs` load through the API client (refreshing the session
+    // like any API call); on the server, in-process as the visitor.
+    load: load ?? ((path, { signal }) => api.get(path, { signal })),
+// @if auth
+    // A page's meta decides who sees it: auth: true for signed-in visitors
+    // (the server protects those paths too), guest: true for login and
+    // register. Checked before the page shows, also on the server.
+    guard({ meta, url, search }) {
+      if (meta.auth && !signedIn()) return `/login?next=${encodeURIComponent(url)}`
+      if (meta.guest && signedIn()) return nextPath(search.next)
+      return undefined
+    },
+// @endif
+  })
+}

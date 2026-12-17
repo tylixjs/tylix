@@ -2,7 +2,7 @@ import { createContext, useContext } from 'react'
 // @if ts
 import type { ReactNode } from 'react'
 // @endif
-import { Outlet, useParams } from 'react-router'
+import { useParams } from '@tylix/router/react'
 import { useApi } from '@tylix/react'
 import { postUrls, postsService } from '../services/posts'
 // @if ts
@@ -13,9 +13,9 @@ import type { Post, PostInput, PublicPost, PublicPostDetail, UploadResult } from
 // usePost() or useMyPosts() and get data and actions; the URLs stay in
 // services/posts.
 //
-// Each provider sits on the routes that need it (see AppRoutes), so the
-// data is loaded only there, and on the server when the page is server
-// rendered. Without children a provider renders the matching child route.
+// Each page wraps itself in the provider it needs (pages/posts/Index,
+// pages/posts/[id], pages/Dashboard), so the data is loaded only there, and
+// on the server when the page is server rendered.
 
 // @if ts
 type Loadable = { loading: boolean; error: string | null; reload: () => Promise<unknown> }
@@ -28,7 +28,7 @@ function required<T>(value: T | null, hook: string, provider: string): T {
 // @if !ts
 function required(value, hook, provider) {
 // @endif
-  if (value === null) throw new Error(`${hook}() needs a <${provider}> above it (see AppRoutes).`)
+  if (value === null) throw new Error(`${hook}() needs a <${provider}> above it (see its page).`)
   return value
 }
 
@@ -48,7 +48,7 @@ export function PublicPostsProvider({ children }) {
   const result = useApi(postUrls.publicList)
 // @endif
   const value = { posts: result.data ?? [], loading: result.loading, error: result.error, reload: result.reload }
-  return <PublicPostsContext.Provider value={value}>{children ?? <Outlet />}</PublicPostsContext.Provider>
+  return <PublicPostsContext.Provider value={value}>{children}</PublicPostsContext.Provider>
 }
 
 export function usePublicPosts() {
@@ -79,7 +79,7 @@ export function PostProvider({ children }) {
     error: result.error,
     reload: result.reload,
   }
-  return <PostContext.Provider value={value}>{children ?? <Outlet />}</PostContext.Provider>
+  return <PostContext.Provider value={value}>{children}</PostContext.Provider>
 }
 
 export function usePost() {
@@ -139,7 +139,7 @@ export function MyPostsProvider({ children }) {
     remove,
     uploadImage: postsService.uploadImage,
   }
-  return <MyPostsContext.Provider value={value}>{children ?? <Outlet />}</MyPostsContext.Provider>
+  return <MyPostsContext.Provider value={value}>{children}</MyPostsContext.Provider>
 }
 
 export function useMyPosts() {

@@ -16,7 +16,7 @@ export default {
 
   // Modules that must exist once in the browser bundle. Two Reacts break
   // hooks; two @tylix/client copies would mean two separate sessions.
-  dedupe: ['react', 'react-dom', 'react-router', '@tylix/client', '@tylix/react'],
+  dedupe: ['react', 'react-dom', 'react-router', '@tylix/client', '@tylix/react', '@tylix/router'],
 
   // Packages the project must have installed for this frontend to run.
   requires: ['vite', '@vitejs/plugin-react', 'react', 'react-dom'],

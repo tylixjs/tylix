@@ -80,7 +80,7 @@ test('writeFrontendManifest writes the shell and its offsets, and refuses a shel
     assert.equal(shell.toString(), SHELL)
     assert.deepEqual(
       Object.keys(manifest),
-      ['version', 'driver', 'shell', 'head', 'headEnd', 'body', 'outlet', 'fallback', 'ssr', 'protected', 'login', 'errors', 'channelsPort', 'loadingScreen', 'extraHead', 'serverBuild'],
+      ['version', 'driver', 'shell', 'head', 'headEnd', 'body', 'outlet', 'fallback', 'ssr', 'protected', 'login', 'errors', 'channelsPort', 'loadingScreen', 'extraHead', 'serverBuild', 'pages', 'strictNotFound', 'redirects'],
     )
     // SSR: the digest the render worker reports for the dist/server it loaded.
     assert.equal(manifest.serverBuild, serverBuildHash(serverDir))

@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useNavigate, useSearch } from '@tylix/router/react'
 import { useAuth, useHydrated } from '@tylix/react'
-import { useNextPath } from '../components/Redirects'
+import { nextPath } from '../router'
 import OAuthButtons from '../components/OAuthButtons'
 import { firstError } from '@tylix/shared/validation'
 import { validateLogin } from '../../validators/AuthValidator'
@@ -15,12 +15,17 @@ const perks = [
   'The same login works across every tab',
 ]
 
+// Only for visitors who aren't signed in: a signed-in one goes on to the
+// dashboard (or ?next=), from a link or on the server (meta.guest).
+export const meta = { guest: true }
+
 export default function Login() {
   // Submitting before hydration would reload the page; see useHydrated.
   const hydrated = useHydrated()
   const { login, expired } = useAuth()
   const navigate = useNavigate()
-  const next = useNextPath()
+  const [search] = useSearch()
+  const next = nextPath(search.next)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState(expired ? 'Your session ended. Log in again.' : '')

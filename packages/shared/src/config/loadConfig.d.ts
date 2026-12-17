@@ -43,6 +43,12 @@ export interface FrontendConfig {
     protected: string[];
     /** Where those guests are sent, with ?next=. Default "/login". */
     loginPath: string;
+    /**
+     * Who routes a hosted frontend. "tylix": @tylix/router, with pages from
+     * app/views/pages (the server reads them too: protected paths from a
+     * page's `meta`, 404s with router.strictNotFound). Default "own".
+     */
+    router: "own" | "tylix";
     /** Extra Vite config for hosted frontends, merged last. */
     vite: Record<string, unknown>;
 }
@@ -228,6 +234,11 @@ export interface UserConfig {
          * for a permanent move. `tylix make:redirect` adds one.
          */
         redirects?: Array<{ from: string; to: string; status?: 301 | 302 | 303 | 307 | 308 }>;
+        /**
+         * Hosted frontends with frontend.router "tylix": a URL no page has
+         * answers 404 (the app still shows its _not-found page). Default false.
+         */
+        strictNotFound?: boolean;
     };
     /**
      * .tyx pages: translations in app/lang/<locale>.json, used with t().

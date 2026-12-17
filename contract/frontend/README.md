@@ -47,7 +47,10 @@ comes from the manifest. The Rust and Go release builds pack
   "channelsPort": null,
   "loadingScreen": "<div id=\"tylix-loading-screen\" ...</script>",
   "extraHead": "",
-  "serverBuild": null
+  "serverBuild": null,
+  "pages": [{ "id": "dashboard", "path": "/dashboard" }, { "id": "index", "path": "/" }, { "id": "posts.$id", "path": "/posts/:id" }],
+  "strictNotFound": true,
+  "redirects": [{ "from": "/old-blog/:slug", "to": "/posts/:slug", "status": 308 }]
 }
 ```
 
@@ -62,13 +65,21 @@ comes from the manifest. The Rust and Go release builds pack
 | `outlet` | Byte offset of `<!--ssr-outlet-->` (17 bytes), or `null` when the shell has none. |
 | `fallback` | What the outlet becomes when the page is not server rendered: `""`, or `<app-root></app-root>` for Angular. |
 | `ssr` | Whether pages render on the server (`dist/server/entry-server.js`). |
-| `protected` | `frontend.protected` from `tylix.config`. |
+| `protected` | `frontend.protected` from `tylix.config`, then the path of every page in `pages` whose meta has `auth: true` or a non-empty `permissions`. |
 | `login` | `frontend.loginPath`, default `/login`. |
 | `errors` | Whether `app/views/pages/errors` exists: error statuses on navigations then render the document with `__TYLIX_ERROR__`. |
 | `channelsPort` | `channels.port` from `tylix.config`, or `null`. |
 | `loadingScreen` | The loading-screen markup, or `null` when `loadingScreen: false`. |
 | `extraHead` | Tags that go before `</head>` (the PWA's), or `""`. |
 | `serverBuild` | With `ssr`: the SHA-256 of `dist/server` (`render.md`), which a render worker must report; else `null`. |
+| `pages` | With `frontend.router: "tylix"`: the app's pages (`app/views/pages`), `{ id, path }` in match order, the paths in the router's syntax (`contract/router`). `null` when the app routes itself. Optional: a missing field is `null`. |
+| `strictNotFound` | `router.strictNotFound` from `tylix.config`, only with `pages`: a navigation no page matches gets its document at status `404`. Optional: missing is `false`. |
+| `redirects` | `router.redirects` from `tylix.config`, route IDs already turned into paths: `{ from, to, status }`, matched like `contract/router` redirects. Optional: missing is `[]`. |
+
+`pages`, `strictNotFound` and `redirects` were added in format version 1
+without changing the version: a backend that predates them ignores them,
+and the app keeps working as it did before (no 404 statuses for unknown
+pages, no redirects, `protected` as written).
 
 Offsets are bytes into the shell, never found by searching. `tylix build`
 fails when the shell has no `<head>`, `</head>` or `<body>`, so `head`,
@@ -76,6 +87,12 @@ fails when the shell has no `<head>`, `</head>` or `<body>`, so `head`,
 (when present) after `body`.
 
 ## Which requests get the document
+
+Before the document, after `public/` and `dist/client` files: a `GET` or
+`HEAD` (any kind of request, not only navigations) whose path is not
+under `/api/` and matches a `redirects` entry gets that redirect: its
+`status`, `Location` built from `to` with the request's query kept,
+`Cache-Control: no-store`, no body.
 
 A request gets the document when all of these hold:
 
@@ -121,12 +138,16 @@ For a navigation, in this order:
    `protected` (below): `302`, `Location: <login>?next=<encodeURIComponent
    of the request target, query included>`, `Cache-Control: no-store`, no
    body.
-4. **Render** (SSR builds only, step F3): the outlet gets the rendered
+4. **Not found.** With `pages` and `strictNotFound`: when no page matches
+   the decoded path (trailing slash removed, as in `contract/router`),
+   the document is sent with status `404`, whether it is rendered or not,
+   and whatever status the render chose.
+5. **Render** (SSR builds only, step F3): the outlet gets the rendered
    markup; otherwise it gets `fallback`. Node renders in-process; Rust and
    Go send the render to a render worker (`render.md`), and a render that
    fails, times out or has no worker gives the client-rendered document
    at the status it would have with SSR off.
-5. **Inject**, into the shell:
+6. **Inject**, into the shell:
    - before `</head>`: the render's head (SSR), then `extraHead` followed
      by `\n` when not empty;
    - right after `<body ...>` when the page is not server rendered and
@@ -140,7 +161,7 @@ For a navigation, in this order:
      <script>window.__TYLIX_SSR__=true;window.__TYLIX_DATA__={...}</script>
      ```
 
-6. **Send** `200` (or the render's or error's status) with
+7. **Send** `200` (or the not-found, render's or error's status) with
    `Content-Type: text/html; charset=utf-8`, `Cache-Control: no-store` and
    the HTTP contract's security headers.
 
@@ -166,6 +187,7 @@ The path is matched with trailing slashes removed (except `/` itself):
 | `/dashboard` | exactly `/dashboard` |
 | `/dashboard/*` | one segment below (`/dashboard/a`), not `/dashboard` |
 | `/dashboard/**` | `/dashboard` and everything below it, not `/dashboards` |
+| `/posts/:id` | any one non-empty segment where `:id` is (`/posts/7`), as a page path from `pages` is written |
 
 A pattern that doesn't start with `/` matches nothing.
 

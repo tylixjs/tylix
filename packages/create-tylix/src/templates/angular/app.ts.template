@@ -1,36 +1,34 @@
-import { Component, inject, signal } from '@angular/core'
-import { NavigationCancel, NavigationEnd, NavigationError, Router as AppRouter, RouterOutlet } from '@angular/router'
-import { injectAppError, injectHttpError } from '@tylix/angular'
-import { ErrorPage } from './pages/error-page'
+import { Component } from '@angular/core'
+import { NgComponentOutlet } from '@angular/common'
+import { injectLocation, injectPage } from '@tylix/router/angular'
+import { injectAppError, injectHttpError } from '@tylix/angular/core'
+import { ErrorPage } from './components/error-page'
 import { HttpErrorPage } from './components/http-error-page'
 // @if auth
 import { effect, untracked } from '@angular/core'
-import { Router, type ActivatedRouteSnapshot } from '@angular/router'
-import { decideAccess, injectAuth, useServerContext } from '@tylix/angular'
+import { injectRouter } from '@tylix/router/angular'
+import { decideAccess, injectAuth, useServerContext } from '@tylix/angular/core'
 // @endif
 import { Navbar } from './components/navbar'
-import { PageLoading } from './components/page-loading'
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, Navbar, ErrorPage, HttpErrorPage, PageLoading],
+  imports: [NgComponentOutlet, Navbar, ErrorPage, HttpErrorPage],
   template: `
     <div class="tx-shell">
       <app-navbar />
       <main class="flex-1">
-        <!-- An error Angular could not handle shows the error page instead
-             of a half-rendered view. A new navigation clears it. -->
         <!-- An error status the server sent with this page (abort(403), a
              crash, maintenance) shows its page from pages/errors/. -->
+        <!-- An error Angular could not handle shows the error page instead
+             of a half-rendered view. Going to another page clears it. -->
         @if (httpError(); as httpError) {
           <app-http-error-page [error]="httpError" />
         } @else if (appError.error(); as error) {
           <app-error-page [error]="error" (retry)="appError.clear()" />
         } @else {
-          @if (!settled()) {
-            <app-page-loading />
-          }
-          <router-outlet />
+          <!-- The page for the URL, from pages/ (router.ts). -->
+          <ng-container *ngComponentOutlet="page()" />
         }
       </main>
       <footer class="border-t border-line">
@@ -40,40 +38,32 @@ import { PageLoading } from './components/page-loading'
   `,
 })
 export class App {
+  protected readonly page = injectPage()
   protected readonly appError = injectAppError()
-  protected readonly httpError = injectHttpError()
-
-  // The first page can wait on the session (a guarded route); the loader
-  // shows until that navigation settles. Server-rendered pages already
-  // have their content, so they start settled and hydrate the same.
-  protected readonly settled = signal(typeof window === 'undefined' || Boolean(globalThis.__TYLIX_SSR__))
-  private readonly navigation = inject(AppRouter).events.subscribe((event) => {
-    if (event instanceof NavigationEnd || event instanceof NavigationCancel || event instanceof NavigationError) {
-      this.settled.set(true)
-      this.navigation.unsubscribe()
-    }
-  })
+  protected readonly httpError = injectHttpError(injectLocation())
   // @if auth
-  private readonly router = inject(Router)
+  private readonly router = injectRouter()
   private readonly auth = injectAuth()
 
   constructor() {
-    // On the server the guards have already decided; nothing changes later.
+    // On the server the page's guard has already decided; nothing changes later.
     if (useServerContext()) return
 
-    // The route guards run on navigation. This covers the session changing
-    // while a page is open: a logout in another tab, or a login finishing.
+    // A page's meta is checked on navigation (router.ts). This covers the
+    // session changing while a page is open: a logout in another tab, or a
+    // login finishing.
     effect(() => {
       if (this.auth.loading()) return
       const status = this.auth.status()
       untracked(() => {
-        let route: ActivatedRouteSnapshot = this.router.routerState.snapshot.root
-        while (route.firstChild) route = route.firstChild
-        const decision = decideAccess(route.data['access'], status, this.router.url, route.queryParamMap.get('next'))
+        const state = this.router.getState()
+        if (!state) return
+        const access = state.meta['auth'] ? 'auth' : state.meta['guest'] ? 'guest' : undefined
+        const decision = decideAccess(access, status, state.location.href, state.search['next'])
         if (decision && 'login' in decision) {
-          this.router.navigate(['/login'], { queryParams: { next: decision.login }, replaceUrl: true })
+          this.router.replace(`/login?next=${encodeURIComponent(decision.login)}`)
         } else if (decision) {
-          this.router.navigateByUrl(decision.to, { replaceUrl: true })
+          this.router.replace(decision.to)
         }
       })
     })

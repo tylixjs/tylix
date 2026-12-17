@@ -185,6 +185,58 @@ export function pageFiles(driver, name, { ts = false } = {}) {
   return { ...make(n, ts || driver === 'angular'), name: n }
 }
 
+// ---- folder pages (frontend.router: "tylix") -----------------------------
+
+// With the Tylix router a page is just its file in pages/: its path is its
+// URL, so nothing is registered. Segments are kebab-case (URLs are
+// lowercase); "Index" stays, it is the folder's own page. --auth puts
+// `export const meta = { auth: true }` in the page, which the server and
+// the router both act on.
+const FOLDER_EXT = { react: (ts) => (ts ? 'tsx' : 'jsx'), vue: () => 'vue', svelte: () => 'svelte', angular: () => 'ts' }
+const META_COMMENT = '// Signed-in visitors only: the server redirects guests to /login before\n// any HTML is sent, and the router does on navigation.\n'
+
+function folderMeta(driver, content, auth) {
+  if (!auth) return content
+  const meta = 'export const meta = { auth: true }'
+  switch (driver) {
+    case 'vue':
+      return `<script${content.startsWith('<script setup lang="ts">') ? ' lang="ts"' : ''}>\n${META_COMMENT}${meta}\n</script>\n\n${content}`
+    case 'svelte': {
+      const lang = content.startsWith('<script lang="ts">') ? ' lang="ts"' : ''
+      return `<script module${lang}>\n${META_COMMENT.replace(/^/gm, '  ').trimEnd()}\n  ${meta}\n</script>\n\n${content}`
+    }
+    case 'angular': {
+      const lines = content.split('\n')
+      const lastImport = lines.findLastIndex((line) => line.startsWith('import '))
+      lines.splice(lastImport + 1, 0, '', META_COMMENT + meta)
+      return lines.join('\n')
+    }
+    default: {
+      const lines = content.split('\n')
+      const lastImport = lines.findLastIndex((line) => line.startsWith('import '))
+      if (lastImport === -1) return `${META_COMMENT}${meta}\n\n${content}`
+      lines.splice(lastImport + 1, 0, '', META_COMMENT + meta)
+      return lines.join('\n')
+    }
+  }
+}
+
+// A page from pageFiles()/channelPageFiles() as a folder page: its file in
+// pages/, its URL, and the component as the default export.
+export function folderPage(driver, page, { ts = false, auth = false } = {}) {
+  const n = page.name
+  const segments = [...n.folders, n.base].map((segment, i, all) => (i === all.length - 1 && segment === 'Index' ? 'Index' : kebab(segment)))
+  const file = join('pages', ...segments) + '.' + FOLDER_EXT[driver](ts || driver === 'angular')
+  const urlSegments = segments.filter((segment, i) => !(i === segments.length - 1 && segment === 'Index'))
+  let content = page.content
+    .replace(`app/views/${page.file}`, `app/views/${file}`)
+    .replace(/^\/\/ Pages render; data comes from a provider on this page's route \(see\n\/\/ AppRoutes and providers\/\), which calls the API through services\/.\n/, "// Pages render; data comes through useApi, or a provider wrapped around\n// the page (see providers/), which calls the API through services/.\n")
+  if (driver === 'angular') {
+    content = content.replace(`export class ${n.identifier} {`, `export default class ${n.identifier} {`).replaceAll("from '@tylix/angular'", "from '@tylix/angular/core'")
+  }
+  return { file, url: '/' + urlSegments.join('/'), content: folderMeta(driver, content, auth), name: n }
+}
+
 // ---- components --------------------------------------------------------
 
 export function componentFile(driver, name, { ts = false } = {}) {

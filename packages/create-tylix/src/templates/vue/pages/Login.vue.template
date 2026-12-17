@@ -1,8 +1,13 @@
+<script__LANG__>
+// Signed-in visitors go on to where they were headed (router).
+export const meta = { guest: true }
+</script>
+
 <script setup__LANG__>
 import { ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter } from '@tylix/router/vue'
 import { useAuth, useHydrated } from '@tylix/vue'
-import { nextPath } from '../lib/next'
+import { nextPath } from '../router'
 import OAuthButtons from '../components/OAuthButtons.vue'
 import { firstError } from '@tylix/shared/validation'
 import { validateLogin } from '../../validators/AuthValidator'

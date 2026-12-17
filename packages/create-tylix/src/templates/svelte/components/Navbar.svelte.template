@@ -1,13 +1,14 @@
 <script__LANG__>
   import { onMount } from 'svelte'
-  import { useRoute } from '@tylix/svelte'
+  import { useLocation } from '@tylix/router/svelte'
   // @if auth
-  import { auth, navigate, useSession } from '@tylix/svelte'
+  import { useRouter } from '@tylix/router/svelte'
+  import { auth, useSession } from '@tylix/svelte'
   // @endif
 
-  // The request's state during SSR, the browser's otherwise.
-  const route = useRoute()
+  const location = useLocation()
   // @if auth
+  const router = useRouter()
   const session = useSession()
   // @endif
 
@@ -43,13 +44,13 @@
   // @if !ts
   const linkClass = (href) =>
   // @endif
-    $route.path === href || (href !== '/' && $route.path.startsWith(href + '/')) ? active : idle
+    $location.pathname === href || (href !== '/' && $location.pathname.startsWith(href + '/')) ? active : idle
   // @if auth
 
   async function logOut() {
     // Leave the page first, so a protected page doesn't bounce to /login
     // the moment the session ends.
-    navigate('/', { replace: true })
+    await router.replace('/')
     await auth.logout()
   }
   // @endif

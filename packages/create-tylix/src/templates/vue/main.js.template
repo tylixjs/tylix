@@ -1,35 +1,23 @@
 import { createApp, createSSRApp } from 'vue'
-import { createWebHistory } from 'vue-router'
-import { auth, sessionReady } from '@tylix/vue'
+import { auth } from '@tylix/vue'
 // @if tailwind
 import '../tailwind-input.css'
 // @endif
 import App from './App.vue'
 import { createAppRouter } from './router'
 
-// Picks up the session the server put in the page, synchronously, so the
-// first render here matches the server's.
-auth.init()
-
 // With SSR (frontend.ssr in tylix.config) the server already rendered this
 // page: createSSRApp attaches to its markup. Otherwise render from scratch.
-let hydrating = Boolean(globalThis.__TYLIX_SSR__)
-const app = hydrating ? createSSRApp(App) : createApp(App)
-const router = createAppRouter({
-  history: createWebHistory(),
-  getSession: async () => {
-    // The first navigation of a server-rendered page decides with the
-    // session the server rendered it with, so hydration matches. App.vue
-    // reacts if the background check then changes it (e.g. a refresh).
-    if (hydrating) return auth.getState()
-    await sessionReady()
-    return auth.getState()
-  },
-})
+const app = globalThis.__TYLIX_SSR__ ? createSSRApp(App) : createApp(App)
+const router = createAppRouter()
 app.use(router)
 
-// Hydration must see the same route the server rendered.
-router.isReady().then(() => {
+// The first page's code (and data) loads before Vue renders, so the first
+// render, and hydration, show it at once.
+router.ready().then(() => {
+  // Picks up the session the server put in the page, synchronously, right
+  // before the first render, so that render matches the server's (a
+  // background check may change the session later, never before).
+  auth.init()
   app.mount('#app')
-  hydrating = false
 })

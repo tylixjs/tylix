@@ -1,7 +1,7 @@
 // Server-side rendering for Tylix Angular apps. Imported only by the app's
 // entry-server file, so @angular/platform-server never reaches the browser.
 import { renderApplication } from '@angular/platform-server'
-import { TYLIX_SERVER } from './index.js'
+import { TYLIX_SERVER } from './core.js'
 
 // Angular skips browser-only work (event replay, which touches `window`)
 // when ngServerMode is set. The Angular CLI defines it for server bundles;

@@ -1,6 +1,6 @@
 import { Component, computed, input, type Type } from '@angular/core'
 import { NgComponentOutlet } from '@angular/common'
-import { pickErrorPage, type HttpErrorInfo } from '@tylix/angular'
+import { pickErrorPage, type HttpErrorInfo } from '@tylix/angular/core'
 
 // The page for an error status the server sent with this page (abort(403),
 // maintenance, a crash): pages/errors/<status>.ts first (404.ts, 503.ts),

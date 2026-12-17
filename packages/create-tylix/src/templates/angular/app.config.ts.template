@@ -1,21 +1,23 @@
 import { provideHttpClient, withFetch, withInterceptors } from '@angular/common/http'
 import { provideZonelessChangeDetection, type ApplicationConfig } from '@angular/core'
-import { provideRouter, withComponentInputBinding } from '@angular/router'
-import { provideAppErrorHandler, tylixInterceptor } from '@tylix/angular'
-import { routes } from './app.routes'
+import { provideTylixRouter, type Router } from '@tylix/router/angular'
+import { provideAppErrorHandler, tylixInterceptor } from '@tylix/angular/core'
 
 // Shared by the browser (main.ts) and the server (entry-server.ts), which
-// each add hydration as needed.
-export const appConfig: ApplicationConfig = {
-  providers: [
-    provideZonelessChangeDetection(),
-    // Route and query parameters arrive as component inputs.
-    provideRouter(routes, withComponentInputBinding()),
-    // HttpClient, if you prefer it to injectApi(): the interceptor sends the
-    // session cookies and renews an expired session, like injectApi() does.
-    provideHttpClient(withFetch(), withInterceptors([tylixInterceptor])),
-    // Errors Angular can't handle show pages/error-page instead of a
-    // half-rendered view (see app.ts).
-    provideAppErrorHandler(),
-  ],
+// each make the router (router.ts) and add hydration as needed.
+export function appConfig(router: Router): ApplicationConfig {
+  return {
+    providers: [
+      provideZonelessChangeDetection(),
+      // The pages in pages/. Bootstrap waits for the first one, so the first
+      // render (and hydration) shows it at once.
+      provideTylixRouter(router),
+      // HttpClient, if you prefer it to injectApi(): the interceptor sends the
+      // session cookies and renews an expired session, like injectApi() does.
+      provideHttpClient(withFetch(), withInterceptors([tylixInterceptor])),
+      // Errors Angular can't handle show components/error-page instead of a
+      // half-rendered view (see app.ts). Going to another page clears them.
+      provideAppErrorHandler({ router }),
+    ],
+  }
 }

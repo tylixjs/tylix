@@ -1,90 +1,70 @@
-import { createRouter } from 'vue-router'
+import { createRouter, pages } from '@tylix/router/vue'
 // @if ts
-import type { RouterHistory } from 'vue-router'
+import type { RouterOptions } from '@tylix/router/client'
 // @endif
+import { api } from '@tylix/vue'
 // @if auth
-import { nextPath } from './lib/next'
+import { auth } from '@tylix/vue'
 // @endif
-import Home from './pages/Home.vue'
+
+// Every file in pages/ is a page, and its path is its URL (the same rules
+// as Tylix's own pages): pages/Index.vue is /, pages/posts/[id].vue is
+// /posts/:id, _not-found.vue shows for a URL no page has. "tylix make:page"
+// adds one; "tylix routes" lists them. errors/ and components/ folders
+// hold no pages.
+const files = import.meta.glob(['./pages/**/*.vue', '!./pages/errors/**', '!./pages/**/components/**'])
+
 // @if auth
-import Login from './pages/Login.vue'
-import Register from './pages/Register.vue'
-import ForgotPassword from './pages/ForgotPassword.vue'
-import ResetPassword from './pages/ResetPassword.vue'
-import Dashboard from './pages/Dashboard.vue'
-import DevMail from './pages/DevMail.vue'
-// @endif
-// @if posts
-import Posts from './pages/Posts.vue'
-import PostDetail from './pages/PostDetail.vue'
-// @endif
-// tylix:imports (make:page adds page imports above this line)
-import NotFound from './pages/NotFound.vue'
+// Where to go after logging in: the ?next= the login page was opened with
+// (by a protected page, or by the server for a protected URL), else the
+// dashboard. Only same-site paths: "//evil.com" would leave the site.
 // @if ts
-
-declare module 'vue-router' {
-  interface RouteMeta {
-    // 'auth': logged-in users only. 'guest': logged-out users only.
-    access?: 'auth' | 'guest'
-  }
-}
-// @endif
-
-// Frontend routes only. Tylix serves the API (/api/*) itself, so those
-// requests never reach this router.
-//
-// meta.access decides what to show; it doesn't protect data. The API
-// routes behind requireAuth do. The server also redirects guests away from
-// frontend.protected paths (tylix.config) before any HTML is sent.
-//
-// A function, not a single router: with SSR each server request needs its
-// own (memory history), the browser gets one with web history (main).
-// getSession resolves the session the guards decide on: the shared one in
-// the browser, the request's on the server.
-// @if ts
-type Session = { status: 'loading' | 'authenticated' | 'guest' }
-
-export function createAppRouter({ history, getSession }: { history: RouterHistory; getSession: () => Promise<Session> }) {
+export function nextPath(next: unknown): string {
 // @endif
 // @if !ts
-export function createAppRouter({ history, getSession }) {
+export function nextPath(next) {
 // @endif
-  const router = createRouter({
-    history,
-    scrollBehavior: () => ({ top: 0 }),
-    routes: [
-      { path: '/', component: Home },
-      // @if posts
-      { path: '/posts', component: Posts },
-      { path: '/posts/:id', component: PostDetail },
-      // @endif
-      // @if auth
-      { path: '/login', component: Login, meta: { access: 'guest' } },
-      { path: '/register', component: Register, meta: { access: 'guest' } },
-      { path: '/forgot-password', component: ForgotPassword, meta: { access: 'guest' } },
-      // Not guarded: the link in the reset email must work in any state.
-      { path: '/reset-password', component: ResetPassword },
-      { path: '/dashboard', component: Dashboard, meta: { access: 'auth' } },
-      // Development only: the mails MAIL_DRIVER=log recorded, so you can
-      // click verification and reset links without a mail server.
-      ...(import.meta.env.DEV ? [{ path: '/dev/mail', component: DevMail }] : []),
-      // @endif
-      // tylix:routes (make:page adds routes above this line)
-      { path: '/:pathMatch(.*)*', component: NotFound },
-    ],
-  })
-  // @if auth
+  const value = Array.isArray(next) ? next[0] : next
+  if (typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && !value.startsWith('/\\')) return value
+  return '/dashboard'
+}
 
-  // Waits for the session, then sends users who may not see a page where
-  // they belong. On the server, such a redirect becomes a 302. App.vue
-  // re-applies the same rules when the session changes while a page is open.
-  router.beforeEach(async (to) => {
-    if (!to.meta.access) return true
-    const signedIn = (await getSession()).status === 'authenticated'
-    if (to.meta.access === 'auth' && !signedIn) return { path: '/login', query: { next: to.fullPath } }
-    if (to.meta.access === 'guest' && signedIn) return nextPath(to.query.next)
-    return true
+// @endif
+// The app's router. In the browser it follows the address bar; entry-server
+// makes one per request with the URL, the visitor's session and the
+// in-process loader.
+// @if ts
+export function createAppRouter({ url, load, session }: { url?: string; load?: RouterOptions['load']; session?: { user: unknown } | null } = {}) {
+// @endif
+// @if !ts
+export function createAppRouter({ url, load, session } = {}) {
+// @endif
+// @if auth
+  // The request's session on the server. In the browser the shared one, or,
+  // until main has started it (just before the first render), the session
+  // the server put in the page.
+  const signedIn = () => {
+    if (session !== undefined) return Boolean(session?.user)
+    const state = auth.getState()
+    if (state.status === 'loading') return Boolean(globalThis.__TYLIX_SESSION__?.user)
+    return state.status === 'authenticated'
+  }
+// @endif
+  return createRouter({
+    pages: pages(files),
+    url,
+    // A page's `needs` load through the API client (refreshing the session
+    // like any API call); on the server, in-process as the visitor.
+    load: load ?? ((path, { signal }) => api.get(path, { signal })),
+// @if auth
+    // A page's meta decides who sees it: auth: true for signed-in visitors
+    // (the server protects those paths too), guest: true for login and
+    // register. Checked before the page shows, also on the server.
+    guard({ meta, url, search }) {
+      if (meta.auth && !signedIn()) return `/login?next=${encodeURIComponent(url)}`
+      if (meta.guest && signedIn()) return nextPath(search.next)
+      return undefined
+    },
+// @endif
   })
-  // @endif
-  return router
 }

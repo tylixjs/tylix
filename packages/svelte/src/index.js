@@ -63,10 +63,14 @@ export function useSession() {
 // Show the page for it from pages/errors/ with pickErrorPage(). It belongs
 // to the URL it came with, so after navigating away it is null again.
 // A store: $error in markup. Updates as the app navigates.
-export function useHttpError() {
+// `location`: a store of the current location ({ pathname } or { path }),
+// such as @tylix/router/svelte's useLocation(). Without it the error
+// follows this package's own `route` store.
+export function useHttpError(location) {
   const server = useServerContext()
   if (server) return readable(server.error ?? null)
-  return readable(httpError(), (set) => route.subscribe((r) => set(httpError({ pathname: r.path }))))
+  const source = location ?? route
+  return readable(httpError(), (set) => source.subscribe((r) => set(httpError({ pathname: r?.pathname ?? r?.path }))))
 }
 
 // The current location for this component: the request's on the server,

@@ -192,6 +192,49 @@ test('provideAppErrorHandler keeps unhandled errors in a signal until cleared', 
   }
 })
 
+test('@tylix/angular/core needs no @angular/router; the router it is given clears errors and moves httpError', async () => {
+  const fs = await import('node:fs/promises')
+  for (const file of ['core.js', 'server.js', 'access.js']) {
+    assert.doesNotMatch(await fs.readFile(new URL(`./${file}`, import.meta.url), 'utf8'), /from '@angular\/router'|import\('@angular\/router'\)/, file)
+  }
+  const core = await import('./core.js')
+  const index = await import('./index.js')
+  // One token and one session for both entries.
+  assert.equal(core.TYLIX_SERVER, index.TYLIX_SERVER)
+  assert.equal(core.injectApi, index.injectApi)
+
+  // A stand-in for the Tylix router: subscribe(state) and getState().
+  const listeners = new Set()
+  let state = { location: { href: '/a', pathname: '/a' } }
+  const router = {
+    getState: () => state,
+    subscribe: (fn) => (listeners.add(fn), () => listeners.delete(fn)),
+    go(href) {
+      state = { location: { href, pathname: href.split('?')[0] } }
+      listeners.forEach((fn) => fn(state))
+    },
+  }
+  const { ErrorHandler } = await import('@angular/core')
+  const errorApp = await createApplication({ providers: [provideZonelessChangeDetection(), core.provideAppErrorHandler({ router })] })
+  const originalError = console.error
+  console.error = () => {}
+  try {
+    const appError = runInInjectionContext(errorApp.injector, () => core.injectAppError())
+    errorApp.injector.get(ErrorHandler).handleError(new Error('boom'))
+    router.go('/a') // the same page: kept
+    assert.equal(appError.error().message, 'boom')
+    router.go('/b')
+    assert.equal(appError.error(), null)
+
+    const location = signal({ pathname: '/b' })
+    const httpError = runInInjectionContext(errorApp.injector, () => core.injectHttpError(location))
+    assert.equal(httpError(), null)
+  } finally {
+    console.error = originalError
+    errorApp.destroy()
+  }
+})
+
 test('the adapter bundles @tylix/angular into the server build with Angular', async () => {
   // Left external, Node loads @tylix/angular/server with its own
   // @angular/core and server rendering fails with NG0201.

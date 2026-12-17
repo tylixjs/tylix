@@ -237,6 +237,52 @@ test('logout in another tab logs this tab out; login there re-checks', async () 
   }
 })
 
+test('a logout in another tab before init() keeps the injected session from coming back', async () => {
+  const server = fakeServer()
+  const tabA = new BroadcastChannel('tylix:auth:test-early')
+  const tabB = new BroadcastChannel('tylix:auth:test-early')
+  globalThis.__TYLIX_SESSION__ = { user: { id: 1, name: 'Ada' } }
+  try {
+    const a = createClient({ fetch: server.fetch, channel: tabA })
+    const b = createClient({ fetch: server.fetch, channel: tabB })
+    await a.auth.logout()
+    await waitFor(() => b.auth.getState().status === 'guest')
+    await b.auth.init()
+    assert.equal(b.auth.getState().status, 'guest')
+  } finally {
+    delete globalThis.__TYLIX_SESSION__
+    tabA.close()
+    tabB.close()
+  }
+})
+
+test('a logout after this page started loading makes init() ask the server', async () => {
+  const server = fakeServer()
+  const items = new Map()
+  const storage = { getItem: (k) => items.get(k) ?? null, setItem: (k, v) => items.set(k, v) }
+  const a = createClient({ fetch: server.fetch, channel: null, storage })
+  const pageStart = Date.now() - 1000
+  await a.auth.logout()
+
+  globalThis.__TYLIX_SESSION__ = { user: { id: 1, name: 'Ada' } }
+  try {
+    // Loaded before the logout: the injected user is stale.
+    const stale = createClient({ fetch: server.fetch, channel: null, storage, pageStart })
+    const before = count(server.calls, '/api/me')
+    await stale.auth.init()
+    assert.equal(stale.auth.getState().status, 'guest')
+    assert.equal(count(server.calls, '/api/me'), before + 1)
+
+    // Loaded after it: the injected user is trusted, no round trip.
+    const fresh = createClient({ fetch: server.fetch, channel: null, storage, pageStart: Date.now() + 1000 })
+    await fresh.auth.init()
+    assert.equal(fresh.auth.getState().status, 'authenticated')
+    assert.equal(count(server.calls, '/api/me'), before + 1)
+  } finally {
+    delete globalThis.__TYLIX_SESSION__
+  }
+})
+
 test('network failures resolve to status 0 instead of throwing', async () => {
   const { api } = createClient({
     fetch: async () => {

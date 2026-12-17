@@ -1,13 +1,14 @@
+import { Outlet } from '@tylix/router/react'
 import AppProviders from './providers/AppProviders'
-import AppRoutes from './AppRoutes'
 
-// The app: shared providers around the routes. Pages and their URLs are in
-// AppRoutes ("tylix make:page" adds new ones there); data comes from the
-// providers in providers/, which use the API calls in services/.
+// The app: shared providers around the current page. <Outlet /> renders
+// pages/_layout, which renders the page itself. Pages and their URLs are
+// the files in pages/ (see router); data for a page comes from a provider
+// it wraps itself in (providers/), which uses the API calls in services/.
 export default function App() {
   return (
     <AppProviders>
-      <AppRoutes />
+      <Outlet />
     </AppProviders>
   )
 }

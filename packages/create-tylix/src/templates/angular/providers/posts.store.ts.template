@@ -1,7 +1,6 @@
-import { Injectable, computed, inject } from '@angular/core'
-import { ActivatedRoute } from '@angular/router'
-import { toSignal } from '@angular/core/rxjs-interop'
-import { injectApi } from '@tylix/angular'
+import { Injectable, computed } from '@angular/core'
+import { injectParams } from '@tylix/router/angular'
+import { injectApi } from '@tylix/angular/core'
 import { postUrls, postsService } from '../services/posts'
 import type { Post, PostInput, PublicPost, PublicPostDetail, UploadResult } from '../services/posts'
 
@@ -32,10 +31,10 @@ export class PublicPostsStore {
 // The post for the current route's :id (/posts/:id).
 @Injectable()
 export class PostStore {
-  private readonly params = toSignal(inject(ActivatedRoute).paramMap, { requireSync: true })
+  private readonly params = injectParams()
   // Reads the id signal, so moving to another post loads it.
   private readonly result = injectApi<PublicPostDetail>(() => {
-    const id = this.params().get('id')
+    const id = this.params()['id']
     return id ? postUrls.publicOne(id) : null
   })
   readonly post = this.result.data

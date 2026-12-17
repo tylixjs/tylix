@@ -39,10 +39,10 @@ test('markup: class or className, black marks flagged for the dark theme', () =>
 test('every home page template has the marker, and it is replaced at its indentation', async () => {
   const pages = [
     ['components/Hero.tyx.template', false],
-    ['react/pages/Home.jsx.template', true],
-    ['vue/pages/Home.vue.template', false],
-    ['svelte/pages/Home.svelte.template', false],
-    ['angular/pages/home.ts.template', false],
+    ['react/pages/Index.jsx.template', true],
+    ['vue/pages/Index.vue.template', false],
+    ['svelte/pages/Index.svelte.template', false],
+    ['angular/pages/Index.ts.template', false],
   ]
   for (const [file, jsx] of pages) {
     const source = await fs.readFile(path.join(TEMPLATES, file), 'utf8')

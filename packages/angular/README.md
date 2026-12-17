@@ -27,7 +27,15 @@ export class Dashboard {
 With SSR, `injectApi` GET requests are loaded on the server and reused in
 the browser.
 
-## Guards and HttpClient
+## Apps on the Tylix router
+
+New apps route with `@tylix/router/angular` (`frontend.router: "tylix"`)
+instead of `@angular/router`, and import from `@tylix/angular/core`: the
+same signals, interceptor and server context, without anything that needs
+`@angular/router`. There, `injectHttpError(injectLocation())` and
+`provideAppErrorHandler({ router })` follow the Tylix router.
+
+## Guards and HttpClient (apps on `@angular/router`)
 
 ```ts
 import { authGuard, guestGuard, tylixInterceptor } from '@tylix/angular'
@@ -45,11 +53,12 @@ session once and retries.
 
 ```
 app/views/
-  app.routes.ts    every page and its URL (make:page adds routes here)
+  router.ts        the router: pages/ and who may see them (page meta)
+  pages/           every file is a page, its path its URL (pages/posts/[id].ts
+                   is /posts/:id); the component is the default export
   providers/       injectable stores with data and actions (PublicPostsStore,
                    MyPostsStore), provided per page component
   services/        the API URLs and calls; only stores use them
-  pages/           render only
 ```
 
 ## License

@@ -66,6 +66,10 @@ export interface ClientOptions {
   baseUrl?: string
   fetch?: typeof fetch
   channel?: BroadcastChannel | null
+  /** Where logout() records its time for tabs still loading. Default: localStorage in a browser. */
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null
+  /** When this page started loading (ms). Default: performance.timeOrigin. */
+  pageStart?: number
 }
 
 export const api: Api
@@ -90,7 +94,12 @@ export function createApi(
   options?: ClientOptions & { onSessionExpired?: () => void },
 ): Api & { refreshSession(): Promise<boolean> }
 
-export function createAuth(options: { api: Api; channel?: BroadcastChannel | null }): Auth & {
+export function createAuth(options: {
+  api: Api
+  channel?: BroadcastChannel | null
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null
+  pageStart?: number
+}): Auth & {
   expire(): void
 }
 

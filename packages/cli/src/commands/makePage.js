@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { detectLanguage, loadConfig, loadEnv, exists, resolveViewsDir } from '@tylix/shared'
-import { pageFiles, registerRoute, routeFile, findRouteFile, IMPORTS_MARKER, ROUTES_MARKER } from '../frontend/generateFiles.js'
+import { folderPage, pageFiles, registerRoute, routeFile, findRouteFile, IMPORTS_MARKER, ROUTES_MARKER } from '../frontend/generateFiles.js'
 
 const STARTER_TEMPLATE = (name) => `page ${name}
 
@@ -44,7 +44,38 @@ export async function projectFrontend(baseDir) {
   await loadEnv(baseDir)
   const language = await detectLanguage(baseDir)
   const config = await loadConfig(baseDir, language)
-  return { driver: config.frontend.driver, ts: language === 'typescript' }
+  return { driver: config.frontend.driver, ts: language === 'typescript', router: config.frontend.router ?? 'own' }
+}
+
+// The router file of an app on the Tylix router (frontend.router: "tylix"),
+// relative to app/views.
+const tylixRouterFile = (driver, ts) => (ts || driver === 'angular' ? 'router.ts' : 'router.js')
+
+// frontend.router: "tylix": the page is its file in pages/, nothing else.
+// Returns the page, or null when the file was already there (`existing`
+// says what to do then: throw, or leave it).
+export async function writeFolderPage(baseDir, driver, page, { ts, auth = false, existing = 'throw' } = {}) {
+  const frontendDir = resolveViewsDir(baseDir)
+  const folder = folderPage(driver, page, { ts, auth })
+  const pagePath = path.join(frontendDir, folder.file)
+  const rel = (p) => path.relative(baseDir, p)
+  if (await exists(pagePath)) {
+    if (existing === 'throw') throw new Error(`${rel(pagePath)} already exists.`)
+    console.log(`— ${rel(pagePath)} already exists, left as it is`)
+    return null
+  }
+  if (auth) {
+    // The starters' router file checks meta.auth only when the app has
+    // authentication.
+    const routerPath = path.join(frontendDir, tylixRouterFile(driver, ts))
+    const source = (await exists(routerPath)) ? await fs.readFile(routerPath, 'utf-8') : ''
+    if (!/meta(\.auth|\['auth'\])/.test(source)) {
+      throw new Error(`--auth needs authentication in this project (${rel(routerPath)} has no guard for meta.auth).`)
+    }
+  }
+  await fs.mkdir(path.dirname(pagePath), { recursive: true })
+  await fs.writeFile(pagePath, folder.content)
+  return { ...folder, path: pagePath }
 }
 
 async function makeNativePage(baseDir, name) {
@@ -59,15 +90,24 @@ async function makeNativePage(baseDir, name) {
 
 // tylix make:page <Name> [--auth]
 // Native projects get a .tyx page (the file name is its URL). Hosted
-// frontends get a page in their own format, plus its route and import in
-// the route file, at the tylix:imports / tylix:routes markers.
+// frontends on the Tylix router (frontend.router: "tylix") get a page in
+// pages/, whose file is its URL too. Other hosted frontends get a page in
+// their own format, plus its route and import in the route file, at the
+// tylix:imports / tylix:routes markers.
 export async function makePage(name, { auth = false } = {}) {
   const baseDir = process.cwd()
-  const { driver, ts } = await projectFrontend(baseDir)
+  const { driver, ts, router } = await projectFrontend(baseDir)
 
   if (driver === 'tylix') {
     if (auth) console.log('Note: --auth is for hosted frontends; protect .tyx pages with middleware.')
     return makeNativePage(baseDir, name)
+  }
+
+  if (router === 'tylix') {
+    const written = await writeFolderPage(baseDir, driver, pageFiles(driver, name, { ts }), { ts, auth })
+    console.log(`\n✔ Page created: ${path.relative(baseDir, written.path)}`)
+    console.log(`  Its URL is ${written.url}${auth ? ' (logged-in users only: meta.auth)' : ''}; "tylix routes" lists the pages.\n`)
+    return
   }
 
   const frontendDir = resolveViewsDir(baseDir)

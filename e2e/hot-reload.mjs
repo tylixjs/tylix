@@ -61,7 +61,12 @@ try {
   await page.waitForLoadState('networkidle')
 
   if (hosted) {
-    const homeFile = findFile(path.join(appDir, 'app', 'views', 'pages'), (name) => /^home\.(tsx|jsx|vue|svelte|ts)$/i.test(name))
+    // The home page: pages/Index.* on the Tylix router (frontend.router:
+    // "tylix"), pages/Home.* in apps that route themselves.
+    const pagesDir = path.join(appDir, 'app', 'views', 'pages')
+    const homeFile =
+      fs.readdirSync(pagesDir).map((name) => path.join(pagesDir, name)).find((file) => /^index\.(tsx|jsx|vue|svelte|ts)$/i.test(path.basename(file))) ??
+      findFile(pagesDir, (name) => /^home\.(tsx|jsx|vue|svelte|ts)$/i.test(name))
     const heading = 'Your full-stack app is ready.'
 
     await report.step('a saved page shows up in the open tab', async () => {

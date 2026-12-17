@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.tylix.dev/router"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -64,12 +65,28 @@ type FrontendManifest struct {
 	// With SSR: the digest of dist/server the render worker must report
 	// (contract/frontend/render.md).
 	ServerBuild *string `json:"serverBuild"`
+	// The Tylix router's page table (frontend.router: "tylix") in match
+	// order, or nil when the app routes itself.
+	Pages []FrontendPage `json:"pages"`
+	// router.strictNotFound: a URL no page has answers 404.
+	StrictNotFound bool `json:"strictNotFound"`
+	// router.redirects, `to` already a path.
+	Redirects []router.Redirect `json:"redirects"`
+}
+
+// FrontendPage is a page in the manifest's table.
+type FrontendPage struct {
+	ID   string `json:"id"`
+	Path string `json:"path"`
 }
 
 // Frontend is a built hosted frontend: its manifest and shell.
 type Frontend struct {
 	Manifest FrontendManifest
 	shell    []byte
+	// The page table as a matcher, when the manifest has one.
+	pages     *router.Router
+	redirects *router.Redirects
 	// Dir is the app folder ("." for a pack): where dist/server is for SSR.
 	Dir string
 }
@@ -94,7 +111,35 @@ func NewFrontend(manifestJSON, shell []byte) (*Frontend, error) {
 	if !fits {
 		return nil, fmt.Errorf("%s/manifest.json doesn't match %s/%s. Run `tylix build` again.", FrontendDir, FrontendDir, m.Shell)
 	}
-	return &Frontend{Manifest: m, shell: shell, Dir: "."}, nil
+	f := &Frontend{Manifest: m, shell: shell, Dir: ".", redirects: router.NewRedirects(m.Redirects)}
+	if m.Pages != nil {
+		patterns := make([]string, len(m.Pages))
+		for i, p := range m.Pages {
+			patterns[i] = p.Path
+		}
+		table, err := router.New(patterns...)
+		if err != nil {
+			return nil, fmt.Errorf("%s/manifest.json has a bad page table (%v). Run `tylix build` again.", FrontendDir, err)
+		}
+		f.pages = table
+	}
+	return f, nil
+}
+
+// RedirectFor is router.redirects for a GET or HEAD request no route or
+// file took: its status and Location, the query string kept.
+func (f *Frontend) RedirectFor(path, search string) (int, string, bool) {
+	return f.redirects.Find(path, search)
+}
+
+// NotFound reports, with router.strictNotFound, that no page has this
+// (raw) path.
+func (f *Frontend) NotFound(path string) bool {
+	if !f.Manifest.StrictNotFound || f.pages == nil {
+		return false
+	}
+	_, _, ok := f.pages.FindRaw(path)
+	return !ok
 }
 
 // FrontendFromDir reads <appDir>/.tylix/frontend: nil, nil when `tylix
@@ -286,11 +331,39 @@ func IsProtectedPath(patterns []string, pathname string) bool {
 			}
 			continue
 		}
-		if path == strings.TrimRight(pattern, "/") {
+		want := strings.TrimRight(pattern, "/")
+		if want == "" {
+			want = "/"
+		}
+		if segmentsMatch(want, path) {
 			return true
 		}
 	}
 	return false
+}
+
+// segmentsMatch: "/posts/:id/edit" against "/posts/7/edit". A ":name"
+// segment matches any one non-empty segment, the rest must be equal
+// (session.js).
+func segmentsMatch(pattern, path string) bool {
+	if !strings.Contains(pattern, "/:") {
+		return path == pattern
+	}
+	want := strings.Split(pattern, "/")
+	have := strings.Split(path, "/")
+	if len(want) != len(have) {
+		return false
+	}
+	for i, w := range want {
+		if len(w) > 1 && w[0] == ':' {
+			if have[i] == "" {
+				return false
+			}
+		} else if w != have[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // SerializeForScript is JSON safe inside <script>: <, >, &, U+2028 and
@@ -469,6 +542,9 @@ func (s *server) hostedDocument(r *http.Request, info *RequestInfo, errObj *orde
 		res.header.Set("Cache-Control", "no-store")
 		return res
 	}
+	// router.strictNotFound: a URL no page has is a 404, whatever the
+	// render says.
+	notFound := errObj == nil && f.NotFound(info.Path)
 	scripts := []string{f.ChannelsPortScript(s.channelsPortEnv)}
 	if session != nil {
 		scripts = append(scripts, "window.__TYLIX_SESSION__="+SerializeForScript(session))
@@ -487,14 +563,22 @@ func (s *server) hostedDocument(r *http.Request, info *RequestInfo, errObj *orde
 			return res
 		case out.page:
 			scripts = append(scripts, "window.__TYLIX_SSR__=true;window.__TYLIX_DATA__="+out.data)
-			res := htmlResponse(out.status, "text/html; charset=utf-8", f.RenderedDocument(scripts, out.html, out.head))
+			status := out.status
+			if notFound {
+				status = http.StatusNotFound
+			}
+			res := htmlResponse(status, "text/html; charset=utf-8", f.RenderedDocument(scripts, out.html, out.head))
 			res.header.Set("Cache-Control", "no-store")
 			return res
 		case out.err != "" && !out.quiet:
 			s.log.Error("Server rendering failed for "+info.URL+"; sending the client-rendered page instead: "+out.err, "request_id", info.ID)
 		}
 	}
-	res := htmlResponse(http.StatusOK, "text/html; charset=utf-8", f.Document(scripts))
+	status := http.StatusOK
+	if notFound {
+		status = http.StatusNotFound
+	}
+	res := htmlResponse(status, "text/html; charset=utf-8", f.Document(scripts))
 	res.header.Set("Cache-Control", "no-store")
 	return res
 }

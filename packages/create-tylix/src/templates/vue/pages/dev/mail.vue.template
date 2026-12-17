@@ -1,0 +1,14 @@
+<script setup__LANG__>
+import MailLog from '../../components/MailLog.vue'
+import NotFound from '../_not-found.vue'
+
+// Development only: the mails MAIL_DRIVER=log recorded, so you can click
+// verification and reset links without a mail server. A production build
+// shows the 404 page here (the API behind it doesn't exist there).
+const dev = import.meta.env.DEV
+</script>
+
+<template>
+  <MailLog v-if="dev" />
+  <NotFound v-else />
+</template>

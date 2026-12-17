@@ -100,6 +100,20 @@ export async function routesTypes({ check = false } = {}) {
   const { loadEnv, loadConfig } = await import('@tylix/shared')
   await loadEnv(baseDir)
   const config = await loadConfig(baseDir, await detectLanguage(baseDir))
+  // A hosted frontend on the Tylix router: its pages as types
+  // (app/views/router.generated.ts). Needs no running app.
+  const { usesTylixRouter } = await import('../frontend/hostedPages.js')
+  if (usesTylixRouter(config)) {
+    const { writeRouterTypes } = await import('../frontend/routerTypes.js')
+    const pages = await writeRouterTypes(baseDir, config, { check })
+    for (const p of pages.problems) console.error(`✘ app/views/pages/${p.file}: ${p.message}`)
+    if (pages.problems.length) process.exitCode = 1
+    if (check && pages.changed.length) {
+      console.error(`✘ The page types are out of date: ${pages.changed.join(', ')}. Run "tylix routes:types".`)
+      process.exitCode = 1
+    } else if (check) console.log('✔ The page types are up to date.')
+    else console.log(pages.changed.length ? `✔ Page types: ${pages.changed.join(', ')}` : '✔ Page types are up to date.')
+  }
   // The real app, without its frontend: every API route, as registered.
   const app = await routesApp(baseDir, config)
   try {

@@ -1,12 +1,16 @@
 import { Component } from '@angular/core'
 import { IconMail, IconServer, IconShieldCheck } from 'tylix-icons/angular'
-import { injectAuth, injectHydrated } from '@tylix/angular'
+import { injectAuth, injectHydrated } from '@tylix/angular/core'
 // @if posts
 import { inject, signal } from '@angular/core'
 import { FormsModule } from '@angular/forms'
 import { MyPostsStore } from '../providers/posts.store'
 import { PageLoading } from '../components/page-loading'
 // @endif
+
+// Signed-in visitors only: the server redirects guests to /login before
+// any HTML is sent, and the router does on navigation.
+export const meta = { auth: true }
 
 const cardClass = 'tx-panel p-5'
 
@@ -54,6 +58,7 @@ const cardClass = 'tx-panel p-5'
             name="title"
             placeholder="Title"
             [(ngModel)]="title"
+            [readonly]="!hydrated()"
             class="tx-input mb-3"
           />
           <textarea
@@ -61,6 +66,7 @@ const cardClass = 'tx-panel p-5'
             placeholder="Write something…"
             rows="3"
             [(ngModel)]="body"
+            [readonly]="!hydrated()"
             class="tx-input mb-3"
           ></textarea>
           @if (coverImage()) {
@@ -128,8 +134,9 @@ const cardClass = 'tx-panel p-5'
     </div>
   `,
 })
-export class Dashboard {
-  // Submitting before hydration would reload the page; see injectHydrated.
+export default class Dashboard {
+  // Until Angular hydrates, the fields are read-only and the button is off:
+  // text typed before would be cleared, and a submit would reload the page.
   protected readonly hydrated = injectHydrated()
 
   protected readonly auth = injectAuth()

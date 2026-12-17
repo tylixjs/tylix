@@ -14,8 +14,13 @@
 //                       <head> and their escaping, the loading screen
 //   frontend.files      dist/client files (/assets/* immutable, the rest an
 //                       hour), never index.html as a file
-//   frontend.protected  frontend.protected redirects guests to the login
-//                       page with ?next=
+//   frontend.protected  frontend.protected, and pages whose meta says
+//                       auth: true, redirect guests to the login page
+//                       with ?next=
+//   frontend.router     the Tylix router's pages (frontend.router: "tylix",
+//                       every starter): a URL no page has is a 404 with or
+//                       without SSR (router.strictNotFound), router.redirects
+//                       answer before the document
 //   frontend.session    __TYLIX_SESSION__ from the backend's own /api/me
 //   frontend.errors     error statuses on navigations render the document
 //                       with __TYLIX_ERROR__
@@ -209,16 +214,16 @@ function cases(ctx) {
     {
       id: 'frontend.document.index-html',
       req: { path: '/index.html', headers: NAVIGATE },
-      // With SSR, the app's router decides (most answer 404).
-      expect: (r) => documentResponse(r, ctx, { session: guest, status: ctx.ssrRendered ? r.status : 200 }),
+      // No page has the path: 404 (router.strictNotFound).
+      expect: (r) => documentResponse(r, ctx, { session: guest, status: 404 }),
     },
     { id: 'frontend.document.deep-link', req: { path: '/posts?page=2', headers: NAVIGATE }, expect: (r) => documentResponse(r, ctx, { session: guest }) },
     {
       id: 'frontend.document.unknown-path',
       req: { path: '/no/such/page', headers: NAVIGATE },
-      // The app's router shows its own 404 page; with SSR the render's
-      // status (404) is the response's.
-      expect: (r) => documentResponse(r, ctx, { session: guest, status: ctx.ssrRendered ? 404 : 200 }),
+      // No page has the path: the app shows its own 404 page, at status 404
+      // with or without SSR (router.strictNotFound).
+      expect: (r) => documentResponse(r, ctx, { session: guest, status: 404 }),
     },
     { id: 'frontend.document.accept-only', req: { path: '/posts', headers: { accept: 'text/html' } }, expect: (r) => documentResponse(r, ctx, { session: guest }) },
     {
@@ -321,10 +326,10 @@ function cases(ctx) {
     },
     {
       id: 'frontend.protected.guest-deep-query',
-      req: { path: '/dashboard/settings/?tab=a&b=c%20d', headers: NAVIGATE },
+      req: { path: '/dashboard/?tab=a&b=c%20d', headers: NAVIGATE },
       expect: (r) => {
         eq(r.status, 302, 'status')
-        eq(r.headers.location, `/login?next=${encodeURIComponent('/dashboard/settings/?tab=a&b=c%20d')}`, 'location')
+        eq(r.headers.location, `/login?next=${encodeURIComponent('/dashboard/?tab=a&b=c%20d')}`, 'location')
       },
     },
     {
@@ -334,9 +339,16 @@ function cases(ctx) {
     },
     {
       id: 'frontend.protected.lookalike',
-      // "/dashboard/**" is /dashboard and below, not /dashboards.
+      // The dashboard page protects /dashboard, not /dashboards (no page:
+      // 404).
       req: { path: '/dashboards', headers: NAVIGATE },
-      expect: (r) => documentResponse(r, ctx, { session: guest, status: ctx.ssrRendered ? 404 : 200 }),
+      expect: (r) => documentResponse(r, ctx, { session: guest, status: 404 }),
+    },
+    {
+      id: 'frontend.protected.below-a-page',
+      // A page's path is protected, not the paths below it (no page there).
+      req: { path: '/dashboard/settings', headers: NAVIGATE },
+      expect: (r) => documentResponse(r, ctx, { session: guest, status: 404 }),
     },
     {
       id: 'frontend.protected.bad-token',
@@ -354,6 +366,51 @@ function cases(ctx) {
       id: 'frontend.protected.fetch-not-redirected',
       req: { path: '/dashboard', headers: FETCH },
       expect: (r) => check(r.status !== 302, 'not redirected'),
+    },
+
+    // -- frontend.router --
+    {
+      id: 'frontend.router.page-with-param',
+      req: { path: '/posts/123', headers: NAVIGATE },
+      // A page matches: the render decides the status (the post page's own
+      // 404 for a post that doesn't exist), 200 without SSR.
+      expect: (r) => documentResponse(r, ctx, { session: guest, status: ctx.ssrRendered ? r.status : 200 }),
+    },
+    {
+      id: 'frontend.router.redirect',
+      req: { path: '/old-posts/7?ref=mail', headers: NAVIGATE },
+      expect: (r) => {
+        eq(r.status, 301, 'status')
+        eq(r.headers.location, '/posts/7?ref=mail', 'location')
+        eq(r.headers['cache-control'], 'no-store', 'cache-control')
+        eq(r.text, '', 'no body')
+      },
+    },
+    {
+      id: 'frontend.router.redirect-to-route-id',
+      req: { path: '/start', headers: NAVIGATE },
+      expect: (r) => {
+        eq(r.status, 302, 'status (the default)')
+        eq(r.headers.location, '/', 'location: the page "index"')
+      },
+    },
+    {
+      id: 'frontend.router.redirect-any-request',
+      // Not only navigations: a fetch is redirected too.
+      req: { path: '/old-posts/7', headers: FETCH },
+      expect: (r) => {
+        eq(r.status, 301, 'status')
+        eq(r.headers.location, '/posts/7', 'location')
+      },
+    },
+    {
+      id: 'frontend.router.redirect-before-protected',
+      // Redirects come before the protected check.
+      req: { path: '/old-dashboard', headers: NAVIGATE },
+      expect: (r) => {
+        eq(r.status, 302, 'status')
+        eq(r.headers.location, '/dashboard', 'location')
+      },
     },
 
     // -- the session --
@@ -569,9 +626,30 @@ function useBuild(appDir, ssr) {
   return 'built'
 }
 
+// The redirects the frontend.router cases ask for, in the starter's
+// router block (frontend.router: "tylix", router.strictNotFound).
+const REDIRECTS = `redirects: [
+      { from: "/old-posts/:id", to: "/posts/:id", status: 301 },
+      { from: "/start", to: "index" },
+      { from: "/old-dashboard", to: "dashboard" },
+    ],`
+
+function addRedirects(appDir) {
+  const file = path.join(appDir, 'tylix.config.ts')
+  const text = fs.readFileSync(file, 'utf8')
+  if (text.includes('/old-posts/:id')) return
+  const next = text.replace(/strictNotFound: true,/, (m) => `${m}\n    ${REDIRECTS}`)
+  if (next === text) throw new Error(`no "strictNotFound: true," in ${file}`)
+  fs.writeFileSync(file, next)
+}
+
 function prepareApp(framework) {
   const appDir = path.join(WORK, `contract-${framework}`)
-  if (flag('--fresh') || !fs.existsSync(path.join(appDir, 'node_modules'))) scaffold(framework, appDir)
+  // An app scaffolded before the starters moved to the Tylix router (RT6)
+  // is made again.
+  const stale = (dir) => !fs.readFileSync(path.join(dir, 'tylix.config.ts'), 'utf8').includes('router: "tylix"')
+  if (flag('--fresh') || !fs.existsSync(path.join(appDir, 'node_modules')) || stale(appDir)) scaffold(framework, appDir)
+  addRedirects(appDir)
   linkSafeTypes(appDir)
   fs.writeFileSync(path.join(appDir, '.env'), Object.entries(ENV).map(([k, v]) => `${k}=${v}`).join('\n') + '\n')
   fs.mkdirSync(path.join(appDir, 'storage'), { recursive: true })

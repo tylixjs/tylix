@@ -3,7 +3,8 @@ import { derived, get } from 'svelte/store'
 // @if ts
 import type { Readable } from 'svelte/store'
 // @endif
-import { matchPath, useApi, useRoute } from '@tylix/svelte'
+import { useApi } from '@tylix/svelte'
+import { useParams } from '@tylix/router/svelte'
 import { postUrls, postsService } from '../services/posts'
 // @if ts
 import type { Post, PostInput, PublicPost, PublicPostDetail } from '../services/posts'
@@ -63,21 +64,21 @@ const POST = Symbol('post')
 
 export function usePost() {
   return shared(POST, () => {
-    // The request's location during SSR, the browser's otherwise.
-    const route = useRoute()
+    // The page's :id, on the server and in the browser.
+    const params = useParams()
 // @if ts
-    const urlOf = (path: string) => {
+    const urlOf = ($params: Record<string, string>) => {
 // @endif
 // @if !ts
-    const urlOf = (path) => {
+    const urlOf = ($params) => {
 // @endif
-      const id = matchPath('/posts/:id', path)?.id
+      const id = $params.id
       return id ? postUrls.publicOne(id) : null
     }
     // The first store is made now, while the component initialises, so a
     // server render loads it. Moving to another post (browser only) makes
     // a new one.
-    let url = urlOf(get(route).path)
+    let url = urlOf(get(params))
 // @if ts
     let source = useApi<PublicPostDetail>(url)
     const shape = (r: ApiState<PublicPostDetail>) => ({
@@ -92,9 +93,9 @@ export function usePost() {
       error: r.error,
     })
     const state = derived(
-      route,
-      ($route, set) => {
-        const next = urlOf($route.path)
+      params,
+      ($params, set) => {
+        const next = urlOf($params)
         if (next !== url) {
           url = next
 // @if ts

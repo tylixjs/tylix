@@ -10,11 +10,17 @@ import PageLoading from '../components/PageLoading'
 // @endif
 // @if !posts
 import { useAuth } from '@tylix/react'
+import PageLoading from '../components/PageLoading'
+// @endif
+import { RequireAuth } from '@tylix/react'
+import { RedirectToLogin } from '../components/Redirects'
+// @if posts
+import { MyPostsProvider } from '../providers/PostsProvider'
 // @endif
 
 const cardClass = 'tx-panel p-5'
 
-export default function Dashboard() {
+function Dashboard() {
   const { user } = useAuth()
 
   return (
@@ -50,7 +56,7 @@ export default function Dashboard() {
 }
 // @if posts
 
-// Your posts, from <MyPostsProvider> (AppRoutes): the list plus create
+// Your posts, from <MyPostsProvider> (below): the list plus create
 // and remove, which reload it. Only the logged-in user's posts.
 function Posts() {
   // Submitting before hydration would reload the page; see useHydrated.
@@ -204,3 +210,23 @@ function Posts() {
   )
 }
 // @endif
+
+// Signed-in visitors only: the server sends guests asking for /dashboard
+// to the login page, and so does the router on a link (meta.auth).
+export const meta = { auth: true }
+
+// RequireAuth covers a session that ends while the page is open.
+export default function DashboardPage() {
+  return (
+    <RequireAuth fallback={<RedirectToLogin />} loading={<PageLoading />}>
+      {/* @if posts */}
+      <MyPostsProvider>
+        <Dashboard />
+      </MyPostsProvider>
+      {/* @endif */}
+      {/* @if !posts */}
+      <Dashboard />
+      {/* @endif */}
+    </RequireAuth>
+  )
+}

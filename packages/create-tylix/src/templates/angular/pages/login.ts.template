@@ -1,17 +1,20 @@
-import { Component, computed, inject, input, signal } from '@angular/core'
+import { Component, computed, signal } from '@angular/core'
 import { FormsModule } from '@angular/forms'
-import { Router, RouterLink } from '@angular/router'
-import { injectAuth, injectHydrated, nextPath } from '@tylix/angular'
+import { injectRouter, injectSearch } from '@tylix/router/angular'
+import { injectAuth, injectHydrated, nextPath } from '@tylix/angular/core'
 import { firstError } from '@tylix/shared/validation'
 import { validateLogin } from '../../validators/AuthValidator'
 import { OAuthButtons } from '../components/oauth-buttons'
+
+// Signed-in visitors go on to where they were headed (router).
+export const meta = { guest: true }
 
 const inputClass =
   'tx-input'
 
 @Component({
   selector: 'app-login',
-  imports: [FormsModule, RouterLink, OAuthButtons],
+  imports: [FormsModule, OAuthButtons],
   template: `
     <div class="flex items-center justify-center px-6 py-16">
       <div class="tx-auth tx-glow">
@@ -43,13 +46,13 @@ const inputClass =
             <app-oauth-buttons [returnTo]="returnTo()" />
 
             <label for="email" class="tx-label">Email</label>
-            <input id="email" name="email" type="email" autocomplete="email" autofocus placeholder="you@example.com" [(ngModel)]="email" [class]="inputClass" />
+            <input id="email" name="email" type="email" autocomplete="email" autofocus placeholder="you@example.com" [(ngModel)]="email" [readonly]="!hydrated()" [class]="inputClass" />
 
             <label for="password" class="tx-label">Password</label>
-            <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" [(ngModel)]="password" [class]="inputClass" />
+            <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" [(ngModel)]="password" [readonly]="!hydrated()" [class]="inputClass" />
 
             <div class="flex justify-end -mt-1 mb-4">
-              <a routerLink="/forgot-password" class="text-sm tx-link">Forgot password?</a>
+              <a href="/forgot-password" class="text-sm tx-link">Forgot password?</a>
             </div>
 
             <button
@@ -61,7 +64,7 @@ const inputClass =
             </button>
 
             <p class="text-sm text-muted text-center mt-6">
-              Need an account? <a routerLink="/register" class="tx-link">Sign up</a>
+              Need an account? <a href="/register" class="tx-link">Sign up</a>
             </p>
           </div>
         </form>
@@ -69,12 +72,14 @@ const inputClass =
     </div>
   `,
 })
-export class Login {
-  // Submitting before hydration would reload the page; see injectHydrated.
+export default class Login {
+  // Until Angular hydrates, the fields are read-only and the button is off:
+  // text typed before would be cleared, and a submit would reload the page.
   protected readonly hydrated = injectHydrated()
 
-  // ?next= from the URL (withComponentInputBinding).
-  readonly next = input<string>()
+  // ?next= from the URL: where the visitor was headed.
+  private readonly search = injectSearch()[0]
+  private readonly next = computed(() => this.search()['next'])
   // Social sign-in returns to the same place as the password form.
   protected readonly returnTo = computed(() => nextPath(this.next()))
 
@@ -85,7 +90,7 @@ export class Login {
     'The same login works across every tab',
   ]
 
-  private readonly router = inject(Router)
+  private readonly router = injectRouter()
   private readonly auth = injectAuth()
 
   protected readonly email = signal('')
@@ -106,7 +111,7 @@ export class Login {
     this.submitting.set(true)
     const result = await this.auth.login(this.email(), this.password())
     if (result.ok) {
-      await this.router.navigateByUrl(nextPath(this.next()), { replaceUrl: true })
+      await this.router.replace(nextPath(this.next()))
       return
     }
 

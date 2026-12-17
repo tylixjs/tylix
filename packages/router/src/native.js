@@ -33,6 +33,8 @@
 //   report(event)            optional: devtools entries
 //   start(), end()           optional: around the request (loading bar)
 //   setState(state)          optional: { status, to, from } changed
+//   blocked(info)            optional: a guard held a navigation; info is
+//                            { url, from, trigger, retry() }
 //
 // No imports, and no names outside createNavigator: the .tyx runtime
 // inlines this file into its own script.
@@ -226,16 +228,17 @@ export function createNavigator(host) {
         hist.go(delta)
       }
       report({ type: 'blocked', url: url.href, trigger })
-      return result('blocked', {
-        retry() {
-          if (mode !== 'pop') return run(url, { mode, scroll, trigger, force: true, transition })
-          if (delta) {
-            forcePop = true
-            hist.go(-delta)
-          }
-          return Promise.resolve(result('blocked'))
-        },
-      })
+      const retry = () => {
+        if (mode !== 'pop') return run(url, { mode, scroll, trigger, force: true, transition })
+        if (delta) {
+          forcePop = true
+          hist.go(-delta)
+        }
+        return Promise.resolve(result('blocked'))
+      }
+      // The host can ask the visitor (useBlocker's proceed and reset).
+      if (host.blocked) host.blocked(Object.assign({ retry }, detail))
+      return result('blocked', { retry })
     }
     // Back and forward can't be stopped here: the address already changed.
     if (!redirected && !emit('tylix:beforenavigate', detail, mode !== 'pop')) {

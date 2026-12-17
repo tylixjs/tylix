@@ -1,0 +1,46 @@
+import { Component, inject } from '@angular/core'
+import { PublicPostsStore } from '../../providers/posts.store'
+import { PageLoading } from '../../components/page-loading'
+
+// Everyone's posts, newest first, from PublicPostsStore (providers/).
+@Component({
+  selector: 'app-posts',
+  imports: [PageLoading],
+  providers: [PublicPostsStore],
+  template: `
+    <div class="max-w-3xl mx-auto px-6 py-12">
+      <h1 class="text-3xl font-semibold tracking-tight mb-8">Posts</h1>
+      @if (store.loading() && store.posts().length === 0) {
+        <app-page-loading compact label="Loading posts" />
+      } @else if (store.error()) {
+        <p class="text-sm text-coral">{{ store.error() }}</p>
+      } @else if (store.posts().length) {
+        <ul class="space-y-4" data-testid="public-posts">
+          @for (post of store.posts(); track post.id) {
+            <li>
+              <a
+                [href]="'/posts/' + post.id"
+                class="block tx-panel p-5 hover:border-line-strong transition-colors"
+              >
+                <p class="font-semibold">{{ post.title }}</p>
+                <p class="text-sm text-muted mt-1">{{ post.excerpt }}</p>
+                <p class="text-xs text-muted mt-3">{{ post.author }} · {{ formatDate(post.created_at) }}</p>
+              </a>
+            </li>
+          }
+        </ul>
+      } @else {
+        <p class="text-sm text-muted">No posts yet.</p>
+      }
+    </div>
+  `,
+})
+export default class Posts {
+  protected readonly store = inject(PublicPostsStore)
+
+  // A fixed locale and time zone: with SSR, a date must read the same on the
+  // server and in the visitor's browser, or hydration fails.
+  protected formatDate(value: string) {
+    return new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(value))
+  }
+}

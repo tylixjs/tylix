@@ -1,0 +1,178 @@
+import { useEffect, useState } from 'react'
+import { Link, NavLink, Outlet, useLocation } from '@tylix/router/react'
+import { ErrorBoundary, useHttpError } from '@tylix/react'
+import ErrorPage from '../components/ErrorPage'
+import HttpErrorPage from '../components/HttpErrorPage'
+// @if auth
+import { useNavigate, useRouter } from '@tylix/router/react'
+import { useAuth } from '@tylix/react'
+import { nextPath } from '../router'
+// @endif
+
+const linkClass = ({ isActive = false }) =>
+  'text-sm px-3.5 py-1.5 rounded-lg transition-colors ' +
+  (isActive
+    ? 'text-ink bg-raised font-medium tx-nav-link-active'
+    : 'text-soft hover:text-ink hover:bg-raised ')
+
+function useTheme() {
+  // Unknown until mounted: the server can't see the visitor's theme, and the
+  // first browser render must match the server's. The script in index.html
+  // has already applied the right class to <html> by then.
+  // @if ts
+  const [dark, setDark] = useState<boolean | null>(null)
+  // @endif
+  // @if !ts
+  const [dark, setDark] = useState(null)
+  // @endif
+
+  useEffect(() => {
+    setDark(document.documentElement.classList.contains('dark'))
+  }, [])
+
+  useEffect(() => {
+    if (dark === null) return
+    document.documentElement.classList.toggle('dark', dark)
+    try {
+      localStorage.setItem('theme', dark ? 'dark' : 'light')
+    } catch {
+      // private mode: the theme just isn't remembered
+    }
+  }, [dark])
+
+  return { dark: Boolean(dark), toggle: () => setDark((value) => !value) }
+}
+
+function Navbar() {
+  const theme = useTheme()
+  // @if auth
+  const navigate = useNavigate()
+  const { user, logout } = useAuth()
+
+  async function handleLogout() {
+    // Leave the page first, so a protected page doesn't bounce to /login
+    // the moment the session ends.
+    await navigate('/', { replace: true })
+    await logout()
+  }
+  // @endif
+
+  return (
+    <header className="tx-nav">
+      <nav className="max-w-6xl mx-auto h-16 px-6 flex items-center justify-between">
+        <div className="flex items-center gap-8">
+          <Link to="/" className="flex items-center gap-2.5">
+            <img src="/logo-mark.svg" alt="" className="h-[22px] w-auto" />
+            <span className="text-[17px] font-bold tracking-tight">__APP_NAME__</span>
+          </Link>
+          <div className="hidden md:flex items-center gap-1">
+            <NavLink to="/" end className={linkClass}>
+              Home
+            </NavLink>
+            {/* @if posts */}
+            <NavLink to="/posts" className={linkClass}>
+              Posts
+            </NavLink>
+            {/* @endif */}
+            {/* @if auth */}
+            {user && (
+              <NavLink to="/dashboard" className={linkClass}>
+                Dashboard
+              </NavLink>
+            )}
+            {/* @endif */}
+            <a href="https://tylix.dev/docs" className={linkClass({})}>
+              Docs
+            </a>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={theme.toggle}
+            aria-label="Toggle color theme"
+            className="tx-icon-btn"
+          >
+            {theme.dark ? '☀' : '☾'}
+          </button>
+          {/* @if auth */}
+          {user ? (
+            <button
+              type="button"
+              onClick={handleLogout}
+              data-testid="logout"
+              className="text-sm px-3.5 py-1.5 rounded-lg border border-line text-soft hover:bg-raised transition-colors"
+            >
+              Log out
+            </button>
+          ) : (
+            <>
+              <Link
+                to="/login"
+                className="text-sm px-3.5 py-1.5 rounded-lg text-soft hover:bg-raised transition-colors"
+              >
+                Log in
+              </Link>
+              <Link
+                to="/register"
+                className="text-sm px-4 py-1.5 rounded-lg bg-brand text-white font-semibold hover:bg-brand-hover transition-colors"
+              >
+                Get started
+              </Link>
+            </>
+          )}
+          {/* @endif */}
+        </div>
+      </nav>
+    </header>
+  )
+}
+
+// @if auth
+// A page's meta is checked on navigation (router). This covers the session
+// changing while a page is open: a logout in another tab, or a login
+// finishing (the background check after the server sent a guest to
+// /login?next=, say).
+function useSessionRules() {
+  const router = useRouter()
+  const { isAuthenticated, loading } = useAuth()
+  useEffect(() => {
+    if (loading) return
+    const state = router.getState()
+    if (!state) return
+    if (state.meta.auth && !isAuthenticated) router.replace(`/login?next=${encodeURIComponent(state.location.href)}`)
+    else if (state.meta.guest && isAuthenticated) router.replace(nextPath(state.search.next))
+  }, [router, isAuthenticated, loading])
+}
+
+// @endif
+export default function Layout() {
+  // A page that throws while rendering shows ErrorPage instead of a blank
+  // screen. Keyed on the URL, so going to another page clears the error.
+  const location = useLocation()
+  // An error status the server sent with this page (abort(403), a crash,
+  // maintenance) shows its page from pages/errors/ instead of the route.
+  const httpError = useHttpError(location.pathname)
+  // @if auth
+  useSessionRules()
+  // @endif
+  return (
+    <div className="tx-shell">
+      <Navbar />
+      <main className="flex-1">
+        {httpError ? (
+          <HttpErrorPage error={httpError} />
+        ) : (
+          <ErrorBoundary resetKey={location.pathname} fallback={({ error, reset }) => <ErrorPage error={error} reset={reset} />}>
+            <Outlet />
+          </ErrorBoundary>
+        )}
+      </main>
+      <footer className="border-t border-line">
+        <div className="max-w-6xl mx-auto px-6 py-8 text-sm text-muted">
+          Built with __STACK_NAMES__.
+        </div>
+      </footer>
+    </div>
+  )
+}

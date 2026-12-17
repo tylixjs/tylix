@@ -156,6 +156,33 @@ try {
     await page.getByRole('heading', { name: 'Page not found' }).waitFor()
   })
 
+  // The Tylix router (frontend.router: "tylix", every starter): the
+  // server knows the pages, so a URL no page has is a real 404 even when
+  // the page renders in the browser (router.strictNotFound), and links
+  // swap the page without loading a new document.
+  await step('router: an unknown URL answers with HTTP status 404, with or without SSR', async () => {
+    const missing = await rawPage('/does/not/exist')
+    if (missing.status !== 404) throw new Error(`expected 404, got ${missing.status}`)
+    const known = await rawPage('/posts')
+    if (known.status !== 200) throw new Error(`/posts answered ${known.status}`)
+  })
+
+  await step('router: links and Back change the page in place, without loading a new document', async () => {
+    await page.goto(`${base}/`)
+    await page.getByRole('heading', { level: 1 }).first().waitFor()
+    await page.evaluate(() => {
+      window.__parityDocument = true
+    })
+    await page.getByRole('navigation').getByRole('link', { name: 'Posts', exact: true }).click()
+    await page.waitForURL(`${base}/posts`)
+    await page.getByRole('heading', { name: 'Posts', exact: true }).waitFor()
+    if (!(await page.evaluate(() => window.__parityDocument === true))) throw new Error('the link loaded a new document')
+    await page.goBack()
+    await page.waitForURL(`${base}/`)
+    await page.getByRole('heading', { name: 'Posts', exact: true }).waitFor({ state: 'detached' })
+    if (!(await page.evaluate(() => window.__parityDocument === true))) throw new Error('Back loaded a new document')
+  })
+
   await step('client-side validation blocks a bad login', async () => {
     await page.goto(`${base}/login`)
     // The messages come from app/validators/AuthValidator, the same rules
@@ -325,12 +352,24 @@ try {
 
   const tab2 = await context.newPage()
   watch(tab2, 'tab2')
+  // TYLIX_E2E_TRACE=1: what the second tab logs and where both tabs go.
+  if (process.env.TYLIX_E2E_TRACE) {
+    const t0 = Date.now()
+    tab2.on('console', (m) => console.log(`      [${Date.now() - t0}ms tab2 ${m.type()}] ${m.text().slice(0, 200)}`))
+    for (const [p, name] of [[page, 'tab1'], [tab2, 'tab2']]) {
+      p.on('framenavigated', (f) => {
+        if (f === p.mainFrame()) console.log(`      [${Date.now() - t0}ms ${name} at] ${f.url()}`)
+      })
+    }
+  }
   await step('logging out in one tab logs out the other tab', async () => {
     await tab2.goto(`${base}/dashboard`)
     await tab2.getByTestId('dashboard-name').waitFor()
     await page.getByTestId('logout').click()
     await page.waitForURL(`${base}/`)
-    await tab2.waitForURL(/\/login(\?|$)/, { timeout: 5000 })
+    // In dev, tab2 may still be compiling its modules (linked packages are
+    // not pre-bundled), so it reacts once it has hydrated.
+    await tab2.waitForURL(/\/login(\?|$)/, { timeout: devMode ? 15000 : 5000 })
   })
 
   await step('after logout the protected API answers 401', async () => {

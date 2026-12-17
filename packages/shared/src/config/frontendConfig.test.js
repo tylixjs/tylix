@@ -8,6 +8,7 @@ test('no frontend section means native .tyx pages with defaults', () => {
     ssr: false,
     protected: [],
     loginPath: '/login',
+    router: 'own',
     vite: {},
   })
 })
@@ -28,6 +29,8 @@ test('mistakes are reported by field name', () => {
   const cases = [
     [{ driver: 'reakt' }, /frontend\.driver "reakt" is unknown/],
     [{ driver: 'react', ssr: 'yes' }, /frontend\.ssr must be true or false/],
+    [{ driver: 'react', router: 'react-router' }, /frontend\.router must be "tylix" or "own"/],
+    [{ driver: 'tylix', router: 'tylix' }, /frontend\.router is for hosted frontends/],
     [{ ssr: true }, /frontend\.ssr is for hosted frontends/],
     [{ protected: '/dashboard' }, /frontend\.protected must be a list/],
     [{ protected: ['dashboard'] }, /frontend\.protected must be a list/],

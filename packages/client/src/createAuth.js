@@ -13,8 +13,26 @@
 // stores them: it only knows who the server says is logged in.
 
 const CHANNEL_NAME = 'tylix:auth'
+const LOGOUT_KEY = 'tylix:auth:logout-at'
 
-export function createAuth({ api, channel } = {}) {
+function defaultStorage() {
+  // Browsers only: Node's experimental localStorage warns when touched.
+  if (typeof document === 'undefined') return null
+  try {
+    return globalThis.localStorage ?? null
+  } catch {
+    return null // storage can be blocked (privacy settings, sandboxed frames)
+  }
+}
+
+// storage and pageStart are for tests; in a browser they are localStorage
+// and the time this page started loading.
+export function createAuth({
+  api,
+  channel,
+  storage = defaultStorage(),
+  pageStart = globalThis.performance?.timeOrigin,
+} = {}) {
   if (typeof api !== 'function') {
     throw new Error('createAuth needs an api function.')
   }
@@ -65,8 +83,12 @@ export function createAuth({ api, channel } = {}) {
   if (bus) {
     bus.onmessage = (event) => {
       const type = event?.data?.type
-      if (type === 'logout') guest()
-      else if (type === 'login') reload()
+      if (type === 'logout') {
+        // Also before init(): the session the server put in this page is
+        // now stale, and init() must not bring it back.
+        guest()
+        initPromise = Promise.resolve()
+      } else if (type === 'login') reload()
     }
   }
 
@@ -86,10 +108,18 @@ export function createAuth({ api, channel } = {}) {
   //                    refresh token may bring the session back
   // The state is set synchronously, so calling init() before hydrating
   // makes the first client render match the server's.
+  //
+  // A logout in another tab while this page was still loading reaches no
+  // channel listener, so logout() also leaves a time in storage: an
+  // injected session older than that logout is not trusted, and the server
+  // is asked instead.
   function init() {
     if (!initPromise) {
       const injected = globalThis.__TYLIX_SESSION__
-      if (injected && injected.user) {
+      if (injected && injected.user && loggedOutSincePageStart()) {
+        guest()
+        initPromise = fetchMe().then(() => undefined)
+      } else if (injected && injected.user) {
         authenticated(injected.user)
         initPromise = Promise.resolve()
       } else if (injected) {
@@ -100,6 +130,16 @@ export function createAuth({ api, channel } = {}) {
       }
     }
     return initPromise
+  }
+
+  function loggedOutSincePageStart() {
+    if (!storage || typeof pageStart !== 'number') return false
+    try {
+      const at = Number(storage.getItem(LOGOUT_KEY))
+      return Number.isFinite(at) && at >= pageStart
+    } catch {
+      return false
+    }
   }
 
   function reload() {
@@ -133,6 +173,11 @@ export function createAuth({ api, channel } = {}) {
     // Cleared locally even if the request failed: the user asked to leave.
     guest()
     initPromise = Promise.resolve()
+    try {
+      storage?.setItem(LOGOUT_KEY, String(Date.now()))
+    } catch {
+      // Full or blocked storage must not break logout.
+    }
     announce('logout')
     return result
   }

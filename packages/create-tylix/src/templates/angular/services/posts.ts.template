@@ -1,4 +1,4 @@
-import { api } from '@tylix/angular'
+import { api } from '@tylix/angular/core'
 
 // Everything the app knows about the Post API (app/controllers/PostController).
 // Only the stores in providers/ use this file: pages get their data from them and

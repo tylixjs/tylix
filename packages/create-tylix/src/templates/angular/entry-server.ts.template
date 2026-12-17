@@ -4,12 +4,7 @@ import { provideServerRendering } from '@angular/platform-server'
 import { renderWithData, type RenderOptions } from '@tylix/angular/server'
 import { App } from './app'
 import { appConfig } from './app.config'
-
-const serverConfig = mergeApplicationConfig(appConfig, {
-  // provideClientHydration here makes the server add what the browser
-  // needs to hydrate (see main.ts).
-  providers: [provideServerRendering(), provideClientHydration()],
-})
+import { createAppRouter } from './router'
 
 // Server-side rendering (frontend.ssr in tylix.config). Tylix calls this
 // for every page request and puts the result in index.html's
@@ -21,12 +16,18 @@ const serverConfig = mergeApplicationConfig(appConfig, {
 //   error    set when the server answers with an error status (abort(403),
 //            a crash); App then shows its page from pages/errors/
 //
-// Every injectApi GET is loaded as a pending task before the HTML is
-// produced. Guards answer with a 302 on the server, and components can set
-// the HTTP status through useServerContext() (see NotFound).
-export function render(options: RenderOptions) {
-  return renderWithData(
-    (context: BootstrapContext) => bootstrapApplication(App, serverConfig, context),
-    options,
-  )
+// The router loads the page's code and its `needs` first; a page's guard
+// answers with a redirect. Every injectApi GET is then loaded as a pending
+// task before the HTML is produced. Components can set the HTTP status
+// through useServerContext() (see pages/_not-found).
+export async function render(options: RenderOptions & { url: string }) {
+  const router = createAppRouter({ url: options.url, load: options.load, session: options.session })
+  await router.ready()
+  if (router.redirect && !options.error) return { html: '', head: '', status: 302, redirect: router.redirect, data: {} }
+
+  // provideClientHydration here makes the server add what the browser
+  // needs to hydrate (see main.ts).
+  const config = mergeApplicationConfig(appConfig(router), { providers: [provideServerRendering(), provideClientHydration()] })
+  const out = await renderWithData((context: BootstrapContext) => bootstrapApplication(App, config, context), options)
+  return { ...out, data: { ...router.serverData(), ...out.data } }
 }

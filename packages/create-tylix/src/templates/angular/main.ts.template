@@ -1,20 +1,28 @@
 import { mergeApplicationConfig } from '@angular/core'
 import { bootstrapApplication, provideClientHydration } from '@angular/platform-browser'
-import { auth } from '@tylix/angular'
+import { auth } from '@tylix/angular/core'
 // @if tailwind
 import '../tailwind-input.css'
 // @endif
 import { App } from './app'
 import { appConfig } from './app.config'
+import { createAppRouter } from './router'
 
-// Picks up the session the server put in the page, synchronously, so the
-// first render here matches the server's.
-auth.init()
+const router = createAppRouter()
+const config = appConfig(router)
 
-// With SSR (frontend.ssr in tylix.config) the server already rendered this
-// page: hydrate, attaching to its markup. Otherwise render from scratch.
-const config = globalThis.__TYLIX_SSR__
-  ? mergeApplicationConfig(appConfig, { providers: [provideClientHydration()] })
-  : appConfig
-
-bootstrapApplication(App, config).catch((err) => console.error(err))
+// The first page's code (and data) loads before Angular starts, so the
+// first render, and hydration, show it at once.
+router
+  .ready()
+  .then(() => {
+    // Picks up the session the server put in the page, synchronously, right
+    // before the first render, so that render matches the server's (a
+    // background check may change the session later, never before).
+    auth.init()
+    // With SSR (frontend.ssr in tylix.config) the server already rendered
+    // this page: hydrate, attaching to its markup. Otherwise render from
+    // scratch.
+    return bootstrapApplication(App, globalThis.__TYLIX_SSR__ ? mergeApplicationConfig(config, { providers: [provideClientHydration()] }) : config)
+  })
+  .catch((err) => console.error(err))

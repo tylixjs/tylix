@@ -93,6 +93,13 @@ export async function writeFrontendManifest(baseDir, { clientDir, serverDir = nu
     // With SSR: the digest of dist/server, which a Rust or Go backend's
     // render worker must have loaded (contract/frontend/render.md).
     serverBuild: settings.ssr && serverDir ? serverBuildHash(serverDir) : null,
+    // The Tylix router's page table (frontend.router: "tylix"), or null
+    // when the app routes itself; router.strictNotFound; router.redirects
+    // with `to` resolved to a path ("Pages" and "Redirects" in the
+    // contract). `protected` above already has the guarded pages' paths.
+    pages: settings.pages ?? null,
+    strictNotFound: settings.strictNotFound === true,
+    redirects: settings.redirects ?? [],
   }
   const dir = path.join(baseDir, FRONTEND_DIR)
   await fs.rm(dir, { recursive: true, force: true })

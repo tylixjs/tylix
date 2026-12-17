@@ -1,8 +1,8 @@
 <script setup__LANG__>
 import { onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute } from '@tylix/router/vue'
 // @if auth
-import { useRouter } from 'vue-router'
+import { useRouter } from '@tylix/router/vue'
 import { useAuth } from '@tylix/vue'
 // @endif
 

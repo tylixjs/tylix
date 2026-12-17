@@ -148,6 +148,7 @@ const PUBLISHED_VERSIONS = {
   '@tylix/angular': '^2.6.0',
   '@tylix/pwa': '^2.6.0',
   '@tylix/permissions': '^2.6.0',
+  '@tylix/router': '^2.6.0',
 }
 
 // Package name -> folder under packages/. Used for file: links and for
@@ -173,6 +174,7 @@ const LOCAL_PACKAGE_DIRS = {
   '@tylix/angular': 'angular',
   '@tylix/pwa': 'pwa',
   '@tylix/permissions': 'permissions',
+  '@tylix/router': 'router',
 }
 
 // What each hosted frontend adds to package.json. `tylix` packages are
@@ -181,11 +183,11 @@ const LOCAL_PACKAGE_DIRS = {
 // the TypeScript project's "typecheck" script.
 const HOSTED_FRONTENDS = {
   react: {
-    tylix: ['@tylix/client', '@tylix/react'],
+    // Routing is @tylix/router (pages from app/views/pages).
+    tylix: ['@tylix/client', '@tylix/react', '@tylix/router'],
     dependencies: {
       react: '^19.2.0',
       'react-dom': '^19.2.0',
-      'react-router': '^7.9.0',
     },
     devDependencies: {
       vite: '^8.0.0',
@@ -198,7 +200,8 @@ const HOSTED_FRONTENDS = {
     typecheck: 'tsc --noEmit -p app/views',
   },
   svelte: {
-    tylix: ['@tylix/client', '@tylix/svelte'],
+    // Routing is @tylix/router (pages from app/views/pages).
+    tylix: ['@tylix/client', '@tylix/svelte', '@tylix/router'],
     dependencies: {},
     // Svelte compiles away at build time, so it's a dev dependency.
     devDependencies: {
@@ -212,10 +215,10 @@ const HOSTED_FRONTENDS = {
     typecheck: 'svelte-check --tsconfig app/views/tsconfig.json --threshold error',
   },
   vue: {
-    tylix: ['@tylix/client', '@tylix/vue'],
+    // Routing is @tylix/router (pages from app/views/pages).
+    tylix: ['@tylix/client', '@tylix/vue', '@tylix/router'],
     dependencies: {
       vue: '^3.5.0',
-      'vue-router': '^5.0.0',
     },
     devDependencies: {
       vite: '^8.0.0',
@@ -227,7 +230,9 @@ const HOSTED_FRONTENDS = {
     typecheck: 'vue-tsc --noEmit -p app/views',
   },
   angular: {
-    tylix: ['@tylix/client', '@tylix/angular'],
+    // Routing is @tylix/router (pages from app/views/pages), in place of
+    // @angular/router.
+    tylix: ['@tylix/client', '@tylix/angular', '@tylix/router'],
     dependencies: {
       '@angular/common': '^22.2.0',
       '@angular/compiler': '^22.2.0',
@@ -235,7 +240,6 @@ const HOSTED_FRONTENDS = {
       '@angular/forms': '^22.2.0',
       '@angular/platform-browser': '^22.2.0',
       '@angular/platform-server': '^22.2.0',
-      '@angular/router': '^22.2.0',
       rxjs: '^7.8.0',
       tslib: '^2.8.0',
     },

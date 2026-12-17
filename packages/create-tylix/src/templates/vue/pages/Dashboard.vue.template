@@ -1,3 +1,9 @@
+<script__LANG__>
+// Signed-in visitors only: the server redirects guests to /login before
+// any HTML is sent, and the router does on navigation.
+export const meta = { auth: true }
+</script>
+
 <script setup__LANG__>
 import { IconMail, IconServer, IconShieldCheck } from 'tylix-icons/vue'
 import { useAuth, useHydrated } from '@tylix/vue'

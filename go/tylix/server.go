@@ -1149,6 +1149,17 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 			}
 			return res
 		}
+		// router.redirects of a hosted frontend: after its files, before the
+		// document, for any GET or HEAD (as Node).
+		if s.frontend != nil && !strings.HasPrefix(info.Path, "/api/") {
+			search := ""
+			if at := strings.IndexByte(info.URL, '?'); at >= 0 {
+				search = info.URL[at:]
+			}
+			if status, location, ok := s.frontend.RedirectFor(info.Path, search); ok {
+				return &response{status: status, header: http.Header{"Location": {location}}}
+			}
+		}
 		// A hosted frontend: every other browser navigation gets its
 		// document, and its own router decides what to show.
 		if s.frontend != nil && info.WantsHTML && !strings.HasPrefix(info.Path, "/api/") {

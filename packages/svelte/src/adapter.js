@@ -8,7 +8,7 @@ export default {
   root: 'app/views',
 
   // One Svelte runtime and one session in the bundle.
-  dedupe: ['svelte', '@tylix/client', '@tylix/svelte'],
+  dedupe: ['svelte', '@tylix/client', '@tylix/svelte', '@tylix/router'],
 
   requires: ['vite', '@sveltejs/vite-plugin-svelte', 'svelte'],
 

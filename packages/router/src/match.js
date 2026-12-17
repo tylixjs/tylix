@@ -303,6 +303,77 @@ export function rankPages(pages) {
     .map((r) => r.route)
 }
 
+// Every file under a pages folder (relative paths, either slash) -> the
+// app's page table, by the same rules as native pages (the CLI's
+// discoverPages):
+//   - a "components" folder at any depth holds no pages;
+//   - _layout.* files are layouts, _not-found.* files not-found pages;
+//   - errors/<status or 4xx/5xx>.* at the top are error pages;
+//   - every other file is a page, ordered by rankPages(), and a top-level
+//     Home.* is also served at "/", after every other page.
+// Hosted frontends (the CLI, and the browser through import.meta.glob)
+// build their routes from this, so both sides agree.
+//
+//   { pages: [{ id, path, file, alias? }], layouts: [file], notFound: [file],
+//     errors: { '404': file, '4xx': file } }
+// `alias` marks Home's second entry at "/"; it shares Home's id.
+const ERROR_PAGE = /^errors\/(\d{3}|[45]xx)$/
+
+export function pageTable(files) {
+  const list = [...new Set(Array.from(files ?? [], (f) => String(f).replace(/\\/g, '/').replace(/^\.?\//, '')))]
+    .filter((f) => PAGE_EXTENSION.test(f))
+    .sort(byPath)
+  const pages = []
+  const layouts = []
+  const notFound = []
+  const errors = {}
+  let home = null
+  for (const file of list) {
+    const parts = file.split('/')
+    if (parts.slice(0, -1).includes('components')) continue
+    const name = parts[parts.length - 1].replace(PAGE_EXTENSION, '')
+    const bare = file.replace(PAGE_EXTENSION, '')
+    if (name === '_layout') layouts.push(file)
+    else if (name === '_not-found') notFound.push(file)
+    else if (ERROR_PAGE.test(bare)) errors[ERROR_PAGE.exec(bare)[1]] = file
+    else {
+      const entry = { id: pageRouteId(file), path: pageRoute(file), file }
+      pages.push(entry)
+      if (bare === 'Home') home = entry
+    }
+  }
+  const ranked = rankPages(pages)
+  if (home && !ranked.some((p) => p.path === '/')) ranked.push({ id: home.id, path: '/', file: home.file, alias: true })
+  return { pages: ranked, layouts, notFound, errors }
+}
+
+// Discovery order: each folder's entries sorted by UTF-16 code units, a
+// folder's files before going deeper only where the names say so (depth
+// first, as the CLI walks the folder).
+function byPath(a, b) {
+  const x = a.split('/')
+  const y = b.split('/')
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    if (x[i] === y[i]) continue
+    return x[i] < y[i] ? -1 : 1
+  }
+  return x.length - y.length
+}
+
+// The nearest file of `files` (layouts or not-found pages) in the page's
+// folder or above it, or null. `page` is a file path or, for a URL no page
+// has, a folder path ending in "/".
+export function nearestFile(files, page) {
+  let dir = String(page).replace(/\\/g, '/')
+  dir = dir.endsWith('/') ? dir.slice(0, -1) : dir.split('/').slice(0, -1).join('/')
+  const byDir = new Map(files.map((f) => [f.split('/').slice(0, -1).join('/'), f]))
+  while (true) {
+    if (byDir.has(dir)) return byDir.get(dir)
+    if (dir === '') return null
+    dir = dir.split('/').slice(0, -1).join('/')
+  }
+}
+
 // ---- validation ----
 //
 // [{ index, code, severity, message }]:

@@ -1,4 +1,4 @@
-import { Link } from 'react-router'
+import { Link } from '@tylix/router/react'
 // @if ts
 import type { HttpErrorInfo } from '@tylix/react'
 // @endif

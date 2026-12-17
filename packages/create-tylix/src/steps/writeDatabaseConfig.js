@@ -5,7 +5,7 @@ import path from 'node:path'
 // between machines or is secret (the database connection, the auth secret,
 // mail credentials) lives in .env and is not repeated here. Values set in
 // .env take priority over this file.
-const frontendBlock = (driver, label, { ssr = false } = {}) => `  // Pages are a ${label} app in app/views, served through Vite. Remove
+const frontendBlock = (driver, label, { ssr = false, tylixRouter = false } = {}) => `  // Pages are a ${label} app in app/views, served through Vite. Remove
   // this block (or set driver: "tylix") for native .tyx pages.
   frontend: {
     driver: "${driver}",${
@@ -15,19 +15,37 @@ const frontendBlock = (driver, label, { ssr = false } = {}) => `  // Pages are a
     // hydrate (app/views/entry-server). false = client rendering only.
     ssr: true,`
         : ''
-    }
+    }${
+      tylixRouter
+        ? `
+    // Pages and their URLs are the files in app/views/pages, routed by
+    // @tylix/router. The server reads them too: guests asking for a page
+    // whose meta says auth: true go to /login?next=... before any HTML is
+    // sent. The API stays protected by requireAuth either way.
+    router: "tylix",
+    // More paths for guests to be sent away from: "/x/**" is /x and
+    // everything below it.
+    protected: [],
+  },
+  router: {
+    // A URL no page has answers with status 404 (and the not-found page).
+    strictNotFound: true,
+  },
+`
+        : `
     // Guests asking for these are redirected to /login?next=... by the
     // server, before any HTML is sent. "/x/**" means /x and everything
     // below it. The API stays protected by requireAuth either way.
     protected: ["/dashboard/**"],
   },
 `
+    }`
 
 const FRONTEND_BLOCK = {
-  react: frontendBlock('react', 'React', { ssr: true }),
-  svelte: frontendBlock('svelte', 'Svelte', { ssr: true }),
-  vue: frontendBlock('vue', 'Vue', { ssr: true }),
-  angular: frontendBlock('angular', 'Angular', { ssr: true }),
+  react: frontendBlock('react', 'React', { ssr: true, tylixRouter: true }),
+  svelte: frontendBlock('svelte', 'Svelte', { ssr: true, tylixRouter: true }),
+  vue: frontendBlock('vue', 'Vue', { ssr: true, tylixRouter: true }),
+  angular: frontendBlock('angular', 'Angular', { ssr: true, tylixRouter: true }),
 }
 
 // defineConfig only types the object (editor autocompletion and checks);

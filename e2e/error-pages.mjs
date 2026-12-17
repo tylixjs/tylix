@@ -45,7 +45,9 @@ function restoreSnapshot(dir, before) {
 
 // A guarded throw, so type checkers don't flag the rest as unreachable.
 const THROW = `const crash = true\n  if (crash) throw new Error('${CRASH}')`
-const CRASH_FILES = ['Crash.tsx', 'Crash.jsx', 'Crash.vue', 'Crash.svelte', 'crash.ts']
+// Pages on the Tylix router are kebab-case (crash.jsx); older starters keep
+// the name (Crash.jsx), except Angular's.
+const CRASH_FILES = ['Crash.tsx', 'Crash.jsx', 'Crash.vue', 'Crash.svelte', 'crash.tsx', 'crash.jsx', 'crash.vue', 'crash.svelte', 'crash.ts']
 const crashFile = () => CRASH_FILES.map((f) => path.join(frontendDir, 'pages', f)).find((f) => fs.existsSync(f))
 
 function makeCrashPage() {
@@ -59,7 +61,7 @@ function makeCrashPage() {
   const file = crashFile()
   if (!file) throw new Error('make:page Crash wrote no page')
   let source = fs.readFileSync(file, 'utf8')
-  if (file.endsWith('crash.ts')) source = source.replace(/export class Crash \{/, `export class Crash {\n  constructor() {\n  ${THROW}\n  }`)
+  if (file.endsWith('crash.ts')) source = source.replace(/export (default )?class Crash \{/, (decl) => `${decl}\n  constructor() {\n  ${THROW}\n  }`)
   else if (/\.(tsx|jsx)$/.test(file)) source = source.replace(/export default function Crash\(\) \{/, `export default function Crash() {\n  ${THROW}`)
   else source = source.replace(/<script( setup)?( lang="ts")?>/, (tag) => `${tag}\n  ${THROW}`)
   if (!source.includes(CRASH)) throw new Error(`could not add the throw to ${file}`)

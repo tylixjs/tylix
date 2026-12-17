@@ -72,6 +72,8 @@ export interface NavigatorHost<Fetched = unknown> {
   start?(): void
   end?(): void
   setState?(state: NavigationState): void
+  /** A guard held a navigation: `retry()` makes it past the guards. */
+  blocked?(info: NavigationInfo & { retry(): Promise<NavigationResult> }): void
 }
 
 export interface NavigateOptions {

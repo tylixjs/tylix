@@ -1,0 +1,21 @@
+import { Component } from '@angular/core'
+import { MailLog } from '../../components/mail-log'
+import NotFound from '../_not-found'
+
+// Development only: the mails MAIL_DRIVER=log recorded, so you can click
+// verification and reset links without a mail server. A production build
+// shows the 404 page here (the API behind it doesn't exist there).
+@Component({
+  selector: 'app-dev-mail-page',
+  imports: [MailLog, NotFound],
+  template: `
+    @if (dev) {
+      <app-mail-log />
+    } @else {
+      <app-not-found />
+    }
+  `,
+})
+export default class DevMailPage {
+  protected readonly dev = import.meta.env.DEV
+}

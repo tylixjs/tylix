@@ -24,6 +24,7 @@ export default {
     'rxjs',
     '@tylix/client',
     '@tylix/angular',
+    '@tylix/router',
   ],
 
   requires: ['vite', '@analogjs/vite-plugin-angular', '@angular/build', '@angular/compiler-cli', '@angular/core'],
