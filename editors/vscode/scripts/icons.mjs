@@ -20,6 +20,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { FOLDER_KINDS, GLYPHS, TYLIX_FOLDERS } from './folders.mjs'
 
 const EXT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const ICONS = path.join(EXT, 'icons')
@@ -84,11 +85,25 @@ twin('folder-tylix', tylixFolder(BLUE_DARK, false), tylixFolder(BLUE, false))
 twin('folder-tylix-open', tylixFolder(BLUE_DARK, true), tylixFolder(BLUE, true))
 icon('folder', svg(folder(GREY)))
 icon('folder-open', svg(folder(GREY, true)))
-// Well-known folders.
-const COLORED_FOLDERS = { node: '#689F63', git: '#E8673C', src: '#4C8DD8', tests: '#D9A93B', github: '#6E7681' }
-for (const [name, color] of Object.entries(COLORED_FOLDERS)) {
-  icon(`folder-${name}`, svg(folder(color)))
-  icon(`folder-${name}-open`, svg(folder(color, true)))
+
+// Folder kinds (scripts/folders.mjs): a coloured folder with its glyph,
+// white on dark colours and near-black on light ones. The glyph's 10 x 10
+// box sits on the folder's front: 7 px wide closed, 6 px open.
+const luminance = (hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+const glyphOn = (color, glyph, open) => {
+  const ink = luminance(color) > 0.45 ? '#2B2B2B' : '#FFFFFF'
+  const body = GLYPHS[glyph].replaceAll('currentColor', ink)
+  return open
+    ? `<g transform="translate(6.3 7) scale(0.6)">${body}</g>`
+    : `<g transform="translate(4.5 5.3) scale(0.7)">${body}</g>`
+}
+for (const [kind, { color, glyph }] of Object.entries(FOLDER_KINDS)) {
+  if (!GLYPHS[glyph]) throw new Error(`folder kind ${kind}: no glyph "${glyph}"`)
+  icon(`folder-${kind}`, svg(folder(color) + glyphOn(color, glyph, false)))
+  icon(`folder-${kind}-open`, svg(folder(color, true) + glyphOn(color, glyph, true)))
 }
 
 // ---------------------------------------------------------- file icons
@@ -137,32 +152,32 @@ for (const [name, file] of Object.entries(LOGO_FILES)) {
 for (const [name, text] of Object.entries(icons)) write(path.join(THEME, `${name}.svg`), text)
 
 // ---------------------------------------------------------- the theme
-// Folders a Tylix app has (see create-tylix and the generators).
-const TYLIX_FOLDERS = [
-  'app', 'pages', 'components', 'capabilities', 'controllers', 'models',
-  'migrations', 'validators', 'routes', 'jobs', 'observers', 'traits',
-  'channels', 'mail', 'services', 'useApi', 'middleware', 'features',
-  'frontend', 'views', 'logs', 'plugins', 'database', 'resources', 'public', 'config', 'dashboard',
-  'server', 'seeders', 'errors', 'layouts', '.tylix',
-]
-
 const defs = {}
 for (const name of Object.keys(icons)) defs[name] = { iconPath: `./theme/${name}.svg` }
 
+// Each name, its `.name` and `__name__` forms. A `_name` folder is a
+// route group in Tylix pages, so that form keeps the plain folder.
 const folderNames = {}
 const folderNamesExpanded = {}
-for (const f of TYLIX_FOLDERS) {
-  folderNames[f] = 'folder-tylix'
-  folderNamesExpanded[f] = 'folder-tylix-open'
+const owner = {}
+const assign = (name, id) => {
+  const key = name.toLowerCase()
+  folderNames[key] = id
+  folderNamesExpanded[key] = `${id}-open`
 }
-const OTHER_FOLDERS = {
-  node_modules: 'node', '.git': 'git', src: 'src', lib: 'src',
-  test: 'tests', tests: 'tests', __tests__: 'tests', e2e: 'tests', '.github': 'github',
+for (const [kind, { names }] of Object.entries(FOLDER_KINDS)) {
+  for (const name of names) {
+    if (owner[name]) console.warn(`folder "${name}" is listed in ${owner[name]} and ${kind}; ${kind} wins`)
+    owner[name] = kind
+    const bare = name.replace(/^\.|^__(.+)__$/, '$1')
+    for (const form of new Set([name, bare, `.${bare}`, `__${bare}__`])) {
+      // Forms of another kind's own name stay with that kind.
+      if (form !== name && owner[form]) continue
+      assign(form, `folder-${kind}`)
+    }
+  }
 }
-for (const [f, icon] of Object.entries(OTHER_FOLDERS)) {
-  folderNames[f] = `folder-${icon}`
-  folderNamesExpanded[f] = `folder-${icon}-open`
-}
+for (const name of TYLIX_FOLDERS) assign(name, 'folder-tylix')
 
 const fileExtensions = {
   tyx: 'tyx',
@@ -235,7 +250,7 @@ const theme = {
   },
 }
 write(path.join(ICONS, 'tylix-icon-theme.json'), `${JSON.stringify(theme, null, 2)}\n`)
-console.log(`wrote ${Object.keys(defs).length} icons (${Object.keys(twins).length} with a light twin), ${TYLIX_FOLDERS.length} Tylix folders`)
+console.log(`wrote ${Object.keys(defs).length} icons (${Object.keys(twins).length} with a light twin), ${Object.keys(FOLDER_KINDS).length} folder kinds for ${Object.keys(folderNames).length} folder names`)
 
 // --------------------------------------------------------------- PNGs
 if (process.argv.includes('--png') || process.argv.includes('--devtools')) {

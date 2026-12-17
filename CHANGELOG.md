@@ -293,6 +293,16 @@ All Tylix packages share one version number and are released together.
   is a route group in Tylix, not a private folder) and "Coming from
   Laravel".
 
+### Editor: folder icons for 82 kinds of folder
+- The **Tylix Icons** theme in the VS Code extension gives folders a
+  colour and a glyph per kind: pages, components, layouts, routes, API,
+  controllers, models, database, migrations, seeders, validators,
+  permissions, auth, jobs, mail, channels, tests, docs, i18n, styles,
+  hooks, types, build output, CI, Docker, infra and more. That is 82
+  kinds over about 2,800 folder names, counting the `.name` and
+  `__name__` forms. `_name` folders, which are route groups, keep the
+  plain folder. The kinds live in `editors/vscode/scripts/folders.mjs`.
+
 ### Fix: logging out in one tab while another tab is still loading
 - A tab that was still loading when another tab logged out could come up
   signed in, from the session in its own HTML. It now notices the logout
