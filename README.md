@@ -287,6 +287,12 @@ Drivers: `sqlite`, `postgres`, `mysql`, `mariadb`, `cockroach` and `mongodb`
 counts ids 1, 2, 3 like everyone else. `DATABASE_URL` and `DATABASE_SSL=true`
 connect PostgreSQL or CockroachDB to a hosted cluster.
 
+MySQL and MariaDB on another machine: `DATABASE_SSL=true` connects with TLS
+and checks the certificate and host name. If the provider has its own CA,
+download its certificate and set `DATABASE_SSL_CA=path/to/ca.pem`. On a
+private network you trust, such as Docker Compose,
+`DATABASE_ALLOW_PUBLIC_KEY_RETRIEVAL=true` logs in to MySQL 8 without TLS.
+
 ## Migrations
 
 ```javascript

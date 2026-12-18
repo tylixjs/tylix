@@ -123,6 +123,11 @@ function databaseFromEnv(driver) {
         user: env('DATABASE_USER'),
         password: env('DATABASE_PASSWORD'),
         database: env('DATABASE_NAME'),
+        // TLS with the certificate checked; DATABASE_SSL_CA is the file of
+        // a provider's own CA, and turns TLS on by itself.
+        ssl: toBoolean(env('DATABASE_SSL')),
+        sslCa: env('DATABASE_SSL_CA'),
+        allowPublicKeyRetrieval: toBoolean(env('DATABASE_ALLOW_PUBLIC_KEY_RETRIEVAL')),
       })
     case 'mongodb':
       return defined({

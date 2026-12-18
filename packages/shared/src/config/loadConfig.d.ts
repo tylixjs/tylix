@@ -2,8 +2,14 @@ export interface DatabaseConfig {
     driver: 'sqlite' | 'postgres' | 'cockroach' | 'mysql' | 'mariadb' | 'mongodb' | (string & {});
     /** PostgreSQL / CockroachDB: DATABASE_URL. */
     connectionString?: string;
-    /** PostgreSQL / CockroachDB: DATABASE_SSL. */
-    ssl?: boolean | Record<string, unknown>;
+    /** Every server database except MongoDB: DATABASE_SSL. */
+    ssl?: boolean | string | Record<string, unknown>;
+    /** MySQL / MariaDB: DATABASE_SSL_CA, the CA certificate file. Turns TLS on. */
+    sslCa?: string;
+    /** MySQL / MariaDB without TLS: DATABASE_ALLOW_PUBLIC_KEY_RETRIEVAL. Default: only on loopback hosts. */
+    allowPublicKeyRetrieval?: boolean;
+    /** MySQL / MariaDB without TLS: the server's public key (PEM). */
+    serverPublicKey?: string;
     filename?: string;
     host?: string;
     port?: number;

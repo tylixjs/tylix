@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"os"
 	"slices"
@@ -318,5 +319,31 @@ func TestSettingsFollowLoadConfig(t *testing.T) {
 	}
 	if s := read(map[string]string{"DATABASE_DRIVER": "cockroach"}); s.Port != 26257 || s.User != "root" {
 		t.Errorf("cockroach: %+v", s)
+	}
+}
+
+func TestMySQLTLSSettings(t *testing.T) {
+	dir := t.TempDir()
+	config := func(m map[string]string) (*tls.Config, error) {
+		t.Helper()
+		m["DATABASE_DRIVER"], m["DATABASE_HOST"] = "mysql", "db.example.com"
+		s, err := SettingsFromEnv(env.FromMap(m), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mysqlTLS(s)
+	}
+	if c, err := config(map[string]string{}); c != nil || err != nil {
+		t.Errorf("no TLS unless asked: %v %v", c, err)
+	}
+	if c, err := config(map[string]string{"DATABASE_SSL": "false", "DATABASE_SSL_CA": "ca.pem"}); c != nil || err != nil {
+		t.Errorf("DATABASE_SSL=false wins: %v %v", c, err)
+	}
+	c, err := config(map[string]string{"DATABASE_SSL": "true"})
+	if err != nil || c == nil || c.ServerName != "db.example.com" || c.InsecureSkipVerify {
+		t.Errorf("DATABASE_SSL=true checks the host: %+v %v", c, err)
+	}
+	if _, err := config(map[string]string{"DATABASE_SSL_CA": "missing.pem"}); err == nil {
+		t.Error("a missing CA file should be refused")
 	}
 }

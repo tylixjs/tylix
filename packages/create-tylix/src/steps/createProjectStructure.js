@@ -469,6 +469,8 @@ function buildDatabaseEnvLines(config) {
         `DATABASE_USER=${formatEnvValue(config.databaseUser || 'root')}`,
         `DATABASE_PASSWORD=${dbPassword}`,
         `DATABASE_NAME=${projectSlug}`,
+        `# A database on another machine: set DATABASE_SSL=true, and DATABASE_SSL_CA to`,
+        `# the CA certificate file if your provider gives you one.`,
       ]
 
     case 'mongodb':

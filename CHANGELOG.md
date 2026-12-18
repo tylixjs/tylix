@@ -2,6 +2,24 @@
 
 All Tylix packages share one version number and are released together.
 
+## Unreleased
+
+### Fixed
+- **MySQL 8 and 9 on this machine: apps failed to start** with "Server
+  requested authentication using caching_sha2_password" since mysql2
+  3.26. Tylix now allows the server's public key to be fetched on loopback
+  hosts, where nobody can replace it. On other hosts the error says which
+  setting to use. `@tylix/orm` needs mysql2 3.27 or newer.
+
+### Added
+- **TLS for MySQL and MariaDB**, on Node, Rust and Go: `DATABASE_SSL=true`
+  checks the certificate and the host name, and `DATABASE_SSL_CA` names a
+  provider's CA certificate file. `DATABASE_SSL` was ignored for these
+  databases before: an app that sets it now connects with TLS, or fails if
+  the server's certificate isn't trusted.
+- `DATABASE_ALLOW_PUBLIC_KEY_RETRIEVAL=true` (Node) logs in to MySQL without
+  TLS on a private network you trust.
+
 ## 3.0.1
 
 ### Fixed

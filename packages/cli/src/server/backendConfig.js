@@ -57,6 +57,7 @@ const ENV_SETTINGS = [
   ['database.user', 'DATABASE_USER'],
   ['database.database', 'DATABASE_NAME'],
   ['database.ssl', 'DATABASE_SSL'],
+  ['database.sslCa', 'DATABASE_SSL_CA'],
   ['mail.driver', 'MAIL_DRIVER'],
   ['mail.from', 'MAIL_FROM'],
   ['mail.host', 'MAIL_HOST'],

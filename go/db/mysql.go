@@ -2,10 +2,13 @@ package db
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +38,11 @@ func openMySQL(s Settings) (*DB, error) {
 	// A schema without parameters may hold several statements (Run).
 	cfg.MultiStatements = true
 	cfg.AllowNativePasswords = true
+	tlsConfig, err := mysqlTLS(s)
+	if err != nil {
+		return nil, err
+	}
+	cfg.TLS = tlsConfig
 	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
 		return nil, newError("%v", err)
@@ -50,6 +58,26 @@ func openMySQL(s Settings) (*DB, error) {
 	// renew them well before that.
 	pool.SetConnMaxIdleTime(5 * time.Minute)
 	return &DB{conn: &mysqlPool{pool: pool}, dialect: s.Dialect}, nil
+}
+
+// mysqlTLS is the TLS setup of DATABASE_SSL and DATABASE_SSL_CA, with the
+// certificate and host name checked, or nil for a connection without TLS.
+func mysqlTLS(s Settings) (*tls.Config, error) {
+	if s.SSL != nil && !*s.SSL || s.SSL == nil && s.SSLCA == "" {
+		return nil, nil
+	}
+	cfg := &tls.Config{ServerName: s.Host, MinVersion: tls.VersionTLS12}
+	if s.SSLCA != "" {
+		pem, err := os.ReadFile(s.SSLCA)
+		if err != nil {
+			return nil, newError("can't read DATABASE_SSL_CA: %v", err)
+		}
+		cfg.RootCAs = x509.NewCertPool()
+		if !cfg.RootCAs.AppendCertsFromPEM(pem) {
+			return nil, newError("DATABASE_SSL_CA (%s) holds no PEM certificate", s.SSLCA)
+		}
+	}
+	return cfg, nil
 }
 
 // queryer is a pool, a connection or a transaction.

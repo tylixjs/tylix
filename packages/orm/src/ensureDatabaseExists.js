@@ -1,3 +1,6 @@
+import { normalizeDatabaseError } from './adapters/DatabaseError.js'
+import { mysqlConnectionOptions } from './adapters/mysqlConnection.js'
+
 // Database drivers are imported when they are first used, so an app only
 // loads the one it is configured for (loading pg, mysql2 and mongodb on
 // every boot cost ~300 ms of startup).
@@ -53,13 +56,11 @@ async function ensurePostgresDatabase({
   }
 }
 
-async function ensureMysqlDatabase({ host, port, user, password, database }) {
+async function ensureMysqlDatabase({ driver, database, ...config }) {
   const mysql = await loadMysql()
-  const connection = await mysql.createConnection({
-    host,
-    port,
-    user,
-    password,
+  const options = await mysqlConnectionOptions(config)
+  const connection = await mysql.createConnection(options).catch((err) => {
+    throw normalizeDatabaseError(driver, err)
   })
   try {
     await connection.query(

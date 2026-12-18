@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use sqlx::mysql::MySqlConnectOptions;
+use sqlx::mysql::{MySqlConnectOptions, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use tylix_core::Env;
 
@@ -78,7 +78,7 @@ impl DatabaseSettings {
                 (Dialect::Sqlite, Driver::Sqlite { path })
             }
             "mysql" | "mariadb" => {
-                let options = MySqlConnectOptions::new()
+                let mut options = MySqlConnectOptions::new()
                     .host(&host)
                     .port(port(3306)?)
                     .username(&user("root"))
@@ -86,6 +86,19 @@ impl DatabaseSettings {
                     .database(&database)
                     // mysql2's default charset.
                     .charset("utf8mb4");
+                // DATABASE_SSL=true: TLS, with the certificate and host name
+                // checked. DATABASE_SSL_CA (a provider's own CA) turns it on
+                // by itself.
+                let ca = env.get_non_empty("DATABASE_SSL_CA");
+                match env.get_non_empty("DATABASE_SSL").as_deref() {
+                    Some("false" | "0") => options = options.ssl_mode(MySqlSslMode::Disabled),
+                    Some("true" | "1") => options = options.ssl_mode(MySqlSslMode::VerifyIdentity),
+                    _ if ca.is_some() => options = options.ssl_mode(MySqlSslMode::VerifyIdentity),
+                    _ => {}
+                }
+                if let Some(ca) = ca {
+                    options = options.ssl_ca(base_dir.join(ca));
+                }
                 let dialect = if driver == "mariadb" {
                     Dialect::Mariadb
                 } else {
@@ -189,5 +202,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn mysql_tls() {
+        let mode = |pairs: &[(&str, &str)]| {
+            let pairs = [&[("DATABASE_DRIVER", "mysql")], pairs].concat();
+            let s = DatabaseSettings::from_env(&env(&pairs), Path::new(".")).unwrap();
+            let Driver::Mysql(options) = s.driver else { panic!() };
+            options.get_ssl_mode()
+        };
+        assert!(matches!(mode(&[]), MySqlSslMode::Preferred));
+        assert!(matches!(
+            mode(&[("DATABASE_SSL", "true")]),
+            MySqlSslMode::VerifyIdentity
+        ));
+        assert!(matches!(
+            mode(&[("DATABASE_SSL_CA", "ca.pem")]),
+            MySqlSslMode::VerifyIdentity
+        ));
+        assert!(matches!(
+            mode(&[("DATABASE_SSL", "false"), ("DATABASE_SSL_CA", "ca.pem")]),
+            MySqlSslMode::Disabled
+        ));
     }
 }

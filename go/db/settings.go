@@ -27,6 +27,9 @@ type Settings struct {
 	// SSL is DATABASE_SSL: nil leaves it to the URL (off without one),
 	// true is TLS with the certificate checked, false is no TLS.
 	SSL *bool
+	// SSLCA is DATABASE_SSL_CA (MySQL and MariaDB): the file of the CA
+	// certificate to trust. It turns TLS on unless SSL is false.
+	SSLCA string
 	// PoolMax is DATABASE_POOL_MAX (default 10; 8 for SQLite files).
 	PoolMax int
 }
@@ -107,14 +110,19 @@ func SettingsFromEnv(e *env.Env, baseDir string) (Settings, error) {
 	}
 	if s.Dialect.IsPostgres() {
 		s.URL = get("DATABASE_URL")
-		switch strings.ToLower(get("DATABASE_SSL")) {
-		case "true", "1":
-			on := true
-			s.SSL = &on
-		case "false", "0":
-			off := false
-			s.SSL = &off
+	} else if ca := get("DATABASE_SSL_CA"); ca != "" {
+		if !filepath.IsAbs(ca) {
+			ca = filepath.Join(baseDir, ca)
 		}
+		s.SSLCA = ca
+	}
+	switch strings.ToLower(get("DATABASE_SSL")) {
+	case "true", "1":
+		on := true
+		s.SSL = &on
+	case "false", "0":
+		off := false
+		s.SSL = &off
 	}
 	return s, nil
 }

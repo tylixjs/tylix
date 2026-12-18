@@ -46,6 +46,11 @@ test('the config file reaches the binary by variable name, secrets never', async
   await fs.rm(dir, { recursive: true, force: true })
 })
 
+test('MySQL TLS settings reach the binary', async () => {
+  const out = await backendConfig(os.tmpdir(), { database: { driver: 'mysql', ssl: true, sslCa: 'certs/ca.pem' } })
+  assert.deepEqual(out.env, { DATABASE_DRIVER: 'mysql', DATABASE_SSL: 'true', DATABASE_SSL_CA: 'certs/ca.pem' })
+})
+
 test('roles setup from app/permissions', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-backend-config-'))
   await fs.mkdir(path.join(dir, 'app'))

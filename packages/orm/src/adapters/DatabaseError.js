@@ -80,10 +80,24 @@ function safeParam(value) {
 // What each kind means, in plain language, and how to fix it.
 // ---------------------------------------------------------------
 
+const INSECURE_LOGIN_FIX =
+  'Set DATABASE_SSL=true in your .env, and DATABASE_SSL_CA to the CA certificate file if your provider gives you one. ' +
+  'On a private network you trust, such as Docker Compose, DATABASE_ALLOW_PUBLIC_KEY_RETRIEVAL=true connects without TLS.'
+
 const KIND_INFO = {
   connection_failed: ({ driver }) => ({
     title: `Cannot connect to ${DRIVER_LABELS[driver] ?? 'the database'}`,
     hint: 'Make sure the database server is running, and that the host, port and file/URL in your .env are correct.',
+  }),
+  insecure_login: ({ driver }) => ({
+    title: `${DRIVER_LABELS[driver]} needs an encrypted connection to log in`,
+    hint: INSECURE_LOGIN_FIX,
+    // Replaces the driver's message, which names options of its own.
+    message: `${DRIVER_LABELS[driver]} refused to send the password over an unencrypted connection. ${INSECURE_LOGIN_FIX}`,
+  }),
+  tls_failed: ({ driver }) => ({
+    title: `Cannot make a trusted TLS connection to ${DRIVER_LABELS[driver]}`,
+    hint: 'The server has no TLS, or its certificate is not trusted or is for another host name. Set DATABASE_SSL_CA to your provider\'s CA certificate file, and DATABASE_HOST to the host name in the certificate.',
   }),
   auth_failed: () => ({
     title: 'Database login was rejected',
@@ -168,6 +182,15 @@ const MYSQL_KINDS = {
   ETIMEDOUT: 'connection_failed',
   ECONNRESET: 'connection_failed',
   PROTOCOL_CONNECTION_LOST: 'connection_failed',
+  PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED: 'insecure_login',
+  HANDSHAKE_NO_SSL_SUPPORT: 'tls_failed',
+  HANDSHAKE_SSL_ERROR: 'tls_failed',
+  ERR_TLS_CERT_ALTNAME_INVALID: 'tls_failed',
+  SELF_SIGNED_CERT_IN_CHAIN: 'tls_failed',
+  DEPTH_ZERO_SELF_SIGNED_CERT: 'tls_failed',
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'tls_failed',
+  UNABLE_TO_GET_ISSUER_CERT_LOCALLY: 'tls_failed',
+  CERT_HAS_EXPIRED: 'tls_failed',
 }
 
 function classifyMysql(err, message) {
@@ -317,12 +340,12 @@ export function normalizeDatabaseError(driver, err, { sql = null, params = [] } 
     ? classify(err ?? {}, message)
     : { kind: 'unknown', table: null, column: null, detail: null }
 
-  const { title, hint } = (KIND_INFO[info.kind] ?? KIND_INFO.unknown)({
+  const { title, hint, message: ownMessage } = (KIND_INFO[info.kind] ?? KIND_INFO.unknown)({
     driver,
     ...info,
   })
 
-    const error = new DatabaseError(message, {
+    const error = new DatabaseError(ownMessage ?? message, {
     driver,
     kind: info.kind,
     title,

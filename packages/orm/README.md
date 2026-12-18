@@ -37,8 +37,8 @@ ConnectionManager.setAdapter(db)
 | `sqlite` | `node:sqlite` | a file; nothing to install |
 | `postgres` | `pg` | `connectionString`, `ssl` |
 | `cockroach` | `pg` | ids count 1, 2, 3 and come back as numbers, as on PostgreSQL |
-| `mysql` | `mysql2` | |
-| `mariadb` | `mysql2` | |
+| `mysql` | `mysql2` | `ssl`, `sslCa` (a file), `allowPublicKeyRetrieval`, `serverPublicKey` |
+| `mariadb` | `mysql2` | as `mysql` |
 | `mongodb` | `mongodb` | SQL-shaped calls are translated |
 
 Every adapter has a `dialect`. `ensureDatabaseExists(config)` creates the

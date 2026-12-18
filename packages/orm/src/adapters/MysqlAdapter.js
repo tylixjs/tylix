@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { DatabaseAdapter } from './DatabaseAdapter.js'
 import { normalizeDatabaseError } from './DatabaseError.js'
+import { mysqlConnectionOptions } from './mysqlConnection.js'
 import { emitQuery, hasQueryListeners } from '../instrumentation.js'
 
 const COLUMN_TYPES = {
@@ -29,9 +30,9 @@ export function toMysqlDateTime(value) {
 }
 
 export class MysqlAdapter extends DatabaseAdapter {
-  constructor({ host, port, user, password, database } = {}) {
+  constructor({ host, port, user, password, database, ssl, sslCa, allowPublicKeyRetrieval, serverPublicKey } = {}) {
     super()
-    this.config = { host, port, user, password, database }
+    this.config = { host, port, user, password, database, ssl, sslCa, allowPublicKeyRetrieval, serverPublicKey }
     this.connection = null
   }
 
@@ -46,7 +47,7 @@ export class MysqlAdapter extends DatabaseAdapter {
   async connect() {
     const { default: mysql } = await import('mysql2/promise')
     this.connection = mysql.createPool({
-      ...this.config,
+      ...(await mysqlConnectionOptions(this.config)),
       waitForConnections: true,
       connectionLimit: 10,
       queueLimit: 0,

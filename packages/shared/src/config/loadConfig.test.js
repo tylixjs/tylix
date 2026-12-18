@@ -62,3 +62,30 @@ test("merges user-provided auth config over defaults", async () => {
 
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
+
+test("MySQL and MariaDB read their TLS settings from the environment", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "tylix-config-test-"));
+  const set = {
+    DATABASE_DRIVER: "mysql",
+    DATABASE_SSL: "true",
+    DATABASE_SSL_CA: "certs/ca.pem",
+    DATABASE_ALLOW_PUBLIC_KEY_RETRIEVAL: "false",
+  };
+  const before = Object.fromEntries(Object.keys(set).map((key) => [key, process.env[key]]));
+  try {
+    Object.assign(process.env, set);
+    for (const driver of ["mysql", "mariadb"]) {
+      process.env.DATABASE_DRIVER = driver;
+      const { database } = await loadConfig(tmpDir);
+      assert.equal(database.ssl, true);
+      assert.equal(database.sslCa, "certs/ca.pem");
+      assert.equal(database.allowPublicKeyRetrieval, false);
+    }
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
