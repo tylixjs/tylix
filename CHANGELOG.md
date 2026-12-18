@@ -2,7 +2,7 @@
 
 All Tylix packages share one version number and are released together.
 
-## Unreleased
+## 3.1.0
 
 ### Fixed
 - **MySQL 8 and 9 on this machine: apps failed to start** with "Server
