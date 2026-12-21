@@ -209,7 +209,7 @@ Companion to `docs/ROADMAP.md`. That file defines the phases and gates. This fil
 - [ ] Pagination: offset, cursor, "load more", with stable contract
 - [ ] Filtering, sorting, includes from query params (schema allowlists)
 - [ ] CORS configuration, trusted proxies and hosts, security headers, CSP builder
-- [ ] ETag and conditional requests, compression, HTTP/2
+- [ ] ETag and conditional requests, compression, HTTP/2 (static files have ETag, 304 and Range; JSON and HTML are compressed; route ETags and HTTP/2 remain)
 - [ ] Signed and temporary URLs
 - [ ] Idempotency keys for unsafe methods
 - [ ] Maintenance mode with secret bypass and `Retry-After`

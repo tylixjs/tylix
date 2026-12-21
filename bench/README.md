@@ -1,5 +1,8 @@
 # HTTP benchmarks
 
+For Tylix (Node, Rust, Go) against Laravel and AdonisJS on static files
+and a JSON route, see [frameworks/](frameworks/README.md).
+
 Tylix's server (`@tylix/core`) against plain `node:http`, Fastify, Hono and
 Express, on the same three routes:
 

@@ -48,6 +48,9 @@ fn pick_encoding(request_headers: &HeaderMap) -> Option<&'static str> {
 pub(crate) async fn compress_body(res: Response, request_headers: &HeaderMap, min_bytes: usize) -> Response {
     if min_bytes == 0
         || res.headers().contains_key(header::CONTENT_ENCODING)
+        // A static file (static_files.rs) is compressed there, or not at all.
+        || res.headers().contains_key(header::ACCEPT_RANGES)
+        || res.headers().contains_key(header::CONTENT_RANGE)
         || !(is_json(res.headers()) || is_html(res.headers()))
     {
         return res;

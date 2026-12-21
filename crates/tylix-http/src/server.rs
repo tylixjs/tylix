@@ -28,6 +28,7 @@ use crate::maintenance::{MAINTENANCE_FILE, Maintenance};
 use crate::render::{LoadFuture, PagePart, RenderOptions, RenderOutcome, RenderPool};
 use crate::request::{RequestInfo, request_host, request_info};
 use crate::router::Router;
+use crate::static_files::StaticFiles;
 use crate::rules::{RuleCounts, rules_from_config};
 use crate::status_page::{StatusPage, Tone};
 
@@ -59,6 +60,7 @@ pub(crate) struct Inner {
     rule_counts: RuleCounts,
     pages: Option<Bundle>,
     assets: Assets,
+    static_files: StaticFiles,
     checks: Vec<(String, Check)>,
     document: Option<DocumentFn>,
     // The built hosted frontend, when the standard document serves it: its
@@ -848,23 +850,11 @@ impl Inner {
             if info.path == "/metrics" && self.config.metrics {
                 return self.metrics(info, headers);
             }
-            if let Some(asset) = self.assets.get(&info.path) {
-                let immutable = asset.immutable;
-                let client = asset.client;
-                let mut res = html_response(StatusCode::OK, asset.content_type, asset.bytes);
-                // A hosted frontend's files: Vite fingerprints /assets/, so
-                // those are cached for good (as Node's frontend host does).
-                let cache = if immutable {
-                    Some("public, max-age=31536000, immutable")
-                } else if self.config.production || client {
-                    Some("public, max-age=3600")
-                } else {
-                    None
-                };
-                if let Some(cache) = cache {
-                    res.headers_mut()
-                        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-                }
+            if let Some(res) = self
+                .static_files
+                .respond(&self.assets, info, headers, self.config.compress_min_bytes, self.config.production)
+                .await
+            {
                 return res;
             }
             // router.redirects of a hosted frontend: after its files, before
@@ -1617,6 +1607,7 @@ impl App {
             rule_counts: RuleCounts::default(),
             pages: self.pages,
             assets: self.assets,
+            static_files: StaticFiles::default(),
             checks: self.checks,
             document,
             hosted,

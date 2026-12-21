@@ -34,6 +34,7 @@ mod trace;
 mod router;
 mod rules;
 mod server;
+mod static_files;
 mod status_page;
 mod status_page_text;
 

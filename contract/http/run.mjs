@@ -139,14 +139,41 @@ function json(r, status, body) {
   eq(r.json(), body, 'body')
   secured(r)
 }
-function file(r, contentType, bytes) {
+function file(r, contentType, bytes, { cache = 'public, max-age=3600' } = {}) {
   eq(r.status, 200, 'status')
   eq(r.headers['content-type'], contentType, 'content-type')
-  eq(r.headers['cache-control'], 'public, max-age=3600', 'cache-control (production)')
-  if (bytes !== undefined) check(r.body.equals(Buffer.from(bytes)), 'file bytes differ from public/')
+  eq(r.headers['cache-control'], cache, 'cache-control (production)')
+  eq(r.headers['accept-ranges'], 'bytes', 'accept-ranges')
+  if (bytes !== undefined) {
+    check(r.body.equals(Buffer.from(bytes)), 'file bytes differ from public/')
+    eq(r.headers.etag, etagOf(bytes), 'etag')
+  }
   secured(r)
 }
 const fixtureFile = (rel) => fs.readFileSync(path.join(fixture, 'public', rel))
+
+// public/ files (contract: static files). Each has a strong ETag made from
+// its contents, the same on every server: the first 16 hex digits of its
+// SHA-256 ("..."). The first 10 are the ?v= version pages link
+// stylesheets with; a request whose v is the file's version may be kept
+// for a year. If-None-Match (a list, W/ ignored, or *) answers 304. One
+// `bytes=` range (first-last, first-, -suffix; If-Range with the ETag)
+// answers 206, an unsatisfiable one 416; several ranges, or a malformed
+// one, the whole file. Text files (CSS, JS, JSON, SVG, plain text, XML,
+// manifests) of compression.minBytes to 8 MiB are compressed when
+// accepted, with Vary and a weak ETag; never for a Range request.
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
+const etagOf = (bytes) => `"${sha256(bytes).slice(0, 16)}"`
+// Generated into the built fixture by prepare(): a text file worth
+// compressing, and a file big enough to be streamed from disk.
+const generatedFiles = () => {
+  const lines = []
+  for (let i = 0; i < 600; i++) lines.push(`export const item${i} = { id: ${i}, label: 'conformance item ${i}' }`)
+  const big = Buffer.alloc(2 * 1024 * 1024)
+  for (let i = 0; i < big.length; i++) big[i] = (i * 31 + (i >> 8)) & 0xff
+  return { 'app.js': Buffer.from(lines.join('\n') + '\n'), 'big.bin': big }
+}
+const GENERATED = generatedFiles()
 
 // ---- Cases ---------------------------------------------------------------
 // id, request, expect(response). `parity` (default 'full') says how the
@@ -390,7 +417,8 @@ const CASES = [
 
   // public/
   { id: 'http.static.css', req: { path: '/tailwind.css' }, expect: (r) => file(r, 'text/css', fixtureFile('tailwind.css')) },
-  { id: 'http.static.versioned', req: { path: '/styles.css?v=1132a8dfa9' }, expect: (r) => file(r, 'text/css', fixtureFile('styles.css')) },
+  // An old version (a page from before a deploy): the current file, kept an hour.
+  { id: 'http.static.versioned', req: { path: '/styles.css?v=0000000000' }, expect: (r) => file(r, 'text/css', fixtureFile('styles.css')) },
   { id: 'http.static.nested', req: { path: '/nested/data.json' }, expect: (r) => file(r, 'application/json', fixtureFile('nested/data.json')) },
   { id: 'http.static.encoded-name', req: { path: '/with%20space.txt' }, expect: (r) => file(r, 'text/plain', fixtureFile('with space.txt')) },
   { id: 'http.static.unknown-type', req: { path: '/blob.bin' }, expect: (r) => file(r, 'application/octet-stream', fixtureFile('blob.bin')) },
@@ -418,6 +446,150 @@ const CASES = [
     },
   },
   { id: 'http.static.package-traversal', req: { path: '/_tylix/charts/..%2F..%2Fpackage.json' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
+
+  // Caching: ETag, 304, ?v= versions
+  {
+    id: 'http.static.not-modified',
+    req: { path: '/logo.svg', headers: { 'if-none-match': etagOf(fixtureFile('logo.svg')) } },
+    expect: (r) => {
+      eq(r.status, 304, 'status')
+      eq(r.headers.etag, etagOf(fixtureFile('logo.svg')), 'etag')
+      eq(r.headers['cache-control'], 'public, max-age=3600', 'cache-control')
+      eq(r.body.length, 0, 'body length')
+    },
+  },
+  {
+    id: 'http.static.not-modified-list',
+    req: { path: '/logo.svg', headers: { 'if-none-match': `"nope", W/${etagOf(fixtureFile('logo.svg'))}` } },
+    expect: (r) => eq(r.status, 304, 'status'),
+  },
+  { id: 'http.static.not-modified-any', req: { path: '/logo.svg', headers: { 'if-none-match': '*' } }, expect: (r) => eq(r.status, 304, 'status') },
+  {
+    id: 'http.static.modified',
+    req: { path: '/logo.svg', headers: { 'if-none-match': '"0000000000000000"' } },
+    expect: (r) => file(r, 'image/svg+xml', fixtureFile('logo.svg')),
+  },
+  {
+    id: 'http.static.version-immutable',
+    req: { path: `/styles.css?v=${sha256(fixtureFile('styles.css')).slice(0, 10)}` },
+    expect: (r) => file(r, 'text/css', fixtureFile('styles.css'), { cache: 'public, max-age=31536000, immutable' }),
+  },
+  {
+    id: 'http.static.version-other-params',
+    req: { path: `/styles.css?x=1&v=${sha256(fixtureFile('styles.css')).slice(0, 10)}` },
+    expect: (r) => file(r, 'text/css', fixtureFile('styles.css'), { cache: 'public, max-age=31536000, immutable' }),
+  },
+
+  // Large files, streamed from disk; ranges
+  { id: 'http.static.large', req: { path: '/big.bin' }, expect: (r) => file(r, 'application/octet-stream', GENERATED['big.bin']) },
+  {
+    id: 'http.static.large-head',
+    req: { method: 'HEAD', path: '/big.bin' },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.headers['content-length'], String(GENERATED['big.bin'].length), 'content-length')
+      eq(r.headers.etag, etagOf(GENERATED['big.bin']), 'etag')
+      eq(r.body.length, 0, 'HEAD body length')
+    },
+  },
+  ...[
+    ['first-last', 'bytes=0-99', 0, 99],
+    ['open-end', 'bytes=2097000-', 2097000, 2097151],
+    ['suffix', 'bytes=-50', 2097102, 2097151],
+    ['past-end', 'bytes=2097100-9999999', 2097100, 2097151],
+    ['middle', 'bytes=1000000-1000009', 1000000, 1000009],
+  ].map(([name, range, first, last]) => ({
+    id: `http.static.range-${name}`,
+    req: { path: '/big.bin', headers: { range } },
+    expect: (r) => {
+      eq(r.status, 206, 'status')
+      eq(r.headers['content-range'], `bytes ${first}-${last}/${GENERATED['big.bin'].length}`, 'content-range')
+      eq(r.headers['content-length'], String(last - first + 1), 'content-length')
+      eq(r.headers['content-type'], 'application/octet-stream', 'content-type')
+      eq(r.headers.etag, etagOf(GENERATED['big.bin']), 'etag')
+      check(r.body.equals(GENERATED['big.bin'].subarray(first, last + 1)), 'range bytes differ')
+    },
+  })),
+  {
+    id: 'http.static.range-unsatisfiable',
+    req: { path: '/big.bin', headers: { range: 'bytes=5000000-6000000' } },
+    expect: (r) => {
+      eq(r.status, 416, 'status')
+      eq(r.headers['content-range'], `bytes */${GENERATED['big.bin'].length}`, 'content-range')
+      eq(r.body.length, 0, 'body length')
+    },
+  },
+  ...[
+    ['several', { range: 'bytes=0-1,5-6' }],
+    ['malformed', { range: 'bytes=abc' }],
+    ['other-unit', { range: 'items=0-1' }],
+    ['if-range-stale', { range: 'bytes=0-9', 'if-range': '"0000000000000000"' }],
+  ].map(([name, headers]) => ({
+    id: `http.static.range-${name}-whole`,
+    req: { path: '/logo.svg', headers },
+    expect: (r) => file(r, 'image/svg+xml', fixtureFile('logo.svg')),
+  })),
+  {
+    id: 'http.static.range-if-range',
+    req: { path: '/logo.svg', headers: { range: 'bytes=0-9', 'if-range': etagOf(fixtureFile('logo.svg')) } },
+    expect: (r) => {
+      eq(r.status, 206, 'status')
+      check(r.body.equals(fixtureFile('logo.svg').subarray(0, 10)), 'range bytes differ')
+    },
+  },
+
+  // Compression of text files
+  ...[
+    ['br', 'gzip, deflate, br'],
+    ['gzip', 'gzip'],
+  ].map(([encoding, accept]) => ({
+    id: `http.static.compressed-${encoding}`,
+    req: { path: '/app.js', headers: { 'accept-encoding': accept } },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.headers['content-type'], 'application/javascript', 'content-type')
+      eq(r.headers['content-encoding'], encoding, 'content-encoding')
+      eq(r.headers.vary, 'Accept-Encoding', 'vary')
+      eq(r.headers.etag, `W/${etagOf(GENERATED['app.js'])}`, 'etag')
+      check(r.body.equals(GENERATED['app.js']), 'decoded bytes differ')
+    },
+  })),
+  {
+    id: 'http.static.compressible-not-accepted',
+    req: { path: '/app.js', headers: { 'accept-encoding': 'identity' } },
+    expect: (r) => {
+      file(r, 'application/javascript', GENERATED['app.js'])
+      check(!r.headers['content-encoding'], 'compressed without being asked')
+      eq(r.headers.vary, 'Accept-Encoding', 'vary')
+    },
+  },
+  {
+    id: 'http.static.compressed-not-modified',
+    req: { path: '/app.js', headers: { 'accept-encoding': 'br', 'if-none-match': `W/${etagOf(GENERATED['app.js'])}` } },
+    expect: (r) => eq(r.status, 304, 'status'),
+  },
+  {
+    id: 'http.static.compressed-range',
+    req: { path: '/app.js', headers: { 'accept-encoding': 'br', range: 'bytes=0-15' } },
+    expect: (r) => {
+      eq(r.status, 206, 'status')
+      check(!r.headers['content-encoding'], 'a range is never compressed')
+      check(r.body.equals(GENERATED['app.js'].subarray(0, 16)), 'range bytes differ')
+    },
+  },
+  {
+    id: 'http.static.small-not-compressed',
+    req: { path: '/logo.svg', headers: { 'accept-encoding': 'br' } },
+    expect: (r) => {
+      file(r, 'image/svg+xml', fixtureFile('logo.svg'))
+      check(!r.headers['content-encoding'] && !r.headers.vary, 'a small file is sent as it is')
+    },
+  },
+  {
+    id: 'http.static.binary-not-compressed',
+    req: { path: '/big.bin', headers: { 'accept-encoding': 'br', range: 'bytes=0-0' } },
+    expect: (r) => check(!r.headers['content-encoding'] && !r.headers.vary, 'binary files are not compressed'),
+  },
 
   // Headers
   {
@@ -807,6 +979,9 @@ const COMPARED_HEADERS = [
   'cache-control',
   'content-encoding',
   'vary',
+  'etag',
+  'accept-ranges',
+  'content-range',
   'retry-after',
   'service-worker-allowed',
   'location',
@@ -878,6 +1053,7 @@ function run(cmd, cmdArgs, opts) {
 function prepare(dir) {
   fs.rmSync(dir, { recursive: true, force: true })
   fs.cpSync(fixture, dir, { recursive: true })
+  for (const [name, bytes] of Object.entries(GENERATED)) fs.writeFileSync(path.join(dir, 'public', name), bytes)
   fs.symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), 'dir')
   fs.mkdirSync(path.join(dir, 'storage'), { recursive: true })
   fs.writeFileSync(path.join(dir, '.env'), Object.entries(ENV).map(([k, v]) => `${k}=${v}`).join('\n') + '\n')

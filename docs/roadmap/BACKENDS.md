@@ -481,6 +481,7 @@ didn't.
 | Page bundle v1 (`.tylix/pages`, props slot by offset) | ✓ | ✓ | ✓ G1 | J1 |
 | Bundle embedded in the binary / jar | n/a | ✓ | ✓ G1 (`go/cmd/tylix-pack`, `//go:embed`), wired into `tylix build` in G3 | J1 |
 | `public/` with `?v=` hashes | ✓ | ✓ | ✓ G1 | J1 |
+| Static files: content ETag and 304, one-range 206/416, `?v=` immutable, Brotli/gzip compressed once, big files streamed (`http.static.*`) | ✓ | ✓ | ✓ | J1 |
 | PWA files (`Service-Worker-Allowed`, no-cache) | ✓ | ✓ | ✓ G1 | J1 |
 | Hosted frontends, client-rendered | ✓ | ✓ F2 (2026-12-09: `contract/frontend` 28/28 on React, Vue, Svelte, Angular; `e2e/frontends.mjs --backend rust --no-ssr`) | ✓ F2 (2026-12-09: same proof, `--only node,rust,go`) | F2 (J3) |
 | Hosted frontends, SSR | ✓ | ✓ F3 (2026-12-09: render workers over stdio, `contract/frontend/render.md`; SSR cases and the worker-down fallback in `contract/frontend`) | ✓ F3 (same) | F3 (J6) |

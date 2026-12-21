@@ -4,11 +4,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Asset is a static file to send.
 type Asset struct {
-	Bytes       []byte
+	// Bytes is the file's contents: from Get always, from Locate only for
+	// a file from a pack.
+	Bytes []byte
+	// Path, Size and ModTime are set for a file on disk.
+	Path        string
+	Size        int64
+	ModTime     time.Time
 	ContentType string
 	// Client is a hosted frontend's build file (dist/client).
 	Client bool
@@ -146,8 +153,24 @@ func AssetsFromPack(p *Pack, publicDir string) *Assets {
 	return a
 }
 
-// Get is the file for a request path (raw, no query string), if any.
+// Get is the file for a request path (raw, no query string), if any, read
+// into memory.
 func (a *Assets) Get(urlPath string) (*Asset, bool) {
+	asset, ok := a.Locate(urlPath)
+	if !ok || asset.Bytes != nil {
+		return asset, ok
+	}
+	data, err := os.ReadFile(asset.Path)
+	if err != nil {
+		return nil, false
+	}
+	asset.Bytes = data
+	return asset, true
+}
+
+// Locate is the file for a request path (raw, no query string), if any: a
+// file on disk is found, not read.
+func (a *Assets) Locate(urlPath string) (*Asset, bool) {
 	if a == nil {
 		return nil, false
 	}
@@ -182,15 +205,17 @@ func (a *Assets) Get(urlPath string) (*Asset, bool) {
 			continue
 		}
 		var data []byte
+		var file string
+		var info os.FileInfo
 		if m.pack != nil {
 			data, _ = m.pack.Read(m.root + rel)
 		} else {
-			file := filepath.Join(m.dir, filepath.FromSlash(rel))
-			if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() {
-				data, _ = os.ReadFile(file)
+			candidate := filepath.Join(m.dir, filepath.FromSlash(rel))
+			if found, err := os.Stat(candidate); err == nil && found.Mode().IsRegular() {
+				file, info = candidate, found
 			}
 		}
-		if data == nil {
+		if data == nil && file == "" {
 			// A package folder answers for its own URLs; public/ from a
 			// pack falls back to public/ on disk.
 			if m.pkg {
@@ -198,12 +223,16 @@ func (a *Assets) Get(urlPath string) (*Asset, bool) {
 			}
 			continue
 		}
-		return &Asset{
+		asset := &Asset{
 			Bytes:       data,
 			ContentType: ContentTypeFor(rel),
 			Client:      client,
 			Immutable:   client && strings.HasPrefix(urlPath, "/assets/"),
-		}, true
+		}
+		if file != "" {
+			asset.Path, asset.Size, asset.ModTime = file, info.Size(), info.ModTime()
+		}
+		return asset, true
 	}
 	return nil, false
 }

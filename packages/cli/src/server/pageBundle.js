@@ -43,7 +43,7 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.tylix'])
 // The options every page is compiled with. createApp and `tylix build`
 // both get them from here, so a bundle is only used when it was compiled
 // exactly the way the server would compile the page itself.
-export async function pageRenderSettings(baseDir, config, { extraHead = '' } = {}) {
+export async function pageRenderSettings(baseDir, config, { extraHead = '', production = false } = {}) {
   const settings = {
     // With app/types/api.rules.json, for `form … from` (routeRules.js).
     language: withRouteRules(config.compiler, baseDir),
@@ -67,10 +67,18 @@ export async function pageRenderSettings(baseDir, config, { extraHead = '' } = {
     ...(config.router?.routes ? { routeTable: config.router.routes } : {}),
   }
   // app/lang/<locale>.json (i18n.js), read again when a file changes, so
-  // dev follows edits without a restart.
+  // dev follows edits without a restart. In production they are read
+  // once: listing app/lang and checking each file cost a directory read
+  // and a stat per locale on every request (pages and the locale prefix
+  // lookup in front of every request, static files included).
+  let translations
   Object.defineProperty(settings, 'i18n', {
     enumerable: true,
-    get: () => loadTranslations(baseDir, config.i18n) ?? undefined,
+    get: () => {
+      if (!production) return loadTranslations(baseDir, config.i18n) ?? undefined
+      if (translations === undefined) translations = loadTranslations(baseDir, config.i18n) ?? null
+      return translations ?? undefined
+    },
   })
   return settings
 }

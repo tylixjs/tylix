@@ -33,6 +33,7 @@ import { localePrefixSettings, matchLocalized } from '@tylix/router/locales'
 import { createMatcher } from '@tylix/router/match'
 import { GENERATED_PUBLIC_DIR, seoFiles, sitemapSettings, withLocales } from './sitemap.js'
 import { MIME_TYPES } from '../utils/mime.js'
+import { staticFiles } from './staticFiles.js'
 import {
   NATIVE_DRIVER,
   createFrontendHost,
@@ -99,7 +100,7 @@ const PACKAGE_ASSET_ROUTES = [
 
 // Maps a URL to a file inside one of PACKAGE_ASSET_ROUTES, or null when
 // the URL is not one of them or tries to leave the served folder.
-async function resolvePackageAssetPath(baseDir, urlPath) {
+async function resolvePackageAssetPath(baseDir, urlPath, { production = false } = {}) {
   const route = PACKAGE_ASSET_ROUTES.find((r) => urlPath.startsWith(r.prefix))
   if (!route) return null
 
@@ -110,20 +111,44 @@ async function resolvePackageAssetPath(baseDir, urlPath) {
     return null // malformed percent-encoding
   }
 
-  let pkgDir
-  try {
-    // realpath so a workspace symlink resolves to the real package folder
-    pkgDir = await fs.realpath(
-      path.join(baseDir, 'node_modules', ...route.pkg),
-    )
-  } catch {
-    return null // package not installed
+  // realpath so a workspace symlink resolves to the real package folder;
+  // in production once per package (node_modules does not move).
+  const link = path.join(baseDir, 'node_modules', ...route.pkg)
+  let pkgDir = production ? packageDirs.get(link) : undefined
+  if (pkgDir === undefined) {
+    pkgDir = await fs.realpath(link).catch(() => null)
+    if (production) packageDirs.set(link, pkgDir)
   }
+  if (!pkgDir) return null // package not installed
 
   const root = path.join(pkgDir, route.dir)
   const filePath = path.join(root, relative)
   if (!filePath.startsWith(root + path.sep)) return null
   return filePath
+}
+
+const packageDirs = new Map()
+
+// In production a file's stat (or its absence) is kept for a second, the
+// way nginx's open_file_cache does: most requests then skip the round trip
+// to libuv's thread pool, and a replaced file is still picked up within a
+// second. Dev checks every time.
+const STAT_KEEP_MS = 1000
+const STAT_KEEP_MAX = 10000
+const stats = new Map() // path -> { at, stat }
+
+async function statFile(candidate, production) {
+  if (production) {
+    const hit = stats.get(candidate)
+    if (hit && performance.now() - hit.at < STAT_KEEP_MS) return hit.stat
+  }
+  const found = await fs.stat(candidate).catch(() => null)
+  const stat = found?.isFile() ? found : null
+  if (production) {
+    if (stats.size >= STAT_KEEP_MAX) stats.clear()
+    stats.set(candidate, { at: performance.now(), stat })
+  }
+  return stat
 }
 
 // Serves static assets from public/ (Tailwind's compiled CSS, logo
@@ -137,9 +162,16 @@ async function serveStaticAsset(req, res, baseDir, { production }) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false
   const urlPath = req.url.split('?')[0]
 
-  let filePath = await resolvePackageAssetPath(baseDir, urlPath)
+  const fileAt = async (candidate) => {
+    const stat = await statFile(candidate, production)
+    return stat ? { filePath: candidate, stat } : null
+  }
 
-  if (!filePath) {
+  const packageFile = await resolvePackageAssetPath(baseDir, urlPath, { production })
+  let found = packageFile ? await fileAt(packageFile) : null
+  if (packageFile && !found) return false
+
+  if (!found) {
     // public/, then .tylix/public: what tylix build generates (sitemap.xml,
     // robots.txt), so a file of the app's own wins.
     for (const dir of [path.join(baseDir, 'public'), path.join(baseDir, GENERATED_PUBLIC_DIR)]) {
@@ -152,24 +184,17 @@ async function serveStaticAsset(req, res, baseDir, { production }) {
       // Path traversal guard. The trailing separator matters: a bare
       // startsWith(dir) would also accept a sibling like "public-evil".
       if (!candidate.startsWith(dir + path.sep)) return false
-      const stat = await fs.stat(candidate).catch(() => null)
-      if (stat?.isFile()) {
-        filePath = candidate
-        break
-      }
+      found = await fileAt(candidate)
+      if (found) break
     }
-    if (!filePath) return false
+    if (!found) return false
   }
 
-  if (!(await pathExists(filePath))) return false
-
-  const stat = await fs.stat(filePath)
-  if (!stat.isFile()) return false
-
-  const ext = path.extname(filePath)
-  res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream')
-  if (production) res.setHeader('Cache-Control', 'public, max-age=3600')
-  res.end(await fs.readFile(filePath))
+  await staticFiles.send(req, res, found.filePath, found.stat, {
+    contentType: MIME_TYPES[path.extname(found.filePath)] || 'application/octet-stream',
+    cacheControl: production ? 'public, max-age=3600' : null,
+    versioned: true,
+  })
   return true
 }
 
@@ -1283,7 +1308,7 @@ export async function createApp(
   if (!frontend) {
     // API only: no page routes, no frontend host.
   } else if (frontendDriver === NATIVE_DRIVER) {
-    const settings = await pageRenderSettings(baseDir, config, { extraHead: pwa?.head ?? '' })
+    const settings = await pageRenderSettings(baseDir, config, { extraHead: pwa?.head ?? '', production })
     // Production serves the bundle `tylix build` compiled, when it matches
     // the app as it is now. Otherwise each page is compiled on its first
     // request, as before bundles existed.

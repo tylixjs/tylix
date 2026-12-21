@@ -1,0 +1,1907 @@
+{
+  "date": "2026-12-21T13:03:22.240Z",
+  "duration": 10,
+  "connections": 50,
+  "rounds": 3,
+  "info": {
+    "tylix-node": {
+      "version": "Tylix 3.1.0, Node v22.23.4",
+      "etag": "\"5ab4f4db1b256a5a\"",
+      "lastModified": false,
+      "notModified": true,
+      "notModifiedCompressed": true,
+      "range": true,
+      "compression": "br",
+      "cssBytes": 32816,
+      "cssBytesCompressed": 2726,
+      "cacheControl": "public, max-age=3600",
+      "memoryMb": 204
+    },
+    "tylix-rust": {
+      "version": "Tylix 3.1.0, rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "etag": "\"5ab4f4db1b256a5a\"",
+      "lastModified": false,
+      "notModified": true,
+      "notModifiedCompressed": true,
+      "range": true,
+      "compression": "br",
+      "cssBytes": 32816,
+      "cssBytesCompressed": 2726,
+      "cacheControl": "public, max-age=3600",
+      "memoryMb": 45
+    },
+    "tylix-go": {
+      "version": "Tylix 3.1.0, go1.27.4-X:nodwarf5",
+      "etag": "\"5ab4f4db1b256a5a\"",
+      "lastModified": false,
+      "notModified": true,
+      "notModifiedCompressed": true,
+      "range": true,
+      "compression": "br",
+      "cssBytes": 32816,
+      "cssBytesCompressed": 2726,
+      "cacheControl": "public, max-age=3600",
+      "memoryMb": 26
+    },
+    "adonis": {
+      "version": "@adonisjs/core 6.21.0, @adonisjs/static 1.1.1, Node v22.23.4",
+      "etag": "W/\"8030-1a29871b63d\"",
+      "lastModified": true,
+      "notModified": true,
+      "notModifiedCompressed": true,
+      "range": true,
+      "compression": null,
+      "cssBytes": 32816,
+      "cssBytesCompressed": 32816,
+      "cacheControl": "public, max-age=0",
+      "memoryMb": 236
+    },
+    "laravel": {
+      "version": "Laravel Framework 12.77.0, PHP 8.4.28-FPM, Apache/2.4.71 (Fedora Linux)",
+      "etag": "\"8030-663237d1df7dc\"",
+      "lastModified": true,
+      "notModified": true,
+      "notModifiedCompressed": false,
+      "range": true,
+      "compression": "br",
+      "cssBytes": 32816,
+      "cssBytesCompressed": 2711,
+      "cacheControl": null,
+      "memoryMb": 527
+    }
+  },
+  "results": [
+    {
+      "server": "tylix-node",
+      "scenario": "json",
+      "round": 2,
+      "rps": 7150,
+      "p50": 6.5,
+      "p99": 15.409,
+      "bytesPerResponse": 838,
+      "statuses": {
+        "200": 71549
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        5696,
+        7150,
+        7224
+      ]
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css",
+      "round": 2,
+      "rps": 5446,
+      "p50": 8.753,
+      "p99": 19.716,
+      "bytesPerResponse": 33721,
+      "statuses": {
+        "200": 54515
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        4548,
+        5446,
+        5528
+      ]
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css-br",
+      "round": 2,
+      "rps": 5623,
+      "p50": 8.454,
+      "p99": 19.523,
+      "bytesPerResponse": 3654,
+      "statuses": {
+        "200": 56322
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        5002,
+        5623,
+        5819
+      ]
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css-304",
+      "round": 2,
+      "rps": 6472,
+      "p50": 7.29,
+      "p99": 17.207,
+      "bytesPerResponse": 846,
+      "statuses": {
+        "304": 64784
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        5692,
+        6472,
+        6570
+      ]
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "photo",
+      "round": 2,
+      "rps": 2387,
+      "p50": 20.556,
+      "p99": 43.365,
+      "bytesPerResponse": 525173,
+      "statuses": {
+        "200": 23907
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        2137,
+        2387,
+        2406
+      ]
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "range",
+      "round": 3,
+      "rps": 696,
+      "p50": 68.794,
+      "p99": 164.807,
+      "bytesPerResponse": 1049514,
+      "statuses": {
+        "206": 6985
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        608,
+        701,
+        696
+      ]
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "json",
+      "round": 1,
+      "rps": 25728,
+      "p50": 1.706,
+      "p99": 6.453,
+      "bytesPerResponse": 790,
+      "statuses": {
+        "200": 257326
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        25728,
+        26171,
+        25661
+      ]
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css",
+      "round": 3,
+      "rps": 17519,
+      "p50": 2.633,
+      "p99": 7.946,
+      "bytesPerResponse": 33673,
+      "statuses": {
+        "200": 175247
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        18056,
+        16619,
+        17519
+      ]
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css-br",
+      "round": 3,
+      "rps": 19359,
+      "p50": 2.36,
+      "p99": 7.537,
+      "bytesPerResponse": 3606,
+      "statuses": {
+        "200": 193641
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        18726,
+        19712,
+        19359
+      ]
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css-304",
+      "round": 2,
+      "rps": 20402,
+      "p50": 2.199,
+      "p99": 7.291,
+      "bytesPerResponse": 798,
+      "statuses": {
+        "304": 204073
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        20048,
+        20402,
+        20553
+      ]
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "photo",
+      "round": 1,
+      "rps": 4745,
+      "p50": 10.387,
+      "p99": 21.19,
+      "bytesPerResponse": 525125,
+      "statuses": {
+        "200": 47538
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        4745,
+        4786,
+        4642
+      ]
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "range",
+      "round": 3,
+      "rps": 1217,
+      "p50": 39.601,
+      "p99": 80.241,
+      "bytesPerResponse": 1049466,
+      "statuses": {
+        "206": 12208
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        1214,
+        1229,
+        1217
+      ]
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "json",
+      "round": 1,
+      "rps": 14425,
+      "p50": 3.238,
+      "p99": 10.111,
+      "bytesPerResponse": 790,
+      "statuses": {
+        "200": 144303
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        14425,
+        14603,
+        14318
+      ]
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css",
+      "round": 1,
+      "rps": 10316,
+      "p50": 4.601,
+      "p99": 12.981,
+      "bytesPerResponse": 33673,
+      "statuses": {
+        "200": 103205
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        10316,
+        10358,
+        10264
+      ]
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css-br",
+      "round": 1,
+      "rps": 12025,
+      "p50": 3.868,
+      "p99": 11.198,
+      "bytesPerResponse": 3606,
+      "statuses": {
+        "200": 120329
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        12025,
+        12124,
+        11930
+      ]
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css-304",
+      "round": 1,
+      "rps": 12979,
+      "p50": 3.597,
+      "p99": 10.378,
+      "bytesPerResponse": 798,
+      "statuses": {
+        "304": 129910
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        12979,
+        13068,
+        12827
+      ]
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "photo",
+      "round": 2,
+      "rps": 3941,
+      "p50": 12.644,
+      "p99": 29.167,
+      "bytesPerResponse": 525125,
+      "statuses": {
+        "200": 39464
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        4091,
+        3941,
+        3900
+      ]
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "range",
+      "round": 3,
+      "rps": 1209,
+      "p50": 46.871,
+      "p99": 72.39,
+      "bytesPerResponse": 1049466,
+      "statuses": {
+        "206": 12151
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        1209,
+        1214,
+        1209
+      ]
+    },
+    {
+      "server": "adonis",
+      "scenario": "json",
+      "round": 3,
+      "rps": 2754,
+      "p50": 16.707,
+      "p99": 60.64,
+      "bytesPerResponse": 221,
+      "statuses": {
+        "200": 27590
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        2732,
+        2796,
+        2754
+      ]
+    },
+    {
+      "server": "adonis",
+      "scenario": "css",
+      "round": 3,
+      "rps": 1785,
+      "p50": 25.934,
+      "p99": 82.528,
+      "bytesPerResponse": 33111,
+      "statuses": {
+        "200": 17880
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        1864,
+        1689,
+        1785
+      ]
+    },
+    {
+      "server": "adonis",
+      "scenario": "css-br",
+      "round": 3,
+      "rps": 1879,
+      "p50": 25.857,
+      "p99": 67.388,
+      "bytesPerResponse": 33111,
+      "statuses": {
+        "200": 18807
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        1864,
+        1988,
+        1879
+      ]
+    },
+    {
+      "server": "adonis",
+      "scenario": "css-304",
+      "round": 2,
+      "rps": 3141,
+      "p50": 15.585,
+      "p99": 30.975,
+      "bytesPerResponse": 243,
+      "statuses": {
+        "304": 31443
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        3152,
+        3141,
+        2923
+      ]
+    },
+    {
+      "server": "adonis",
+      "scenario": "photo",
+      "round": 2,
+      "rps": 683,
+      "p50": 72.767,
+      "p99": 88.709,
+      "bytesPerResponse": 524572,
+      "statuses": {
+        "200": 6861
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        689,
+        683,
+        670
+      ]
+    },
+    {
+      "server": "adonis",
+      "scenario": "range",
+      "round": 1,
+      "rps": 357,
+      "p50": 133.433,
+      "p99": 257.595,
+      "bytesPerResponse": 1048914,
+      "statuses": {
+        "206": 3588
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        357,
+        357,
+        337
+      ]
+    },
+    {
+      "server": "laravel",
+      "scenario": "json",
+      "round": 2,
+      "rps": 213,
+      "p50": 231.547,
+      "p99": 289.497,
+      "bytesPerResponse": 290,
+      "statuses": {
+        "200": 2172
+      },
+      "errors": 0,
+      "unexpected": 0,
+      "rounds": [
+        212,
+        213,
+        215
+      ]
+    },
+    {
+      "server": "laravel",
+      "scenario": "css",
+      "round": 1,
+      "rps": 7962,
+      "p50": 5.116,
+      "p99": 29.039,
+      "bytesPerResponse": 33076,
+      "statuses": {
+        "200": 79686
+      },
+      "errors": 2,
+      "unexpected": 0,
+      "rounds": [
+        7962,
+        7972,
+        7943
+      ]
+    },
+    {
+      "server": "laravel",
+      "scenario": "css-br",
+      "round": 3,
+      "rps": 823,
+      "p50": 28.77,
+      "p99": 437.489,
+      "bytesPerResponse": 2995,
+      "statuses": {
+        "200": 8273
+      },
+      "errors": 2,
+      "unexpected": 0,
+      "rounds": [
+        820,
+        827,
+        823
+      ]
+    },
+    {
+      "server": "laravel",
+      "scenario": "css-304",
+      "round": 1,
+      "rps": 8829,
+      "p50": 4.63,
+      "p99": 24.144,
+      "bytesPerResponse": 200,
+      "statuses": {
+        "304": 88346
+      },
+      "errors": 5,
+      "unexpected": 0,
+      "rounds": [
+        8829,
+        8823,
+        9047
+      ]
+    },
+    {
+      "server": "laravel",
+      "scenario": "photo",
+      "round": 2,
+      "rps": 4975,
+      "p50": 5.476,
+      "p99": 74.246,
+      "bytesPerResponse": 524529,
+      "statuses": {
+        "200": 49812
+      },
+      "errors": 9,
+      "unexpected": 0,
+      "rounds": [
+        5087,
+        4975,
+        4743
+      ]
+    },
+    {
+      "server": "laravel",
+      "scenario": "range",
+      "round": 1,
+      "rps": 3464,
+      "p50": 8.857,
+      "p99": 102.072,
+      "bytesPerResponse": 1048871,
+      "statuses": {
+        "206": 34677
+      },
+      "errors": 14,
+      "unexpected": 0,
+      "rounds": [
+        3464,
+        3359,
+        3493
+      ]
+    }
+  ],
+  "runs": [
+    {
+      "server": "tylix-node",
+      "scenario": "json",
+      "round": 1,
+      "rps": 5696,
+      "p50": 8.258,
+      "p99": 19.425,
+      "bytesPerResponse": 838,
+      "statuses": {
+        "200": 57030
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css",
+      "round": 1,
+      "rps": 4548,
+      "p50": 10.377,
+      "p99": 24.798,
+      "bytesPerResponse": 33721,
+      "statuses": {
+        "200": 45533
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css-br",
+      "round": 1,
+      "rps": 5002,
+      "p50": 9.656,
+      "p99": 20.298,
+      "bytesPerResponse": 3654,
+      "statuses": {
+        "200": 50074
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css-304",
+      "round": 1,
+      "rps": 5692,
+      "p50": 8.431,
+      "p99": 17.974,
+      "bytesPerResponse": 846,
+      "statuses": {
+        "304": 56981
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "photo",
+      "round": 1,
+      "rps": 2137,
+      "p50": 23.035,
+      "p99": 48.598,
+      "bytesPerResponse": 525173,
+      "statuses": {
+        "200": 21431
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "range",
+      "round": 1,
+      "rps": 608,
+      "p50": 76.123,
+      "p99": 185.053,
+      "bytesPerResponse": 1049514,
+      "statuses": {
+        "206": 6118
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "json",
+      "round": 1,
+      "rps": 25728,
+      "p50": 1.706,
+      "p99": 6.453,
+      "bytesPerResponse": 790,
+      "statuses": {
+        "200": 257326
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css",
+      "round": 1,
+      "rps": 18056,
+      "p50": 2.571,
+      "p99": 7.712,
+      "bytesPerResponse": 33673,
+      "statuses": {
+        "200": 180635
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css-br",
+      "round": 1,
+      "rps": 18726,
+      "p50": 2.4,
+      "p99": 7.966,
+      "bytesPerResponse": 3606,
+      "statuses": {
+        "200": 187341
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css-304",
+      "round": 1,
+      "rps": 20048,
+      "p50": 2.27,
+      "p99": 7.296,
+      "bytesPerResponse": 798,
+      "statuses": {
+        "304": 200498
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "photo",
+      "round": 1,
+      "rps": 4745,
+      "p50": 10.387,
+      "p99": 21.19,
+      "bytesPerResponse": 525125,
+      "statuses": {
+        "200": 47538
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "range",
+      "round": 1,
+      "rps": 1214,
+      "p50": 39.583,
+      "p99": 80.41,
+      "bytesPerResponse": 1049466,
+      "statuses": {
+        "206": 12187
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "json",
+      "round": 1,
+      "rps": 14425,
+      "p50": 3.238,
+      "p99": 10.111,
+      "bytesPerResponse": 790,
+      "statuses": {
+        "200": 144303
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css",
+      "round": 1,
+      "rps": 10316,
+      "p50": 4.601,
+      "p99": 12.981,
+      "bytesPerResponse": 33673,
+      "statuses": {
+        "200": 103205
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css-br",
+      "round": 1,
+      "rps": 12025,
+      "p50": 3.868,
+      "p99": 11.198,
+      "bytesPerResponse": 3606,
+      "statuses": {
+        "200": 120329
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css-304",
+      "round": 1,
+      "rps": 12979,
+      "p50": 3.597,
+      "p99": 10.378,
+      "bytesPerResponse": 798,
+      "statuses": {
+        "304": 129910
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "photo",
+      "round": 1,
+      "rps": 4091,
+      "p50": 12.345,
+      "p99": 28.274,
+      "bytesPerResponse": 525125,
+      "statuses": {
+        "200": 40959
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "range",
+      "round": 1,
+      "rps": 1209,
+      "p50": 47.816,
+      "p99": 71.896,
+      "bytesPerResponse": 1049466,
+      "statuses": {
+        "206": 12144
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "json",
+      "round": 1,
+      "rps": 2732,
+      "p50": 16.647,
+      "p99": 64.247,
+      "bytesPerResponse": 221,
+      "statuses": {
+        "200": 27375
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "css",
+      "round": 1,
+      "rps": 1864,
+      "p50": 25.734,
+      "p99": 62.906,
+      "bytesPerResponse": 33111,
+      "statuses": {
+        "200": 18677
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "css-br",
+      "round": 1,
+      "rps": 1864,
+      "p50": 25.949,
+      "p99": 59.634,
+      "bytesPerResponse": 33111,
+      "statuses": {
+        "200": 18672
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "css-304",
+      "round": 1,
+      "rps": 3152,
+      "p50": 15.761,
+      "p99": 26.209,
+      "bytesPerResponse": 243,
+      "statuses": {
+        "304": 31566
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "photo",
+      "round": 1,
+      "rps": 689,
+      "p50": 71.946,
+      "p99": 86.385,
+      "bytesPerResponse": 524572,
+      "statuses": {
+        "200": 6923
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "range",
+      "round": 1,
+      "rps": 357,
+      "p50": 133.433,
+      "p99": 257.595,
+      "bytesPerResponse": 1048914,
+      "statuses": {
+        "206": 3588
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "json",
+      "round": 1,
+      "rps": 212,
+      "p50": 233.293,
+      "p99": 283.411,
+      "bytesPerResponse": 290,
+      "statuses": {
+        "200": 2166
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "css",
+      "round": 1,
+      "rps": 7962,
+      "p50": 5.116,
+      "p99": 29.039,
+      "bytesPerResponse": 33076,
+      "statuses": {
+        "200": 79686
+      },
+      "errors": 2,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "css-br",
+      "round": 1,
+      "rps": 820,
+      "p50": 25.729,
+      "p99": 388.017,
+      "bytesPerResponse": 2995,
+      "statuses": {
+        "200": 8235
+      },
+      "errors": 2,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "css-304",
+      "round": 1,
+      "rps": 8829,
+      "p50": 4.63,
+      "p99": 24.144,
+      "bytesPerResponse": 200,
+      "statuses": {
+        "304": 88346
+      },
+      "errors": 5,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "photo",
+      "round": 1,
+      "rps": 5087,
+      "p50": 5.556,
+      "p99": 65.4,
+      "bytesPerResponse": 524529,
+      "statuses": {
+        "200": 50935
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "range",
+      "round": 1,
+      "rps": 3464,
+      "p50": 8.857,
+      "p99": 102.072,
+      "bytesPerResponse": 1048871,
+      "statuses": {
+        "206": 34677
+      },
+      "errors": 14,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "json",
+      "round": 2,
+      "rps": 7150,
+      "p50": 6.5,
+      "p99": 15.409,
+      "bytesPerResponse": 838,
+      "statuses": {
+        "200": 71549
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css",
+      "round": 2,
+      "rps": 5446,
+      "p50": 8.753,
+      "p99": 19.716,
+      "bytesPerResponse": 33721,
+      "statuses": {
+        "200": 54515
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css-br",
+      "round": 2,
+      "rps": 5623,
+      "p50": 8.454,
+      "p99": 19.523,
+      "bytesPerResponse": 3654,
+      "statuses": {
+        "200": 56322
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css-304",
+      "round": 2,
+      "rps": 6472,
+      "p50": 7.29,
+      "p99": 17.207,
+      "bytesPerResponse": 846,
+      "statuses": {
+        "304": 64784
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "photo",
+      "round": 2,
+      "rps": 2387,
+      "p50": 20.556,
+      "p99": 43.365,
+      "bytesPerResponse": 525173,
+      "statuses": {
+        "200": 23907
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "range",
+      "round": 2,
+      "rps": 701,
+      "p50": 67.269,
+      "p99": 160.392,
+      "bytesPerResponse": 1049514,
+      "statuses": {
+        "206": 7044
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "json",
+      "round": 2,
+      "rps": 26171,
+      "p50": 1.664,
+      "p99": 6.299,
+      "bytesPerResponse": 790,
+      "statuses": {
+        "200": 261739
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css",
+      "round": 2,
+      "rps": 16619,
+      "p50": 2.802,
+      "p99": 8.699,
+      "bytesPerResponse": 33673,
+      "statuses": {
+        "200": 166269
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css-br",
+      "round": 2,
+      "rps": 19712,
+      "p50": 2.293,
+      "p99": 7.708,
+      "bytesPerResponse": 3606,
+      "statuses": {
+        "200": 197154
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css-304",
+      "round": 2,
+      "rps": 20402,
+      "p50": 2.199,
+      "p99": 7.291,
+      "bytesPerResponse": 798,
+      "statuses": {
+        "304": 204073
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "photo",
+      "round": 2,
+      "rps": 4786,
+      "p50": 10.353,
+      "p99": 20.174,
+      "bytesPerResponse": 525125,
+      "statuses": {
+        "200": 47906
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "range",
+      "round": 2,
+      "rps": 1229,
+      "p50": 39.327,
+      "p99": 79.263,
+      "bytesPerResponse": 1049466,
+      "statuses": {
+        "206": 12334
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "json",
+      "round": 2,
+      "rps": 14603,
+      "p50": 3.212,
+      "p99": 9.765,
+      "bytesPerResponse": 790,
+      "statuses": {
+        "200": 146118
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css",
+      "round": 2,
+      "rps": 10358,
+      "p50": 4.57,
+      "p99": 12.948,
+      "bytesPerResponse": 33673,
+      "statuses": {
+        "200": 103707
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css-br",
+      "round": 2,
+      "rps": 12124,
+      "p50": 3.849,
+      "p99": 11.297,
+      "bytesPerResponse": 3606,
+      "statuses": {
+        "200": 121353
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css-304",
+      "round": 2,
+      "rps": 13068,
+      "p50": 3.591,
+      "p99": 10.381,
+      "bytesPerResponse": 798,
+      "statuses": {
+        "304": 130784
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "photo",
+      "round": 2,
+      "rps": 3941,
+      "p50": 12.644,
+      "p99": 29.167,
+      "bytesPerResponse": 525125,
+      "statuses": {
+        "200": 39464
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "range",
+      "round": 2,
+      "rps": 1214,
+      "p50": 46.915,
+      "p99": 71.39,
+      "bytesPerResponse": 1049466,
+      "statuses": {
+        "206": 12182
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "json",
+      "round": 2,
+      "rps": 2796,
+      "p50": 16.496,
+      "p99": 57.762,
+      "bytesPerResponse": 221,
+      "statuses": {
+        "200": 27988
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "css",
+      "round": 2,
+      "rps": 1689,
+      "p50": 27.005,
+      "p99": 83.085,
+      "bytesPerResponse": 33111,
+      "statuses": {
+        "200": 16929
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "css-br",
+      "round": 2,
+      "rps": 1988,
+      "p50": 25.072,
+      "p99": 35.776,
+      "bytesPerResponse": 33111,
+      "statuses": {
+        "200": 19905
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "css-304",
+      "round": 2,
+      "rps": 3141,
+      "p50": 15.585,
+      "p99": 30.975,
+      "bytesPerResponse": 243,
+      "statuses": {
+        "304": 31443
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "photo",
+      "round": 2,
+      "rps": 683,
+      "p50": 72.767,
+      "p99": 88.709,
+      "bytesPerResponse": 524572,
+      "statuses": {
+        "200": 6861
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "range",
+      "round": 2,
+      "rps": 357,
+      "p50": 135.036,
+      "p99": 253.281,
+      "bytesPerResponse": 1048914,
+      "statuses": {
+        "206": 3605
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "json",
+      "round": 2,
+      "rps": 213,
+      "p50": 231.547,
+      "p99": 289.497,
+      "bytesPerResponse": 290,
+      "statuses": {
+        "200": 2172
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "css",
+      "round": 2,
+      "rps": 7972,
+      "p50": 5.04,
+      "p99": 31.445,
+      "bytesPerResponse": 33076,
+      "statuses": {
+        "200": 79810
+      },
+      "errors": 4,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "css-br",
+      "round": 2,
+      "rps": 827,
+      "p50": 30.522,
+      "p99": 394.774,
+      "bytesPerResponse": 2995,
+      "statuses": {
+        "200": 8312
+      },
+      "errors": 5,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "css-304",
+      "round": 2,
+      "rps": 8823,
+      "p50": 4.719,
+      "p99": 21.011,
+      "bytesPerResponse": 200,
+      "statuses": {
+        "304": 88277
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "photo",
+      "round": 2,
+      "rps": 4975,
+      "p50": 5.476,
+      "p99": 74.246,
+      "bytesPerResponse": 524529,
+      "statuses": {
+        "200": 49812
+      },
+      "errors": 9,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "range",
+      "round": 2,
+      "rps": 3359,
+      "p50": 9.353,
+      "p99": 107.767,
+      "bytesPerResponse": 1048871,
+      "statuses": {
+        "206": 33627
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "json",
+      "round": 3,
+      "rps": 7224,
+      "p50": 6.459,
+      "p99": 14.975,
+      "bytesPerResponse": 838,
+      "statuses": {
+        "200": 72277
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css",
+      "round": 3,
+      "rps": 5528,
+      "p50": 8.587,
+      "p99": 19.225,
+      "bytesPerResponse": 33721,
+      "statuses": {
+        "200": 55321
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css-br",
+      "round": 3,
+      "rps": 5819,
+      "p50": 8.205,
+      "p99": 17.525,
+      "bytesPerResponse": 3654,
+      "statuses": {
+        "200": 58240
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "css-304",
+      "round": 3,
+      "rps": 6570,
+      "p50": 7.199,
+      "p99": 16.03,
+      "bytesPerResponse": 846,
+      "statuses": {
+        "304": 65739
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "photo",
+      "round": 3,
+      "rps": 2406,
+      "p50": 20.331,
+      "p99": 42.993,
+      "bytesPerResponse": 525173,
+      "statuses": {
+        "200": 24119
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-node",
+      "scenario": "range",
+      "round": 3,
+      "rps": 696,
+      "p50": 68.794,
+      "p99": 164.807,
+      "bytesPerResponse": 1049514,
+      "statuses": {
+        "206": 6985
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "json",
+      "round": 3,
+      "rps": 25661,
+      "p50": 1.71,
+      "p99": 6.322,
+      "bytesPerResponse": 790,
+      "statuses": {
+        "200": 256680
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css",
+      "round": 3,
+      "rps": 17519,
+      "p50": 2.633,
+      "p99": 7.946,
+      "bytesPerResponse": 33673,
+      "statuses": {
+        "200": 175247
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css-br",
+      "round": 3,
+      "rps": 19359,
+      "p50": 2.36,
+      "p99": 7.537,
+      "bytesPerResponse": 3606,
+      "statuses": {
+        "200": 193641
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "css-304",
+      "round": 3,
+      "rps": 20553,
+      "p50": 2.179,
+      "p99": 7,
+      "bytesPerResponse": 798,
+      "statuses": {
+        "304": 205583
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "photo",
+      "round": 3,
+      "rps": 4642,
+      "p50": 10.582,
+      "p99": 22.102,
+      "bytesPerResponse": 525125,
+      "statuses": {
+        "200": 46464
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-rust",
+      "scenario": "range",
+      "round": 3,
+      "rps": 1217,
+      "p50": 39.601,
+      "p99": 80.241,
+      "bytesPerResponse": 1049466,
+      "statuses": {
+        "206": 12208
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "json",
+      "round": 3,
+      "rps": 14318,
+      "p50": 3.245,
+      "p99": 10.128,
+      "bytesPerResponse": 790,
+      "statuses": {
+        "200": 143242
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css",
+      "round": 3,
+      "rps": 10264,
+      "p50": 4.605,
+      "p99": 13.069,
+      "bytesPerResponse": 33673,
+      "statuses": {
+        "200": 102697
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css-br",
+      "round": 3,
+      "rps": 11930,
+      "p50": 3.898,
+      "p99": 11.661,
+      "bytesPerResponse": 3606,
+      "statuses": {
+        "200": 119339
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "css-304",
+      "round": 3,
+      "rps": 12827,
+      "p50": 3.637,
+      "p99": 10.649,
+      "bytesPerResponse": 798,
+      "statuses": {
+        "304": 128310
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "photo",
+      "round": 3,
+      "rps": 3900,
+      "p50": 12.827,
+      "p99": 29.917,
+      "bytesPerResponse": 525125,
+      "statuses": {
+        "200": 39055
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "tylix-go",
+      "scenario": "range",
+      "round": 3,
+      "rps": 1209,
+      "p50": 46.871,
+      "p99": 72.39,
+      "bytesPerResponse": 1049466,
+      "statuses": {
+        "206": 12151
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "json",
+      "round": 3,
+      "rps": 2754,
+      "p50": 16.707,
+      "p99": 60.64,
+      "bytesPerResponse": 221,
+      "statuses": {
+        "200": 27590
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "css",
+      "round": 3,
+      "rps": 1785,
+      "p50": 25.934,
+      "p99": 82.528,
+      "bytesPerResponse": 33111,
+      "statuses": {
+        "200": 17880
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "css-br",
+      "round": 3,
+      "rps": 1879,
+      "p50": 25.857,
+      "p99": 67.388,
+      "bytesPerResponse": 33111,
+      "statuses": {
+        "200": 18807
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "css-304",
+      "round": 3,
+      "rps": 2923,
+      "p50": 16.649,
+      "p99": 31.705,
+      "bytesPerResponse": 243,
+      "statuses": {
+        "304": 29260
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "photo",
+      "round": 3,
+      "rps": 670,
+      "p50": 73.873,
+      "p99": 108.747,
+      "bytesPerResponse": 524572,
+      "statuses": {
+        "200": 6717
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "adonis",
+      "scenario": "range",
+      "round": 3,
+      "rps": 337,
+      "p50": 132.223,
+      "p99": 256.782,
+      "bytesPerResponse": 1048914,
+      "statuses": {
+        "206": 3393
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "json",
+      "round": 3,
+      "rps": 215,
+      "p50": 230.289,
+      "p99": 276.002,
+      "bytesPerResponse": 290,
+      "statuses": {
+        "200": 2196
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "css",
+      "round": 3,
+      "rps": 7943,
+      "p50": 5.093,
+      "p99": 29.741,
+      "bytesPerResponse": 33076,
+      "statuses": {
+        "200": 79514
+      },
+      "errors": 8,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "css-br",
+      "round": 3,
+      "rps": 823,
+      "p50": 28.77,
+      "p99": 437.489,
+      "bytesPerResponse": 2995,
+      "statuses": {
+        "200": 8273
+      },
+      "errors": 2,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "css-304",
+      "round": 3,
+      "rps": 9047,
+      "p50": 4.517,
+      "p99": 22.866,
+      "bytesPerResponse": 200,
+      "statuses": {
+        "304": 90608
+      },
+      "errors": 2,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "photo",
+      "round": 3,
+      "rps": 4743,
+      "p50": 6.848,
+      "p99": 71.164,
+      "bytesPerResponse": 524529,
+      "statuses": {
+        "200": 47490
+      },
+      "errors": 0,
+      "unexpected": 0
+    },
+    {
+      "server": "laravel",
+      "scenario": "range",
+      "round": 3,
+      "rps": 3493,
+      "p50": 7.923,
+      "p99": 107.826,
+      "bytesPerResponse": 1048871,
+      "statuses": {
+        "206": 34987
+      },
+      "errors": 5,
+      "unexpected": 0
+    }
+  ]
+}

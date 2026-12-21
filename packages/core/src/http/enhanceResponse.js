@@ -209,6 +209,10 @@ export class TylixResponse extends http.ServerResponse {
       (typeof chunk === 'string' || Buffer.isBuffer(chunk)) &&
       !this.headersSent &&
       this.compressMinBytes &&
+      // A static file (staticFiles.js in @tylix/cli) is compressed there,
+      // or not at all.
+      !this.getHeader('Content-Range') &&
+      !this.getHeader('Accept-Ranges') &&
       chunk.length >= this.compressMinBytes &&
       isHtml(this.getHeader('Content-Type'))
     ) {

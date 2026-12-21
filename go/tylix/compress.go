@@ -61,9 +61,15 @@ type pieceWriter interface {
 
 func newEncoder(encoding string, out io.Writer) pieceWriter {
 	if encoding == "br" {
-		return brotli.NewWriterLevel(out, brotliQuality)
+		return newBrotli(out, brotliQuality)
 	}
-	w, _ := gzip.NewWriterLevel(out, gzipLevel)
+	return newGzip(out, gzipLevel)
+}
+
+func newBrotli(out io.Writer, quality int) pieceWriter { return brotli.NewWriterLevel(out, quality) }
+
+func newGzip(out io.Writer, level int) pieceWriter {
+	w, _ := gzip.NewWriterLevel(out, level)
 	return w
 }
 
@@ -71,7 +77,9 @@ func newEncoder(encoding string, out io.Writer) pieceWriter {
 // @tylix/core does (res.json(), and an HTML body ended in one piece):
 // brotli (quality 4) when accepted, else gzip (level 5).
 func compressBody(res *response, r *http.Request, minBytes int) {
-	if minBytes == 0 || res.stream != nil || res.header.Get("Content-Encoding") != "" || len(res.body) < minBytes {
+	// A static file (static.go) is compressed there, or not at all.
+	if minBytes == 0 || res.stream != nil || res.header.Get("Content-Encoding") != "" || res.header.Get("Accept-Ranges") != "" ||
+		res.header.Get("Content-Range") != "" || len(res.body) < minBytes {
 		return
 	}
 	if contentType := res.header.Get("Content-Type"); contentType != "application/json" && !isHTML(contentType) {

@@ -17,6 +17,31 @@ pub struct Asset {
     pub immutable: bool,
 }
 
+/// Where a static file's bytes are.
+#[derive(Debug, Clone)]
+pub enum AssetSource {
+    /// A file on disk, to read (or stream) when it is sent. `modified` and
+    /// `size` tell whether a copy kept from before is still current.
+    File {
+        path: PathBuf,
+        size: u64,
+        modified: Option<std::time::SystemTime>,
+    },
+    /// A file from a pack, already in memory.
+    Bytes(Vec<u8>),
+}
+
+/// A static file found for a URL, not yet read.
+#[derive(Debug, Clone)]
+pub struct LocatedAsset {
+    pub source: AssetSource,
+    pub content_type: &'static str,
+    /// A hosted frontend's build file (`dist/client`).
+    pub client: bool,
+    /// A Vite-fingerprinted file under `/assets/`.
+    pub immutable: bool,
+}
+
 /// The content type for a file name, by extension (MIME_TYPES in
 /// packages/cli/src/utils/mime.js): `application/octet-stream` otherwise.
 pub fn content_type_for(name: &str) -> &'static str {
@@ -165,8 +190,25 @@ impl Assets {
         Self { mounts }
     }
 
-    /// The file for a request path (no query string), if there is one.
+    /// The file for a request path (no query string), if there is one,
+    /// read into memory.
     pub fn get(&self, url_path: &str) -> Option<Asset> {
+        let located = self.locate(url_path)?;
+        let bytes = match located.source {
+            AssetSource::Bytes(bytes) => bytes,
+            AssetSource::File { path, .. } => fs::read(path).ok()?,
+        };
+        Some(Asset {
+            bytes,
+            content_type: located.content_type,
+            client: located.client,
+            immutable: located.immutable,
+        })
+    }
+
+    /// The file for a request path (no query string), if there is one: a
+    /// file on disk is found, not read.
+    pub fn locate(&self, url_path: &str) -> Option<LocatedAsset> {
         for mount in &self.mounts {
             let Some(rest) = url_path.strip_prefix(mount.prefix.as_str()) else {
                 continue;
@@ -193,16 +235,24 @@ impl Assets {
                 Root::Dir(dir) => {
                     let file = dir.join(&relative);
                     match fs::metadata(&file) {
-                        Ok(meta) if meta.is_file() => fs::read(&file).ok(),
+                        Ok(meta) if meta.is_file() => Some(AssetSource::File {
+                            path: file,
+                            size: meta.len(),
+                            modified: meta.modified().ok(),
+                        }),
                         _ => None,
                     }
                 }
-                Root::Pack(pack, root) => pack.read(&format!("{root}{relative}")).ok().flatten(),
+                Root::Pack(pack, root) => pack
+                    .read(&format!("{root}{relative}"))
+                    .ok()
+                    .flatten()
+                    .map(AssetSource::Bytes),
             };
             match found {
-                Some(bytes) => {
-                    return Some(Asset {
-                        bytes,
+                Some(source) => {
+                    return Some(LocatedAsset {
+                        source,
                         content_type: content_type_for(&relative),
                         client,
                         immutable: client && url_path.starts_with("/assets/"),

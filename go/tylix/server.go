@@ -277,6 +277,7 @@ type server struct {
 	router       *Router
 	pages        *pages.Bundle
 	assets       *pages.Assets
+	static       staticFiles
 	checks       []namedCheck
 	started      time.Time
 	maintenance  *maintenance
@@ -1200,16 +1201,7 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 				return s.metrics(info, r)
 			}
 		}
-		if asset, ok := s.assets.Get(info.Path); ok {
-			res := htmlResponse(200, asset.ContentType, asset.Bytes)
-			// A hosted frontend's files: Vite fingerprints /assets/, so
-			// those are cached for good (as Node's frontend host does).
-			switch {
-			case asset.Immutable:
-				res.header.Set("Cache-Control", "public, max-age=31536000, immutable")
-			case s.config.Production || asset.Client:
-				res.header.Set("Cache-Control", "public, max-age=3600")
-			}
+		if res := s.static.respond(s.assets, info, r, s.config.CompressMinBytes, s.config.Production); res != nil {
 			return res
 		}
 		// router.redirects of a hosted frontend: after its files, before the

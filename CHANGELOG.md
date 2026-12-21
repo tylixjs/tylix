@@ -23,7 +23,34 @@ All Tylix packages share one version number and are released together.
   each piece flushed, so the head still reaches the browser first.
   `compression: false` turns it off. `res.html(text)` sends an HTML
   document in Node routes.
+- **Static files are cached and revalidated**, on Node, Rust and Go, the
+  same way on each (`contract/http`, the `http.static.*` cases), for
+  `public/`, the `/_tylix/` package files and a hosted frontend's build:
+  - an `ETag` from the file's contents, and `If-None-Match` answers
+    `304 Not Modified`;
+  - `Range` requests (one range) answer `206`, with `If-Range`, so video
+    and audio seek and downloads resume;
+  - a stylesheet linked with its `?v=` version is cached for a year
+    (`immutable`);
+  - text files (CSS, JS, JSON, SVG, ...) are compressed with Brotli or
+    gzip once per version and the copy kept;
+  - files up to 1 MB are kept in memory; bigger ones stream from disk.
+- `bench/frameworks`: Tylix (Node, Rust, Go) against Laravel and AdonisJS
+  on static files and a JSON route, one CPU core each. Results in
+  `bench/frameworks/README.md`.
 - The starter home page shows a large Tylix 3 badge.
+
+### Performance
+- **`tylix start` answers about 50% more requests a second, and 80% more
+  for static files** (Node, one core: a JSON route 4,500 → 6,600, a CSS
+  file 3,050 → 5,550). Translations from `app/lang` were listed and
+  checked on every request, static files included; production now reads
+  them once. A static file's `stat` is kept for a second in production,
+  so a replaced file is picked up within a second.
+- **Big files are sent faster.** Rust sends a file kept in memory without
+  copying it and reads a streamed one 256 KB at a time on the blocking
+  pool (1 MB ranges: 70% more per second); Go hands a streamed file to
+  the kernel (`sendfile`); Node reads 256 KB at a time (from 64 KB).
 
 ## 3.1.0
 

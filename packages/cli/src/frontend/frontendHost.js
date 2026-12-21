@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { buildDebugPayload, renderDebugPage } from '@tylix/core'
 import { FRONTEND_DRIVERS, resolveFrontendConfig, resolveViewsDir } from '@tylix/shared'
 import { MIME_TYPES } from '../utils/mime.js'
+import { staticFiles } from '../server/staticFiles.js'
 import { OVERLAY_SCRIPT } from '../devOverlay.js'
 import { createProjectImporter, resolveFromProject } from './importFromProject.js'
 import { readFileSync } from 'node:fs'
@@ -539,13 +540,12 @@ async function createProductionHost(baseDir, { config, adapter, extraHead = '' }
       }
       if (!stat.isFile()) return false
 
-      res.setHeader('Content-Type', MIME_TYPES[path.extname(filePath)] || 'application/octet-stream')
-      // Vite fingerprints everything under assets/, so it never changes.
-      res.setHeader(
-        'Cache-Control',
-        urlPath.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
-      )
-      res.end(req.method === 'HEAD' ? undefined : await fs.readFile(filePath))
+      await staticFiles.send(req, res, filePath, stat, {
+        contentType: MIME_TYPES[path.extname(filePath)] || 'application/octet-stream',
+        // Vite fingerprints everything under assets/, so it never changes.
+        cacheControl: urlPath.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
+        versioned: true,
+      })
       return true
     },
     async serveHtml(req, res, { session = null, load, notFound = false } = {}) {
