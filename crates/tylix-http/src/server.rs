@@ -20,7 +20,7 @@ use tylix_core::{AppConfig, Env, describe_status};
 use tylix_pages::{Assets, Bundle, Pack, Props};
 
 use crate::body::read_body;
-use crate::compress::compress_json;
+use crate::compress::{compress_body, compress_stream};
 use crate::config::{AccessLog, CspMode, ServerConfig, origin_of};
 use crate::error::{Failure, failure_response};
 use crate::frontend::{Frontend, serialize_for_script};
@@ -1032,7 +1032,11 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
     {
         res.headers_mut().insert(header::CACHE_CONTROL, value);
     }
-    let res = compress_json(res, &request_headers, shared.config.compress_min_bytes).await;
+    let res = if res.extensions().get::<Streamed>().is_some() {
+        compress_stream(res, &request_headers, shared.config.compress_min_bytes)
+    } else {
+        compress_body(res, &request_headers, shared.config.compress_min_bytes).await
+    };
     if res.extensions().get::<Streamed>().is_some() {
         let (parts, body) = res.into_parts();
         let guard = LogOnEnd {

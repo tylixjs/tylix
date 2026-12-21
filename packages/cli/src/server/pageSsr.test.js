@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { Router } from '@tylix/core'
+import http from 'node:http'
+import zlib from 'node:zlib'
+import { Router, Server } from '@tylix/core'
 import * as compiler from '@tylix/compiler'
 import { buildPageBundle, loadPageBundle, pageRenderSettings } from './pageBundle.js'
 import { registerBundleRoutes, registerPageRoutes } from './createApp.js'
@@ -197,6 +199,62 @@ test('translations: the server renders in the visitor\'s locale, from the bundle
     await fs.writeFile(path.join(dir, 'app/lang/fr.json'), JSON.stringify({ hi: 'Salut' }))
     assert.equal((await loadPageBundle(dir, { settings })).status, 'stale')
   } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a streamed server render is compressed piece by piece; a whole page in one piece', async () => {
+  const dir = await makeApp()
+  let httpServer
+  try {
+    const settings = await pageRenderSettings(dir, { ssr: true })
+    await buildPageBundle(dir, { settings })
+    const { bundle } = await loadPageBundle(dir, { settings })
+    const router = apiRouter()
+    registerBundleRoutes(router, bundle, { ssr: createPageSsr(router, { production: true }), compiler })
+    httpServer = new Server(router).listen(0)
+    await new Promise((resolve) => (httpServer.listening ? resolve() : httpServer.once('listening', resolve)))
+    const { port } = httpServer.address()
+
+    // Each piece decodes as it arrives.
+    const fetchPage = (headers) =>
+      new Promise((resolve, reject) => {
+        http
+          .get({ host: '127.0.0.1', port, path: '/', headers: { accept: 'text/html', ...headers }, agent: false }, (res) => {
+            const encoding = res.headers['content-encoding']
+            const decoded = encoding === 'br' ? res.pipe(zlib.createBrotliDecompress()) : encoding === 'gzip' ? res.pipe(zlib.createGunzip()) : res
+            const pieces = []
+            decoded.on('data', (c) => pieces.push(c.toString()))
+            decoded.on('end', () => resolve({ headers: res.headers, pieces, body: pieces.join('') }))
+            decoded.on('error', reject)
+          })
+          .on('error', reject)
+      })
+
+    for (const encoding of ['br', 'gzip']) {
+      const page = await fetchPage({ 'accept-encoding': encoding, cookie: 'who=Ann', 'sec-fetch-mode': 'navigate' })
+      assert.equal(page.headers['content-encoding'], encoding)
+      assert.equal(page.headers.vary, 'Accept-Encoding')
+      assert.equal(page.headers['x-accel-buffering'], 'no')
+      assert.match(page.body, /^<!DOCTYPE html>/i)
+      assert.match(page.body, /<h1 id="greeting">Hello Ann<\/h1>/)
+      assert.match(page.body, /<\/html>\s*$/)
+      assert.ok(page.pieces.length >= 3, `the pieces were held back (${page.pieces.length})`)
+      assert.doesNotMatch(page.pieces[0], /<div id="app">/)
+    }
+
+    // Client navigation gets the whole document in one piece, compressed.
+    const nav = await fetchPage({ 'accept-encoding': 'br', 'x-tylix-navigation': '1' })
+    assert.equal(nav.headers['content-encoding'], 'br')
+    assert.ok(Number(nav.headers['content-length']) > 0)
+    assert.match(nav.body, /<div id="app"><\/div>/)
+
+    // Not accepted: as before.
+    const plain = await fetchPage({ cookie: 'who=Ann', 'sec-fetch-mode': 'navigate' })
+    assert.equal(plain.headers['content-encoding'], undefined)
+    assert.match(plain.body, /Hello Ann/)
+  } finally {
+    httpServer?.close()
     await fs.rm(dir, { recursive: true, force: true })
   }
 })

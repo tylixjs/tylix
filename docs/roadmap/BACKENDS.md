@@ -338,7 +338,7 @@ backend) is in RFC 0002, "Commands". In short:
 | `HttpError` / `abort(status, message)` and the error body | ✓ | ✓ | ✓ G1 | J1 |
 | Security headers, CSP (report / enforce), HSTS behind a trusted proxy | ✓ | ✓ | ✓ G1 | J1 |
 | Trust proxy, client IP | ✓ | ✓ | ✓ G1 | J1 |
-| JSON compression | ✓ | ✓ | ✓ G1 | J1 |
+| JSON and HTML compression (streamed pages piece by piece, cases `http.compression.page-*`, `ssr.streamed-*`; HTML since 2026-12-21) | ✓ | ✓ | ✓ | J1 |
 | Error pages (`errors/<status>`, `4xx`, `5xx`, built-in) | ✓ | ✓ | ✓ G1 | J1 |
 | Status page, maintenance mode (file, allow list, bypass, open tabs follow) | ✓ | ✓ | ✓ G1 | J1 |
 | `/health`, `/ready` | ✓ | ✓ | ✓ G1 | J1 |

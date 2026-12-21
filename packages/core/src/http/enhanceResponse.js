@@ -28,25 +28,67 @@ function serializeCookie(name, value, options = {}) {
 // The response helpers (res.status, res.json, res.send, res.cookie,
 // res.clearCookie). The Tylix server defines them once on its response
 // class; enhanceResponse() adds them to any other response object.
-// JSON bodies at least this big are compressed when the client accepts
-// it (the server turns this on per response; see Server's compression).
-// Brotli at a low quality and gzip at level 5 compress well at a small
-// CPU cost, since this runs on every such response.
-function compress(res, text) {
-  const minBytes = res.compressMinBytes
-  if (!minBytes || text.length < minBytes || res.getHeader('Content-Encoding')) return null
+// JSON and HTML bodies at least this big are compressed when the client
+// accepts it (the server turns this on per response; see Server's
+// compression). Brotli at a low quality and gzip at level 5 compress well
+// at a small CPU cost, since this runs on every such response.
+const BROTLI_QUALITY = 4
+const GZIP_LEVEL = 5
+
+// The encoding to send this response with: 'br' when the request accepts
+// it, else 'gzip', else null. Null too when compression is off or the
+// response is encoded already. Sets Vary, since the answer depends on
+// Accept-Encoding.
+export function responseEncoding(res) {
+  if (!res.compressMinBytes || res.getHeader('Content-Encoding')) return null
   const accepted = String(res.req?.headers['accept-encoding'] ?? '')
   res.setHeader('Vary', 'Accept-Encoding')
-  if (/\bbr\b/.test(accepted)) {
+  if (/\bbr\b/.test(accepted)) return 'br'
+  if (/\bgzip\b/.test(accepted)) return 'gzip'
+  return null
+}
+
+// A compressing stream for a response sent in pieces (a streamed page).
+// flushPiece() pushes out what was written so far, so each piece reaches
+// the browser as it would uncompressed.
+export function createResponseEncoder(encoding) {
+  const encoder =
+    encoding === 'br'
+      ? zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY } })
+      : zlib.createGzip({ level: GZIP_LEVEL })
+  encoder.flushPiece = () =>
+    encoding === 'br' ? encoder.flush(zlib.constants.BROTLI_OPERATION_FLUSH) : encoder.flush(zlib.constants.Z_SYNC_FLUSH)
+  return encoder
+}
+
+function compress(res, text) {
+  if (!res.compressMinBytes || text.length < res.compressMinBytes) return null
+  const encoding = responseEncoding(res)
+  if (encoding === 'br') {
     return {
-      encoding: 'br',
+      encoding,
       body: zlib.brotliCompressSync(text, {
-        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: text.length },
+        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: text.length },
       }),
     }
   }
-  if (/\bgzip\b/.test(accepted)) return { encoding: 'gzip', body: zlib.gzipSync(text, { level: 5 }) }
+  if (encoding === 'gzip') return { encoding, body: zlib.gzipSync(text, { level: GZIP_LEVEL }) }
   return null
+}
+
+// Ends the response with `text`, compressed when compress() says so, and
+// its Content-Length.
+function endText(res, text) {
+  const compressed = compress(res, text)
+  if (compressed) {
+    res.setHeader('Content-Encoding', compressed.encoding)
+    res.setHeader('Content-Length', compressed.body.length)
+    res.end(res.req?.method === 'HEAD' ? undefined : compressed.body)
+    return res
+  }
+  res.setHeader('Content-Length', Buffer.byteLength(text))
+  res.end(text)
+  return res
 }
 
 const DOWNLOAD_TYPES = {
@@ -79,16 +121,14 @@ const helpers = {
       this.end()
       return this
     }
-    const compressed = compress(this, text)
-    if (compressed) {
-      this.setHeader('Content-Encoding', compressed.encoding)
-      this.setHeader('Content-Length', compressed.body.length)
-      this.end(this.req?.method === 'HEAD' ? undefined : compressed.body)
-      return this
-    }
-    this.setHeader('Content-Length', Buffer.byteLength(text))
-    this.end(text)
-    return this
+    return endText(this, text)
+  },
+
+  // An HTML document, compressed like res.json(). Keeps a Content-Type the
+  // route set (text/html when none).
+  html(text) {
+    if (!this.getHeader('Content-Type')) this.setHeader('Content-Type', 'text/html')
+    return endText(this, String(text))
   },
 
   send(data) {
@@ -156,8 +196,33 @@ const helpers = {
   },
 }
 
-// The response class the Tylix server creates its responses with.
-export class TylixResponse extends http.ServerResponse {}
+const isHtml = (type) => /^text\/html\b/i.test(String(type ?? ''))
+
+// The response class the Tylix server creates its responses with. An HTML
+// document ended in one piece (res.end(html), as pages, error pages and the
+// maintenance page are sent) is compressed like res.json(), as the Rust
+// and Go servers do for every text/html response. A response written in
+// pieces (a streamed page) has sent its headers by then and is left alone.
+export class TylixResponse extends http.ServerResponse {
+  end(chunk, ...rest) {
+    if (
+      (typeof chunk === 'string' || Buffer.isBuffer(chunk)) &&
+      !this.headersSent &&
+      this.compressMinBytes &&
+      chunk.length >= this.compressMinBytes &&
+      isHtml(this.getHeader('Content-Type'))
+    ) {
+      const compressed = compress(this, chunk)
+      if (compressed) {
+        this.setHeader('Content-Encoding', compressed.encoding)
+        this.setHeader('Content-Length', compressed.body.length)
+        // A string's encoding argument doesn't apply to the compressed bytes.
+        return super.end(compressed.body, ...rest.filter((arg) => typeof arg === 'function'))
+      }
+    }
+    return super.end(chunk, ...rest)
+  }
+}
 Object.assign(TylixResponse.prototype, helpers)
 
 export function enhanceResponse(res) {

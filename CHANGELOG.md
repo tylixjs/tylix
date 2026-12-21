@@ -16,6 +16,13 @@ All Tylix packages share one version number and are released together.
   6.x; critical advisories) and `@tylix/core` on ws 8.23.4 (high).
 
 ### Added
+- **Pages are compressed**, on Node, Rust and Go: an HTML response of
+  1 KB or more (pages, not-found, error and maintenance pages) is sent
+  with Brotli, else gzip, when the browser accepts it, as JSON already
+  was. A server-rendered page that streams is compressed piece by piece,
+  each piece flushed, so the head still reaches the browser first.
+  `compression: false` turns it off. `res.html(text)` sends an HTML
+  document in Node routes.
 - The starter home page shows a large Tylix 3 badge.
 
 ## 3.1.0

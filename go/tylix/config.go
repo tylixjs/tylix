@@ -47,8 +47,8 @@ type ServerConfig struct {
 	CSPMode        CSPMode
 	// CSP is CSP_POLICY, else DefaultCSP.
 	CSP string
-	// CompressMinBytes: JSON responses at least this long are compressed
-	// (0: never).
+	// CompressMinBytes: JSON and HTML responses at least this long are
+	// compressed, and streamed pages whatever their size (0: never).
 	CompressMinBytes int
 	AccessLog        AccessLog
 	// SlowRequestMS is SLOW_REQUEST_MS (default 1000, 0 turns it off).

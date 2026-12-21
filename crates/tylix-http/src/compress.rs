@@ -1,6 +1,7 @@
 use std::io::Write;
 
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
+use futures_util::StreamExt;
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::Response;
 
@@ -12,12 +13,42 @@ fn accepts(accept_encoding: &str, name: &str) -> bool {
     })
 }
 
-/// Compresses a JSON response of at least `min_bytes`, as `res.json()` in
-/// `@tylix/core` does: brotli (quality 4) when accepted, else gzip (level 5).
-pub(crate) async fn compress_json(res: Response, request_headers: &HeaderMap, min_bytes: usize) -> Response {
+const BROTLI_QUALITY: u32 = 4;
+const GZIP_LEVEL: u32 = 5;
+
+fn is_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.len() >= 9 && v[..9].eq_ignore_ascii_case("text/html"))
+}
+
+fn is_json(headers: &HeaderMap) -> bool {
+    headers.get(header::CONTENT_TYPE).map(|v| v.as_bytes()) == Some(b"application/json")
+}
+
+// The encoding for this request: br when accepted, else gzip, else none.
+fn pick_encoding(request_headers: &HeaderMap) -> Option<&'static str> {
+    let accepted = request_headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if accepts(accepted, "br") {
+        Some("br")
+    } else if accepts(accepted, "gzip") {
+        Some("gzip")
+    } else {
+        None
+    }
+}
+
+/// Compresses a JSON or HTML response of at least `min_bytes`, as
+/// `@tylix/core` does (`res.json()`, and an HTML body ended in one piece):
+/// brotli (quality 4) when accepted, else gzip (level 5).
+pub(crate) async fn compress_body(res: Response, request_headers: &HeaderMap, min_bytes: usize) -> Response {
     if min_bytes == 0
         || res.headers().contains_key(header::CONTENT_ENCODING)
-        || res.headers().get(header::CONTENT_TYPE).map(|v| v.as_bytes()) != Some(b"application/json")
+        || !(is_json(res.headers()) || is_html(res.headers()))
     {
         return res;
     }
@@ -31,29 +62,12 @@ pub(crate) async fn compress_json(res: Response, request_headers: &HeaderMap, mi
     parts
         .headers
         .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    let accepted = request_headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    let (encoding, compressed) = if accepts(accepted, "br") {
-        let mut out = Vec::new();
-        let params = brotli::enc::BrotliEncoderParams {
-            quality: 4,
-            size_hint: bytes.len(),
-            ..Default::default()
-        };
-        if brotli::BrotliCompress(&mut &bytes[..], &mut out, &params).is_err() {
-            return Response::from_parts(parts, Body::from(bytes));
-        }
-        ("br", out)
-    } else if accepts(accepted, "gzip") {
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(5));
-        match encoder.write_all(&bytes).and_then(|_| encoder.finish()) {
-            Ok(out) => ("gzip", out),
-            Err(_) => return Response::from_parts(parts, Body::from(bytes)),
-        }
-    } else {
+    let Some(encoding) = pick_encoding(request_headers) else {
         return Response::from_parts(parts, Body::from(bytes));
+    };
+    let compressed = match Encoder::new(encoding, bytes.len()).whole(&bytes) {
+        Ok(out) => out,
+        Err(_) => return Response::from_parts(parts, Body::from(bytes)),
     };
     parts
         .headers
@@ -64,9 +78,187 @@ pub(crate) async fn compress_json(res: Response, request_headers: &HeaderMap, mi
     Response::from_parts(parts, Body::from(compressed))
 }
 
+/// Compresses a streamed HTML page (a server render sent in pieces) when
+/// the request accepts it, whatever its size, as `streamPart()` in
+/// `@tylix/cli` does: each piece is flushed, so it arrives when it would
+/// uncompressed.
+pub(crate) fn compress_stream(res: Response, request_headers: &HeaderMap, min_bytes: usize) -> Response {
+    if min_bytes == 0 || res.headers().contains_key(header::CONTENT_ENCODING) || !is_html(res.headers()) {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    parts
+        .headers
+        .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    let Some(encoding) = pick_encoding(request_headers) else {
+        return Response::from_parts(parts, body);
+    };
+    parts
+        .headers
+        .insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+    parts.headers.remove(header::CONTENT_LENGTH);
+    let pieces = body.into_data_stream();
+    let encoded = futures_util::stream::unfold(Some((pieces, Encoder::new(encoding, 0))), |state| async move {
+        let (mut pieces, mut encoder) = state?;
+        loop {
+            match pieces.next().await {
+                Some(Ok(piece)) => match encoder.piece(&piece) {
+                    Ok(out) if out.is_empty() => continue,
+                    Ok(out) => return Some((Ok(out), Some((pieces, encoder)))),
+                    Err(err) => return Some((Err(err), None)),
+                },
+                Some(Err(err)) => return Some((Err(std::io::Error::other(err)), None)),
+                None => return Some((encoder.finish(), None)),
+            }
+        }
+    });
+    Response::from_parts(parts, Body::from_stream(encoded))
+}
+
+// A brotli or gzip stream: piece() compresses and flushes what it is
+// given, finish() ends the stream.
+enum Encoder {
+    Br(Box<brotli::CompressorWriter<Vec<u8>>>),
+    Gzip(flate2::write::GzEncoder<Vec<u8>>),
+}
+
+impl Encoder {
+    fn new(encoding: &str, size_hint: usize) -> Self {
+        if encoding == "br" {
+            let mut params = brotli::enc::BrotliEncoderParams {
+                quality: BROTLI_QUALITY as i32,
+                ..Default::default()
+            };
+            if size_hint > 0 {
+                params.size_hint = size_hint;
+            }
+            Encoder::Br(Box::new(brotli::CompressorWriter::with_params(Vec::new(), 4096, &params)))
+        } else {
+            Encoder::Gzip(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(GZIP_LEVEL)))
+        }
+    }
+
+    fn piece(&mut self, bytes: &[u8]) -> std::io::Result<Bytes> {
+        match self {
+            Encoder::Br(w) => {
+                w.write_all(bytes)?;
+                w.flush()?;
+                Ok(Bytes::from(std::mem::take(w.get_mut())))
+            }
+            Encoder::Gzip(w) => {
+                w.write_all(bytes)?;
+                w.flush()?;
+                Ok(Bytes::from(std::mem::take(w.get_mut())))
+            }
+        }
+    }
+
+    // The whole body at once: no flush in between.
+    fn whole(mut self, bytes: &[u8]) -> std::io::Result<Bytes> {
+        match &mut self {
+            Encoder::Br(w) => w.write_all(bytes)?,
+            Encoder::Gzip(w) => w.write_all(bytes)?,
+        }
+        self.finish()
+    }
+
+    fn finish(self) -> std::io::Result<Bytes> {
+        match self {
+            Encoder::Br(w) => Ok(Bytes::from(w.into_inner())),
+            Encoder::Gzip(w) => w.finish().map(Bytes::from),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::accepts;
+
+    use super::{Encoder, compress_body, compress_stream};
+    use axum::body::{Body, to_bytes};
+    use axum::http::{HeaderMap, HeaderValue, header};
+    use axum::response::Response;
+    use std::io::Read;
+
+    const PAGE: &str = "<!DOCTYPE html><p>Tylix</p><p>Tylix</p><p>Tylix</p><p>Tylix</p><p>Tylix</p>";
+
+    fn page(body: Body) -> Response {
+        let mut res = Response::new(body);
+        res.headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
+        res
+    }
+
+    fn accepting(encoding: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(encoding));
+        headers
+    }
+
+    fn decode(encoding: &str, bytes: &[u8]) -> String {
+        let mut out = String::new();
+        if encoding == "br" {
+            brotli::Decompressor::new(bytes, 4096).read_to_string(&mut out).unwrap();
+        } else {
+            flate2::read::GzDecoder::new(bytes).read_to_string(&mut out).unwrap();
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn html_bodies_are_compressed_like_json() {
+        for encoding in ["br", "gzip"] {
+            let res = compress_body(page(Body::from(PAGE)), &accepting(encoding), 16).await;
+            assert_eq!(res.headers()[header::CONTENT_ENCODING], encoding);
+            assert_eq!(res.headers()[header::VARY], "Accept-Encoding");
+            let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(decode(encoding, &bytes), PAGE);
+        }
+        // Too small, or compression off: as it is.
+        let small = compress_body(page(Body::from(PAGE)), &accepting("br"), 4096).await;
+        assert!(small.headers().get(header::CONTENT_ENCODING).is_none());
+        assert!(small.headers().get(header::VARY).is_none());
+        let off = compress_body(page(Body::from(PAGE)), &accepting("br"), 0).await;
+        assert!(off.headers().get(header::CONTENT_ENCODING).is_none());
+        // Plain text isn't compressed.
+        let mut text = Response::new(Body::from(PAGE));
+        text.headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+        let text = compress_body(text, &accepting("br"), 16).await;
+        assert!(text.headers().get(header::CONTENT_ENCODING).is_none());
+    }
+
+    #[test]
+    fn each_piece_decodes_as_it_arrives() {
+        for encoding in ["br", "gzip"] {
+            let mut encoder = Encoder::new(encoding, 0);
+            let head = encoder.piece(b"<!DOCTYPE html><head>").unwrap();
+            // The head alone decodes, before the stream ends.
+            let mut partial = String::new();
+            if encoding == "br" {
+                let _ = brotli::Decompressor::new(&head[..], 4096).read_to_string(&mut partial);
+            } else {
+                let _ = flate2::read::GzDecoder::new(&head[..]).read_to_string(&mut partial);
+            }
+            assert_eq!(partial, "<!DOCTYPE html><head>", "{encoding}");
+            let rest = encoder.piece(b"<body>done</body>").unwrap();
+            let end = encoder.finish().unwrap();
+            let all = [&head[..], &rest[..], &end[..]].concat();
+            assert_eq!(decode(encoding, &all), "<!DOCTYPE html><head><body>done</body>");
+        }
+    }
+
+    #[tokio::test]
+    async fn streamed_pages_are_compressed_whatever_their_size() {
+        let pieces = futures_util::stream::iter([Ok::<_, std::io::Error>("<head>"), Ok("<body>")]);
+        let res = compress_stream(page(Body::from_stream(pieces)), &accepting("gzip, br"), 1024);
+        assert_eq!(res.headers()[header::CONTENT_ENCODING], "br");
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(decode("br", &bytes), "<head><body>");
+        let plain = compress_stream(page(Body::from("<head>")), &accepting("identity"), 1024);
+        assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(plain.headers()[header::VARY], "Accept-Encoding");
+    }
 
     #[test]
     fn word_boundaries() {

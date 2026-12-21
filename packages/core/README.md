@@ -22,8 +22,9 @@ new Server(router).listen(3000)
 Routes are looked up by path segment, so the cost doesn't grow with the
 number of routes; when two routes match, the one registered first wins.
 Responses get security headers, cross-site write protection and a
-Content-Security-Policy (CSP_MODE). JSON of 1 KB or more is compressed
-when the client accepts it.
+Content-Security-Policy (CSP_MODE). JSON and HTML of 1 KB or more are
+compressed (Brotli, else gzip) when the client accepts it, and so is a
+page that streams, piece by piece. `res.html(text)` sends an HTML document.
 
 ## Logs, metrics and health
 

@@ -20,7 +20,7 @@
 // the plain document after the head. A page with `required` loads sends
 // nothing before they are in: when one answers 4xx/5xx, the page's answer
 // is that status and the app's error page, as abort(status, message).
-import { HttpError } from '@tylix/core'
+import { HttpError, createResponseEncoder, responseEncoding } from '@tylix/core'
 import { createInProcessRequest } from '../frontend/session.js'
 
 export function ssrSettings(value) {
@@ -47,18 +47,40 @@ export function renderTimeoutMs(env = process.env) {
 // Sends a piece of a server-rendered page, the first one after the status
 // and headers. `X-Accel-Buffering: no` asks nginx to pass each piece on
 // instead of holding it until the end.
+//
+// The pieces are compressed when the client accepts it (whatever their
+// size: a streamed page is rarely small), each one flushed so it arrives
+// as soon as it would uncompressed.
 export function streamPart(res, text) {
   if (res.destroyed) return
-  if (!res.headersSent) {
+  if (!res.headersSent && !res.pageEncoder) {
     res.statusCode = 200
     res.setHeader('Content-Type', 'text/html')
     res.setHeader('X-Accel-Buffering', 'no')
+    const encoding = responseEncoding(res)
+    if (encoding) {
+      res.setHeader('Content-Encoding', encoding)
+      res.pageEncoder = createResponseEncoder(encoding)
+      // A failed encoder can't send the rest; the client sees a cut page.
+      res.pageEncoder.on('error', () => res.destroy())
+      res.pageEncoder.pipe(res)
+    }
   }
-  res.write(text)
+  if (res.pageEncoder) {
+    res.pageEncoder.write(text)
+    res.pageEncoder.flushPiece()
+  } else {
+    res.write(text)
+  }
 }
 
-// Ends a page response: the whole page, or what follows the streamed head.
+// Ends a page response: the whole page (the Tylix response compresses it
+// when it is big enough), or what follows the streamed head.
 export function endPage(res, html) {
+  if (res.pageEncoder) {
+    if (!res.destroyed) res.pageEncoder.end(html)
+    return
+  }
   if (res.headersSent) {
     if (!res.destroyed) res.end(html)
     return

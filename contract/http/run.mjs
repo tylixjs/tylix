@@ -3,7 +3,7 @@
 // Black-box cases for what every Tylix backend must answer the same way:
 // pages from the page bundle, not-found and error pages, public/ files,
 // security headers, cross-site write checks, request bodies, validated
-// bodies (422), JSON compression, the PWA files, /health and maintenance mode. Each case states what the
+// bodies (422), JSON and HTML compression, the PWA files, /health and maintenance mode. Each case states what the
 // response must be; on top of that, every backend's response must match
 // the Node backend's (status, headers, body) byte for byte.
 //
@@ -69,8 +69,9 @@ function send(base, { method = 'GET', path: urlPath, headers = {}, body, request
         res.on('end', () => {
           let raw = Buffer.concat(chunks)
           const encoding = res.headers['content-encoding']
-          if (encoding === 'br') raw = zlib.brotliDecompressSync(raw)
-          else if (encoding === 'gzip') raw = zlib.gunzipSync(raw)
+          // A HEAD answer has the headers of a compressed body, but no body.
+          if (raw.length && encoding === 'br') raw = zlib.brotliDecompressSync(raw)
+          else if (raw.length && encoding === 'gzip') raw = zlib.gunzipSync(raw)
           resolve({
             status: res.statusCode,
             headers: res.headers,
@@ -597,6 +598,51 @@ const CASES = [
     },
   },
 
+  // HTML compression: a page sent in one piece, as JSON
+  {
+    id: 'http.compression.page-br',
+    req: { path: '/about', headers: { ...HTML, 'accept-encoding': 'gzip, deflate, br' } },
+    expect: (r) => {
+      page(r, { contains: ['<title>About</title>'] })
+      eq(r.headers['content-encoding'], 'br', 'content-encoding')
+      eq(r.headers.vary, 'Accept-Encoding', 'vary')
+    },
+  },
+  {
+    id: 'http.compression.page-gzip',
+    req: { path: '/posts/42', headers: { ...HTML, 'accept-encoding': 'gzip' } },
+    expect: (r) => {
+      page(r, { contains: ['<title>Post</title>'], props: '{"id":"42"}' })
+      eq(r.headers['content-encoding'], 'gzip', 'content-encoding')
+    },
+  },
+  {
+    id: 'http.compression.page-none-accepted',
+    req: { path: '/about', headers: { ...HTML, 'accept-encoding': 'identity' } },
+    expect: (r) => {
+      page(r, { contains: ['<title>About</title>'] })
+      check(!r.headers['content-encoding'], 'compressed without being asked')
+      eq(r.headers.vary, 'Accept-Encoding', 'vary')
+    },
+  },
+  {
+    id: 'http.compression.page-head',
+    req: { method: 'HEAD', path: '/about', headers: { ...HTML, 'accept-encoding': 'br' } },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      eq(r.headers['content-encoding'], 'br', 'content-encoding')
+      eq(r.body.length, 0, 'body length')
+    },
+  },
+  {
+    id: 'http.compression.not-found-page',
+    req: { path: '/nope', headers: { ...HTML, 'accept-encoding': 'br' } },
+    expect: (r) => {
+      page(r, { status: 404, contains: ['<title>Not found</title>'] })
+      eq(r.headers['content-encoding'], 'br', 'content-encoding')
+    },
+  },
+
   // PWA
   {
     id: 'http.pwa.manifest',
@@ -996,6 +1042,34 @@ const SSR_CASES = [
       const early = Buffer.concat(r.arrivals.filter((a) => a.at <= end - 250).map((a) => a.bytes)).toString('utf8')
       check(early.includes('<link rel="preload" href="/_tylix/assets/app.'), 'the head arrives before the render is done')
       check(!early.includes('<div id="app"') && !early.includes('tylix-loading-screen'), 'nothing below the head arrives early')
+    },
+  },
+  {
+    // Compressed, the head still arrives first, and decodes on its own:
+    // each piece is flushed.
+    id: 'ssr.streamed-head-compressed',
+    req: { path: '/slow', headers: { ...NAV, 'accept-encoding': 'gzip, br' } },
+    expect(r) {
+      page(r, { contains: ['<div id="app"><p id="slow">slow ok</p></div>'] })
+      eq(r.headers['content-encoding'], 'br', 'content-encoding')
+      eq(r.headers.vary, 'Accept-Encoding', 'vary')
+      const end = r.arrivals.at(-1).at
+      const early = Buffer.concat(r.arrivals.filter((a) => a.at <= end - 250).map((a) => a.bytes))
+      const head = zlib.brotliDecompressSync(early, { finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH }).toString('utf8')
+      check(head.includes('<link rel="preload" href="/_tylix/assets/app.'), 'the head arrives, decodable, before the render is done')
+      check(!head.includes('<div id="app"'), 'nothing below the head arrives early')
+    },
+  },
+  {
+    id: 'ssr.streamed-gzip',
+    req: { path: '/slow', headers: { ...NAV, 'accept-encoding': 'gzip' } },
+    expect(r) {
+      page(r, { contains: ['<div id="app"><p id="slow">slow ok</p></div>'] })
+      eq(r.headers['content-encoding'], 'gzip', 'content-encoding')
+      const end = r.arrivals.at(-1).at
+      const early = Buffer.concat(r.arrivals.filter((a) => a.at <= end - 250).map((a) => a.bytes))
+      const head = zlib.gunzipSync(early, { finishFlush: zlib.constants.Z_SYNC_FLUSH }).toString('utf8')
+      check(head.includes('<link rel="preload" href="/_tylix/assets/app.'), 'the head arrives, decodable, before the render is done')
     },
   },
   {

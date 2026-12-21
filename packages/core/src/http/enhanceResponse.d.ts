@@ -13,6 +13,8 @@ export declare function enhanceResponse<T extends import('node:http').ServerResp
 ): T & {
   status(code: number): T
   json(data: unknown): T
+  /** An HTML document, compressed like json() when it is big enough and the client accepts it. */
+  html(text: string): T
   send(data?: unknown): T
   cookie(name: string, value: string, options?: CookieOptions): T
   clearCookie(name: string, options?: CookieOptions): T
@@ -23,3 +25,10 @@ export declare function enhanceResponse<T extends import('node:http').ServerResp
     options?: { inline?: boolean; type?: string },
   ): Promise<T>
 }
+/** 'br' or 'gzip' to send this response with, or null (compression off, not accepted, or already encoded). Sets Vary. */
+export declare function responseEncoding(res: import('node:http').ServerResponse): 'br' | 'gzip' | null
+
+/** A compressing stream for a response sent in pieces; flushPiece() sends what was written so far. */
+export declare function createResponseEncoder(
+  encoding: 'br' | 'gzip',
+): import('node:zlib').BrotliCompress & import('node:zlib').Gzip & { flushPiece(): void }

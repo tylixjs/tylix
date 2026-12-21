@@ -288,7 +288,8 @@ export class Server {
     // metrics in; off by default.
     this.metrics = metrics === true ? defaultMetrics : metrics || null
     this.httpMetrics = this.metrics ? httpMetrics(this.metrics) : null
-    // Compress JSON responses of at least this many bytes (false: never).
+    // Compress JSON and HTML responses of at least this many bytes, and
+    // streamed pages whatever their size (false: never).
     this.compressMinBytes = compression === false ? 0 : (compression?.minBytes ?? 1024)
 
     if (this.debug && this.production) {

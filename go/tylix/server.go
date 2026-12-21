@@ -391,7 +391,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		((res.status >= 200 && res.status < 300) || res.status == 304) {
 		res.header.Set("Cache-Control", *applied.Cache)
 	}
-	compressJSON(res, r, s.config.CompressMinBytes)
+	compressBody(res, r, s.config.CompressMinBytes)
+	compressStream(res, r, s.config.CompressMinBytes)
 
 	h := w.Header()
 	for k, v := range res.header {

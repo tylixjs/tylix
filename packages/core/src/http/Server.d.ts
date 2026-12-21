@@ -38,7 +38,7 @@ export interface ServerOptions {
   slowRequestMs?: number
   /** Record HTTP and process metrics: true for the app's registry, or a registry. Default off. */
   metrics?: boolean | import('../observability/index.js').MetricsRegistry
-  /** Compress JSON responses of at least minBytes (default 1024) with Brotli or gzip; false turns it off. */
+  /** Compress JSON and HTML responses of at least minBytes (default 1024), and streamed pages, with Brotli or gzip; false turns it off. */
   compression?: false | { minBytes?: number }
   /**
    * Renders the app's own page for an error status (tylix dev/start pass
