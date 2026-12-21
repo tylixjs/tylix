@@ -27,6 +27,7 @@ const CASES = [
   ['a param that would end the inline script', { slug: '</script><script>alert(1)</script>' }],
   ['the script end tag in any case', { slug: '</SCRIPT></Script>' }],
   ['a param that would open an HTML comment', { slug: '<!-- x -->' }],
+  ['every < is escaped, not only tags', { q: 'a < b && c<d' }],
   ['quotes, backslashes and slashes', { q: 'say "hi" \\ a/b' }],
   ['control characters', { q: 'a\u0000b\u0008c\u0009d\n\re\u001ff\u007f' }],
   ['non-ASCII text stays as UTF-8', { name: 'Ünïcödé 中文 😀' }],
@@ -49,7 +50,7 @@ const CASES = [
 function generate() {
   return {
     description:
-      'Page props as servers write them into the props slot of a precompiled page: JSON.stringify(props) (keys in the order given, no whitespace), then every "</script" (any case) becomes "<\\/script" and every "<!--" becomes "<\\!--". See contract/pages/README.md.',
+      'Page props as servers write them into the props slot of a precompiled page: JSON.stringify(props) (keys in the order given, no whitespace), then every "<" becomes "\\u003c". See contract/pages/README.md.',
     slot: PROPS_SLOT,
     cases: CASES.map(([name, props]) => ({ name, props, serialized: serializeProps(props) })),
   }

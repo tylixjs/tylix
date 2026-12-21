@@ -2,7 +2,7 @@ import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { resolveAppSettings } from './appSettings.js'
 
-const VARS = ['APP_ENV', 'APP_NAME', 'APP_DEBUG', 'APP_URL', 'PORT', 'AUTO_PORT', 'PORT_ATTEMPTS', 'TRUST_PROXY', 'TRUSTED_ORIGINS', 'MAX_BODY_BYTES', 'CSP_MODE', 'CSP_POLICY', 'CHANNELS_PORT']
+const VARS = ['APP_ENV', 'APP_NAME', 'APP_DEBUG', 'APP_URL', 'PORT', 'AUTO_PORT', 'PORT_ATTEMPTS', 'TRUST_PROXY', 'TRUSTED_ORIGINS', 'MAX_BODY_BYTES', 'CSP_MODE', 'CSP_POLICY', 'CSP_STRICT', 'CHANNELS_PORT']
 const savedNodeEnv = process.env.NODE_ENV
 beforeEach(() => {
   for (const name of VARS) delete process.env[name]
@@ -20,6 +20,7 @@ test('defaults, with sources', () => {
   assert.equal(server.autoPort, true)
   assert.equal(server.csp.mode, 'off')
   assert.equal(server.csp.policy, undefined)
+  assert.equal(server.csp.strict, 'report')
   assert.deepEqual(server.trustedOrigins, [])
   assert.equal(channels.port, 6001)
   assert.equal(sources['server.port'].from, 'default')

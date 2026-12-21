@@ -40,6 +40,7 @@ const ENV_SETTINGS = [
   ['server.maxBodyBytes', 'MAX_BODY_BYTES'],
   ['server.csp.mode', 'CSP_MODE'],
   ['server.csp.policy', 'CSP_POLICY'],
+  ['server.csp.strict', 'CSP_STRICT'],
   ['observability.logLevel', 'LOG_LEVEL'],
   ['observability.logFormat', 'LOG_FORMAT'],
   ['observability.accessLog', 'ACCESS_LOG'],

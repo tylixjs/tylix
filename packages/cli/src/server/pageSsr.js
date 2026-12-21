@@ -175,7 +175,7 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
 }
 
 // { page, loads } from a server-rendered document's payload
-// (window.__TYLIX_PAGE_SSR__), or null. Rust and Go read it the same way.
+// (<script type="application/json" id="tylix-ssr">), or null. Rust and Go read it the same way.
 export function payloadData(html) {
   const start = html.indexOf(PAYLOAD_MARK)
   if (start < 0) return null
@@ -188,7 +188,7 @@ export function payloadData(html) {
     return null
   }
 }
-const PAYLOAD_MARK = '<script>window.__TYLIX_PAGE_SSR__='
+const PAYLOAD_MARK = '<script type="application/json" id="tylix-ssr">'
 
 // The `url` of a /_tylix/nav request: a path on this site, or null.
 export function navigationTarget(value) {

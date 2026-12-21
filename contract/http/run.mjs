@@ -113,6 +113,13 @@ const SECURITY = {
 function secured(r) {
   for (const [name, value] of Object.entries(SECURITY)) eq(r.headers[name], value, name)
   check(r.headers['content-security-policy']?.includes("frame-ancestors 'none'"), 'CSP (CSP_MODE=enforce) missing')
+  // CSP_STRICT=report (the default): the policy without 'unsafe-inline'
+  // scripts, reported only, with the hashes of the inline scripts left
+  // (the status and maintenance pages', the bundle's csp.scriptHashes).
+  const strict = r.headers['content-security-policy-report-only'] ?? ''
+  const scriptSrc = strict.split(';').map((d) => d.trim()).find((d) => d.startsWith('script-src ')) ?? ''
+  check(scriptSrc.startsWith("script-src 'self' 'sha256-"), `strict CSP script-src is ${JSON.stringify(scriptSrc)}`)
+  check(!scriptSrc.includes("'unsafe-inline'"), "strict CSP allows 'unsafe-inline' scripts")
   check(!('strict-transport-security' in r.headers), 'HSTS on a plain HTTP request')
 }
 function page(r, { status = 200, contentType = 'text/html', contains = [], props, noStore = false }) {
@@ -122,7 +129,7 @@ function page(r, { status = 200, contentType = 'text/html', contains = [], props
   check(r.text.trimEnd().endsWith('</html>'), 'document not complete')
   for (const text of contains) check(r.text.includes(text), `page lacks ${JSON.stringify(text)}`)
   if (props !== undefined) check(r.text.includes(props), `page props are not ${props}`)
-  check(!r.text.includes('/*__TYLIX_PROPS__*/{};'), 'props slot left unfilled')
+  check(!r.text.includes('id="tylix-props">/*__TYLIX_PROPS__*/{}'), 'props slot left unfilled')
   if (noStore) eq(r.headers['cache-control'], 'no-store', 'cache-control')
   secured(r)
 }
@@ -202,16 +209,15 @@ const CASES = [
   {
     id: 'http.pages.param-decoded-and-escaped',
     req: { path: '/posts/a%20b%3C%2Fscript%3E%3C!--', headers: HTML },
-    expect: (r) => page(r, { props: '{"id":"a b<\\/script><\\!--"}' }),
+    expect: (r) => page(r, { props: '<script type="application/json" id="tylix-props">{"id":"a b\\u003c/script>\\u003c!--"}</script>' }),
   },
   { id: 'http.pages.unicode-param', req: { path: '/posts/%C3%BC%F0%9F%98%80', headers: HTML }, expect: (r) => page(r, { props: '{"id":"ü😀"}' }) },
   {
     id: 'http.pages.slot-by-offset',
     req: { path: '/marker', headers: HTML },
-    // Pages render in the browser: the marker the page prints is text in
-    // its script (in the markup of a cloned template), after the real
-    // slot, and must survive.
-    expect: (r) => page(r, { contains: ['new Marker({})', '<p>/*__TYLIX_PROPS__*/{}</p>'] }),
+    // The marker the page prints is in its own script file (below, with
+    // the asset cases); the document has only the real slot, filled.
+    expect: (r) => page(r, { contains: ['<script type="application/json" id="tylix-props">{}</script>'] }),
   },
   { id: 'http.pages.any-get', req: { path: '/posts/42' }, expect: (r) => page(r, { props: '{"id":"42"}' }) },
   { id: 'http.pages.json-accept', req: { path: '/about', headers: JSON_ACCEPT }, expect: (r) => page(r, {}) },
@@ -1107,9 +1113,14 @@ function assetCases(dir) {
     ['-br', 'gzip, deflate, br', 'br'],
     ['-gzip', 'gzip, deflate', 'gzip'],
   ]
-  const cases = Object.entries(manifest.assets ?? {}).flatMap(([url, entry]) =>
-    encodings.map(([suffix, accept, encoding]) => ({
-      id: `http.pages.asset-${path.basename(entry.file).split('.')[0]}${suffix}`,
+  // Each page's own code is an asset too (page.<hash>.js): every one as it
+  // is, the first one in every encoding.
+  let pageFiles = 0
+  const cases = Object.entries(manifest.assets ?? {}).flatMap(([url, entry]) => {
+    const kind = path.basename(entry.file).split('.')[0]
+    const name = kind === 'page' ? `page-${pageFiles++}` : kind
+    return encodings.slice(0, kind === 'page' && pageFiles > 1 ? 1 : encodings.length).map(([suffix, accept, encoding]) => ({
+      id: `http.pages.asset-${name}${suffix}`,
       req: { path: url, headers: accept ? { 'accept-encoding': accept } : {} },
       expect: (r) => {
         eq(r.status, 200, 'status')
@@ -1120,13 +1131,29 @@ function assetCases(dir) {
         check(r.body.equals(fs.readFileSync(path.join(pagesDir, entry.file))), 'asset bytes differ from the bundle')
         secured(r)
       },
-    })),
-  )
+    }))
+  })
   cases.push({
     id: 'http.pages.asset-page-loads-it',
     req: { path: '/about', headers: HTML },
     expect: (r) => {
-      for (const url of Object.keys(manifest.assets ?? {})) check(r.text.includes(`<script src="${url}"`), `page does not load ${url}`)
+      for (const url of Object.keys(manifest.assets ?? {})) {
+        if (!url.includes('/page.')) check(r.text.includes(`<script src="${url}"`), `page does not load ${url}`)
+      }
+      const own = /<script src="([^"]+)" data-tylix-page[^>]*><\/script>/.exec(r.text)?.[1]
+      check(own && manifest.assets[own], 'page does not load its own script file')
+      check(!r.text.includes('<script data-tylix-page>'), 'the page has an inline page script')
+    },
+  })
+  // The marker text a page prints stays in its script file, untouched.
+  const marker = fs.readFileSync(path.join(pagesDir, 'Marker.html'), 'utf-8')
+  const markerSrc = /<script src="([^"]+)" data-tylix-page[^>]*><\/script>/.exec(marker)?.[1]
+  cases.push({
+    id: 'http.pages.slot-marker-in-page-file',
+    req: { path: markerSrc ?? '/_tylix/assets/page.missing.js' },
+    expect: (r) => {
+      eq(r.status, 200, 'status')
+      check(r.text.includes('<p>/*__TYLIX_PROPS__*/{}</p>'), 'the marker the page prints is gone')
     },
   })
   cases.push({
@@ -1204,7 +1231,7 @@ const SSR_CASES = [
     id: 'ssr.page-rendered',
     req: { path: '/rendered', headers: NAV },
     expect(r) {
-      page(r, { contains: ['<div id="app"><main id="rendered"><p>small ok</p><p>200 items</p></main></div>', 'window.__TYLIX_PAGE_SSR__={"page":"Rendered"'] })
+      page(r, { contains: ['<div id="app"><main id="rendered"><p>small ok</p><p>200 items</p></main></div>', '<script type="application/json" id="tylix-ssr">{"page":"Rendered"'] })
       eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
       check(!r.body.includes('tylix-loading-screen'), 'the loading screen is left out')
     },
@@ -1261,7 +1288,7 @@ const SSR_CASES = [
       page(r, {
         contains: [
           '<main id="awaits"><p>now</p><!--await--><!--$r:0--><i>loading</i><!--$/r--><!--/await--></main>',
-          '<template data-tylix-await="0"><b>slow ok</b></template><script>__tylixAwaitArrived({"blocks":[["0",[["0","then",{"ok":true,"status":200,"data":{"ok":true},"error":null,"debug":null}]]]],"loads":[["/api/conformance/slow",200,"application/json","{\\"ok\\":true}",1]]})</script>',
+          '<template data-tylix-await="0"><b>slow ok</b></template><script type="application/json" data-tylix-arrived>{"blocks":[["0",[["0","then",{"ok":true,"status":200,"data":{"ok":true},"error":null,"debug":null}]]]],"loads":[["/api/conformance/slow",200,"application/json","{\\"ok\\":true}",1]]}</script>',
         ],
       })
       const at = (text) => r.arrivals.find((a, i) => Buffer.concat(r.arrivals.slice(0, i + 1).map((x) => x.bytes)).toString('utf8').includes(text))?.at
@@ -1304,7 +1331,7 @@ const SSR_CASES = [
     req: { path: '/stuck', headers: NAV },
     expect(r) {
       page(r, { contains: ['<link rel="preload" href="/_tylix/assets/runtime.', '<div id="tylix-loading-screen"', '<div id="app"></div>'] })
-      check(!r.body.includes('__TYLIX_PAGE_SSR__'), 'no server render')
+      check(!r.body.includes('id="tylix-ssr"'), 'no server render')
       check(r.arrivals.length > 1 && r.arrivals.at(-1).at - r.arrivals[0].at >= 700, 'the head went out before the timeout')
     },
   },
@@ -1361,12 +1388,12 @@ const SSR_CASES = [
       page(r, {
         contains: [
           '<p id="streamed">loading</p>',
-          '<script>__tylixAwaitArrived({"blocks":[],"loads":[["/api/conformance/slow",200,"application/json","{\\"ok\\":true}",1]]})</script>',
+          '<script type="application/json" data-tylix-arrived>{"blocks":[],"loads":[["/api/conformance/slow",200,"application/json","{\\"ok\\":true}",1]]}</script>',
         ],
       })
       const at = (text) => r.arrivals.find((a, i) => Buffer.concat(r.arrivals.slice(0, i + 1).map((x) => x.bytes)).toString('utf8').includes(text))?.at
       const pageAt = at('<p id="streamed">')
-      const answerAt = at('__tylixAwaitArrived')
+      const answerAt = at('data-tylix-arrived')
       check(pageAt !== undefined && answerAt !== undefined && answerAt - pageAt >= 250, `the page arrives before the answer (${pageAt}, ${answerAt})`)
     },
   },
@@ -1436,14 +1463,14 @@ const SSR_CASES = [
     req: { path: '/rendered', headers: { accept: 'text/html', 'x-tylix-navigation': '1' } },
     expect(r) {
       page(r, { contains: ['<div id="app"></div>'] })
-      check(!r.body.includes('__TYLIX_PAGE_SSR__'), 'no server render for client navigation')
+      check(!r.body.includes('id="tylix-ssr"'), 'no server render for client navigation')
     },
   },
   {
     id: 'ssr.fetch-mode-cors-plain',
     req: { path: '/rendered', headers: { accept: 'text/html', 'sec-fetch-mode': 'cors' } },
     expect(r) {
-      check(!r.body.includes('__TYLIX_PAGE_SSR__'), 'no server render for a fetch')
+      check(!r.body.includes('id="tylix-ssr"'), 'no server render for a fetch')
     },
   },
 ]

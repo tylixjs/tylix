@@ -97,6 +97,7 @@ function __tylixPickLocale() {
   // already sent.
   const chosen = typeof window !== 'undefined' && window.__TYLIX_RENDER_LOCALE__ ? __tylixMatchLocale(window.__TYLIX_RENDER_LOCALE__, locales) : null
   if (chosen) return chosen
+  if (typeof __tylixLoadSsr === 'function') __tylixLoadSsr()
   const ssr = typeof window !== 'undefined' && window.__TYLIX_PAGE_SSR__
   const fromServer = ssr && ssr.locale ? __tylixMatchLocale(ssr.locale, locales) : null
   if (fromServer) return fromServer

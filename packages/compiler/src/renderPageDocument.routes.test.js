@@ -2,7 +2,16 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import jsdom from 'jsdom'
 const { JSDOM, requestInterceptor } = jsdom
-import { renderPageDocument, renderSharedAssets, ASSETS_PATH } from './renderPageDocument.js'
+import { renderPageDocumentParts, renderSharedAssets, ASSETS_PATH } from './renderPageDocument.js'
+
+// Every page's own script file by URL path (named by its content, so pages
+// never clash); the fake site serves them with the shared files.
+const pageFiles = new Map()
+async function renderPageDocument(...args) {
+  const { html, page } = await renderPageDocumentParts(...args)
+  if (page) pageFiles.set(ASSETS_PATH + page.file, page.code)
+  return html
+}
 
 const missing = '/nonexistent'
 const base = { stylesheets: [], capabilitiesDir: missing, headFile: missing, shellFile: missing, loadingFile: missing, loadingBar: false, loadingScreen: false }
@@ -59,7 +68,8 @@ function site(assets) {
   return {
     interceptors: [
       requestInterceptor((request) => {
-        const code = files.get(new URL(request.url).pathname)
+        const pathname = new URL(request.url).pathname
+        const code = files.get(pathname) ?? pageFiles.get(pathname)
         return code === undefined
           ? new Response('not found', { status: 404 })
           : new Response(code, { headers: { 'Content-Type': 'text/javascript' } })

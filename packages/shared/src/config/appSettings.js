@@ -9,6 +9,8 @@
 import { envSource } from './loadEnv.js'
 
 export const CSP_MODES = ['off', 'report-only', 'enforce']
+// CSP_STRICT: how the policy without 'unsafe-inline' scripts is sent.
+export const CSP_STRICT_MODES = ['report', 'enforce', 'off']
 export const LOG_LEVELS = ['debug', 'info', 'notice', 'warn', 'warning', 'error', 'critical', 'alert', 'emergency', 'silent']
 
 function raw(name) {
@@ -92,6 +94,11 @@ const parsers = {
   cspMode(value, label) {
     const mode = String(value).trim().toLowerCase()
     if (!CSP_MODES.includes(mode)) throw invalid(label, CSP_MODES.join(', '), value)
+    return mode
+  },
+  cspStrict(value, label) {
+    const mode = String(value).trim().toLowerCase()
+    if (!CSP_STRICT_MODES.includes(mode)) throw invalid(label, CSP_STRICT_MODES.join(', '), value)
     return mode
   },
 }
@@ -199,6 +206,14 @@ export function resolveAppSettings(userConfig = {}, sources = {}) {
         // Unset: the server's built-in policy.
         fallback: undefined,
         type: 'string',
+      }),
+      // report: the strict policy (no 'unsafe-inline' scripts) as
+      // Content-Security-Policy-Report-Only; enforce: enforced instead.
+      strict: setting(sources, 'server.csp.strict', {
+        env: 'CSP_STRICT',
+        fileValue: csp.strict,
+        fallback: 'report',
+        type: 'cspStrict',
       }),
     },
   }

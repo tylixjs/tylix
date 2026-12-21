@@ -11,9 +11,10 @@
 import fs from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { loadingScreenHtml } from '@tylix/compiler'
+import { inlineScriptHashes, loadingScreenHtml } from '@tylix/compiler'
 import { resolveViewsDir } from '@tylix/shared'
 import { serverBuildHash } from './serverRender.js'
+import { GLOBALS_SCRIPT, globalsTags } from './session.js'
 
 export const FRONTEND_DIR = path.join('.tylix', 'frontend')
 export const MANIFEST_FILE = 'manifest.json'
@@ -90,6 +91,10 @@ export async function writeFrontendManifest(baseDir, { clientDir, serverDir = nu
     channelsPort: settings.channelsPort,
     loadingScreen: settings.loadingScreen,
     extraHead: settings.extraHead,
+    // The inline scripts every document has (the shell's own, the loading
+    // screen's, the extra head's and the globals script), for a
+    // Content-Security-Policy without 'unsafe-inline'.
+    scriptHashes: documentScriptHashes(shell, settings),
     // With SSR: the digest of dist/server, which a Rust or Go backend's
     // render worker must have loaded (contract/frontend/render.md).
     serverBuild: settings.ssr && serverDir ? serverBuildHash(serverDir) : null,
@@ -108,6 +113,13 @@ export async function writeFrontendManifest(baseDir, { clientDir, serverDir = nu
   await fs.writeFile(path.join(dir, MANIFEST_FILE), JSON.stringify(manifest, null, 2) + '\n')
   await ensureGitignore(baseDir)
   return manifest
+}
+
+// The 'sha256-…' sources of the inline scripts every document of this
+// shell has, sorted.
+export function documentScriptHashes(shell, { loadingScreen = null, extraHead = '' } = {}) {
+  const text = Buffer.isBuffer(shell) ? shell.toString('utf8') : String(shell)
+  return inlineScriptHashes(`${text}${loadingScreen ?? ''}${extraHead ?? ''}<script>${GLOBALS_SCRIPT}</script>`)
 }
 
 // .tylix/ is build output, as for the page bundle.
@@ -141,12 +153,13 @@ export async function readFrontendManifest(baseDir) {
 //   renderHead   head markup from a server render
 //   extraHead    tags before </head> (PWA)
 //   loadingScreen  markup after <body ...>, or null
-//   scripts      code of the <script>s after <head ...>, in order
-export function assembleDocument(shell, positions, { outlet = '', renderHead = '', extraHead = '', loadingScreen = null, scripts = [] }) {
+//   globals      [NAME, JSON] for the globals block after <head ...>
+//                (session.js), in order
+export function assembleDocument(shell, positions, { outlet = '', renderHead = '', extraHead = '', loadingScreen = null, globals = [] }) {
   const bytes = Buffer.isBuffer(shell) ? shell : Buffer.from(shell)
   const insertions = []
   const at = (offset, text) => insertions.push({ offset: offset ?? 0, text })
-  at(positions.head, scripts.map((code) => `<script>${code}</script>`).join(''))
+  at(positions.head, globals.length ? globalsTags(globals) : '')
   at(positions.headEnd, renderHead + (extraHead ? `${extraHead}\n` : ''))
   if (loadingScreen) at(positions.body, `\n  ${loadingScreen}`)
   const parts = []

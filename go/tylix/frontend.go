@@ -62,6 +62,10 @@ type FrontendManifest struct {
 	ChannelsPort  json.RawMessage `json:"channelsPort"`
 	LoadingScreen *string         `json:"loadingScreen"`
 	ExtraHead     string          `json:"extraHead"`
+	// ScriptHashes are the inline scripts every document has ('sha256-…',
+	// sorted): the shell's, the loading screen's, the extra head's and
+	// GlobalsScript. Builds before 3.1 have none.
+	ScriptHashes []string `json:"scriptHashes"`
 	// With SSR: the digest of dist/server the render worker must report
 	// (contract/frontend/render.md).
 	ServerBuild *string `json:"serverBuild"`
@@ -224,25 +228,45 @@ func (f *Frontend) LoginLocation(target string) string {
 // Document is the shell with scripts after <head ...>, the extra head
 // before </head>, the loading screen after <body ...> and the fallback in
 // the outlet (a client-rendered page).
-func (f *Frontend) Document(scripts []string) []byte {
-	return f.assemble(scripts, nil)
+func (f *Frontend) Document(globals []Global) []byte {
+	return f.assemble(globals, nil)
 }
 
 // RenderedDocument is the document of a server-rendered page: html in the
 // outlet, head before </head> (ahead of the extra head), no loading
 // screen.
-func (f *Frontend) RenderedDocument(scripts []string, html, head string) []byte {
-	return f.assemble(scripts, &[2]string{html, head})
+func (f *Frontend) RenderedDocument(globals []Global, html, head string) []byte {
+	return f.assemble(globals, &[2]string{html, head})
 }
 
-func (f *Frontend) assemble(scripts []string, rendered *[2]string) []byte {
+// Global is one entry of the globals block after <head ...>
+// (contract/frontend/README.md, "The globals"): its NAME (the page gets
+// window.__TYLIX_<NAME>__) and its JSON, escaped by SerializeForScript.
+type Global struct {
+	Name, JSON string
+}
+
+// GlobalsScript follows the globals block: the same for every document,
+// so a Content-Security-Policy allows it by its hash. It copies the block
+// to window.__TYLIX_<NAME>__.
+const GlobalsScript = `(function(){var e=document.getElementById("tylix-globals");if(!e)return;var d=JSON.parse(e.textContent);for(var k in d)window["__TYLIX_"+k+"__"]=d[k]})()`
+
+func (f *Frontend) assemble(globals []Global, rendered *[2]string) []byte {
 	m, shell := &f.Manifest, f.shell
 	var out bytes.Buffer
 	out.Grow(len(shell) + 8192)
 	out.Write(shell[:m.Head])
-	for _, code := range scripts {
-		out.WriteString("<script>")
-		out.WriteString(code)
+	if len(globals) > 0 {
+		out.WriteString(`<script type="application/json" id="tylix-globals">{`)
+		for i, g := range globals {
+			if i > 0 {
+				out.WriteByte(',')
+			}
+			out.WriteString(`"` + g.Name + `":`)
+			out.WriteString(g.JSON)
+		}
+		out.WriteString("}</script><script>")
+		out.WriteString(GlobalsScript)
 		out.WriteString("</script>")
 	}
 	out.Write(shell[m.Head:m.HeadEnd])
@@ -273,9 +297,9 @@ func (f *Frontend) assemble(scripts []string, rendered *[2]string) []byte {
 	return out.Bytes()
 }
 
-// ChannelsPortScript is window.__TYLIX_CHANNELS_PORT__=...: the manifest's
-// port, else channelsPortEnv (CHANNELS_PORT) as a number, else 6001.
-func (f *Frontend) ChannelsPortScript(channelsPortEnv string) string {
+// ChannelsPortGlobal is the CHANNELS_PORT global: the manifest's port,
+// else channelsPortEnv (CHANNELS_PORT) as a number, else 6001.
+func (f *Frontend) ChannelsPortGlobal(channelsPortEnv string) Global {
 	port := ""
 	if raw := bytes.TrimSpace(f.Manifest.ChannelsPort); len(raw) > 0 && string(raw) != "null" {
 		if v, err := ordered.Decode(raw); err == nil {
@@ -288,7 +312,7 @@ func (f *Frontend) ChannelsPortScript(channelsPortEnv string) string {
 	if port == "" {
 		port = "6001"
 	}
-	return "window.__TYLIX_CHANNELS_PORT__=" + port
+	return Global{"CHANNELS_PORT", port}
 }
 
 // jsNumber is `Number(value) || ...` as Node writes it: "" for an empty
@@ -545,12 +569,13 @@ func (s *server) hostedDocument(r *http.Request, info *RequestInfo, errObj *orde
 	// router.strictNotFound: a URL no page has is a 404, whatever the
 	// render says.
 	notFound := errObj == nil && f.NotFound(info.Path)
-	scripts := []string{f.ChannelsPortScript(s.channelsPortEnv)}
+	// The globals block (contract/frontend/README.md, "The globals").
+	scripts := []Global{f.ChannelsPortGlobal(s.channelsPortEnv)}
 	if session != nil {
-		scripts = append(scripts, "window.__TYLIX_SESSION__="+SerializeForScript(session))
+		scripts = append(scripts, Global{"SESSION", SerializeForScript(session)})
 	}
 	if errObj != nil {
-		scripts = append(scripts, "window.__TYLIX_ERROR__="+SerializeForScript(errObj))
+		scripts = append(scripts, Global{"ERROR", SerializeForScript(errObj)})
 	}
 	if s.renderer != nil {
 		load := func(url string) (int, []byte) { return s.inProcessGet(r, info, url, visitorHeaders) }
@@ -562,7 +587,7 @@ func (s *server) hostedDocument(r *http.Request, info *RequestInfo, errObj *orde
 			res.header.Set("Cache-Control", "no-store")
 			return res
 		case out.page:
-			scripts = append(scripts, "window.__TYLIX_SSR__=true;window.__TYLIX_DATA__="+out.data)
+			scripts = append(scripts, Global{"SSR", "true"}, Global{"DATA", out.data})
 			status := out.status
 			if notFound {
 				status = http.StatusNotFound

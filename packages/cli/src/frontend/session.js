@@ -163,61 +163,47 @@ export function loginRedirectLocation(loginPath, url) {
 // loads that file alone).
 export { serializeForScript }
 
-// The code of each script the document gets after <head> (see
-// contract/frontend/README.md, "The globals").
+// The globals the document gets right after <head> (contract/frontend/
+// README.md, "The globals"): one JSON block, and a script that is the same
+// for every document and copies the block to window.__TYLIX_<NAME>__, so a
+// Content-Security-Policy allows it by its hash instead of 'unsafe-inline'.
+// Each global is [NAME, its JSON text]; the values are JSON with <, >, &,
+// U+2028 and U+2029 escaped (serializeForScript), so none can end the block.
+export const GLOBALS_SCRIPT =
+  '(function(){var e=document.getElementById("tylix-globals");if(!e)return;var d=JSON.parse(e.textContent);for(var k in d)window["__TYLIX_"+k+"__"]=d[k]})()'
 
-// Marks the page as server-rendered (so the client hydrates instead of
-// rendering from scratch) and puts the data the render loaded in it, for
-// useApi to pick up during hydration instead of fetching it again.
-export function serverRenderScript(data) {
-  return `window.__TYLIX_SSR__=true;window.__TYLIX_DATA__=${serializeForScript(data ?? {})}`
+export function globalsTags(globals) {
+  const json = globals.map(([name, value]) => `"${name}":${value}`).join(',')
+  return `<script type="application/json" id="tylix-globals">{${json}}</script><script>${GLOBALS_SCRIPT}</script>`
 }
 
-export function sessionScript(session) {
-  return `window.__TYLIX_SESSION__=${serializeForScript(session)}`
+// channels.port from tylix.config, else CHANNELS_PORT, else 6001: which
+// port the channel server ("tylix channels:work") listens on, so
+// channel()/useChannel connect without configuration.
+export function channelsPortGlobal(port) {
+  return ['CHANNELS_PORT', serializeForScript(port ?? (Number(process.env.CHANNELS_PORT) || 6001))]
 }
 
-export function httpErrorScript(error) {
-  return `window.__TYLIX_ERROR__=${serializeForScript(error)}`
-}
-
-// channels.port from tylix.config, else CHANNELS_PORT, else 6001.
-export function channelsPortScript(port) {
-  return `window.__TYLIX_CHANNELS_PORT__=${serializeForScript(port ?? (Number(process.env.CHANNELS_PORT) || 6001))}`
-}
-
-export function injectServerRender(html, data) {
-  return insertHeadScript(html, serverRenderScript(data))
-}
-
-function insertHeadScript(html, code) {
-  const tag = `<script>${code}</script>`
-  const headOpen = html.match(/<head[^>]*>/i)
-  if (headOpen) {
-    const at = headOpen.index + headOpen[0].length
-    return html.slice(0, at) + tag + html.slice(at)
-  }
-  return tag + html
-}
-
-// Puts the session in the page before any module script runs. Classic
-// inline scripts in <head> always execute before type="module" scripts.
-export function injectSession(html, session) {
-  if (!session) return html
-  return insertHeadScript(html, sessionScript(session))
+// The session, before any module script runs (an inline script in <head>
+// always runs before type="module" scripts).
+export function sessionGlobal(session) {
+  return ['SESSION', serializeForScript(session)]
 }
 
 // An error status the server decided for this navigation (abort(403), a
 // crash, maintenance): { status, code, title, message, requestId, path }.
 // @tylix/client's httpError() reads it, and the app renders its page from
 // pages/errors/ (the same names as app/pages/errors/ in .tyx apps).
-export function injectHttpError(html, error) {
-  if (!error) return html
-  return insertHeadScript(html, httpErrorScript(error))
+export function httpErrorGlobal(error) {
+  return ['ERROR', serializeForScript(error)]
 }
 
-// Tells @tylix/client which port the channel server ("tylix channels:work")
-// listens on, so channel()/useChannel connect without configuration.
-export function injectChannelsPort(html, port) {
-  return insertHeadScript(html, channelsPortScript(port))
+// Marks the page as server-rendered (so the client hydrates instead of
+// rendering from scratch) and puts the data the render loaded in it, for
+// useApi to pick up during hydration instead of fetching it again.
+export function serverRenderGlobals(data) {
+  return [
+    ['SSR', 'true'],
+    ['DATA', serializeForScript(data ?? {})],
+  ]
 }

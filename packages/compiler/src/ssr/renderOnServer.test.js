@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import jsdom from 'jsdom'
-import { renderPageDocument, renderSharedAssets, ASSETS_PATH } from '../renderPageDocument.js'
+import { renderPageDocumentParts, renderSharedAssets, ASSETS_PATH } from '../renderPageDocument.js'
 import { renderPageOnServer, readPageDocument, documentHead } from './renderOnServer.js'
 
 const { JSDOM, requestInterceptor, VirtualConsole } = jsdom
@@ -120,20 +120,19 @@ const POSTS = [
 ]
 
 async function build(source = Home, { props = { who: 'Ann' }, layout = Layout, navigationEngine } = {}) {
-  const assets = await renderSharedAssets({ components: { Card }, capabilitiesDir: capsDir, navigationEngine })
-  const html = await renderPageDocument(source, { Card }, {
+  const shared = await renderSharedAssets({ components: { Card }, capabilitiesDir: capsDir, navigationEngine })
+  const { html, page } = await renderPageDocumentParts(source, { Card }, {
     stylesheets: [],
     capabilitiesDir: capsDir,
     headFile: missing,
     shellFile: missing,
     loadingFile: missing,
-    assets,
+    assets: shared,
     layout,
     props,
   })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
-  return { assets, html, readAsset }
+  const assets = { ...shared, page }
+  return { assets, html, readAsset: assetReader(assets) }
 }
 
 function apiLoader(calls = []) {
@@ -144,12 +143,28 @@ function apiLoader(calls = []) {
   }
 }
 
+// Every page file rendered so far (named by content, so they never clash).
+const pageFiles = new Map()
+async function renderPageDocument(...args) {
+  const { html, page } = await renderPageDocumentParts(...args)
+  if (page) pageFiles.set(ASSETS_PATH + page.file, page.code)
+  return html
+}
+
+// The shared files and the pages' own files, by URL path.
+function assetFiles(assets) {
+  const files = new Map([assets.runtime, assets.app, assets.page].filter(Boolean).map((a) => [ASSETS_PATH + a.file, a.code]))
+  for (const [url, code] of pageFiles) files.set(url, code)
+  return files
+}
+function assetReader(assets) {
+  const files = assetFiles(assets)
+  return (src) => files.get(src) ?? null
+}
+
 // Loads the document in jsdom. `before(window)` runs before any script.
 async function open(html, assets, before = () => {}) {
-  const files = new Map([
-    [ASSETS_PATH + assets.runtime.file, assets.runtime.code],
-    [ASSETS_PATH + assets.app.file, assets.app.code],
-  ])
+  const files = assetFiles(assets)
   const logs = []
   const virtualConsole = new VirtualConsole()
   virtualConsole.on('jsdomError', (e) => logs.push('jsdomError ' + e.message))
@@ -204,7 +219,7 @@ test('the server renders the page and its layout, with what the browser needs', 
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(calls), readAsset })
   assert.equal(out.rendered, true, String(out.error))
   assert.deepEqual(calls, ['/api/posts'])
-  const app = out.html.slice(out.html.indexOf('<div id="app">'), out.html.indexOf('<script>window.__TYLIX_PAGE_SSR__'))
+  const app = out.html.slice(out.html.indexOf('<div id="app">'), out.html.indexOf('<script type="application/json" id="tylix-ssr">'))
   assert.match(app, /<div class="shell"><nav><button id="bump">0<\/button><\/nav><main data-tylix-slot="true"><section id="home">Hello /)
   assert.match(app, /<p class="ok">loaded 2 on day 1<\/p>/)
   assert.match(app, /<li>One<\/li><li>Two<\/li>/)
@@ -214,12 +229,12 @@ test('the server renders the page and its layout, with what the browser needs', 
   // {{#await}} goes out pending, between raw markers, then streams once
   // its promise settles, after the page's script.
   assert.match(app, /<!--await--><!--\$r:0--><span>wait<\/span><!--\$\/r--><!--\/await-->/)
-  const pageScript = out.html.indexOf('<script data-tylix-page>')
+  const pageScript = out.html.indexOf(' data-tylix-page></script>')
   const piece = out.html.indexOf('<template data-tylix-await="0"><span class="v">5</span></template>')
   assert.ok(piece > pageScript, 'the block streams after the page script')
-  assert.match(out.html, /<\/template><script>__tylixAwaitArrived\(\{"blocks":\[\["0",\[\["0","then",5\]\]\]\],"loads":\[\]\}\)<\/script>\n<\/body>/)
+  assert.match(out.html, /<\/template><script type="application\/json" data-tylix-arrived>\{"blocks":\[\["0",\[\["0","then",5\]\]\]\],"loads":\[\]\}<\/script>\n<\/body>/)
   assert.doesNotMatch(out.html, /tylix-loading-screen/)
-  const payload = JSON.parse(out.html.match(/window\.__TYLIX_PAGE_SSR__=(.*?)<\/script>/)[1])
+  const payload = JSON.parse(out.html.match(/<script type="application\/json" id="tylix-ssr">(.*?)<\/script>/)[1])
   assert.equal(payload.page, 'Home')
   assert.deepEqual(payload.states.Posts.at, { $: 'd', v: 86400000 })
   assert.deepEqual(payload.loads, [['/api/posts', 200, 'application/json', JSON.stringify(POSTS), 1]])
@@ -351,7 +366,7 @@ template
   assert.match(parts[2].text, /<template data-tylix-await="0"><b class="got">7<\/b><!--each--><em>a<\/em><em>b<\/em><!--\/each--><!--await--><span class="err">bad<\/span><!--\/await--><\/template>/)
   assert.doesNotMatch(out.html, /data-tylix-await="1"/)
   assert.ok(parts[2].at < 250, `the block streamed at ${parts[2].at} ms`)
-  const data = JSON.parse(parts[2].text.match(/__tylixAwaitArrived\((.*)\)<\/script>/)[1])
+  const data = JSON.parse(parts[2].text.match(/data-tylix-arrived>(.*)<\/script>/)[1])
   assert.deepEqual(data.blocks[0][1].map(([id, phase]) => [id, phase]), [
     ['0', 'then'],
     ['0.0', 'catch'],
@@ -405,7 +420,7 @@ template
   assert.match(out.html, /<!--\$\/i--><!--\/lazy--><p id="after">1<\/p>/)
   assert.match(out.html, /<template data-tylix-await="i0:0"><i class="v">3<\/i><\/template>/)
   assert.match(out.html, /<template data-tylix-await="0"><i class="w">4<\/i><\/template>/)
-  const payload = JSON.parse(out.html.match(/window\.__TYLIX_PAGE_SSR__=(.*?)<\/script>/)[1])
+  const payload = JSON.parse(out.html.match(/<script type="application\/json" id="tylix-ssr">(.*?)<\/script>/)[1])
   assert.deepEqual(Object.keys(payload.islands), ['0'])
 
   const { w, $, logs } = await open(out.html, assets, (win) => {
@@ -555,12 +570,13 @@ template
 style scoped
   h1, em { color: blue }
 `
-  const assets = await renderSharedAssets({ components: { Pill }, capabilitiesDir: capsDir })
-  const html = await renderPageDocument(page, { Pill }, {
-    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
+  const shared = await renderSharedAssets({ components: { Pill }, capabilitiesDir: capsDir })
+  const parts = await renderPageDocumentParts(page, { Pill }, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets: shared, layout: null, props: {},
   })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const html = parts.html
+  const assets = { ...shared, page: parts.page }
+  const readAsset = assetReader(assets)
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
   assert.equal(out.rendered, true, String(out.error))
   assert.match(out.html, /<main id="scoped" data-t-[0-9a-f]{8}><h1 data-t-[0-9a-f]{8}>title<\/h1><span class="pill" data-t-/)
@@ -702,8 +718,7 @@ template
   const html = await renderPageDocument(page, components, {
     stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
   })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const readAsset = assetReader(assets)
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
   assert.equal(out.rendered, true, String(out.error))
   assert.match(out.html, /<button class="off">a<\/button><button class="on">b<\/button><!--lazy--><!--\$i:0--><button class="off">c<\/button>/)
@@ -765,8 +780,7 @@ template
   const html = await renderPageDocument(page, components, {
     stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
   })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const readAsset = assetReader(assets)
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
   assert.equal(out.rendered, true, String(out.error))
   assert.match(out.html, /<p class="total"><b>3<\/b><\/p>/)
@@ -813,8 +827,7 @@ template
   const html = await renderPageDocument(page, {}, {
     stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
   })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const readAsset = assetReader(assets)
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
   assert.equal(out.rendered, true, String(out.error))
   const first = Math.ceil(1000 / 25) + 5
@@ -853,8 +866,7 @@ template
   const html = await renderPageDocument(page, {}, {
     stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
   })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const readAsset = assetReader(assets)
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
   assert.equal(out.rendered, true, String(out.error))
   // ~1,000 px at the 40 px guess, 5 more; the rest guessed at 40 px.
@@ -898,8 +910,7 @@ template
   const html = await renderPageDocument(page, {}, {
     stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
   })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const readAsset = assetReader(assets)
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
   assert.equal(out.rendered, true, String(out.error))
   assert.match(out.html, /<div id="box">box<\/div>/, 'actions never run on the server')
@@ -955,8 +966,7 @@ template
   const html = await renderPageDocument(page, { Count }, {
     stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
   })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const readAsset = assetReader(assets)
   const calls = []
   const loader = apiLoader(calls)
   const out = await renderPageOnServer({
@@ -1005,8 +1015,7 @@ template
   const html = await renderPageDocument(page, {}, {
     stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
   })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const readAsset = assetReader(assets)
   const loader = apiLoader()
   const out = await renderPageOnServer({ html, url: '/', load: (path) => loader(path.split('?')[0]), readAsset })
   assert.equal(out.rendered, true, String(out.error))
@@ -1041,8 +1050,7 @@ template
   const html = await renderPageDocument(page, {}, {
     stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
   })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const readAsset = assetReader(assets)
   const loader = apiLoader()
   const calls = []
   const load = async (path) => {
@@ -1059,7 +1067,7 @@ template
   assert.match(pagePart.text, /<i id="wait">loading<\/i>/)
   assert.ok(pagePart.at < 250, `the page did not wait for it (${pagePart.at} ms)`)
   const last = parts.at(-1)
-  assert.match(last.text, /__tylixAwaitArrived\(\{"blocks":\[\],"loads":\[\["\/api\/posts",200/)
+  assert.match(last.text, /data-tylix-arrived>\{"blocks":\[\],"loads":\[\["\/api\/posts",200/)
   const { w, $, logs } = await open(out.html, assets)
   assert.deepEqual(w.__events.filter((e) => e.type === 'hydrate').map((e) => e.adopted), [true], 'no mismatch')
   await until(() => $('li'))
@@ -1082,8 +1090,7 @@ template
   const html = await renderPageDocument(page, {}, {
     stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
   })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const readAsset = assetReader(assets)
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
   assert.equal(out.rendered, true, String(out.error))
   assert.match(out.html, /<main id="toasts"><p id="n">1<\/p><!--portal--><p>after<\/p><\/main>/)
@@ -1117,8 +1124,7 @@ template
     const html = await renderPageDocument(source(url), {}, {
       stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
     })
-    const readAsset = (src) =>
-      src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+    const readAsset = assetReader(assets)
     const parts = []
     const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset, onPart: (text) => parts.push(text) })
     return { out, parts }
@@ -1157,8 +1163,7 @@ template
     stylesheets: ['/app.css'], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null, props: {},
   })
   assert.match(html, /<title>Blog<\/title>/)
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const readAsset = assetReader(assets)
   const parts = []
   const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset, onPart: (text) => parts.push(text) })
   assert.equal(out.rendered, true, String(out.error))
@@ -1354,8 +1359,7 @@ template
   const routes = [{ id: 'posts.index', path: '/posts' }, { id: 'posts.$id', path: '/posts/:id' }]
   const assets = await renderSharedAssets({ components: {}, capabilitiesDir: capsDir, routes })
   const html = await renderPageDocument(source, {}, { stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets, layout: null })
-  const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+  const readAsset = assetReader(assets)
   const out = await renderPageOnServer({ html, url: '/posts?page=4&sort=bogus', load: apiLoader(), readAsset })
   assert.equal(out.rendered, true, String(out.error))
   assert.match(out.html, /<section id="posts"><b>5<\/b><i>none<\/i><a href="\/posts\/7">x<\/a><\/section>/)

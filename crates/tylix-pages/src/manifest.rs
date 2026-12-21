@@ -56,6 +56,19 @@ pub struct Manifest {
     /// README.md, "Locale prefixes"). Bundles built after 2.6.0.
     #[serde(default)]
     pub locale_prefix: Option<LocalePrefixEntry>,
+    /// `csp.scriptHashes`: the inline scripts the pages have, for a
+    /// Content-Security-Policy without 'unsafe-inline'. Bundles built
+    /// after 3.0.
+    #[serde(default)]
+    pub csp: CspEntry,
+}
+
+/// `csp`: `scriptHashes`, sorted `'sha256-…'` sources.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CspEntry {
+    #[serde(default)]
+    pub script_hashes: Vec<String>,
 }
 
 /// `localePrefix`: the locales, the default one, and `mode`

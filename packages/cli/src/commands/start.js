@@ -151,6 +151,7 @@ export async function start({ port, workers } = {}) {
     appUrl: app.config.app.url,
     cspMode: settings.csp.mode,
     csp: settings.csp.policy,
+    cspStrict: settings.csp.strict,
     // "tylix off" / "tylix on": storage/framework/maintenance.json.
     maintenance: baseDir,
     ...app.serverOptions,

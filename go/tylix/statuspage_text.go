@@ -19,6 +19,11 @@ const statusAfterTitle = `</title>
     try { stored = localStorage.getItem("theme"); } catch (e) {}
     var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
     if (stored === "dark" || (!stored && prefersDark)) document.documentElement.classList.add("dark");
+    document.addEventListener("error", function (e) {
+      var img = e.target;
+      if (!img || !img.hasAttribute || !img.hasAttribute("data-logo")) return;
+      if (!img.dataset.png) { img.dataset.png = 1; img.src = "/logo-mark.png"; } else img.remove();
+    }, true);
   })();
 </script>
 <style>
@@ -77,7 +82,7 @@ const statusAfterTitle = `</title>
   <div class="card tone-`
 
 const statusAfterTone = `">
-    <a class="brand" href="/"><img src="/logo-mark.svg" alt="" onerror="if(!this.dataset.png){this.dataset.png=1;this.src='/logo-mark.png'}else{this.remove()}">Tylix</a>
+    <a class="brand" href="/"><img src="/logo-mark.svg" alt="" data-logo>Tylix</a>
     <div class="icon">`
 
 const statusAfterIcon = `</div>

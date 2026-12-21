@@ -8,7 +8,8 @@ import (
 )
 
 // DefaultCSP is the default Content-Security-Policy, as in @tylix/core's
-// Server. Pages inline their scripts, so script-src needs 'unsafe-inline'.
+// http/csp.js. 'unsafe-inline' in script-src is only for pages built before
+// 3.1 (an inline page script); the strict policy (csp.go) drops it.
 const DefaultCSP = "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
 
 // CSPMode is CSP_MODE: off, report-only or enforce.
@@ -47,6 +48,8 @@ type ServerConfig struct {
 	CSPMode        CSPMode
 	// CSP is CSP_POLICY, else DefaultCSP.
 	CSP string
+	// CSPStrict is CSP_STRICT: report (default), enforce or off.
+	CSPStrict CSPStrict
 	// CompressMinBytes: JSON and HTML responses at least this long are
 	// compressed, and streamed pages whatever their size (0: never).
 	CompressMinBytes int
@@ -156,6 +159,12 @@ func ConfigFromEnv(e *env.Env) ServerConfig {
 	}
 	if p := e.Get("CSP_POLICY"); p != "" {
 		c.CSP = p
+	}
+	switch strings.ToLower(e.Get("CSP_STRICT")) {
+	case "enforce":
+		c.CSPStrict = CSPStrictEnforce
+	case "off":
+		c.CSPStrict = CSPStrictOff
 	}
 	switch e.Get("ACCESS_LOG") {
 	case "false":

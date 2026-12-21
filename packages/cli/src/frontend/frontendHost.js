@@ -24,8 +24,8 @@ function withDevtoolsHook(html) {
   const at = html.indexOf('<head>')
   return devtoolsHookTag && at !== -1 ? html.slice(0, at + 6) + devtoolsHookTag + html.slice(at + 6) : html
 }
-import { assembleDocument, frontendSettings, readFrontendManifest, shellPositions, SSR_OUTLET, writeFrontendManifest } from './manifest.js'
-import { channelsPortScript, httpErrorScript, serverRenderScript, sessionScript } from './session.js'
+import { assembleDocument, documentScriptHashes, frontendSettings, readFrontendManifest, shellPositions, SSR_OUTLET, writeFrontendManifest } from './manifest.js'
+import { channelsPortGlobal, httpErrorGlobal, serverRenderGlobals, sessionGlobal } from './session.js'
 import { errorDocumentUrl, runServerRender } from './serverRender.js'
 import { createHostedRouter, hostedRouting, usesTylixRouter } from './hostedPages.js'
 import { writeRouterTypes } from './routerTypes.js'
@@ -99,7 +99,7 @@ function ssrEnabled(config, adapter) {
 // rendered: SSR off, or a render that failed. Usually nothing (the outlet
 // sits inside the root element), but Angular renders <app-root> itself, so
 // its outlet replaces that element and the fallback puts it back.
-// `error` (an error status the server chose, see httpErrorScript) is
+// `error` (an error status the server chose, see httpErrorGlobal) is
 // passed to the render and put in the page, so the app shows its error
 // page; the response status is the error's, whatever the render says.
 // `loadingScreen` is the loading screen's markup, or null for none.
@@ -125,10 +125,10 @@ async function renderDocument(shell, positions, { render, url, session, load, on
       renderError = out.error
     }
   }
-  const scripts = [channelsPortScript(channelsPort)]
-  if (session) scripts.push(sessionScript(session))
-  if (error) scripts.push(httpErrorScript(error))
-  if (rendered) scripts.push(serverRenderScript(data))
+  const globals = [channelsPortGlobal(channelsPort)]
+  if (session) globals.push(sessionGlobal(session))
+  if (error) globals.push(httpErrorGlobal(error))
+  if (rendered) globals.push(...serverRenderGlobals(data))
   const html = assembleDocument(shell, positions, {
     outlet,
     renderHead,
@@ -137,7 +137,7 @@ async function renderDocument(shell, positions, { render, url, session, load, on
     // A page the browser renders from scratch shows the loading screen
     // until its root element fills; a server-rendered one has content already.
     loadingScreen: rendered ? null : loadingScreen,
-    scripts,
+    globals,
   })
   // router.strictNotFound: a URL no page has is a 404, whatever rendered.
   return { html, status: error ? error.status : notFound ? 404 : status, renderError }
@@ -519,6 +519,10 @@ async function createProductionHost(baseDir, { config, adapter, extraHead = '' }
 
   return {
     mode: 'production',
+    // The inline scripts every document has, for the strict
+    // Content-Security-Policy (an app built before 3.1 has no list: made
+    // from its shell).
+    scriptHashes: settings.scriptHashes ?? documentScriptHashes(shell, { loadingScreen, extraHead: documentExtraHead }),
     async handle(req, res) {
       if (req.method !== 'GET' && req.method !== 'HEAD') return false
       let urlPath

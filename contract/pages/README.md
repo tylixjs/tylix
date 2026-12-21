@@ -31,9 +31,13 @@ render through Vite, on the Node backend only.
 
 Each HTML file is the finished page: the shell (`app/index.html` or the
 built-in one), the head, the stylesheets with their `?v=` hashes, two
-`<script src>` tags for the shared files, and one inline script with the
-page, its layout and any component it imports differently from the rest of
-the app. The shared files are the same for every page:
+`<script src>` tags for the shared files, the props block
+(`<script type="application/json" id="tylix-props">`, holding the slot) and
+a `<script src="/_assets/page.<hash>.js" data-tylix-page>` tag for the page's
+own code: the page, its layout and any component it imports differently
+from the rest of the app. Page files are assets like the shared ones (below),
+so no page needs an inline script and a strict Content-Security-Policy works
+(see "Content-Security-Policy" below). The shared files are the same for every page:
 
 - `runtime.<hash>.js`: the reactive runtime and the page runtime. It only
   changes with the compiler.
@@ -95,7 +99,8 @@ every platform.
 | `notFound` | Every `_not-found` page and the folder it covers. A prefix segment `:name` came from a `[name]` folder. |
 | `errors` | Error pages by status (`"404"`) or family (`"4xx"`, `"5xx"`). |
 | `files` | Every HTML file once, with the **byte offset** of its slot and the source it was compiled from. One file can serve several routes (`Home.html` serves `/home` and `/`). |
-| `assets` | The shared script files, by the URL path they are served at (below): the `file`, and optional `br` and `gzip` copies of it. |
+| `assets` | The script files, by the URL path they are served at (below): the `file`, and optional `br` and `gzip` copies of it. The two shared files, then each page's own `page.<hash>.js` (bundles built after 3.0), once however many pages share it. |
+| `csp` | `{ "scriptHashes": [...] }`: the `'sha256-…'` sources of the inline scripts the pages still have (the theme script, the project's `app/head.html`, the loading screen), sorted, for a Content-Security-Policy without `'unsafe-inline'` (below). Bundles built after 3.0; absent means none. |
 | `ssr` | `true` with `ssr: true` in `tylix.config`: pages are rendered on the server (below). Absent or `false` otherwise. |
 | `builtWith`, `fingerprint`, `inputs`, `extraInputs`, `stylesheets` | Freshness, for servers that run next to the sources (below). |
 | `redirects` | `router.redirects`, route IDs turned into paths: `[{ "from", "to", "status" }]`. Apply them to `GET` and `HEAD` before pages, as `contract/router/README.md` ("Redirects") says. Absent when there are none (bundles built after 2.6.0). |
@@ -118,10 +123,12 @@ bytes[0 .. slot] + serialize(props) + bytes[slot + len(manifest.slot) ..]
   file. Node checks every file at startup and fails if one is wrong.
 - `serialize(props)` is `JSON.stringify(props)` (keys in the order given,
   no whitespace, non-ASCII as UTF-8, U+2028/U+2029 left as they are),
-  then every `</script` in any case becomes `<\/script` and every `<!--`
-  becomes `<\!--`, so a prop can't end the script element. These are the
-  compiler's own rules for the inline script, so a filled file is byte for
-  byte the page the compiler makes for those props.
+  then every `<` becomes `\u003c`. The slot sits inside
+  `<script type="application/json" id="tylix-props">`, so a prop can't end
+  that element or open a comment in it. The compiler writes props the same
+  way, so a filled file is byte for byte the page the compiler makes for
+  those props (bundles built before 3.1 had the slot in the inline page
+  script and used `<\/script` / `<\!--` instead).
   `contract/pages/props.json` has the vectors (`npm run test:contract`).
 - An unfilled file is a working page with no props.
 
@@ -207,13 +214,47 @@ identical. In format 2 those are in the two shared files and a page holds
 only its own code. Node reads pages lazily into a 64 MB cache. A server
 that embeds the bundle should store it compressed.
 
+## Content-Security-Policy
+
+Every server sends the same CSP headers. `CSP_MODE` is `off`,
+`report-only` (the production default) or `enforce`; `CSP_POLICY` replaces
+the policy. The default policy still has `'unsafe-inline'` in
+`script-src`, for bundles built before 3.1. The **strict policy** is the
+default one with `'unsafe-inline'` taken out of `script-src` and these
+sources put right after `'self'`, sorted, each once:
+
+- the built-in pages' inline scripts: the status page's theme script and
+  the maintenance page's script (`'sha256-'` plus the base64 SHA-256 of
+  the script's text);
+- `manifest.csp.scriptHashes` of the page bundle, and the hosted
+  frontend's `scriptHashes` (`contract/frontend/README.md`).
+
+`CSP_STRICT` says how the strict policy goes out (only with the default
+`CSP_POLICY`; a custom one is sent as it is):
+
+| `CSP_MODE` | `CSP_STRICT` | Headers |
+|---|---|---|
+| `enforce` | `report` (default) | `Content-Security-Policy`: the policy; `Content-Security-Policy-Report-Only`: the strict policy |
+| `enforce` | `enforce` | `Content-Security-Policy`: the strict policy |
+| `report-only` | `report` or `enforce` | `Content-Security-Policy-Report-Only`: the strict policy |
+| any | `off` | the policy alone, as before 3.1 |
+| `off` | any | none |
+
+Pages are made for the strict policy: props are a JSON block, the page's
+code is a script file, the channels port is
+`<meta name="tylix-channels-port">`, and a server render's payload and
+streamed pieces are JSON blocks (`render.md`). Node, which can render a
+page per request (development, or production without a bundle), adds that
+page's own inline scripts to its response.
+
 ## Client navigation
 
-With `navigation: 'client'` in `tylix.config`, a page's inline script
-installs a click handler: a link to another page of the app fetches that
+With `navigation: 'client'` in `tylix.config`, the page runtime installs a
+click handler: a link to another page of the app fetches that
 URL with `fetch()` (`Accept: text/html`, no `Sec-Fetch-Dest: document`),
-reads the inline page script, title and `<style data-tylix-style>` from the
-answer, and swaps the page in place. It only does so when the answer is
+reads the props block, the page script's `src`, the title and
+`<style data-tylix-style>` from the answer, loads the page script, and
+swaps the page in place. It only does so when the answer is
 `text/html` and loads the same two shared files (and stylesheets) as the
 current page; anything else is loaded normally. A server needs nothing
 more than the rules above: pages for any `GET`, and anything else (a

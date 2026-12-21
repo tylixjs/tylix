@@ -678,7 +678,8 @@ export async function registerPageRoutes(
       : staticCompiler
     latestCompiler = compiler
     const {
-      renderPageDocument,
+      renderPageDocumentParts,
+      inlineScriptHashes,
       diagnoseTyx,
       transpileTsToJs,
       extractImports,
@@ -763,7 +764,8 @@ export async function registerPageRoutes(
     const assets = await sharedAssetsFor(compiler, componentsCache.value, apiHelpers)
 
     return {
-      renderPageDocument,
+      renderPageDocumentParts,
+      inlineScriptHashes,
       assets,
       source,
       layout,
@@ -845,7 +847,33 @@ export async function registerPageRoutes(
     assetsCache = { generation, compiler, promise }
     return promise
   }
-  router.get(`${ASSETS_PATH}:file`, (req, res) => sendAsset(req, res, servedAssets.get(`${ASSETS_PATH}${req.params.file}`)))
+  // Each page's own script file (renderPageDocumentParts), named by its
+  // content. Kept apart from the shared files so many pages can't push the
+  // runtime out; the newest last, so a page rendered lately stays served.
+  const pageAssets = new Map() // URL path -> { identity, br, gzip }
+  function servePageAsset(page) {
+    if (!page) return
+    const url = ASSETS_PATH + page.file
+    const existing = pageAssets.get(url)
+    pageAssets.delete(url)
+    if (existing) {
+      pageAssets.set(url, existing)
+      return
+    }
+    let compressed = null
+    pageAssets.set(url, {
+      identity: Buffer.from(page.code),
+      get br() {
+        return (compressed ??= compressAsset(page.code, production ? 'build' : 'dev')).br
+      },
+      get gzip() {
+        return (compressed ??= compressAsset(page.code, production ? 'build' : 'dev')).gzip
+      },
+    })
+    while (pageAssets.size > 1000) pageAssets.delete(pageAssets.keys().next().value)
+  }
+  const assetAt = (url) => servedAssets.get(url) ?? pageAssets.get(url)
+  router.get(`${ASSETS_PATH}:file`, (req, res) => sendAsset(req, res, assetAt(`${ASSETS_PATH}${req.params.file}`)))
 
   // Dev prepares on every request (so edits show up immediately).
   // Production prepares once per page and reuses the result; a failed
@@ -878,7 +906,7 @@ export async function registerPageRoutes(
   }
   function generatedSource(pathname) {
     if (pathname.startsWith(ASSETS_PATH)) {
-      const asset = servedAssets.get(pathname)
+      const asset = assetAt(pathname)
       return asset ? { text: asset.identity.toString('utf8'), pageFile: null } : null
     }
     return recentDocuments.get(pathname) ?? null
@@ -905,13 +933,14 @@ export async function registerPageRoutes(
       const hit = htmlCache.get(cacheKey)
       if (hit && hit.generation === generation && hit.mtimeMs === mtimeMs && hit.stylesheets === stylesheets) {
         rememberDocument(urlPath, hit.html, filePath)
-        return { html: hit.html, ok: true }
+        servePageAsset(hit.page)
+        return { html: hit.html, ok: true, scripts: hit.scripts }
       }
     }
     const startedAt = generation
     try {
       const prepared = await getPrepared(filePath, ctx)
-      const html = await prepared.renderPageDocument(
+      const { html, page } = await prepared.renderPageDocumentParts(
         prepared.source,
         prepared.components,
         {
@@ -941,15 +970,19 @@ export async function registerPageRoutes(
           loadingFile: prepared.loadingFile,
         },
       )
-      if (production) return { html, ok: true }
+      // The page's own code is a script file, so the page needs no inline
+      // script of its own (a strict Content-Security-Policy works).
+      servePageAsset(page)
+      if (production) return { html, ok: true, scripts: prepared.inlineScriptHashes(html) }
       const devHtml = injectHmrScript(html)
+      const scripts = prepared.inlineScriptHashes(devHtml)
       rememberDocument(urlPath, devHtml, filePath)
       // Not cached if a save landed while it rendered.
       if (cacheKey && startedAt === generation) {
         if (htmlCache.size >= 500) htmlCache.delete(htmlCache.keys().next().value)
-        htmlCache.set(cacheKey, { html: devHtml, generation, mtimeMs, stylesheets })
+        htmlCache.set(cacheKey, { html: devHtml, generation, mtimeMs, stylesheets, page, scripts })
       }
-      return { html: devHtml, ok: true }
+      return { html: devHtml, ok: true, scripts }
     } catch (err) {
       if (production) {
         console.error(
@@ -998,14 +1031,15 @@ export async function registerPageRoutes(
         if (stopped) return sendGuardAnswer(res, stopped)
       }
       res.setHeader('Content-Type', 'text/html')
-      let { html, ok } = await renderFileSafely(filePath, req.params, { requestId: req.id, path: req.url })
+      let { html, ok, scripts } = await renderFileSafely(filePath, req.params, { requestId: req.id, path: req.url })
+      res.allowInlineScripts?.(scripts)
       if (!ok) res.status(500)
       else if (ssr && latestCompiler) {
         // A rendered page can hold the visitor's own data.
         res.setHeader('Cache-Control', 'private, no-cache')
         html = await ssr(req, html, {
           renderPageOnServer: latestCompiler.renderPageOnServer,
-          readAsset: (src) => servedAssets.get(src)?.identity?.toString('utf8') ?? null,
+          readAsset: (src) => assetAt(src)?.identity?.toString('utf8') ?? null,
           write: (text) => streamPart(res, text),
         })
       }
@@ -1035,7 +1069,7 @@ export async function registerPageRoutes(
     const file = pickNotFound(found, String(req.url).split('?')[0])
     if (!file) {
       // No _not-found.tyx for this URL: errors/404.tyx (or 4xx.tyx).
-      const html = await renderAppErrorPage(req, 404, describeStatus(404))
+      const html = await renderAppErrorPage(req, 404, describeStatus(404), res)
       if (html === null) return false
       res.status(404)
       res.setHeader('Content-Type', 'text/html')
@@ -1043,7 +1077,8 @@ export async function registerPageRoutes(
       return true
     }
 
-    const { html, ok } = await renderFileSafely(file, {}, { requestId: req.id, path: req.url })
+    const { html, ok, scripts } = await renderFileSafely(file, {}, { requestId: req.id, path: req.url })
+    res.allowInlineScripts?.(scripts)
     res.status(ok ? 404 : 500)
     res.setHeader('Content-Type', 'text/html')
     res.end(html)
@@ -1076,17 +1111,19 @@ export async function registerPageRoutes(
   // The page receives these props (declare the ones it uses):
   //   status: number, code: string, title: string, message: string,
   //   requestId: string, path: string
-  async function renderAppErrorPage(req, status, info = {}) {
+  // `res`, when given, gets the page's inline scripts for its CSP.
+  async function renderAppErrorPage(req, status, info = {}, res = null) {
     const file = await errorPageFor(status)
     if (!file) return null
     const urlPath = String(req?.url ?? '/').split('?')[0]
     const props = errorPageProps(req, status, info)
-    const { html, ok } = await renderFileSafely(file, props, {
+    const { html, ok, scripts } = await renderFileSafely(file, props, {
       requestId: req?.id,
       path: urlPath,
       errorPage: true,
     })
     if (!ok && production) return null
+    res?.allowInlineScripts?.(scripts)
     return html
   }
 
@@ -1108,7 +1145,7 @@ export async function registerPageRoutes(
     generatedSource,
     close: () => typechecker?.close(),
     pageSources,
-    readAsset: (src) => servedAssets.get(src)?.identity?.toString('utf8') ?? null,
+    readAsset: (src) => assetAt(src)?.identity?.toString('utf8') ?? null,
     renderPageOnServer: () => latestCompiler?.renderPageOnServer ?? null,
   }
 }
@@ -1315,8 +1352,11 @@ export async function createApp(
     let bundle = null
     if (production) {
       const loaded = await loadPageBundle(baseDir, { settings })
-      if (loaded.status === 'ok') bundle = loaded.bundle
-      else if (loaded.status === 'stale') {
+      if (loaded.status === 'ok') {
+        bundle = loaded.bundle
+        // The pages' inline scripts, for the strict Content-Security-Policy.
+        serverOptions.cspScriptHashes = bundle.manifest.csp?.scriptHashes ?? []
+      } else if (loaded.status === 'stale') {
         warnOnce(
           `[tylix] Not using the page bundle in .tylix/pages: ${loaded.reason}. ` +
             'Pages are compiled on their first request instead; run `tylix build` before `tylix start`.',
@@ -1367,6 +1407,8 @@ export async function createApp(
       extraHead: pwa?.head ?? '',
     })
     loginPath = frontendHost.settings.login
+    // The documents' inline scripts, for the strict Content-Security-Policy.
+    if (frontendHost.scriptHashes) serverOptions.cspScriptHashes = frontendHost.scriptHashes
     // Error statuses on browser navigations (abort(403), a crash in
     // production, ...) render the app's own pages/errors/ page: its
     // index.html with the error embedded, at the error's status.

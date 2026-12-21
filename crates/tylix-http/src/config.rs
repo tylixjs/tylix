@@ -2,8 +2,9 @@ use std::collections::HashSet;
 
 use tylix_core::Env;
 
-/// The default Content-Security-Policy, as in `@tylix/core`'s Server.
-/// Pages inline their scripts, so script-src needs 'unsafe-inline'.
+/// The default Content-Security-Policy, as in `@tylix/core`'s `http/csp.js`.
+/// 'unsafe-inline' in script-src is only for pages built before 3.1 (an
+/// inline page script); the strict policy ([`crate::csp`]) drops it.
 pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
 
 /// `CSP_MODE`: off, report-only or enforce.
@@ -12,6 +13,15 @@ pub enum CspMode {
     Off,
     ReportOnly,
     Enforce,
+}
+
+/// `CSP_STRICT`: how the policy without 'unsafe-inline' scripts is sent:
+/// report (default), enforce or off. See [`crate::csp::csp_headers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CspStrict {
+    Report,
+    Enforce,
+    Off,
 }
 
 /// When to write an access log line.
@@ -41,6 +51,7 @@ pub struct ServerConfig {
     pub csp_mode: CspMode,
     /// `CSP_POLICY`, else [`DEFAULT_CSP`].
     pub csp: String,
+    pub csp_strict: CspStrict,
     /// Compress JSON responses of at least this many bytes (0: never).
     pub compress_min_bytes: usize,
     pub access_log: AccessLog,
@@ -108,6 +119,15 @@ impl ServerConfig {
             "report-only" => CspMode::ReportOnly,
             _ => CspMode::Off,
         };
+        let csp_strict = match env
+            .get_non_empty("CSP_STRICT")
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("enforce") => CspStrict::Enforce,
+            Some("off") => CspStrict::Off,
+            _ => CspStrict::Report,
+        };
         let access_log = match env.get_non_empty("ACCESS_LOG").as_deref() {
             Some("false") => AccessLog::Off,
             Some("api") => AccessLog::Api,
@@ -125,6 +145,7 @@ impl ServerConfig {
             csp: env
                 .get_non_empty("CSP_POLICY")
                 .unwrap_or_else(|| DEFAULT_CSP.to_string()),
+            csp_strict,
             compress_min_bytes: 1024,
             access_log,
             slow_request_ms: env

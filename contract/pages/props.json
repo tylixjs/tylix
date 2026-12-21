@@ -1,5 +1,5 @@
 {
-  "description": "Page props as servers write them into the props slot of a precompiled page: JSON.stringify(props) (keys in the order given, no whitespace), then every \"</script\" (any case) becomes \"<\\/script\" and every \"<!--\" becomes \"<\\!--\". See contract/pages/README.md.",
+  "description": "Page props as servers write them into the props slot of a precompiled page: JSON.stringify(props) (keys in the order given, no whitespace), then every \"<\" becomes \"\\u003c\". See contract/pages/README.md.",
   "slot": "/*__TYLIX_PROPS__*/{}",
   "cases": [
     {
@@ -28,21 +28,28 @@
       "props": {
         "slug": "</script><script>alert(1)</script>"
       },
-      "serialized": "{\"slug\":\"<\\/script><script>alert(1)<\\/script>\"}"
+      "serialized": "{\"slug\":\"\\u003c/script>\\u003cscript>alert(1)\\u003c/script>\"}"
     },
     {
       "name": "the script end tag in any case",
       "props": {
         "slug": "</SCRIPT></Script>"
       },
-      "serialized": "{\"slug\":\"<\\/SCRIPT><\\/Script>\"}"
+      "serialized": "{\"slug\":\"\\u003c/SCRIPT>\\u003c/Script>\"}"
     },
     {
       "name": "a param that would open an HTML comment",
       "props": {
         "slug": "<!-- x -->"
       },
-      "serialized": "{\"slug\":\"<\\!-- x -->\"}"
+      "serialized": "{\"slug\":\"\\u003c!-- x -->\"}"
+    },
+    {
+      "name": "every < is escaped, not only tags",
+      "props": {
+        "q": "a < b && c<d"
+      },
+      "serialized": "{\"q\":\"a \\u003c b && c\\u003cd\"}"
     },
     {
       "name": "quotes, backslashes and slashes",
@@ -89,7 +96,7 @@
         "requestId": "b6c1f1de-6a51-4c8e-a2a4-3f4f0cbe2a7e",
         "path": "/admin/</script>"
       },
-      "serialized": "{\"status\":404,\"code\":\"404\",\"title\":\"Page not found\",\"message\":\"The page you're looking for doesn't exist or has been moved.\",\"requestId\":\"b6c1f1de-6a51-4c8e-a2a4-3f4f0cbe2a7e\",\"path\":\"/admin/<\\/script>\"}"
+      "serialized": "{\"status\":404,\"code\":\"404\",\"title\":\"Page not found\",\"message\":\"The page you're looking for doesn't exist or has been moved.\",\"requestId\":\"b6c1f1de-6a51-4c8e-a2a4-3f4f0cbe2a7e\",\"path\":\"/admin/\\u003c/script>\"}"
     },
     {
       "name": "error page props for a 500 without a request id",

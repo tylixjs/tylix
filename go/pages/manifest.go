@@ -48,6 +48,14 @@ type Manifest struct {
 	// (contract/router/README.md, "Locale prefixes"). Bundles built after
 	// 2.6.0.
 	LocalePrefix *router.LocalePrefix `json:"localePrefix,omitempty"`
+	// CSP: the inline scripts the pages have, for a Content-Security-Policy
+	// without 'unsafe-inline'. Bundles built after 3.0.
+	CSP CSPEntry `json:"csp"`
+}
+
+// CSPEntry is the manifest's csp: scriptHashes, sorted 'sha256-…' sources.
+type CSPEntry struct {
+	ScriptHashes []string `json:"scriptHashes"`
 }
 
 // BuiltWith is the manifest's builtWith.

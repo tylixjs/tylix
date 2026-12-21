@@ -35,8 +35,8 @@ func TestFrontendDocumentAtTheOffsets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(f.Document([]string{"a=1", "b=2"}))
-	want := "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script>a=1</script><script>b=2</script>\n  <title>Café</title>\n<link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"ls\"></div>\n  <div id=\"root\"></div>\n</body>\n</html>\n"
+	got := string(f.Document([]Global{{"A", "1"}, {"B", `{"b":2}`}}))
+	want := "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script type=\"application/json\" id=\"tylix-globals\">{\"A\":1,\"B\":{\"b\":2}}</script><script>" + GlobalsScript + "</script>\n  <title>Café</title>\n<link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"ls\"></div>\n  <div id=\"root\"></div>\n</body>\n</html>\n"
 	if got != want {
 		t.Fatalf("document:\n%q\nwant\n%q", got, want)
 	}
@@ -152,15 +152,15 @@ func TestFrontendChannelsPortFollowsNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	for env, want := range map[string]string{"": "6001", " 7003 ": "7003", "abc": "6001", "0": "6001", "1.5": "1.5"} {
-		if got := f.ChannelsPortScript(env); got != "window.__TYLIX_CHANNELS_PORT__="+want {
-			t.Errorf("ChannelsPortScript(%q) = %s", env, got)
+		if got := f.ChannelsPortGlobal(env); got != (Global{"CHANNELS_PORT", want}) {
+			t.Errorf("ChannelsPortGlobal(%q) = %v", env, got)
 		}
 	}
 	fixed, err := NewFrontend(testManifest(t, map[string]any{"channelsPort": 7100}), []byte(testShell))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fixed.ChannelsPortScript("7003"); got != "window.__TYLIX_CHANNELS_PORT__=7100" {
-		t.Errorf("fixed port: %s", got)
+	if got := fixed.ChannelsPortGlobal("7003"); got.JSON != "7100" {
+		t.Errorf("fixed port: %v", got)
 	}
 }

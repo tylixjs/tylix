@@ -22,6 +22,11 @@ pub const MANIFEST_VERSION: u64 = 1;
 const OUTLET: &str = "<!--ssr-outlet-->";
 
 /// `.tylix/frontend/manifest.json`.
+/// The script after the globals block (contract/frontend/README.md, "The
+/// globals"): the same for every document, so a Content-Security-Policy
+/// allows it by its hash. It copies the block to `window.__TYLIX_<NAME>__`.
+pub const GLOBALS_SCRIPT: &str = r#"(function(){var e=document.getElementById("tylix-globals");if(!e)return;var d=JSON.parse(e.textContent);for(var k in d)window["__TYLIX_"+k+"__"]=d[k]})()"#;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
@@ -53,6 +58,11 @@ pub struct Manifest {
     pub loading_screen: Option<String>,
     #[serde(default)]
     pub extra_head: String,
+    /// The inline scripts every document has (`'sha256-…'`, sorted): the
+    /// shell's, the loading screen's, the extra head's and
+    /// [`GLOBALS_SCRIPT`]. Builds before 3.1 have none.
+    #[serde(default)]
+    pub script_hashes: Vec<String>,
     /// With SSR: the digest of `dist/server` the render worker must report
     /// (contract/frontend/render.md).
     #[serde(default)]
@@ -212,24 +222,34 @@ impl Frontend {
     /// The document: the shell with `scripts` after `<head ...>`, the
     /// extra head before `</head>`, the loading screen after `<body ...>`
     /// and the fallback in the outlet (a client-rendered page).
-    pub fn document(&self, scripts: &[String]) -> Vec<u8> {
-        self.assemble(scripts, None)
+    pub fn document(&self, globals: &[(&str, String)]) -> Vec<u8> {
+        self.assemble(globals, None)
     }
 
     /// The document of a server-rendered page: `html` in the outlet,
     /// `head` before `</head>` (ahead of the extra head), no loading screen.
-    pub fn rendered_document(&self, scripts: &[String], html: &str, head: &str) -> Vec<u8> {
-        self.assemble(scripts, Some((html, head)))
+    pub fn rendered_document(&self, globals: &[(&str, String)], html: &str, head: &str) -> Vec<u8> {
+        self.assemble(globals, Some((html, head)))
     }
 
-    fn assemble(&self, scripts: &[String], rendered: Option<(&str, &str)>) -> Vec<u8> {
+    fn assemble(&self, globals: &[(&str, String)], rendered: Option<(&str, &str)>) -> Vec<u8> {
         let m = &self.manifest;
         let shell = &self.shell;
         let mut out = Vec::with_capacity(shell.len() + 8192);
         out.extend_from_slice(&shell[..m.head]);
-        for code in scripts {
-            out.extend_from_slice(b"<script>");
-            out.extend_from_slice(code.as_bytes());
+        if !globals.is_empty() {
+            out.extend_from_slice(b"<script type=\"application/json\" id=\"tylix-globals\">{");
+            for (i, (name, value)) in globals.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                out.push(b'"');
+                out.extend_from_slice(name.as_bytes());
+                out.extend_from_slice(b"\":");
+                out.extend_from_slice(value.as_bytes());
+            }
+            out.extend_from_slice(b"}</script><script>");
+            out.extend_from_slice(GLOBALS_SCRIPT.as_bytes());
             out.extend_from_slice(b"</script>");
         }
         out.extend_from_slice(&shell[m.head..m.head_end]);
@@ -260,14 +280,14 @@ impl Frontend {
         out
     }
 
-    /// `window.__TYLIX_CHANNELS_PORT__=...`: the manifest's port, else
+    /// The `CHANNELS_PORT` global: the manifest's port, else
     /// `channels_port_env` (CHANNELS_PORT) as a number, else 6001.
-    pub fn channels_port_script(&self, channels_port_env: Option<&str>) -> String {
+    pub fn channels_port_global(&self, channels_port_env: Option<&str>) -> (&'static str, String) {
         let port = match &self.manifest.channels_port {
             Some(port) if !port.is_null() => serialize_for_script(port),
             _ => js_number(channels_port_env).unwrap_or_else(|| "6001".into()),
         };
-        format!("window.__TYLIX_CHANNELS_PORT__={port}")
+        ("CHANNELS_PORT", port)
     }
 }
 
@@ -411,10 +431,12 @@ mod tests {
     #[test]
     fn builds_the_document_at_the_offsets() {
         let f = Frontend::new(&manifest(json!({})), SHELL.as_bytes().to_vec()).unwrap();
-        let html = String::from_utf8(f.document(&["a=1".into(), "b=2".into()])).unwrap();
+        let html = String::from_utf8(f.document(&[("A", "1".into()), ("B", "{\"b\":2}".into())])).unwrap();
         assert_eq!(
             html,
-            "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script>a=1</script><script>b=2</script>\n  <title>Café</title>\n<link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"ls\"></div>\n  <div id=\"root\"></div>\n</body>\n</html>\n"
+            format!(
+                "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script type=\"application/json\" id=\"tylix-globals\">{{\"A\":1,\"B\":{{\"b\":2}}}}</script><script>{GLOBALS_SCRIPT}</script>\n  <title>Café</title>\n<link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"ls\"></div>\n  <div id=\"root\"></div>\n</body>\n</html>\n"
+            )
         );
         let angular = Frontend::new(
             &manifest(json!({ "fallback": "<app-root></app-root>", "loadingScreen": null, "extraHead": "" })),
@@ -429,10 +451,13 @@ mod tests {
     #[test]
     fn a_rendered_document_has_the_markup_and_head_and_no_loading_screen() {
         let f = Frontend::new(&manifest(json!({})), SHELL.as_bytes().to_vec()).unwrap();
-        let html = String::from_utf8(f.rendered_document(&["a=1".into()], "<p>hi</p>", "<style>x</style>")).unwrap();
+        let html =
+            String::from_utf8(f.rendered_document(&[("SSR", "true".into())], "<p>hi</p>", "<style>x</style>")).unwrap();
         assert_eq!(
             html,
-            "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script>a=1</script>\n  <title>Café</title>\n<style>x</style><link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"root\"><p>hi</p></div>\n</body>\n</html>\n"
+            format!(
+                "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script type=\"application/json\" id=\"tylix-globals\">{{\"SSR\":true}}</script><script>{GLOBALS_SCRIPT}</script>\n  <title>Café</title>\n<style>x</style><link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"root\"><p>hi</p></div>\n</body>\n</html>\n"
+            )
         );
     }
 
@@ -509,20 +534,12 @@ mod tests {
     #[test]
     fn channels_port_follows_node() {
         let f = Frontend::new(&manifest(json!({})), SHELL.as_bytes().to_vec()).unwrap();
-        assert_eq!(f.channels_port_script(None), "window.__TYLIX_CHANNELS_PORT__=6001");
-        assert_eq!(
-            f.channels_port_script(Some(" 7003 ")),
-            "window.__TYLIX_CHANNELS_PORT__=7003"
-        );
-        assert_eq!(
-            f.channels_port_script(Some("abc")),
-            "window.__TYLIX_CHANNELS_PORT__=6001"
-        );
-        assert_eq!(f.channels_port_script(Some("0")), "window.__TYLIX_CHANNELS_PORT__=6001");
+        let port = |env: Option<&str>| f.channels_port_global(env).1;
+        assert_eq!(f.channels_port_global(None), ("CHANNELS_PORT", "6001".to_string()));
+        assert_eq!(port(Some(" 7003 ")), "7003");
+        assert_eq!(port(Some("abc")), "6001");
+        assert_eq!(port(Some("0")), "6001");
         let fixed = Frontend::new(&manifest(json!({ "channelsPort": 7100 })), SHELL.as_bytes().to_vec()).unwrap();
-        assert_eq!(
-            fixed.channels_port_script(Some("7003")),
-            "window.__TYLIX_CHANNELS_PORT__=7100"
-        );
+        assert_eq!(fixed.channels_port_global(Some("7003")).1, "7100");
     }
 }

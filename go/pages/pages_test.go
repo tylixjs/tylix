@@ -57,9 +57,9 @@ func TestDecodeURIComponent(t *testing.T) {
 	}
 }
 
-func TestPropsEscapeScriptEndsAndComments(t *testing.T) {
+func TestPropsEscapeEveryLessThan(t *testing.T) {
 	got := SerializeProps(ordered.New("a", "</ScRiPt><!-- -->"))
-	if want := `{"a":"<\/ScRiPt><\!-- -->"}`; got != want {
+	if want := `{"a":"\u003c/ScRiPt>\u003c!-- -->"}`; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 	if SerializeProps(nil) != "{}" {
@@ -168,7 +168,7 @@ func TestPackRoundTripMatchesDisk(t *testing.T) {
 	}
 	a, _ := fromDir.Render("posts/[id].html", props)
 	b, _ := fromPack.Render("posts/[id].html", props)
-	if string(a) != string(b) || !strings.Contains(string(a), `new P({"id":"<\/script>"})`) {
+	if string(a) != string(b) || !strings.Contains(string(a), `new P({"id":"\u003c/script>"})`) {
 		t.Errorf("render differs:\n%s\n%s", a, b)
 	}
 	assets := AssetsFromPack(p, filepath.Join(dir, "public"))

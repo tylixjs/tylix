@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
-import { PROPS_SLOT, renderPageBundleEntry, renderPageDocument, serializeProps } from './renderPageDocument.js'
+import crypto from 'node:crypto'
+import { PROPS_SLOT, inlineScriptHashes, renderPageBundleEntry, renderPageDocument, renderPageDocumentParts, renderSharedAssets, serializeProps } from './renderPageDocument.js'
 
 function loadDocument(html) {
   return new Promise((resolve) => {
@@ -173,10 +174,74 @@ test('an unfilled bundle entry is a working page with no props', async () => {
   assert.equal(dom.window.document.querySelector('#app h1').textContent, 'Hi')
 })
 
-test('serializeProps escapes what would end or comment out the inline script', () => {
-  assert.equal(serializeProps({ a: '</SCRIPT>' }), '{"a":"<\\/SCRIPT>"}')
-  assert.equal(serializeProps({ a: '<!--' }), '{"a":"<\\!--"}')
+test('serializeProps escapes every < so nothing can end or comment out the props block', () => {
+  assert.equal(serializeProps({ a: '</SCRIPT>' }), '{"a":"\\u003c/SCRIPT>"}')
+  assert.equal(serializeProps({ a: '<!--' }), '{"a":"\\u003c!--"}')
+  assert.equal(serializeProps({ a: 'a < b' }), '{"a":"a \\u003c b"}')
+  assert.deepEqual(JSON.parse(serializeProps({ a: '</script><!-- <b>' })), { a: '</script><!-- <b>' })
   assert.equal(serializeProps(), '{}')
   assert.throws(() => serializeProps(null), /plain object/)
   assert.throws(() => serializeProps(['x']), /plain object/)
+})
+
+// ---- Content-Security-Policy without 'unsafe-inline' -----------------
+
+const sha = (code) => `'sha256-${crypto.createHash('sha256').update(code, 'utf8').digest('base64')}'`
+
+test('with asset files the page needs no inline script of its own: props are JSON, the page is a file', async () => {
+  const source = `
+page Post
+
+props
+  id: string
+
+template
+  <p>{{ id }}</p>
+`
+  const assets = await renderSharedAssets({ components: {} })
+  const props = { id: '</script><script>alert(1)</script>' }
+  const { html, page, scripts } = await renderPageDocumentParts(source, {}, { assets, props })
+  assert.match(page.file, /^page\.[0-9a-f]{12}\.js$/)
+  assert.ok(html.includes(`<script type="application/json" id="tylix-props">${serializeProps(props)}</script>`))
+  assert.ok(html.includes(`<script src="/_tylix/assets/${page.file}" data-tylix-page></script>`))
+  assert.ok(!html.includes('<script data-tylix-page>'))
+  assert.ok(!html.includes('alert(1)</script>'), 'a prop never ends the block')
+  // The same code, same file: pages share it.
+  const again = await renderPageDocumentParts(source, {}, { assets, props: { id: '2' } })
+  assert.equal(again.page.file, page.file)
+  // What is left inline (the theme script) is in `scripts`, and only that.
+  assert.deepEqual(scripts, inlineScriptHashes(html))
+  const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+  assert.ok(inline.length > 0)
+  assert.deepEqual(scripts, [...new Set(inline.map(sha))].sort())
+
+  // And it runs: the browser loads the file and reads the props.
+  const files = new Map([assets.runtime, assets.app, page].map((a) => ['/_tylix/assets/' + a.file, a.code]))
+  const { requestInterceptor } = await import('jsdom')
+  const dom = await new Promise((resolve) => {
+    const d = new JSDOM(html, {
+      runScripts: 'dangerously',
+      url: 'http://localhost/',
+      beforeParse(w) {
+        w.matchMedia = () => ({ matches: false })
+      },
+      resources: {
+        interceptors: [
+          requestInterceptor((request) => {
+            const code = files.get(new URL(request.url).pathname)
+            return code === undefined ? new Response('', { status: 404 }) : new Response(code, { headers: { 'Content-Type': 'text/javascript' } })
+          }),
+        ],
+      },
+    })
+    d.window.addEventListener('load', () => setTimeout(() => resolve(d), 20))
+  })
+  assert.equal(dom.window.document.querySelector('#app p').textContent, props.id)
+})
+
+test('inlineScriptHashes: JavaScript only, never src scripts or JSON blocks', () => {
+  const html = '<script>a()</script><script type="module">b()</script><script src="/x.js"></script>' +
+    '<script type="application/json" id="tylix-props">{}</script><script type="text/javascript">a()</script>'
+  assert.deepEqual(inlineScriptHashes(html), [sha('a()'), sha('b()')].sort())
+  assert.deepEqual(inlineScriptHashes('<p>none</p>'), [])
 })

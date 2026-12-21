@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { renderPageDocument, renderSharedAssets, ASSETS_PATH } from '@tylix/compiler'
+import { renderPageDocumentParts, renderSharedAssets, ASSETS_PATH } from '@tylix/compiler'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const missing = '/nonexistent'
@@ -57,7 +57,7 @@ test('a streamed render sends the head first, then the page, then the rest', asy
     'capability Greeting\n\nstate\n  text: ""\n\ninit\n  async {\n    const r = await useApi("/api/greeting")\n    if r.ok {\n      this.text = r.data.text\n    }\n  }\n',
   )
   const assets = await renderSharedAssets({ components: {}, capabilitiesDir: caps })
-  const html = await renderPageDocument('page Home\n\ntitle "Café ☕"\n\nneeds Greeting\n\ntemplate\n  <h1>{{ Greeting.text }} é</h1>\n', {}, {
+  const { html, page: pageFile } = await renderPageDocumentParts('page Home\n\ntitle "Café ☕"\n\nneeds Greeting\n\ntemplate\n  <h1>{{ Greeting.text }} é</h1>\n', {}, {
     stylesheets: [],
     capabilitiesDir: caps,
     headFile: missing,
@@ -68,6 +68,7 @@ test('a streamed render sends the head first, then the page, then the rest', asy
   const files = new Map([
     [ASSETS_PATH + assets.runtime.file, assets.runtime.code],
     [ASSETS_PATH + assets.app.file, assets.app.code],
+    [ASSETS_PATH + pageFile.file, pageFile.code],
   ])
   const document = Buffer.from(html)
   const worker = startWorker()

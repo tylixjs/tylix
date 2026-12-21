@@ -140,8 +140,8 @@ func TestRenderedDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(f.RenderedDocument([]string{"a=1"}, "<p>hi</p>", "<style>x</style>"))
-	want := "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script>a=1</script>\n  <title>Café</title>\n<style>x</style><link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"root\"><p>hi</p></div>\n</body>\n</html>\n"
+	got := string(f.RenderedDocument([]Global{{"SSR", "true"}}, "<p>hi</p>", "<style>x</style>"))
+	want := "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script type=\"application/json\" id=\"tylix-globals\">{\"SSR\":true}</script><script>" + GlobalsScript + "</script>\n  <title>Café</title>\n<style>x</style><link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"root\"><p>hi</p></div>\n</body>\n</html>\n"
 	if got != want {
 		t.Fatalf("rendered document:\n%q\nwant\n%q", got, want)
 	}

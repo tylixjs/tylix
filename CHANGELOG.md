@@ -5,6 +5,37 @@ All Tylix packages share one version number and are released together.
 ## Unreleased
 
 ### Security
+- **Pages work with a Content-Security-Policy that blocks inline
+  scripts.** Until now the default policy had to allow `'unsafe-inline'`
+  scripts, because every page carried its code and props inline, so it
+  stopped almost no XSS. Now, on Node, Rust and Go:
+  - each page's own code is a script file (`/_tylix/assets/page.<hash>.js`),
+    like the runtime and app files;
+  - props, the server render's payload and streamed `{{#await}}` data are
+    JSON blocks (`<script type="application/json">`), which browsers
+    don't run;
+  - hosted frontends (React, Vue, Svelte, Angular) get their
+    `window.__TYLIX_*__` globals from one JSON block and one fixed script,
+    so their code doesn't change;
+  - the inline scripts left (the theme script, `app/head.html`, the
+    loading screen) are listed by hash in the build
+    (`manifest.csp.scriptHashes`).
+
+  Every response now also gets a **stricter policy as
+  `Content-Security-Policy-Report-Only`**: the default without
+  `'unsafe-inline'` scripts, with those hashes. Violations show in the
+  browser console and nothing is blocked. Set `CSP_STRICT=enforce` to
+  enforce it, or `CSP_STRICT=off` to send only the old policy. A custom
+  `CSP_POLICY` is sent as it is. With `CSP_MODE=report-only` (the
+  production default) the stricter policy is the one reported.
+
+  Pages must be rebuilt (`tylix build`); bundles from before keep working
+  with the old policy. In a `.tyx` app, code of your own that reads
+  `window.__TYLIX_CHANNELS_PORT__` should read
+  `<meta name="tylix-channels-port">` instead (`channel()` and
+  `useChannel` already do).
+- The built-in error page's logo fallback no longer uses an inline
+  `onerror` handler, which a strict policy blocks.
 - **`@tylix/excel`: reading an uploaded workbook can no longer exhaust
   memory.** A small `.xlsx` could unzip to gigabytes (a zip bomb). Reading
   now stops at 100 MB per part, 200 MB in all and 5,000,000 cells, with a

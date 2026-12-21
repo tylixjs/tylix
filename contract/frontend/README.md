@@ -71,6 +71,7 @@ comes from the manifest. The Rust and Go release builds pack
 | `channelsPort` | `channels.port` from `tylix.config`, or `null`. |
 | `loadingScreen` | The loading-screen markup, or `null` when `loadingScreen: false`. |
 | `extraHead` | Tags that go before `</head>` (the PWA's), or `""`. |
+| `scriptHashes` | The `'sha256-…'` sources of the inline scripts every document has: the shell's own, the loading screen's, `extraHead`'s and the globals script (below), sorted. They go into the strict Content-Security-Policy (`contract/pages/README.md`, "Content-Security-Policy"). Optional: missing is `[]` (builds before 3.1). |
 | `serverBuild` | With `ssr`: the SHA-256 of `dist/server` (`render.md`), which a render worker must report; else `null`. |
 | `pages` | With `frontend.router: "tylix"`: the app's pages (`app/views/pages`), `{ id, path }` in match order, the paths in the router's syntax (`contract/router`). `null` when the app routes itself. Optional: a missing field is `null`. |
 | `strictNotFound` | `router.strictNotFound` from `tylix.config`, only with `pages`: a navigation no page matches gets its document at status `404`. Optional: missing is `false`. |
@@ -152,14 +153,17 @@ For a navigation, in this order:
      by `\n` when not empty;
    - right after `<body ...>` when the page is not server rendered and
      `loadingScreen` is not null: `\n  ` then `loadingScreen`;
-   - right after `<head ...>`, one `<script>` per global, in this order:
+   - right after `<head ...>`, the globals as one JSON block, keys in
+     this order, then the globals script, which is the same in every
+     document (so a Content-Security-Policy allows it by its hash) and
+     sets `window.__TYLIX_<KEY>__` for each key:
 
      ```html
-     <script>window.__TYLIX_CHANNELS_PORT__=6001</script>
-     <script>window.__TYLIX_SESSION__={"user":null}</script>
-     <script>window.__TYLIX_ERROR__={...}</script>
-     <script>window.__TYLIX_SSR__=true;window.__TYLIX_DATA__={...}</script>
+     <script type="application/json" id="tylix-globals">{"CHANNELS_PORT":6001,"SESSION":{"user":null},"ERROR":{...},"SSR":true,"DATA":{...}}</script><script>(function(){var e=document.getElementById("tylix-globals");if(!e)return;var d=JSON.parse(e.textContent);for(var k in d)window["__TYLIX_"+k+"__"]=d[k]})()</script>
      ```
+
+     (Before 3.1 each global was its own `<script>window.__TYLIX_…__=…</script>`;
+     the globals the page sees are the same.)
 
 7. **Send** `200` (or the not-found, render's or error's status) with
    `Content-Type: text/html; charset=utf-8`, `Cache-Control: no-store` and
@@ -176,7 +180,7 @@ For a navigation, in this order:
 
 Values are JSON with `<`, `>`, `&`, U+2028 and U+2029 written as
 `<`, `>`, `&`, ` ` and ` `, so no value can end
-the script.
+the block.
 
 ### `protected` patterns
 

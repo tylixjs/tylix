@@ -19,8 +19,11 @@ function channelUrl(name, { port, url }) {
   const location = globalThis.location
   const scheme = location?.protocol === 'https:' ? 'wss' : 'ws'
   const host = location?.hostname ?? 'localhost'
-  // The Tylix server puts CHANNELS_PORT in the page; 6001 is its default.
-  const finalPort = port ?? globalThis.__TYLIX_CHANNELS_PORT__ ?? 6001
+  // The Tylix server puts CHANNELS_PORT in the page (a
+  // <meta name="tylix-channels-port">); 6001 is its default.
+  const meta = globalThis.document?.querySelector?.('meta[name="tylix-channels-port"]')
+  const fromPage = meta ? Number(meta.getAttribute('content')) || undefined : undefined
+  const finalPort = port ?? globalThis.__TYLIX_CHANNELS_PORT__ ?? fromPage ?? 6001
   return `${scheme}://${host}:${finalPort}/${encodeURIComponent(name)}`
 }
 

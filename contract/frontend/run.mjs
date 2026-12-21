@@ -125,30 +125,46 @@ const FETCH = { accept: '*/*', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empt
 
 // ---- The document --------------------------------------------------------------
 
-const GLOBAL_SCRIPT = /^<script>window\.(__TYLIX_[A-Z_]+__)=/
+const GLOBALS_OPEN = '<script type="application/json" id="tylix-globals">'
+// The script after the block: the same bytes on every backend, so a
+// Content-Security-Policy allows it by its hash.
+const GLOBALS_SCRIPT =
+  '(function(){var e=document.getElementById("tylix-globals");if(!e)return;var d=JSON.parse(e.textContent);for(var k in d)window["__TYLIX_"+k+"__"]=d[k]})()'
 
-// The scripts injected right after <head>, in order: [{ name, value }].
-// The SSR script holds two globals (__TYLIX_SSR__ and __TYLIX_DATA__).
+// The globals block right after <head>, in order: [{ name, value, raw }],
+// name being the window global the script sets. null without one.
 function injected(html) {
   const open = /<head[^>]*>/i.exec(html)
   if (!open) return null
-  let at = open.index + open[0].length
-  const out = []
-  while (GLOBAL_SCRIPT.test(html.slice(at, at + 64))) {
-    const end = html.indexOf('</script>', at)
-    const code = html.slice(at + '<script>'.length, end)
-    at = end + '</script>'.length
-    if (code.startsWith('window.__TYLIX_SSR__=true;window.__TYLIX_DATA__=')) {
-      out.push({ name: '__TYLIX_SSR__', value: true, raw: 'true' })
-      const raw = code.slice('window.__TYLIX_SSR__=true;window.__TYLIX_DATA__='.length)
-      out.push({ name: '__TYLIX_DATA__', value: JSON.parse(raw), raw })
-      continue
-    }
-    const eq = code.indexOf('=')
-    const raw = code.slice(eq + 1)
-    out.push({ name: code.slice('window.'.length, eq), value: JSON.parse(raw), raw })
+  const at = open.index + open[0].length
+  if (!html.startsWith(GLOBALS_OPEN, at)) return []
+  const start = at + GLOBALS_OPEN.length
+  const end = html.indexOf('</script>', start)
+  const raw = html.slice(start, end)
+  check(html.startsWith(`</script><script>${GLOBALS_SCRIPT}</script>`, end), 'the globals script follows the block')
+  // Each value's own text, for the escaping check: split at the top level.
+  const values = JSON.parse(raw)
+  return Object.entries(values).map(([key, value]) => ({ name: `__TYLIX_${key}__`, value, raw: rawValue(raw, key) }))
+}
+
+// The JSON text of one top-level key's value in `raw`.
+function rawValue(raw, key) {
+  const from = raw.indexOf(`"${key}":`) + key.length + 3
+  let depth = 0
+  let inString = false
+  for (let i = from; i < raw.length; i++) {
+    const c = raw[i]
+    if (inString) {
+      if (c === '\\') i++
+      else if (c === '"') inString = false
+    } else if (c === '"') inString = true
+    else if (c === '{' || c === '[') depth++
+    else if (c === '}' || c === ']') {
+      if (depth === 0) return raw.slice(from, i)
+      depth--
+    } else if (c === ',' && depth === 0) return raw.slice(from, i)
   }
-  return out
+  return raw.slice(from)
 }
 
 // Text that is never written as is inside an injected script.
@@ -180,7 +196,7 @@ function documentResponse(r, ctx, { session, error = null, status = 200 } = {}) 
   const expected = ['__TYLIX_CHANNELS_PORT__', '__TYLIX_SESSION__']
   if (error) expected.push('__TYLIX_ERROR__')
   if (ctx.ssrRendered) expected.push('__TYLIX_SSR__', '__TYLIX_DATA__')
-  eq(names, expected, 'scripts after <head>')
+  eq(names, expected, 'globals after <head>')
   for (const g of globals) check(!UNSAFE.test(g.raw), `${g.name} is written with <, >, &, U+2028 and U+2029 escaped`)
   const value = (name) => globals.find((g) => g.name === name)?.value
   eq(value('__TYLIX_CHANNELS_PORT__'), Number(ENV.CHANNELS_PORT), '__TYLIX_CHANNELS_PORT__ (CHANNELS_PORT)')

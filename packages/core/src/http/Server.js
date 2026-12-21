@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { TylixResponse, enhanceResponse } from './enhanceResponse.js'
 import { createMaintenanceGate } from './maintenance.js'
+import { DEFAULT_CSP, cspHeaders } from './csp.js'
 import { requestContext } from '../observability/context.js'
 import { logger as defaultLogger } from '../observability/logger.js'
 import { metrics as defaultMetrics } from '../observability/metrics.js'
@@ -43,23 +44,6 @@ const DEFAULT_PORT_ATTEMPTS = 10
 // Node's own default, 5 s, makes them reuse connections it just closed.
 const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 65_000
 
-// Pages inline their scripts, so script-src needs 'unsafe-inline'. The rest
-// still blocks framing, base-tag and form hijacking, plugins, and data being
-// sent to other origins. ws:/wss: is open because the channels server runs
-// on its own port. Override the whole policy with CSP_POLICY if needed.
-const DEFAULT_CSP = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https:",
-  "font-src 'self' data:",
-  "connect-src 'self' ws: wss:",
-  'frame-src https://challenges.cloudflare.com',
-  "frame-ancestors 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "object-src 'none'",
-].join('; ')
 
 function parseList(value) {
   return String(value || '')
@@ -214,6 +198,8 @@ export class Server {
       appUrl,
       cspMode,
       csp,
+      cspStrict,
+      cspScriptHashes,
       logger,
       accessLog,
       slowRequestMs,
@@ -241,7 +227,7 @@ export class Server {
     // turns the check off (a Server used outside a Tylix app).
     this.maintenance = maintenance ? createMaintenanceGate(maintenance) : null
     // Renders the app's own page for an error status (app/pages/errors/
-    // <status>.tyx). Called as errorPage(req, status, info) and returns
+    // <status>.tyx). Called as errorPage(req, status, info, res) and returns
     // the HTML, or null to use the built-in status page.
     this.errorPage = errorPage ?? null
     // Optional fallback called when no route matches, before the
@@ -298,6 +284,17 @@ export class Server {
       cspMode ?? (process.env.CSP_MODE || (this.production ? 'report-only' : 'off')),
     ).toLowerCase()
     this.csp = csp ?? (process.env.CSP_POLICY || DEFAULT_CSP)
+    // CSP_STRICT: report (default) | enforce | off. See csp.js.
+    this.cspSettings = {
+      mode: this.cspMode,
+      strict: String(cspStrict ?? (process.env.CSP_STRICT || 'report')).toLowerCase(),
+      policy: this.csp,
+      custom: this.csp !== DEFAULT_CSP,
+    }
+    // The inline scripts of the app's pages (the page bundle's
+    // manifest.csp.scriptHashes): allowed by the strict policy.
+    this.cspScriptHashes = Array.isArray(cspScriptHashes) ? cspScriptHashes : []
+    this.cspDefaultHeaders = cspHeaders(this.cspSettings, this.cspScriptHashes)
 
     this.logger = logger ?? defaultLogger
     // One line per request: true, false, or "api" (only /api/ requests,
@@ -380,10 +377,14 @@ export class Server {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000')
     }
 
-    if (this.cspMode === 'enforce') {
-      res.setHeader('Content-Security-Policy', this.csp)
-    } else if (this.cspMode === 'report-only') {
-      res.setHeader('Content-Security-Policy-Report-Only', this.csp)
+    for (const [name, value] of this.cspDefaultHeaders) res.setHeader(name, value)
+    // A page rendered per request (development, or production without a
+    // page bundle) allows its own inline scripts, before it is sent.
+    if (this.cspDefaultHeaders.length > 0) {
+      res.allowInlineScripts = (hashes) => {
+        if (res.headersSent || !hashes?.length) return
+        for (const [name, value] of cspHeaders(this.cspSettings, [...this.cspScriptHashes, ...hashes])) res.setHeader(name, value)
+      }
     }
 
     // API responses carry private data: never let a browser or proxy cache them.
@@ -667,7 +668,7 @@ export class Server {
           message: page.message,
           requestId: page.requestId ?? null,
           path: pathOf(req.url),
-        })
+        }, res)
       } catch (err) {
         this.logger.error('Error page failed to render', { status, requestId: req.id, error: err })
       }

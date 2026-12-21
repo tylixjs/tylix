@@ -101,22 +101,57 @@ const LOADING_SCREEN = loadingScreenHtml({ root: '#app' }) + '\n  '
 
 const unescapeHtml = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 
+const PROPS_OPEN = '<script type="application/json" id="tylix-props">'
+
 // The pieces of a page document this needs: the shared asset scripts, in
-// order, and the page's own script. null when it isn't a .tyx page.
+// order, the page's props (their JSON text), and the page's own script:
+// `src` (its file) or `code` (inline). null when it isn't a .tyx page.
 export function readPageDocument(html) {
   const app = html.indexOf(APP_DIV)
-  const open = '<script data-tylix-page>'
-  const pageStart = html.indexOf(open, app)
-  if (app === -1 || pageStart === -1) return null
-  const codeStart = pageStart + open.length
-  // The page script escapes "</script" in its code, so the first end tag
-  // is its own.
-  const codeEnd = html.indexOf('</script>', codeStart)
-  if (codeEnd === -1) return null
+  if (app === -1) return null
+  const propsAt = html.indexOf(PROPS_OPEN, app)
+  if (propsAt === -1) return null
+  const propsStart = propsAt + PROPS_OPEN.length
+  // "<" is \u003c in the props, so the first end tag is theirs.
+  const propsEnd = html.indexOf('</script>', propsStart)
+  if (propsEnd === -1) return null
+  const after = html.slice(propsEnd + '</script>'.length)
+  const file = /^\s*<script src="([^"]+)" data-tylix-page( data-tylix-hold-head)?><\/script>/.exec(after)
+  const inline = file ? null : /^\s*<script data-tylix-page>/.exec(after)
+  if (!file && !inline) return null
+  let src = null
+  let code = null
+  let end
+  let hold = false
+  if (file) {
+    src = unescapeHtml(file[1])
+    hold = Boolean(file[2])
+    end = propsEnd + '</script>'.length + file[0].length
+  } else {
+    const codeStart = propsEnd + '</script>'.length + inline[0].length
+    // The page script escapes "</script" in its code, so the first end tag
+    // is its own.
+    const codeEnd = html.indexOf('</script>', codeStart)
+    if (codeEnd === -1) return null
+    code = html.slice(codeStart, codeEnd)
+    end = codeEnd + '</script>'.length
+    hold = code.startsWith(HOLD_HEAD)
+  }
   const assets = []
-  const between = html.slice(app, pageStart)
+  const between = html.slice(app, propsAt)
   for (const m of between.matchAll(/<script src="([^"]+)" data-tylix-asset="[a-z]+"><\/script>/g)) assets.push(unescapeHtml(m[1]))
-  return { app, assets, code: html.slice(codeStart, codeEnd), end: codeEnd + '</script>'.length }
+  return { app, assets, props: html.slice(propsStart, propsEnd), src, code, hold, end }
+}
+
+function parseProps(text) {
+  const trimmed = String(text).trim()
+  if (!trimmed || trimmed.startsWith('/*__TYLIX_PROPS__*/')) return {}
+  try {
+    const props = JSON.parse(trimmed)
+    return props && typeof props === 'object' ? props : {}
+  } catch {
+    return {}
+  }
 }
 
 const escapeAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
@@ -136,7 +171,7 @@ export function documentHead(html, page = readPageDocument(html)) {
   if (!page) return null
   const screenAt = page.app - LOADING_SCREEN.length
   const resumeAt = screenAt >= 0 && html.startsWith(LOADING_SCREEN, screenAt) ? screenAt : page.app
-  const hints = page.assets.map((src) => `<link rel="preload" href="${escapeAttr(src)}" as="script">\n  `).join('')
+  const hints = [...page.assets, ...(page.src ? [page.src] : [])].map((src) => `<link rel="preload" href="${escapeAttr(src)}" as="script">\n  `).join('')
   const region = html.lastIndexOf(HEAD_START, page.app)
   if (region !== -1) {
     const title = html.lastIndexOf('<title>', region)
@@ -288,7 +323,7 @@ export async function renderPageOnServer({
   // Sent before the render, unless the page holds it: with required loads
   // its answer may be an error page instead (codegen/generateHead.js).
   let headSent = false
-  if (head && !page.code.startsWith(HOLD_HEAD)) {
+  if (head && !page.hold) {
     emit(head.head, head.resumeAt)
     headSent = true
   }
@@ -318,6 +353,7 @@ export async function renderPageOnServer({
     },
     console: logger,
     platform: PLATFORM,
+    props: parseProps(page.props),
   }
   const context = vm.createContext({ __host: host })
   const started = Date.now()
@@ -326,6 +362,13 @@ export async function renderPageOnServer({
   let timer = null
   let result = null
   try {
+    // The page's own script file, after the head went out (like the
+    // shared files below).
+    if (page.src) {
+      const code = await readAsset(page.src)
+      if (code == null) throw new Error(`The asset ${page.src} is missing.`)
+      page.code = String(code)
+    }
     BOOT.runInContext(context)
     env = vm.runInContext('__tylixServerEnvironment(__host)', context)
     for (const src of page.assets) {
@@ -333,7 +376,7 @@ export async function renderPageOnServer({
       if (code == null) throw new Error(`The asset ${src} is missing.`)
       scriptFor(String(code), src).runInContext(context, { timeout: left() })
     }
-    new vm.Script(page.code, { filename: 'page.js' }).runInContext(context, { timeout: left() })
+    scriptFor(page.code, page.src ?? 'page.js').runInContext(context, { timeout: left() })
 
     // Until no fetch is in flight across a turn of the event loop (a
     // finished load often starts the next one).
@@ -373,7 +416,7 @@ export async function renderPageOnServer({
     emit(
       (headSent ? '' : head.head) +
         (head.cut !== undefined ? withHead(html.slice(head.cut, head.end), result.head) : '') +
-        `<div id="app">${result.html}</div>\n  <script>window.__TYLIX_PAGE_SSR__=${scriptJson(payload)}</script>` +
+        `<div id="app">${result.html}</div>\n  <script type="application/json" id="tylix-ssr">${scriptJson(payload)}</script>` +
         html.slice(page.app + APP_DIV.length, page.end),
       page.end,
     )
@@ -388,7 +431,7 @@ export async function renderPageOnServer({
           if (!piece) break
           // A `load ... stream` sends only its answer.
           if (piece.data.blocks.length === 0 && piece.data.loads.length === 0) continue
-          emit(`\n  ${piece.html}<script>__tylixAwaitArrived(${scriptJson(piece.data)})</script>`, page.end)
+          emit(`\n  ${piece.html}<script type="application/json" data-tylix-arrived>${scriptJson(piece.data)}</script>`, page.end)
         }
       } catch (err) {
         logger.error('Tylix: streaming the {{#await}} blocks stopped:', err)

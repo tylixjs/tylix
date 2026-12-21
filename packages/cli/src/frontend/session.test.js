@@ -1,13 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import vm from 'node:vm'
 import { Router } from '@tylix/core'
 import {
   createInternalFetch,
   createSessionResolver,
-  injectServerRender,
-  injectChannelsPort,
-  injectSession,
   isProtectedPath,
   loginRedirectLocation,
   serializeForScript,
@@ -32,28 +28,6 @@ test('protected path patterns', () => {
 
 test('the login redirect keeps the requested URL in ?next=', () => {
   assert.equal(loginRedirectLocation('/login', '/dashboard/mail?tab=2'), '/login?next=%2Fdashboard%2Fmail%3Ftab%3D2')
-})
-
-test('the injected session cannot break out of its <script> tag', () => {
-  const user = { name: '</script><script>alert(1)</script>', bio: 'a & b > c', sep: '  ' }
-  const html = injectSession('<html><head><title>x</title></head><body></body></html>', { user })
-
-  // Exactly one script tag opens and closes: the injected one.
-  assert.equal(html.match(/<script/g).length, 1)
-  assert.equal(html.match(/<\/script>/g).length, 1)
-
-  // And it evaluates back to the original data.
-  const code = html.match(/<script>(.*?)<\/script>/)[1]
-  const sandbox = { window: {} }
-  vm.runInNewContext(code, sandbox)
-  // Re-serialised because objects from the sandbox have its own prototypes.
-  assert.deepEqual(JSON.parse(JSON.stringify(sandbox.window.__TYLIX_SESSION__)), { user })
-})
-
-test('the session goes first in <head>, before any module script', () => {
-  const html = injectSession('<head lang="x"><script type="module" src="/main.jsx"></script></head>', { user: { id: 1 } })
-  assert.match(html, /^<head lang="x"><script>window\.__TYLIX_SESSION__=/)
-  assert.equal(injectSession('<head></head>', null), '<head></head>')
 })
 
 test('serializeForScript escapes only what is needed', () => {
@@ -141,18 +115,8 @@ test('internal fetch runs the real route chain as the visitor', async () => {
   }
 })
 
-test('the server-render marker carries data safely', () => {
-  const html = injectServerRender('<head></head>', { '/api/x': { data: '</script><script>alert(1)' } })
-  assert.equal(html.match(/<script/g).length, 1)
-  assert.match(html, /window\.__TYLIX_SSR__=true;window\.__TYLIX_DATA__=/)
-})
-
 test('an app without auth has no session', async () => {
   const resolve = createSessionResolver(new Router())
   assert.equal(await resolve(pageRequest('tylix_access_token=abc')), null)
 })
 
-test('injectChannelsPort puts the channel server port in the head', () => {
-  const html = injectChannelsPort('<head></head>', 7002)
-  assert.equal(html, '<head><script>window.__TYLIX_CHANNELS_PORT__=7002</script></head>')
-})

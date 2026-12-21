@@ -26,6 +26,25 @@
 
 let __tylixCurrent = null
 let __tylixCapture = null
+// Page script files loaded by a navigation, by their <script> element:
+// the page registers with the load that started it, even when two
+// navigations overlap.
+const __tylixPageLoads = new Map()
+
+// A page's props from its document: the JSON in
+// <script type="application/json" id="tylix-props"> ({} for a page file
+// whose slot was never filled).
+function __tylixPropsFrom(doc) {
+  const el = doc && doc.getElementById ? doc.getElementById('tylix-props') : null
+  const text = el ? el.textContent.trim() : ''
+  if (!text || text.startsWith('/*__TYLIX_PROPS__*/')) return {}
+  try {
+    const props = JSON.parse(text)
+    return props && typeof props === 'object' ? props : {}
+  } catch {
+    return {}
+  }
+}
 
 export function __tylixPage(def) {
   // Rendering on the server (ssr/environment.js).
@@ -33,10 +52,16 @@ export function __tylixPage(def) {
     window.__TYLIX_SERVER_CAPTURE__(def)
     return
   }
+  const script = typeof document !== 'undefined' ? document.currentScript : null
+  if (script && __tylixPageLoads.has(script)) {
+    __tylixPageLoads.get(script)(def)
+    return
+  }
   if (__tylixCapture) {
     __tylixCapture(def)
     return
   }
+  def.props = __tylixPropsFrom(document)
   const start = () => {
     __tylixReportRoute(def)
     __tylixShowPage(def, null).catch((err) => console.error('Tylix: the page failed to mount:', err))
@@ -527,7 +552,8 @@ function __tylixReadPage(fetched) {
     const el = doc.querySelector(`script[data-tylix-asset="${name}"]`)
     return el ? el.getAttribute('src') : null
   }
-  if (!next.querySelector('script[data-tylix-page]')) return { reason: 'the answer is not a Tylix page' }
+  const pageScript = next.querySelector('script[data-tylix-page]')
+  if (!pageScript) return { reason: 'the answer is not a Tylix page' }
   for (const name of ['runtime', 'app']) {
     const here = asset(document, name)
     if (!here || here !== asset(next, name)) {
@@ -540,29 +566,60 @@ function __tylixReadPage(fetched) {
   const style = next.querySelector('style[data-tylix-style]')
   const description = next.querySelector('meta[name="description"]')
   return {
-    script: next.querySelector('script[data-tylix-page]').textContent,
+    // The page's script file (or, from a page without asset files, its
+    // inline code) and its props.
+    src: pageScript.getAttribute('src'),
+    script: pageScript.getAttribute('src') ? null : pageScript.textContent,
+    props: __tylixPropsFrom(next),
     title: next.title,
     style: style ? style.textContent : null,
     description: description ? description.getAttribute('content') : null,
   }
 }
 
-// Runs a fetched page's script: it registers the page (__tylixPage)
-// instead of mounting it. Returns the page's description, or null.
-function __tylixRunPageScript(source) {
-  let def = null
-  __tylixCapture = (d) => {
-    def = d
+// Runs a fetched page's script (`page` from __tylixReadPage): it registers
+// the page (__tylixPage) instead of mounting it. Resolves to the page's
+// description, with the fetched page's props, or null.
+//
+// The script is loaded from its file, which a strict Content-Security-
+// Policy allows ('self'), where inserting its code inline would need
+// 'unsafe-inline'. The browser has the file cached (it is immutable).
+function __tylixRunPageScript(page) {
+  const withProps = (def) => {
+    if (def) def.props = page.props || {}
+    return def
   }
-  try {
+  if (!page.src) {
+    let def = null
+    __tylixCapture = (d) => {
+      def = d
+    }
+    try {
+      const script = document.createElement('script')
+      script.textContent = page.script
+      document.body.appendChild(script)
+      script.remove()
+    } finally {
+      __tylixCapture = null
+    }
+    return Promise.resolve(withProps(def))
+  }
+  return new Promise((resolve) => {
     const script = document.createElement('script')
-    script.textContent = source
+    let def = null
+    __tylixPageLoads.set(script, (d) => {
+      def = d
+    })
+    const done = () => {
+      __tylixPageLoads.delete(script)
+      script.remove()
+      resolve(withProps(def))
+    }
+    script.onload = done
+    script.onerror = done
+    script.src = page.src
     document.body.appendChild(script)
-    script.remove()
-  } finally {
-    __tylixCapture = null
-  }
-  return def
+  })
 }
 
 // The next page's title, style and description, right before its DOM.

@@ -144,7 +144,7 @@ async function __tylixNavigate(url, { mode, scroll = 0, trigger }) {
     return
   }
 
-  const def = __tylixRunPageScript(page.script)
+  const def = await __tylixRunPageScript(page)
   if (!def) {
     reload(url.href, 'its page script did not run')
     return

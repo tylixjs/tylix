@@ -1,5 +1,6 @@
 export function useChannel(name) {
-  const port = window.__TYLIX_CHANNELS_PORT__ ?? 6001
+  const meta = document.querySelector('meta[name="tylix-channels-port"]')
+  const port = window.__TYLIX_CHANNELS_PORT__ ?? (meta ? Number(meta.getAttribute('content')) : 6001)
   // An https page may not open a plain ws:// socket (SecurityError).
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
   const listeners = []

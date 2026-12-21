@@ -7,6 +7,7 @@
 //   .tylix/pages/
 //     manifest.json
 //     _assets/runtime.<hash>.js(.br|.gz), _assets/app.<hash>.js(.br|.gz)
+//     _assets/page.<hash>.js(.br|.gz), one per page's own code
 //     Home.html, posts/Index.html, posts/[id].html, ...
 //     _not-found.html, docs/_not-found.html
 //     errors/404.html, errors/5xx.html, ...
@@ -322,14 +323,23 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
     options.assets = assets
     const assetFiles = {}
     await fs.mkdir(path.join(tmpDir, '_assets'), { recursive: true })
-    for (const asset of [assets.runtime, assets.app]) {
+    const writeAsset = async (asset) => {
+      const url = ASSETS_PATH + asset.file
+      // Page files are named by their content, so two pages with the same
+      // code share one.
+      if (assetFiles[url]) return
       const name = `_assets/${asset.file}`
       const encoded = compressAsset(asset.code, 'build')
       await fs.writeFile(path.join(tmpDir, name), asset.code)
       await fs.writeFile(path.join(tmpDir, `${name}.br`), encoded.br)
       await fs.writeFile(path.join(tmpDir, `${name}.gz`), encoded.gzip)
-      assetFiles[ASSETS_PATH + asset.file] = { file: name, br: `${name}.br`, gzip: `${name}.gz` }
+      assetFiles[url] = { file: name, br: `${name}.br`, gzip: `${name}.gz` }
     }
+    for (const asset of [assets.runtime, assets.app]) await writeAsset(asset)
+    // The hashes of the inline scripts the pages still have (the theme
+    // script, the project's head.html, ...), for a Content-Security-Policy
+    // without 'unsafe-inline' (contract/pages/README.md).
+    const scriptHashes = new Set()
 
     for (const filePath of new Set(sources)) {
       try {
@@ -349,7 +359,9 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
         const loadingFile = await findLoadingFile(baseDir, pagesDir, filePath)
         const relSource = path.relative(baseDir, filePath).split(path.sep).join('/')
         const route = table.routes.find((r) => !r.alias && r.source === relSource) ?? null
-        const { html, slot } = await renderPageBundleEntry(source, components, { ...options, layout, permissions, loadingFile, route })
+        const { html, slot, page, scripts } = await renderPageBundleEntry(source, components, { ...options, layout, permissions, loadingFile, route })
+        if (page) await writeAsset(page)
+        for (const hash of scripts ?? []) scriptHashes.add(hash)
         const name = bundleFileName(pagesDir, filePath)
         await fs.mkdir(path.dirname(path.join(tmpDir, name)), { recursive: true })
         await fs.writeFile(path.join(tmpDir, name), html)
@@ -441,6 +453,8 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
       ),
       files: Object.fromEntries([...files].sort(([a], [b]) => (a < b ? -1 : 1))),
       assets: assetFiles,
+      // Hashes for script-src: every inline script any page has, sorted.
+      csp: { scriptHashes: [...scriptHashes].sort() },
       inputs,
       extraInputs,
       ...(pwaFiles ? { pwa: pwaFiles } : {}),

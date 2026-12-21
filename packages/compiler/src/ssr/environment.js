@@ -249,6 +249,8 @@ export function __tylixServerEnvironment(host) {
     // runtime/page.js hands the page's description here instead of
     // mounting it.
     __TYLIX_SERVER_CAPTURE__(def) {
+      // The props from the page's JSON block (renderOnServer reads it).
+      def.props = host.props && typeof host.props === 'object' ? host.props : {}
       __tylixServerDef = def
     },
     window: g,

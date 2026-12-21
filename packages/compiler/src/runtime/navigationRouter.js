@@ -59,7 +59,7 @@ const __tylixNavigator = __tylixRouterNative.createNavigator({
     }
     const page = __tylixReadPage(fetched)
     if (page.reason) return page
-    const def = __tylixRunPageScript(page.script)
+    const def = await __tylixRunPageScript(page)
     if (!def) return { reason: 'its page script did not run' }
     // The page's GET calls are answered from /_tylix/nav's loads.
     const nav = fetched.nav

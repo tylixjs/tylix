@@ -2,7 +2,22 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import jsdom from 'jsdom'
 const { JSDOM, requestInterceptor, VirtualConsole } = jsdom
-import { renderPageDocument, renderSharedAssets, ASSETS_PATH } from './renderPageDocument.js'
+import { renderPageDocumentParts, renderSharedAssets, ASSETS_PATH } from './renderPageDocument.js'
+
+// Every page's own script file by URL path (named by its content, so pages
+// never clash); the fake site serves them with the shared files.
+const pageFiles = new Map()
+// The page's own code: the file its <script src data-tylix-page> names.
+function pageCode(html) {
+  const src = /<script src="([^"]+)" data-tylix-page[^>]*><\/script>/.exec(html)?.[1]
+  assert.ok(src, 'the page script is a file')
+  return pageFiles.get(src)
+}
+async function renderPageDocument(...args) {
+  const { html, page } = await renderPageDocumentParts(...args)
+  if (page) pageFiles.set(ASSETS_PATH + page.file, page.code)
+  return html
+}
 
 const missing = '/nonexistent'
 const base = { stylesheets: [], capabilitiesDir: missing, headFile: missing, shellFile: missing, loadingFile: missing, loadingBar: false, loadingScreen: false }
@@ -110,7 +125,8 @@ function site(assets) {
   return {
     interceptors: [
       requestInterceptor((request) => {
-        const code = files.get(new URL(request.url).pathname)
+        const pathname = new URL(request.url).pathname
+        const code = files.get(pathname) ?? pageFiles.get(pathname)
         return code === undefined
           ? new Response('not found', { status: 404 })
           : new Response(code, { headers: { 'Content-Type': 'text/javascript' } })
@@ -211,14 +227,15 @@ function both(name, fn) {
   for (const engine of ENGINES) test(`${name} [${engine}]`, () => fn(engine))
 }
 
-both('with assets the runtime and the app are script files and only the page is inline', async (engine) => {
+both('with assets the runtime, the app and the page are script files', async (engine) => {
   const { assets, pages } = await app({ engine })
   const html = pages['/a']
   assert.match(assets.runtime.file, /^runtime\.[0-9a-f]{12}\.js$/)
   assert.match(assets.app.file, /^app\.[0-9a-f]{12}\.js$/)
   assert.ok(html.includes(`<script src="${ASSETS_PATH}${assets.runtime.file}" data-tylix-asset="runtime"></script>`))
   assert.ok(html.includes(`<script src="${ASSETS_PATH}${assets.app.file}" data-tylix-asset="app"></script>`))
-  const inline = html.slice(html.indexOf('<script data-tylix-page>'))
+  assert.ok(!html.includes('<script data-tylix-page>'))
+  const inline = pageCode(html)
   // Neither the runtime nor the shared component is repeated in the page.
   assert.ok(!inline.includes('function eachBlock'))
   assert.ok(!inline.includes('__S0_Badge'))
@@ -245,7 +262,7 @@ both('a page mounts from the shared files, and a component it imports differentl
   const { assets, options } = await app({ engine })
   const Other = Badge.replace('class="badge"', 'class="badge other"')
   const html = await renderPageDocument(PageA, { Badge: Other }, options)
-  assert.ok(html.slice(html.indexOf('<script data-tylix-page>')).includes('__C0_Badge'))
+  assert.ok(pageCode(html).includes('__C0_Badge'))
   const { dom, errors } = await open(html, { assets, pages: {} })
   await until(() => dom.window.document.querySelector('.badge'))
   assert.ok(dom.window.document.querySelector('.badge.other'))

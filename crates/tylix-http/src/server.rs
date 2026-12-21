@@ -21,7 +21,7 @@ use tylix_pages::{Assets, Bundle, Pack, Props};
 
 use crate::body::read_body;
 use crate::compress::{compress_body, compress_stream};
-use crate::config::{AccessLog, CspMode, ServerConfig, origin_of};
+use crate::config::{AccessLog, ServerConfig, origin_of};
 use crate::error::{Failure, failure_response};
 use crate::frontend::{Frontend, serialize_for_script};
 use crate::maintenance::{MAINTENANCE_FILE, Maintenance};
@@ -58,6 +58,9 @@ type Layer = Box<dyn FnOnce(axum::Router) -> axum::Router + Send>;
 
 pub(crate) struct Inner {
     pub(crate) config: ServerConfig,
+    // The Content-Security-Policy headers (crate::csp), with the page
+    // bundle's script hashes.
+    csp_headers: Vec<(&'static str, String)>,
     // router.rules (contract/router/README.md, "Route rules"), from
     // .tylix/config.json, and the requests counted against them.
     pub(crate) rules: tylix_router::RouteRules,
@@ -261,10 +264,8 @@ impl Inner {
         if info.secure {
             set_if_absent(headers, "strict-transport-security", "max-age=31536000");
         }
-        match self.config.csp_mode {
-            CspMode::Enforce => set_if_absent(headers, "content-security-policy", &self.config.csp),
-            CspMode::ReportOnly => set_if_absent(headers, "content-security-policy-report-only", &self.config.csp),
-            CspMode::Off => {}
+        for (name, value) in &self.csp_headers {
+            set_if_absent(headers, name, value);
         }
         // API responses carry private data: never cached.
         if info.url.starts_with("/api/") {
@@ -1219,9 +1220,9 @@ async fn session_user(cell: &OnceLock<InProcess>, info: &RequestInfo, headers: &
 }
 
 // { page, loads } from a server-rendered document's payload
-// (window.__TYLIX_PAGE_SSR__), or None; as Node's payloadData.
+// (<script type="application/json" id="tylix-ssr">), or None; as Node's payloadData.
 fn payload_data(html: &str) -> Option<Value> {
-    const MARK: &str = "<script>window.__TYLIX_PAGE_SSR__=";
+    const MARK: &str = "<script type=\"application/json\" id=\"tylix-ssr\">";
     let start = html.find(MARK)? + MARK.len();
     let end = start + html[start..].find("</script>")?;
     let payload: Value = serde_json::from_str(&html[start..end]).ok()?;
@@ -1305,12 +1306,13 @@ fn hosted_document(
             // router.strictNotFound: a URL no page has is a 404, whatever
             // the render says.
             let not_found = req.error.is_none() && frontend.not_found(&req.info.path);
-            let mut scripts = vec![frontend.channels_port_script(channels_port_env.as_deref())];
+            // The globals block (contract/frontend/README.md, "The globals").
+            let mut scripts = vec![frontend.channels_port_global(channels_port_env.as_deref())];
             if let Some(session) = &session {
-                scripts.push(format!("window.__TYLIX_SESSION__={}", serialize_for_script(session)));
+                scripts.push(("SESSION", serialize_for_script(session)));
             }
             if let Some(error) = &req.error {
-                scripts.push(format!("window.__TYLIX_ERROR__={}", serialize_for_script(error)));
+                scripts.push(("ERROR", serialize_for_script(error)));
             }
             if let Some(renderer) = &renderer {
                 let load = {
@@ -1346,7 +1348,8 @@ fn hosted_document(
                         head,
                         data,
                     } => {
-                        scripts.push(format!("window.__TYLIX_SSR__=true;window.__TYLIX_DATA__={data}"));
+                        scripts.push(("SSR", "true".to_string()));
+                        scripts.push(("DATA", data));
                         let status = if not_found {
                             StatusCode::NOT_FOUND
                         } else {
@@ -1718,7 +1721,17 @@ impl App {
                 }
             }
         }
+        let mut page_hashes = self
+            .pages
+            .as_ref()
+            .map(|p| p.manifest().csp.script_hashes.clone())
+            .unwrap_or_default();
+        if let Some(frontend) = &hosted {
+            page_hashes.extend(frontend.manifest.script_hashes.iter().cloned());
+        }
+        let csp_headers = crate::csp::csp_headers(&self.config, &page_hashes);
         let shared = Shared(Arc::new(Inner {
+            csp_headers,
             config: self.config,
             rules,
             rule_counts: RuleCounts::default(),

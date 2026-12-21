@@ -6,10 +6,20 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import jsdom from 'jsdom'
-import { renderPageDocument, renderSharedAssets, ASSETS_PATH } from '../renderPageDocument.js'
+import { renderPageDocumentParts, renderSharedAssets, ASSETS_PATH } from '../renderPageDocument.js'
 import { renderPageOnServer } from '../ssr/renderOnServer.js'
 
 const { JSDOM, requestInterceptor, VirtualConsole } = jsdom
+
+// Every page's own script file by URL path (named by its content, so pages
+// never clash); the fake site serves them with the shared files.
+const pageFiles = new Map()
+async function renderPageDocument(...args) {
+  const { html, page } = await renderPageDocumentParts(...args)
+  if (page) pageFiles.set(ASSETS_PATH + page.file, page.code)
+  return html
+}
+
 const missing = '/nonexistent'
 
 const I18N = {
@@ -62,7 +72,7 @@ async function build(source = Page, i18n = I18N, { shellFile = missing } = {}) {
     i18n,
   })
   const readAsset = (src) =>
-    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null
+    src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : (pageFiles.get(src) ?? null)
   return { assets, html, readAsset }
 }
 
@@ -83,7 +93,8 @@ async function open(html, assets, { languages = ['en-US'], cookie = '', url = 'h
     resources: {
       interceptors: [
         requestInterceptor((request) => {
-          const code = files.get(new URL(request.url).pathname)
+          const pathname = new URL(request.url).pathname
+        const code = files.get(pathname) ?? pageFiles.get(pathname)
           return code === undefined ? new Response('', { status: 404 }) : new Response(code, { headers: { 'Content-Type': 'text/javascript' } })
         }),
       ],
@@ -223,7 +234,7 @@ test('dev warns once for each message that is missing', async () => {
 test('the server renders in the cookie locale, else Accept-Language, and the browser keeps it', async () => {
   const { html, assets, readAsset } = await build()
   const load = async () => ({ status: 404, type: 'application/json', body: '{}' })
-  const payloadOf = (out) => JSON.parse(out.html.match(/window\.__TYLIX_PAGE_SSR__=(.*?)<\/script>/)[1])
+  const payloadOf = (out) => JSON.parse(out.html.match(/<script type="application\/json" id="tylix-ssr">(.*?)<\/script>/)[1])
 
   const fr = await renderPageOnServer({ html, url: '/', load, readAsset, language: 'de-DE,de;q=0.9,fr;q=0.8,en;q=0.5' })
   assert.equal(fr.rendered, true, String(fr.error))

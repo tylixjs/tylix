@@ -108,7 +108,7 @@ test('pages are rendered on the server, from the bundle and compiled alike', asy
       const ann = await get(router, '/', { cookie: 'who=Ann', 'sec-fetch-mode': 'navigate' })
       assert.equal(ann.statusCode, 200)
       assert.match(ann.body, /<div id="app"><h1 id="greeting">Hello Ann<\/h1><\/div>/)
-      assert.match(ann.body, /window\.__TYLIX_PAGE_SSR__=/)
+      assert.match(ann.body, /<script type="application\/json" id="tylix-ssr">/)
       assert.equal(ann.headers['Cache-Control'], 'private, no-cache')
       // Streamed: the head first, with preload hints for the shared
       // scripts and without the loading screen, then the rendered page,
@@ -125,7 +125,7 @@ test('pages are rendered on the server, from the bundle and compiled alike', asy
       // Client navigation renders in the browser: the plain document.
       const nav = await get(router, '/', { cookie: 'who=Ann', 'x-tylix-navigation': '1' })
       assert.match(nav.body, /<div id="app"><\/div>/)
-      assert.doesNotMatch(nav.body, /__TYLIX_PAGE_SSR__/)
+      assert.doesNotMatch(nav.body, /id="tylix-ssr"/)
       assert.equal(nav.chunks.length, 1)
     }
 
@@ -151,7 +151,7 @@ test('pages are rendered on the server, from the bundle and compiled alike', asy
     assert.equal(slow.statusCode, 200)
     assert.ok(slow.chunks[1].startsWith('<div id="tylix-loading-screen"'))
     assert.match(slow.chunks[1], /<div id="app"><\/div>/)
-    assert.doesNotMatch(slow.body, /__TYLIX_PAGE_SSR__/)
+    assert.doesNotMatch(slow.body, /id="tylix-ssr"/)
     assert.match(logged.join('\n'), /longer than 30 ms/)
     const plain = await loaded.bundle.render('Home.html', {})
     assert.equal(slow.body.replace(/<link rel="preload" [^>]+>\n {2}/g, ''), Buffer.isBuffer(plain) ? plain.toString('utf8') : String(plain))

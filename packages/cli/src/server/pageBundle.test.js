@@ -73,7 +73,19 @@ async function get(router, pages, url) {
   } else if (!(await pages.renderNotFound(req, res))) {
     return null
   }
-  return { status: res.statusCode, body: res.body }
+  // The page's own code is a script file: `page` is what the server sends
+  // for it (null for a page without one).
+  const src = /<script src="([^"]+)" data-tylix-page[^>]*><\/script>/.exec(res.body ?? '')?.[1] ?? null
+  let page = null
+  if (src) {
+    const file = fakeRes()
+    const asset = router.match('GET', src)
+    if (asset) {
+      await asset.handler({ method: 'GET', url: src, headers: {}, params: asset.params }, file)
+      page = file.statusCode === 200 ? file.body : null
+    }
+  }
+  return { status: res.statusCode, body: res.body, page }
 }
 
 test('the bundle lists pages in the order the server registers them', async () => {
@@ -110,12 +122,30 @@ test('the bundle lists pages in the order the server registers them', async () =
     const assets = Object.entries(manifest.assets)
     const H = (s) => s.replace(/[0-9a-f]{12}/, 'H')
     assert.deepEqual(
-      assets.map(([url, entry]) => [H(url), H(entry.file), H(entry.br), H(entry.gzip)]),
+      assets.slice(0, 2).map(([url, entry]) => [H(url), H(entry.file), H(entry.br), H(entry.gzip)]),
       [
         ['/_tylix/assets/runtime.H.js', '_assets/runtime.H.js', '_assets/runtime.H.js.br', '_assets/runtime.H.js.gz'],
         ['/_tylix/assets/app.H.js', '_assets/app.H.js', '_assets/app.H.js.br', '_assets/app.H.js.gz'],
       ],
     )
+    // Then each page's own code, once per distinct file, so no page has an
+    // inline script of its own (a strict Content-Security-Policy works).
+    const pageAssets = assets.slice(2)
+    assert.ok(pageAssets.length > 0)
+    for (const [url, entry] of pageAssets) {
+      assert.deepEqual([H(url), H(entry.file), H(entry.br), H(entry.gzip)], ['/_tylix/assets/page.H.js', '_assets/page.H.js', '_assets/page.H.js.br', '_assets/page.H.js.gz'])
+    }
+    for (const name of Object.keys(manifest.files)) {
+      const html = await fs.readFile(path.join(dir, BUNDLE_DIR, name), 'utf-8')
+      const src = /<script src="([^"]+)" data-tylix-page[^>]*><\/script>/.exec(html)?.[1]
+      assert.ok(src && manifest.assets[src], `${name} loads its page file`)
+      assert.ok(!html.includes('<script data-tylix-page>'), name)
+    }
+    // The inline scripts the pages still have (the theme script), hashed
+    // for script-src.
+    assert.ok(manifest.csp.scriptHashes.length > 0)
+    for (const hash of manifest.csp.scriptHashes) assert.match(hash, /^'sha256-[A-Za-z0-9+/]+=*'$/)
+    assert.deepEqual(manifest.csp.scriptHashes, [...manifest.csp.scriptHashes].sort())
     const app = await fs.readFile(path.join(dir, BUNDLE_DIR, assets[1][1].file), 'utf-8')
     // The compressed copies hold the same file.
     const zlib = await import('node:zlib')
@@ -123,7 +153,7 @@ test('the bundle lists pages in the order the server registers them', async () =
     assert.equal(zlib.gunzipSync(await fs.readFile(path.join(dir, BUNDLE_DIR, assets[1][1].gzip))).toString(), app)
     assert.match(app, /__S0_Badge/)
     const home = await fs.readFile(path.join(dir, BUNDLE_DIR, 'Home.html'), 'utf-8')
-    for (const [url] of assets) assert.ok(home.includes(`<script src="${url}"`), url)
+    for (const [url] of assets.slice(0, 2)) assert.ok(home.includes(`<script src="${url}"`), url)
     assert.ok(!home.includes('__S0_Badge'))
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
@@ -159,15 +189,15 @@ test('serving from the bundle gives the same responses as compiling each page', 
     assert.match((await get(bundleRouter, bundled, '/docs/missing')).body, /DocsNotFound/)
 
     // Both serve the same script files, cached for good.
-    const assetUrls = [...(await get(bundleRouter, bundled, '/')).body.matchAll(/<script src="([^"]+)" data-tylix-asset/g)].map((m) => m[1])
-    assert.equal(assetUrls.length, 2)
+    const assetUrls = [...(await get(bundleRouter, bundled, '/')).body.matchAll(/<script src="([^"]+)" data-tylix-(?:asset|page)/g)].map((m) => m[1])
+    assert.equal(assetUrls.length, 3)
     for (const url of assetUrls) {
       const res = fakeRes()
       await bundleRouter.match('GET', url).handler({ params: bundleRouter.match('GET', url).params }, res)
       assert.equal(res.statusCode, 200)
       assert.equal(res.headers['Content-Type'], 'text/javascript; charset=utf-8')
       assert.equal(res.headers['Cache-Control'], 'public, max-age=31536000, immutable')
-      assert.deepEqual(await get(compiledRouter, compiled, url), { status: 200, body: res.body })
+      assert.deepEqual(await get(compiledRouter, compiled, url), { status: 200, body: res.body, page: null })
 
       // Brotli, else gzip, when the browser accepts it.
       for (const [accept, encoding] of [['gzip, deflate, br', 'br'], ['gzip', 'gzip'], ['identity', undefined]]) {
@@ -328,11 +358,11 @@ test('nested layouts: a layout with `nested true` renders inside the one above i
     const compiledRouter = new Router()
     const compiled = await registerPageRoutes(compiledRouter, dir, { production: true, compilerOptions: settings.language, ...settings })
     for (const url of ['/dash', '/other', '/home']) assert.deepEqual(await get(bundleRouter, bundled, url), await get(compiledRouter, compiled, url), url)
-    const dash = (await get(bundleRouter, bundled, '/dash')).body
+    const dash = (await get(bundleRouter, bundled, '/dash')).page
     assert.match(dash, /layers: \[/)
     assert.match(dash, /class __Layout0\b/)
     assert.match(dash, /class __Layout1\b/)
-    assert.doesNotMatch((await get(bundleRouter, bundled, '/other')).body, /layers: \[/)
+    assert.doesNotMatch((await get(bundleRouter, bundled, '/other')).page, /layers: \[/)
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }
@@ -369,10 +399,10 @@ test('router.routes: the table gives pages their paths, layouts and permissions,
     const compiledRouter = new Router()
     const compiled = await registerPageRoutes(compiledRouter, dir, { production: true, compilerOptions: settings.language, ...settings })
     for (const url of ['/dashboard', '/']) assert.deepEqual(await get(bundleRouter, bundled, url), await get(compiledRouter, compiled, url), url)
-    const dash = (await get(bundleRouter, bundled, '/dashboard')).body
+    const dash = (await get(bundleRouter, bundled, '/dashboard')).page
     assert.match(dash, /class __Layout1\b/)
     assert.match(dash, /dash\.view/)
-    assert.doesNotMatch((await get(bundleRouter, bundled, '/')).body, /__Layout/)
+    assert.doesNotMatch((await get(bundleRouter, bundled, '/')).page, /__Layout/)
     // A page the table doesn't list is no route.
     assert.equal((await get(bundleRouter, bundled, '/unlisted'))?.status ?? 404, 404)
 
@@ -402,10 +432,12 @@ test('_loading.tyx: the nearest one replaces app/loading.tyx for the pages below
     const compiledRouter = new Router()
     const compiled = await registerPageRoutes(compiledRouter, dir, { production: true, compilerOptions: settings.language, ...settings })
     for (const url of ['/admin/users', '/home']) assert.deepEqual(await get(bundleRouter, bundled, url), await get(compiledRouter, compiled, url), url)
-    const users = (await get(bundleRouter, bundled, '/admin/users')).body
+    // The loading page is part of the page's code (its own file).
+    const both = ({ body, page }) => body + (page ?? '')
+    const users = both(await get(bundleRouter, bundled, '/admin/users'))
     assert.match(users, /admin-loading/)
     assert.doesNotMatch(users, /main-loading/)
-    assert.match((await get(bundleRouter, bundled, '/home')).body, /main-loading/)
+    assert.match(both(await get(bundleRouter, bundled, '/home')), /main-loading/)
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }

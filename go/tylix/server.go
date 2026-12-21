@@ -273,7 +273,10 @@ func (a *App) Fail(message string) *App {
 }
 
 type server struct {
-	config       ServerConfig
+	config ServerConfig
+	// The Content-Security-Policy headers (csp.go), with the page
+	// bundle's script hashes.
+	cspHeaders   [][2]string
 	router       *Router
 	pages        *pages.Bundle
 	assets       *pages.Assets
@@ -339,7 +342,15 @@ func (a *App) Handler() (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	var pageHashes []string
+	if a.pages != nil {
+		pageHashes = append(pageHashes, a.pages.Manifest().CSP.ScriptHashes...)
+	}
+	if a.frontend != nil {
+		pageHashes = append(pageHashes, a.frontend.Manifest.ScriptHashes...)
+	}
 	return &server{
+		cspHeaders:      cspHeaders(a.config, pageHashes),
 		rules:           rules,
 		services:        a.services,
 		documents:       a.Documents(),
@@ -553,11 +564,8 @@ func (s *server) applySecurityHeaders(info *RequestInfo, h http.Header) {
 	if info.Secure {
 		setIfAbsent(h, "Strict-Transport-Security", "max-age=31536000")
 	}
-	switch s.config.CSPMode {
-	case CSPEnforce:
-		setIfAbsent(h, "Content-Security-Policy", s.config.CSP)
-	case CSPReportOnly:
-		setIfAbsent(h, "Content-Security-Policy-Report-Only", s.config.CSP)
+	for _, header := range s.cspHeaders {
+		setIfAbsent(h, header[0], header[1])
 	}
 	// API responses carry private data: never cached.
 	if strings.HasPrefix(info.URL, "/api/") {
@@ -862,9 +870,9 @@ func navigationTarget(target string) bool {
 }
 
 // payloadData is { page, loads } from a server-rendered document's payload
-// (window.__TYLIX_PAGE_SSR__), or nil; as Node's payloadData.
+// (<script type="application/json" id="tylix-ssr">), or nil; as Node's payloadData.
 func payloadData(html string) *ordered.Object {
-	const mark = "<script>window.__TYLIX_PAGE_SSR__="
+	const mark = `<script type="application/json" id="tylix-ssr">`
 	start := strings.Index(html, mark)
 	if start < 0 {
 		return nil

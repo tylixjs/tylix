@@ -100,7 +100,7 @@ fn check_bundle(bundle: &Bundle, dir: &Path) {
     // The marker the page prints is left alone; only the slot is filled.
     let marker = String::from_utf8(bundle.render("Marker.html", &props(&[("x", "</script>")])).unwrap()).unwrap();
     assert!(marker.contains(&format!("<p>{PROPS_SLOT}</p>")));
-    assert!(marker.contains(r#"const props = {"x":"<\/script>"};"#));
+    assert!(marker.contains(r#"const props = {"x":"\u003c/script>"};"#));
 
     // Unfilled, a page is the file as built.
     let raw = fs::read(dir.join(".tylix/pages/Home.html")).unwrap();

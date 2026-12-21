@@ -71,7 +71,8 @@ The working folder is the app folder.
   cookie, the language the visitor picked with `setLocale()`, sent only
   when it is 1–35 ASCII letters, digits and `-`. `t()` renders in it when
   the app has that locale, else in the best match for `language`, else in
-  the default; the document's `__TYLIX_PAGE_SSR__` carries the locale used,
+  the default; the document's payload (`<script type="application/json"
+  id="tylix-ssr">`) carries the locale used,
   and the browser keeps it. The worker picks it before the first `part`,
   from the locales the document lists (`<html data-tylix-locales="en fr">`),
   and sends the head with `<html lang>` set to it. Only the head text
@@ -87,13 +88,16 @@ The working folder is the app folder.
      plus `<link rel="preload" href="..." as="script">` for each shared
      script;
   2. once the page's own data (`needs`, `prefetch`, capability `init`) is
-     in: `<div id="app">` with the page, the hydration payload and the
-     scripts, up to the end of the page's script. `{{#await}}` blocks are
+     in: `<div id="app">` with the page, the hydration payload
+     (`<script type="application/json" id="tylix-ssr">`) and the scripts,
+     up to the end of the page's script tag. `{{#await}}` blocks are
      in it as they are then, without waiting for their promises;
   3. at most 64 more, as `{{#await}}` blocks settle: their content in
-     `<template data-tylix-await="ID">` and a script that swaps it in.
-     A `load ... stream` that answers sends the script alone, with no
-     blocks and its answer in `loads`.
+     `<template data-tylix-await="ID">` and its data in
+     `<script type="application/json" data-tylix-arrived>`, which the page
+     runtime picks up and swaps in (no inline code, so a strict
+     Content-Security-Policy holds). A `load ... stream` that answers sends
+     the data block alone, with no blocks and its answer in `loads`.
      They stop 200 ms before `TYLIX_RENDER_TIMEOUT_MS` (or at half of it,
      if that is later); a block still waiting finishes in the browser.
 
@@ -120,7 +124,8 @@ props are in the slot:
 
 1. It sends `render` to the worker with the fewest open renders.
 2. It answers each `load`:
-   - `/_tylix/assets/...`: the shared script file from the bundle (`200`
+   - `/_tylix/assets/...`: a script file from the bundle, the page's own
+     included (`200`
      and its uncompressed bytes), or `404`. These are not counted below; the
      worker keeps the files it got (their names carry a hash).
    - anything else: in-process through its own router and middleware, as

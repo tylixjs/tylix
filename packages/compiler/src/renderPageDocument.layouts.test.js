@@ -2,9 +2,18 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import jsdom from 'jsdom'
 const { JSDOM, requestInterceptor, VirtualConsole } = jsdom
-import { renderPageDocument, renderSharedAssets, ASSETS_PATH } from './renderPageDocument.js'
+import { renderPageDocumentParts, renderSharedAssets, ASSETS_PATH } from './renderPageDocument.js'
 import { renderPageOnServer } from './ssr/renderOnServer.js'
 import { describeLayout } from './describePage.js'
+
+// Every page's own script file by URL path (named by its content, so pages
+// never clash); the fake site serves them with the shared files.
+const pageFiles = new Map()
+async function renderPageDocument(...args) {
+  const { html, page } = await renderPageDocumentParts(...args)
+  if (page) pageFiles.set(ASSETS_PATH + page.file, page.code)
+  return html
+}
 
 const missing = '/nonexistent'
 const base = { stylesheets: [], capabilitiesDir: missing, headFile: missing, shellFile: missing, loadingFile: missing, loadingBar: false, loadingScreen: false }
@@ -73,7 +82,8 @@ function site(assets) {
   return {
     interceptors: [
       requestInterceptor((request) => {
-        const code = files.get(new URL(request.url).pathname)
+        const pathname = new URL(request.url).pathname
+        const code = files.get(pathname) ?? pageFiles.get(pathname)
         return code === undefined ? new Response('not found', { status: 404 }) : new Response(code, { headers: { 'Content-Type': 'text/javascript' } })
       }),
     ],
@@ -231,7 +241,7 @@ for (const engine of ['classic', 'router']) {
 test('nested layouts render on the server and the browser adopts them', async () => {
   const assets = await renderSharedAssets({ components: {}, capabilitiesDir: missing })
   const html = await renderPageDocument(page('PageA', 'a'), {}, { ...base, assets, layout: [Root, Dash] })
-  const readAsset = (src) => (src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : null)
+  const readAsset = (src) => (src === ASSETS_PATH + assets.runtime.file ? assets.runtime.code : src === ASSETS_PATH + assets.app.file ? assets.app.code : (pageFiles.get(src) ?? null))
   const out = await renderPageOnServer({ html, url: '/a', load: async () => ({ status: 404, type: 'application/json', body: '{}' }), readAsset })
   assert.equal(out.rendered, true, String(out.error))
   assert.match(out.html, /<div class="root">.*<main data-tylix-slot="true"><section class="dash"><aside>menu<\/aside><div class="inner" data-tylix-slot="true"><p id="a">PageA<\/p><\/div><\/section><\/main>/s)

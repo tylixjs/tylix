@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { assembleDocument, readFrontendManifest, shellPositions, writeFrontendManifest } from './manifest.js'
-import { channelsPortScript, injectChannelsPort, injectHttpError, injectServerRender, injectSession, sessionScript } from './session.js'
+import crypto from 'node:crypto'
+import vm from 'node:vm'
+import { assembleDocument, documentScriptHashes, readFrontendManifest, shellPositions, writeFrontendManifest } from './manifest.js'
+import { GLOBALS_SCRIPT, channelsPortGlobal, httpErrorGlobal, serverRenderGlobals, sessionGlobal } from './session.js'
 import { serverBuildHash } from './serverRender.js'
 
 const SHELL = '<!DOCTYPE html>\n<html lang="en">\n<head lang="x">\n  <title>Café ✓</title>\n</head>\n<body class="a">\n  <div id="root"><!--ssr-outlet--></div>\n</body>\n</html>\n'
@@ -21,8 +23,8 @@ test('shellPositions gives byte offsets, past multi-byte characters', () => {
   assert.equal(shellPositions('<html></html>').outlet, null)
 })
 
-test('assembleDocument matches the string injections it replaced', () => {
-  const session = { user: { name: '</script>& ' } }
+test('assembleDocument puts each piece at its offset, the globals in one JSON block', () => {
+  const session = { user: { name: '</script>& \u2028' } }
   const error = { status: 400, code: '400', title: 'Bad request', message: 'm', requestId: '', path: '/%ZZ' }
   const screen = '<div id="tylix-loading-screen"></div>'
   const assembled = assembleDocument(Buffer.from(SHELL), shellPositions(SHELL), {
@@ -30,16 +32,36 @@ test('assembleDocument matches the string injections it replaced', () => {
     renderHead: '<style>s</style>',
     extraHead: '<link rel="manifest">',
     loadingScreen: screen,
-    scripts: [channelsPortScript(6001), sessionScript(session), `window.__TYLIX_ERROR__=${JSON.stringify(error)}`, 'window.__TYLIX_SSR__=true;window.__TYLIX_DATA__={}'],
+    globals: [channelsPortGlobal(6001), sessionGlobal(session), httpErrorGlobal(error), ...serverRenderGlobals({})],
   })
-  // What renderDocument did before the manifest, step by step.
-  let html = SHELL.replace('<!--ssr-outlet-->', '<p>hi</p>')
-  html = html.replace('</head>', '<style>s</style></head>')
-  html = injectServerRender(html, {})
-  html = html.replace('</head>', '<link rel="manifest">\n</head>')
+  const block = `<script type="application/json" id="tylix-globals">{"CHANNELS_PORT":6001,"SESSION":${JSON.stringify(session).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026').replace(/\u2028/g, '\\u2028')},"ERROR":${JSON.stringify(error)},"SSR":true,"DATA":{}}</script><script>${GLOBALS_SCRIPT}</script>`
+  let html = SHELL.replace('<head lang="x">', `<head lang="x">${block}`)
+  html = html.replace('<!--ssr-outlet-->', '<p>hi</p>')
+  html = html.replace('</head>', '<style>s</style><link rel="manifest">\n</head>')
   html = html.replace(/<body[^>]*>/i, (open) => `${open}\n  ${screen}`)
-  html = injectChannelsPort(injectSession(injectHttpError(html, error), session), 6001)
   assert.equal(assembled, html)
+
+  // The script sets the same globals the page always had.
+  const json = /id="tylix-globals">(.*?)<\/script>/.exec(assembled)[1]
+  assert.ok(!/[<>&\u2028\u2029]/.test(json), 'nothing in the block can end it')
+  const window = {}
+  vm.runInNewContext(GLOBALS_SCRIPT, { window, document: { getElementById: () => ({ textContent: json }) } })
+  assert.deepEqual(JSON.parse(JSON.stringify(window)), {
+    __TYLIX_CHANNELS_PORT__: 6001,
+    __TYLIX_SESSION__: session,
+    __TYLIX_ERROR__: error,
+    __TYLIX_SSR__: true,
+    __TYLIX_DATA__: {},
+  })
+})
+
+test('documentScriptHashes: the shell, loading screen and extra head scripts, and the globals script', () => {
+  const sha = (code) => `'sha256-${crypto.createHash('sha256').update(code).digest('base64')}'`
+  const shell = '<html><head><script>theme()</script><script type="module" src="/a.js"></script></head><body></body></html>'
+  assert.deepEqual(
+    documentScriptHashes(shell, { loadingScreen: '<div></div><script>hide()</script>', extraHead: '<script>sw()</script>' }),
+    [sha('theme()'), sha('hide()'), sha('sw()'), sha(GLOBALS_SCRIPT)].sort(),
+  )
 })
 
 test('the outlet takes the fallback, and a shell without one is left alone', () => {
@@ -49,14 +71,14 @@ test('the outlet takes the fallback, and a shell without one is left alone', () 
   assert.equal(assembleDocument(plain, shellPositions(plain), { outlet: 'x' }), plain)
 })
 
-test('channelsPortScript: the configured port, else CHANNELS_PORT, else 6001', () => {
+test('channelsPortGlobal: the configured port, else CHANNELS_PORT, else 6001', () => {
   const saved = process.env.CHANNELS_PORT
   try {
     delete process.env.CHANNELS_PORT
-    assert.equal(channelsPortScript(null), 'window.__TYLIX_CHANNELS_PORT__=6001')
+    assert.deepEqual(channelsPortGlobal(null), ['CHANNELS_PORT', '6001'])
     process.env.CHANNELS_PORT = '7003'
-    assert.equal(channelsPortScript(undefined), 'window.__TYLIX_CHANNELS_PORT__=7003')
-    assert.equal(channelsPortScript(7100), 'window.__TYLIX_CHANNELS_PORT__=7100')
+    assert.deepEqual(channelsPortGlobal(undefined), ['CHANNELS_PORT', '7003'])
+    assert.deepEqual(channelsPortGlobal(7100), ['CHANNELS_PORT', '7100'])
   } finally {
     if (saved === undefined) delete process.env.CHANNELS_PORT
     else process.env.CHANNELS_PORT = saved
@@ -80,7 +102,7 @@ test('writeFrontendManifest writes the shell and its offsets, and refuses a shel
     assert.equal(shell.toString(), SHELL)
     assert.deepEqual(
       Object.keys(manifest),
-      ['version', 'driver', 'shell', 'head', 'headEnd', 'body', 'outlet', 'fallback', 'ssr', 'protected', 'login', 'errors', 'channelsPort', 'loadingScreen', 'extraHead', 'serverBuild', 'pages', 'strictNotFound', 'redirects'],
+      ['version', 'driver', 'shell', 'head', 'headEnd', 'body', 'outlet', 'fallback', 'ssr', 'protected', 'login', 'errors', 'channelsPort', 'loadingScreen', 'extraHead', 'scriptHashes', 'serverBuild', 'pages', 'strictNotFound', 'redirects'],
     )
     // SSR: the digest the render worker reports for the dist/server it loaded.
     assert.equal(manifest.serverBuild, serverBuildHash(serverDir))

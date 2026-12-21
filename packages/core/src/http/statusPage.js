@@ -23,6 +23,25 @@ const ICONS = {
 // tone: 'success' | 'error' | 'notfound'
 // requestId: shown as a reference the visitor can quote when reporting
 // the problem; the same id is on the server's log line for the request.
+// The status page's one inline script: the dark theme before first paint,
+// and the logo's PNG fallback (a listener, not an onerror attribute, so a
+// strict Content-Security-Policy allows the page).
+// Its hash is in the strict Content-Security-Policy (csp.js); the Rust and
+// Go servers send the same bytes.
+export const STATUS_THEME_SCRIPT = `
+  (function () {
+    var stored = null;
+    try { stored = localStorage.getItem("theme"); } catch (e) {}
+    var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    if (stored === "dark" || (!stored && prefersDark)) document.documentElement.classList.add("dark");
+    document.addEventListener("error", function (e) {
+      var img = e.target;
+      if (!img || !img.hasAttribute || !img.hasAttribute("data-logo")) return;
+      if (!img.dataset.png) { img.dataset.png = 1; img.src = "/logo-mark.png"; } else img.remove();
+    }, true);
+  })();
+`
+
 export function renderStatusPage({
   title,
   message,
@@ -45,14 +64,7 @@ export function renderStatusPage({
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <link rel="icon" type="image/png" href="/favicon.png">
-<script>
-  (function () {
-    var stored = null;
-    try { stored = localStorage.getItem("theme"); } catch (e) {}
-    var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    if (stored === "dark" || (!stored && prefersDark)) document.documentElement.classList.add("dark");
-  })();
-</script>
+<script>${STATUS_THEME_SCRIPT}</script>
 <style>
   * { box-sizing: border-box; }
   :root {
@@ -107,7 +119,7 @@ export function renderStatusPage({
 </head>
 <body>
   <div class="card tone-${esc(tone)}">
-    <a class="brand" href="/"><img src="/logo-mark.svg" alt="" onerror="if(!this.dataset.png){this.dataset.png=1;this.src='/logo-mark.png'}else{this.remove()}">Tylix</a>
+    <a class="brand" href="/"><img src="/logo-mark.svg" alt="" data-logo>Tylix</a>
     <div class="icon">${ICONS[tone] ?? ICONS.error}</div>
     ${code ? `<p class="code">${esc(code)}</p>` : ''}
     <h1>${esc(title)}</h1>

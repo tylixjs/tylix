@@ -11,8 +11,11 @@
 // {{#await}} blocks are sent without numbers, between raw markers
 // (<!--$r:ID-->...<!--$/r-->), and the server streams each one's content
 // again when its promise settles, after the page's scripts: a <template>
-// and a call to __tylixAwaitArrived, which swaps it in and keeps the
-// block's result (and the API answers it took). The page starts at
+// and its data in <script type="application/json" data-tylix-arrived>,
+// which __tylixWatchArrivals hands to __tylixAwaitArrived; that swaps the
+// content in and keeps the block's result (and the API answers it took).
+// The payload itself is <script type="application/json" id="tylix-ssr">.
+// Neither is a script the browser runs, so a strict CSP allows them. The page starts at
 // DOMContentLoaded, once they are all in; the browser takes the blocks'
 // content out and renders it itself from those results (awaitBlock in
 // runtime/reactive.js), so it never has to match node for node.
@@ -37,8 +40,59 @@ let __tylixServer = false
 // /_tylix/nav serves page data for client navigation (navigationRouter.js).
 let __tylixServerRendered = false
 
+// Reads the server's payload (<script type="application/json"
+// id="tylix-ssr">) into window.__TYLIX_PAGE_SSR__, once.
+function __tylixLoadSsr() {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof document.getElementById !== 'function') return
+  const el = document.getElementById('tylix-ssr')
+  if (!el) return
+  el.remove()
+  try {
+    window.__TYLIX_PAGE_SSR__ = JSON.parse(el.textContent)
+  } catch (err) {
+    console.error('Tylix: the server render payload is damaged:', err)
+  }
+}
+
+// Streamed {{#await}} pieces arrive while the page loads, after the page's
+// scripts. Each one's data is used once its JSON is complete (the network
+// can split it); the rest are taken at DOMContentLoaded, before the page
+// starts (this listener is added first, by the runtime file).
+function __tylixWatchArrivals() {
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined' || document.readyState !== 'loading') return
+  // Only a server-rendered page gets pieces; its payload is above the
+  // runtime's <script>, so it is already parsed.
+  if (typeof document.getElementById !== 'function' || !document.getElementById('tylix-ssr')) return
+  const take = (final) => {
+    for (const el of document.querySelectorAll('script[data-tylix-arrived]')) {
+      let data
+      try {
+        data = JSON.parse(el.textContent)
+      } catch {
+        if (final) el.remove()
+        continue
+      }
+      el.remove()
+      __tylixLoadSsr()
+      __tylixAwaitArrived(data)
+    }
+  }
+  const observer = new MutationObserver(() => take(false))
+  observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true })
+  document.addEventListener(
+    'DOMContentLoaded',
+    () => {
+      observer.disconnect()
+      take(true)
+    },
+    { once: true },
+  )
+}
+__tylixWatchArrivals()
+
 function __tylixTakeSsr(def) {
   if (typeof window === 'undefined') return null
+  __tylixLoadSsr()
   const ssr = window.__TYLIX_PAGE_SSR__
   if (!ssr) return null
   window.__TYLIX_PAGE_SSR__ = undefined
@@ -495,8 +549,8 @@ function __tylixAdoptIsland(start, end, order, build) {
 
 // ---- streamed {{#await}} blocks ----
 //
-// Called by the server's script after each streamed piece, while the page
-// is still loading: data is { blocks: [[id, results]], loads }, with the
+// Called for each streamed piece (__tylixWatchArrivals), while the page is
+// still loading: data is { blocks: [[id, results]], loads }, with the
 // content of block `id` in the <template data-tylix-await="id"> before the
 // script, and `results` the [id, phase, value] of that block and the ones
 // inside it. A block whose markers aren't found (the parser moved them)

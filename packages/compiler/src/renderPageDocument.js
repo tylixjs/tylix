@@ -597,25 +597,60 @@ function escapeInlineScript(code) {
   return code.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--')
 }
 
-// A page's props as the document embeds them: JSON, escaped for an inline
-// script. Filling a bundle entry's slot with this gives exactly the
-// document renderPageDocument() makes for the same props.
+// A page's props as the document embeds them: JSON in
+// <script type="application/json" id="tylix-props">, with every "<" as
+// \u003c so no value can end the element ("</script") or open a comment
+// ("<!--"). Filling a bundle entry's slot with this gives exactly the
+// document renderPageDocument() makes for the same props. The Rust and Go
+// servers write the same bytes (contract/http).
 export function serializeProps(props = {}) {
   if (props === null || typeof props !== 'object' || Array.isArray(props)) {
     throw new TypeError('Page props must be a plain object')
   }
-  return escapeInlineScript(JSON.stringify(props))
+  return JSON.stringify(props).replace(/</g, '\\u003c')
+}
+
+// The SHA-256 of each inline script the browser runs in `html` (not
+// <script src> and not JSON blocks), as CSP sources: 'sha256-...'. A
+// strict Content-Security-Policy lists them instead of 'unsafe-inline'.
+const INLINE_SCRIPT = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi
+export function inlineScriptHashes(html) {
+  const hashes = new Set()
+  // A script inside an HTML comment is hashed too: harmless, and a
+  // comment can't be told apart from a script's own "<!--" text here.
+  for (const m of String(html).matchAll(INLINE_SCRIPT)) {
+    const attrs = m[1]
+    if (/\ssrc\s*=/i.test(attrs)) continue
+    const type = /\stype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1]?.toLowerCase()
+    if (type && type !== 'text/javascript' && type !== 'module' && type !== 'application/javascript') continue
+    hashes.add(`'sha256-${crypto.createHash('sha256').update(m[2], 'utf8').digest('base64')}'`)
+  }
+  return [...hashes].sort()
 }
 
 // The whole page as HTML, with `props` embedded.
 export async function renderPageDocument(source, childComponents = {}, options = {}) {
   const props = options.props ?? {}
-  const { html } = await renderDocument(source, childComponents, options, JSON.stringify(props))
+  const { html } = await renderDocument(source, childComponents, options, serializeProps(props))
   return html
 }
 
+// renderPageDocument with the parts a server needs besides the HTML:
+// `page`, the page's own script file when `assets` is set (serve it under
+// assetsPath, like the shared files), and `scripts`, the CSP hashes of the
+// inline scripts left in the document (inlineScriptHashes).
+export async function renderPageDocumentParts(source, childComponents = {}, options = {}) {
+  const props = options.props ?? {}
+  const { html, page, scripts } = await renderDocument(source, childComponents, options, serializeProps(props))
+  return { html, page, scripts }
+}
+
 // The page for a precompiled bundle: `html` contains PROPS_SLOT once, at
-// the UTF-16 index `slot`, where the props go. Only that occurrence is the
+// the UTF-16 index `slot`, where the props go (inside the props JSON
+// block). With `assets`, `page` is the page's own script file
+// ({ file, hash, code }, served under assetsPath like the shared ones),
+// else null (the script is inline). `scripts` are the CSP hashes of the
+// inline scripts left (inlineScriptHashes). Only that occurrence is the
 // slot: a page that shows the text itself (a code sample, say) keeps its
 // own copy. Takes the same options as renderPageDocument except `props`.
 export async function renderPageBundleEntry(source, childComponents = {}, options = {}) {
@@ -685,7 +720,8 @@ async function renderDocument(
     // route table, contract/router/manifest.md).
     route = null,
   } = {},
-  // The page's props as JavaScript: their JSON, or PROPS_SLOT.
+  // The page's props as their JSON block text: serializeProps(), or
+  // PROPS_SLOT.
   propsCode = '{}',
 ) {
   // createApp already has a variable called `language` that holds
@@ -862,9 +898,11 @@ ${compiled.code}
         : `{ key: ${JSON.stringify(shortHash(layoutList.map((l) => shortHash(l.source)).join(' ')))}, layers: [${defs.join(', ')}] }`
   }
 
+  // Read by useChannel (runtime/useChannel.js): a tag, not an inline
+  // script, so a strict CSP needs nothing for it.
   const channelsPortScript =
     channelsPort !== null
-      ? `<script>window.__TYLIX_CHANNELS_PORT__ = ${JSON.stringify(channelsPort)};</script>`
+      ? `<meta name="tylix-channels-port" content="${escapeHtml(String(channelsPort))}">`
       : ''
 
   // The page's `permissions` block, checked once the page's needs are
@@ -909,9 +947,7 @@ ${code}
     });
   },
   create() {
-    return __tylixExpose(new ${pageName}(`
-  // The props go here (see renderDocument's `propsCode`).
-  const pageAfter = `), ${pageName}, { kind: "page", name: ${JSON.stringify(pageName)} });
+    return __tylixExpose(new ${pageName}(this.props || {}), ${pageName}, { kind: "page", name: ${JSON.stringify(pageName)} });
   },
 });
 })();
@@ -935,7 +971,6 @@ ${capabilityDefinitions}
 ${apiHelpers}
 ${pageBefore}`
   }
-  const scriptAfter = pageAfter
 
   // The page's own style section, then each native component's (layout,
   // loading page and children), once each.
@@ -960,10 +995,10 @@ ${pageBefore}`
     { name: 'loading page', code: loadingClassSource },
   ])
 
-  // The text either side of the props is generated from the page and may
-  // contain anything, including PROPS_SLOT itself, so the slot is tracked
-  // by position from here on, never searched for.
-  const inlineScript = scriptBefore + propsCode + scriptAfter
+  // The page script no longer holds the props (they are in their own JSON
+  // block), so it is the same for every request: a file of its own with
+  // assets, or one inline script a CSP hash allows.
+  const inlineScript = scriptBefore
 
   try {
     new Function(inlineScript)
@@ -975,13 +1010,14 @@ ${pageBefore}`
     throw genErr
   }
 
-  // Escaped AFTER the validation above, which must see the unescaped
-  // source. Escaping the three parts separately gives the same text as
-  // escaping the whole: the parts meet at "(" and ")", which no escaped
-  // sequence contains.
-  const safeBefore = escapeInlineScript(scriptBefore)
-  const safeProps = escapeInlineScript(propsCode)
-  const safeAfter = escapeInlineScript(scriptAfter)
+  // With assets the page script is a file (no escaping needed); inline it
+  // is escaped AFTER the validation above, which must see the source.
+  const pageFile = assets ? { file: `page.${shortHash(inlineScript)}.js`, hash: shortHash(inlineScript), code: inlineScript } : null
+  // data-tylix-hold-head: the page holds its head back until its required
+  // loads answer, so a server render knows before it reads the file.
+  const pageTag = pageFile
+    ? `<script src="${escapeHtml(assetsPath + pageFile.file)}" data-tylix-page${inlineScript.startsWith(HOLD_HEAD) ? ' data-tylix-hold-head' : ''}></script>`
+    : `<script data-tylix-page>${escapeInlineScript(inlineScript)}</script>`
 
   const themeScript = `<script>
     (function () {
@@ -1003,8 +1039,10 @@ ${pageBefore}`
     ? `<script src="${escapeHtml(assetsPath + assets.runtime.file)}" data-tylix-asset="runtime"></script>\n  ` +
       `<script src="${escapeHtml(assetsPath + assets.app.file)}" data-tylix-asset="app"></script>\n  `
     : ''
-  const bodyBefore = `${loadingScreen ? loadingScreenHtml({ root: '#app' }) + '\n  ' : ''}<div id="app"></div>\n  ${assetTags}<script data-tylix-page>${safeBefore}`
-  values.body = `${bodyBefore}${safeProps}${safeAfter}</script>`
+  // The props first (the page script reads them as it starts), then the
+  // page. `slot` below is where the props text starts.
+  const bodyBefore = `${loadingScreen ? loadingScreenHtml({ root: '#app' }) + '\n  ' : ''}<div id="app"></div>\n  ${assetTags}<script type="application/json" id="tylix-props">`
+  values.body = `${bodyBefore}${propsCode}</script>\n  ${pageTag}`
 
   // One pass with a function replacer, so a "$&" or a placeholder-looking
   // string inside the generated script is never treated as a pattern or
@@ -1029,7 +1067,7 @@ ${pageBefore}`
     last = match.index + match[0].length
   }
   html += shell.slice(last)
-  return { html, slot }
+  return { html, slot, page: pageFile, scripts: inlineScriptHashes(html) }
 }
 
 function compileChildren(childComponents, className, language, markers = false) {

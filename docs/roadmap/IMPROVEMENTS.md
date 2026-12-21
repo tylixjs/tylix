@@ -151,6 +151,30 @@ that Rust and Go use gets `node:dns` but still no file access.
 **N9. A CSP without `'unsafe-inline'` scripts.** This is the largest
 security gain available.
 
+**Done 2026-12-21 (uncommitted), with R5 (CSP part), G5 and F3.** How it
+was built, where it differs from the plan below:
+- Each page's own code is a script file, `page.<hash>.js`, served like
+  the shared files (in the bundle and in dev); the props are
+  `<script type="application/json" id="tylix-props">` (`<` written as
+  `\u003c`); the channels port is a `<meta>`; the server render's payload
+  and streamed `{{#await}}` pieces are JSON blocks the runtime reads.
+- The strict policy is the default one without `'unsafe-inline'` in
+  `script-src`, plus the hashes of the inline scripts left: the built-in
+  status and maintenance pages', the bundle's `csp.scriptHashes`, and a
+  hosted frontend's `scriptHashes`. `CSP_STRICT`: `report` (default,
+  sent as Content-Security-Policy-Report-Only next to the current policy),
+  `enforce` or `off`. Node adds a page's own hashes when it renders it per
+  request. Documented in `contract/pages/README.md`, "Content-Security-Policy".
+- Hosted frontends keep their `window.__TYLIX_*__` globals: the values are
+  one JSON block, and one constant script copies them, so the adapters
+  did not change.
+- The status page's logo fallback was an `onerror` attribute (blocked
+  by a strict policy); it is now a listener in the page's script.
+- Checked in Chromium with the strict policy enforced, in production and
+  `tylix dev`: no violations, client navigation and streaming work.
+- Left: `cargo deny` in CI (the other half of R5); making `enforce` the
+  default once apps have run with the report-only header.
+
 - **Today:** the default CSP on all three backends allows inline scripts:
   - `Server.js:52`;
   - `crates/tylix-http/src/config.rs:7`;
@@ -210,7 +234,7 @@ security gain available.
 | R2 | Measure server rendering of `.tyx` pages | `.tyx` pages are rendered by Node render workers (the pool hosted frontends use), so each render is a round trip to another process. Add a server-rendered page scenario to `bench/frameworks` to see the cost. N1 and N3 remove most renders. An embedded JS engine (BACKENDS.md D5) remains the long-term option, not part of this plan |
 | R3 | Load shedding (N6) | A cap on requests in flight (tower's concurrency limit plus load shedding), `MAX_IN_FLIGHT` |
 | R4 | `LISTEN/NOTIFY` for the Postgres store (N8) | Same keys and channels as Node |
-| R5 | `cargo deny` in CI; CSP hashes (N9) in `config.rs` | |
+| R5 | `cargo deny` in CI; CSP hashes (N9) in `config.rs` | CSP part done 2026-12-21 (`crates/tylix-http/src/csp.rs`); `cargo deny` open |
 
 ## 3. Native `.tyx` on Go
 
@@ -220,7 +244,7 @@ security gain available.
 | G2 | Header timeout and header size | `ReadHeaderTimeout` is 60 s (`go/tylix/server.go:1317`), which leaves room for slowloris-style connections. Lower it to 10 s; Go starts it after the keep-alive wait, so keep-alive is unaffected (**verify** with a test). Set the same maximum header size on all three backends, with a contract case for the 431 answer |
 | G3 | Load shedding (N6) | A semaphore on requests in flight, `MAX_IN_FLIGHT` |
 | G4 | `LISTEN/NOTIFY` for the Postgres store (N8) | |
-| G5 | CSP hashes (N9) in `config.go` | `govulncheck` is already in CI |
+| G5 | CSP hashes (N9) in `config.go` | Done 2026-12-21 (`go/tylix/csp.go`). `govulncheck` is already in CI |
 
 ## 4. Hosted frontends (React, Vue, Svelte, Angular)
 
@@ -228,7 +252,7 @@ security gain available.
 |---|---|---|
 | F1 | React: stream instead of rendering many times | `packages/react/src/server.js` uses `renderToString`, and "each pass is a full renderToString" (a page that loads data in a chain renders once per step). Move to `renderToPipeableStream` with Suspense, and send the head first, as `.tyx` streaming does. **Verify** how Vue, Svelte and Angular render, and do the same where it applies |
 | F2 | Page cache and ETags (N1, N2) also cover hosted documents | The page cache sits in front of the render pool, so it applies on all three backends |
-| F3 | Hydration data as JSON (N9) | Each adapter reads its data from a `<script type="application/json">` block, so hosted apps also get a CSP without inline scripts |
+| F3 | Hydration data as JSON (N9) | Done 2026-12-21: the globals are one JSON block plus one constant script that sets them, so adapters are unchanged and hosted apps get a CSP without inline scripts |
 | F4 | Bundle-size budgets | `tylix build` warns when a route's JavaScript is over a budget (setting `build.budgetKb`), and shows the largest modules |
 | F5 | Keep the render workers' environment small | **Already right:** workers get only `PATH`, locale variables and `PUBLIC_*` / `VITE_*` (`crates/tylix-http/src/render.rs:118`, `go/tylix/render.go:135`). Add a contract case so it stays that way, i.e. `AUTH_SECRET` and `DATABASE_URL` never reach the frontend's code |
 
