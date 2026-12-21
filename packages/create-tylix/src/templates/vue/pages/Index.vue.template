@@ -10,6 +10,14 @@ const { isAuthenticated } = useAuth()
   <section class="max-w-6xl mx-auto px-6 pt-20 pb-24">
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-14 items-center">
       <div>
+        <div class="tx-release" role="img" aria-label="Tylix version 3">
+          <span class="tx-release-num" aria-hidden="true">3</span>
+          <span class="tx-release-body" aria-hidden="true">
+            <span class="tx-release-kicker">Tylix</span>
+            <span class="tx-release-title">Version 3</span>
+            <span class="tx-release-note">The Tylix router · nested layouts</span>
+          </span>
+        </div>
         <p class="tx-eyebrow mb-6">Tylix + Vue</p>
         <h1 class="text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.05] mb-5 tx-gradient-text">Your full-stack app is ready.</h1>
         <p class="max-w-xl text-lg text-muted mb-10 leading-relaxed">

@@ -624,6 +624,140 @@ textarea.tx-input { resize: vertical; min-height: 6rem; }
   .tx-btn, .tx-input, .tx-nav-link, .tx-oauth, .tx-icon-btn { transition: none; }
 }
 
+/* ── Release badge ──────────────────────────────────────────────────
+   The big "3" on the starter's home page: a console plate with a glowing
+   numeral and a light that sweeps around its frame.
+
+   <div class="tx-release" role="img" aria-label="Tylix version 3">
+     <span class="tx-release-num" aria-hidden="true">3</span>
+     <span class="tx-release-body" aria-hidden="true">
+       <span class="tx-release-kicker">Tylix</span>
+       <span class="tx-release-title">Version 3</span>
+       <span class="tx-release-note">The Tylix router · nested layouts</span>
+     </span>
+   </div>                                                                  */
+
+@property --tx-release-turn {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.tx-release {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 1.25rem;
+  margin-bottom: 2rem;
+  padding: 0.75rem 1.75rem 0.75rem 1rem;
+  border: 2px solid transparent;
+  border-radius: 22px;
+  background:
+    linear-gradient(rgb(22 21 27), rgb(22 21 27)) padding-box,
+    conic-gradient(from var(--tx-release-turn),
+      rgb(111 224 234), rgb(200 240 122), rgb(53 99 255 / 0.35) 35%,
+      rgb(53 99 255 / 0.35) 65%, rgb(111 224 234)) border-box;
+  box-shadow: 0 24px 48px -24px rgb(0 0 0 / 0.55), 0 0 40px -12px rgb(111 224 234 / 0.5);
+  color: rgb(236 235 241);
+  animation: tx-release-spin 6s linear infinite;
+}
+
+/* Faint scanlines across the plate, like the console screen. */
+.tx-release::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: repeating-linear-gradient(0deg, rgb(255 255 255 / 0.035) 0 1px, transparent 1px 4px);
+  pointer-events: none;
+}
+
+.tx-release-num {
+  display: inline-flex;
+  align-items: flex-start;
+  font-family: var(--tx-mono);
+  font-size: clamp(4.5rem, 9vw, 6.5rem);
+  font-weight: 800;
+  line-height: 0.9;
+  letter-spacing: -0.06em;
+  background: var(--tx-glow);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 18px rgb(111 224 234 / 0.45));
+}
+
+/* A small "v" tucked against the numeral. */
+.tx-release-num::before {
+  content: "v";
+  margin: 0.4em 0.08em 0 0;
+  font-size: 0.3em;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: rgb(149 146 163);
+  -webkit-text-fill-color: rgb(149 146 163);
+}
+
+.tx-release-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding-left: 1.25rem;
+  border-left: 1px solid rgb(255 255 255 / 0.12);
+}
+
+.tx-release-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--tx-mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: rgb(95 227 181);
+}
+.tx-release-kicker::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgb(95 227 181);
+  box-shadow: 0 0 8px rgb(95 227 181 / 0.9);
+  animation: tx-release-pulse 2s ease-in-out infinite;
+}
+
+.tx-release-title {
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.tx-release-note {
+  font-family: var(--tx-mono);
+  font-size: 0.75rem;
+  color: rgb(149 146 163);
+}
+
+@keyframes tx-release-spin { to { --tx-release-turn: 360deg; } }
+@keyframes tx-release-pulse { 50% { opacity: 0.35; } }
+
+@media (max-width: 480px) {
+  .tx-release { gap: 0.875rem; padding: 0.625rem 1.125rem 0.625rem 0.875rem; }
+  .tx-release-body { padding-left: 0.875rem; }
+  .tx-release-note { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-release, .tx-release-kicker::before { animation: none; }
+}
+
 /* The "Built with" row on the starter's home page: Tylix, the frontend
    framework and the backend. Black marks (Rust, Angular) are inverted on
    the dark theme. */

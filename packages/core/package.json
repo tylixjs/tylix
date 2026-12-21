@@ -54,7 +54,7 @@
     "@tylix/orm": "^3.1.0",
     "@tylix/router": "^3.1.0",
     "@tylix/shared": "^3.1.0",
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "^26.1.2",

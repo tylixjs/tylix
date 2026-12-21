@@ -12,6 +12,14 @@ export default function Home() {
     <section className="max-w-6xl mx-auto px-6 pt-20 pb-24">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-14 items-center">
         <div>
+          <div className="tx-release" role="img" aria-label="Tylix version 3">
+            <span className="tx-release-num" aria-hidden="true">3</span>
+            <span className="tx-release-body" aria-hidden="true">
+              <span className="tx-release-kicker">Tylix</span>
+              <span className="tx-release-title">Version 3</span>
+              <span className="tx-release-note">The Tylix router · nested layouts</span>
+            </span>
+          </div>
           <p className="tx-eyebrow mb-6">Tylix + React</p>
           <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.05] mb-5 tx-gradient-text">Your full-stack app is ready.</h1>
           <p className="max-w-xl text-lg text-muted mb-10 leading-relaxed">
