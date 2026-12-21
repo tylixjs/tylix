@@ -20,6 +20,8 @@ export async function createStore({ driver = 'database', redisUrl, prefix = '', 
   else if (driver === 'database') inner = createDatabaseStore({ adapter, pollMs })
   else if (driver === 'redis') inner = await createRedisStore({ url: redisUrl, client })
   else throw new Error(`Unknown store driver "${driver}": use memory, database or redis.`)
+  // Which one: every process shares it unless it is "memory".
+  inner.driver = driver
   return withPrefix(inner, prefix)
 }
 

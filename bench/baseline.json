@@ -1,0 +1,9 @@
+{
+  "note": "tylix req/s / node:http req/s, median of rounds (bench/gate.mjs --update)",
+  "node": "v22.23.4",
+  "ratios": {
+    "GET /hello (JSON)": 0.545,
+    "GET /users/:id (after 50 routes)": 0.55,
+    "POST /echo (JSON body)": 0.63
+  }
+}

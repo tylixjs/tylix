@@ -9,12 +9,32 @@ import { metrics as defaultMetrics } from '../observability/metrics.js'
 import { readBody } from './parseBody.js'
 import { parseQuery } from './parseQuery.js'
 import { parseCookies } from './parseCookies.js'
+
+// A request whose query and cookies are parsed when a handler first reads
+// them, not on every request (assigning them works as before).
+export class TylixRequest extends http.IncomingMessage {
+  #query
+  #cookies
+  get query() {
+    return (this.#query ??= parseQuery(String(this.url)))
+  }
+  set query(value) {
+    this.#query = value
+  }
+  get cookies() {
+    return (this.#cookies ??= parseCookies(this))
+  }
+  set cookies(value) {
+    this.#cookies = value
+  }
+}
 import { buildDebugPayload } from './debug/buildDebugPayload.js'
 import { renderDebugPage } from './debug/renderDebugPage.js'
 import { renderStatusPage } from './statusPage.js'
 import { describeStatus, isHttpError } from './HttpError.js'
 import { matchRouteRules } from '@tylix/router/rules'
 import { createRateLimiter } from './rateLimit.js'
+import { getStore } from '../store/index.js'
 
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024 // 1 MB
@@ -212,7 +232,8 @@ export class Server {
     this.resolveTarget = typeof resolveTarget === 'function' ? resolveTarget : null
     // router.rules (contract/router/README.md, "Route rules"), normalized
     // by @tylix/router/rules: Cache-Control, rate limits and body limits
-    // per route. Rate limits count per rule and client, in this process.
+    // per route. Rate limits count per rule and client: in the shared store
+    // when the app has one (database or redis), else in this process.
     this.routeRules = Array.isArray(routeRules) && routeRules.length ? routeRules : null
     this.ruleLimiters = new Map()
     // Maintenance mode ("tylix off"): the app folder whose
@@ -331,16 +352,19 @@ export class Server {
       this.httpMetrics.requests.inc({ method: req.method, route, status: res.statusCode })
       this.httpMetrics.duration.observe(durationMs / 1000, { method: req.method, route })
     }
-    const fields = { method: req.method, path, status: res.statusCode, ms: Math.round(durationMs), requestId: req.id }
+    const fields = () => ({ method: req.method, path, status: res.statusCode, ms: Math.round(durationMs), requestId: req.id })
     if (this.slowRequestMs > 0 && durationMs > this.slowRequestMs) {
-      this.logger.warn('Slow request', { ...fields, route })
+      this.logger.warn('Slow request', { ...fields(), route })
       return
     }
     // Health checks and metrics scrapes arrive every few seconds; logging
     // them would bury everything else.
     if (QUIET_PATHS.has(path)) return
     if (this.accessLog === true || (this.accessLog === 'api' && path.startsWith('/api/'))) {
-      if (this.logger.isLevelEnabled('info')) this.logger.info(`${req.method} ${path} ${res.statusCode} ${fields.ms}ms`, this.production ? fields : undefined)
+      if (this.logger.isLevelEnabled('info')) {
+        const logged = fields()
+        this.logger.info(`${req.method} ${path} ${res.statusCode} ${logged.ms}ms`, this.production ? logged : undefined)
+      }
     }
   }
 
@@ -403,7 +427,7 @@ export class Server {
 
     const rules = this.routeRules ? matchRouteRules(this.routeRules, req.method, String(req.url)) : null
     if (rules) {
-      if (rules.rateLimit && !this.allowedByRule(req, res, rules.rateLimit)) return
+      if (rules.rateLimit && !(await this.allowedByRule(req, res, rules.rateLimit))) return
       if (rules.cache !== undefined && (req.method === 'GET' || req.method === 'HEAD')) applyRuleCache(res, rules.cache)
     }
 
@@ -448,8 +472,11 @@ export class Server {
 
     req.params = match.params
     req.route = match.route
-    req.query = parseQuery(req.url)
-    req.cookies = parseCookies(req)
+    // A TylixRequest parses them when first read.
+    if (!(req instanceof TylixRequest)) {
+      req.query = parseQuery(req.url)
+      req.cookies = parseCookies(req)
+    }
 
     // Nothing to read on a request without a body (most GETs): skip
     // waiting for the stream to end.
@@ -479,14 +506,28 @@ export class Server {
   }
 
   // A rule's rate limit: false (after answering 429) when this client has
-  // used up the rule's requests for now.
-  allowedByRule(req, res, { max, windowMs, index }) {
-    let limit = this.ruleLimiters.get(index)
+  // used up the rule's requests for now. With a shared store (database or
+  // redis) every worker and server counts together, in fixed windows,
+  // under the same keys as the Rust and Go servers; with the memory store,
+  // in this process (a sliding window). A store that can't be reached lets
+  // the request through.
+  async allowedByRule(req, res, { max, windowMs, index }) {
+    const store = getStore()
+    const shared = Boolean(store.driver) && store.driver !== 'memory'
+    const id = `${index}:${shared ? 'shared' : 'memory'}`
+    let limit = this.ruleLimiters.get(id)
     if (!limit) {
-      limit = createRateLimiter({ max, windowMs })
-      this.ruleLimiters.set(index, limit)
+      limit = shared ? createRateLimiter({ max, windowMs, store, name: `rule:${index}` }) : createRateLimiter({ max, windowMs })
+      this.ruleLimiters.set(id, limit)
     }
-    const { allowed, retryAfterSeconds } = limit(req.ip ?? '')
+    let result
+    try {
+      result = await limit(req.ip ?? '')
+    } catch (err) {
+      this.logger.warn('A route rule\'s rate limit could not be checked; the request goes through', { error: err.message })
+      return true
+    }
+    const { allowed, retryAfterSeconds } = result
     if (allowed) return true
     res.setHeader('Retry-After', String(retryAfterSeconds))
     res.setHeader('Cache-Control', 'no-store')
@@ -539,8 +580,9 @@ export class Server {
 
     if (!badRequest && (!httpError || httpError.status >= 500)) this.logFailure(req, err)
 
-    if (res.headersSent) {
-      if (!res.writableEnded) res.end()
+    // A big body still being compressed (enhanceResponse.js) is sent.
+    if (res.headersSent || res.compressing) {
+      if (!res.writableEnded && !res.compressing) res.end()
       return
     }
 
@@ -630,7 +672,7 @@ export class Server {
         this.logger.error('Error page failed to render', { status, requestId: req.id, error: err })
       }
     }
-    if (res.headersSent) return
+    if (res.headersSent || res.compressing) return
     res.statusCode = status
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
     res.setHeader('Cache-Control', 'no-store')
@@ -644,7 +686,7 @@ export class Server {
   // the one requested, so print THAT in your "running at" message.
   // Port 0 (let the OS pick) never retries.
   listen(port, callback) {
-    const server = http.createServer({ ServerResponse: TylixResponse }, this.createHandler())
+    const server = http.createServer({ IncomingMessage: TylixRequest, ServerResponse: TylixResponse }, this.createHandler())
     server.keepAliveTimeout = this.keepAliveTimeoutMs
     // Headers of a request on a reused connection must be allowed to
     // arrive after the keep-alive wait, or Node resets the connection.

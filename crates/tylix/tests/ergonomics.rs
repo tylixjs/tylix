@@ -69,7 +69,10 @@ async fn mine(ctx: Ctx, user: AuthUser) -> Result<Json<Vec<Post>>, Error> {
 }
 
 async fn setup() -> (axum::Router, Db, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("tylix-ergonomics-{}", std::process::id()));
+    // One folder per test: they run in parallel.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("tylix-ergonomics-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = Db::sqlite(&dir.join("app.sqlite")).unwrap();
@@ -243,4 +246,53 @@ fn guards_are_described() {
     assert_eq!(routes[0]["body"], json!("NewPost"));
     assert_eq!(routes[2]["auth"], json!(true));
     assert_eq!(routes[2]["permission"], Value::Null);
+}
+
+#[tokio::test]
+async fn eager_loading_reads_each_relation_once() {
+    use tylix::db::eager::{belongs_to_in, has_many_in, key_of};
+    let (_app, db, dir) = setup().await;
+    let ann: User = db
+        .table("users")
+        .insert_returning(serde_json::from_value(json!({ "name": "Ann" })).unwrap(), "id")
+        .await
+        .map(|r| from_row(r).unwrap())
+        .unwrap();
+    let bob: User = db
+        .table("users")
+        .insert_returning(serde_json::from_value(json!({ "name": "Bob" })).unwrap(), "id")
+        .await
+        .map(|r| from_row(r).unwrap())
+        .unwrap();
+    let mut posts = Vec::new();
+    for (title, user) in [("a", &ann), ("b", &ann), ("c", &bob)] {
+        posts.push(
+            Post::create(&db, json!({ "title": title, "user_id": user.id }))
+                .await
+                .unwrap(),
+        );
+    }
+    // A soft-deleted post is not loaded, as Post::query() wouldn't return it.
+    let gone = Post::create(&db, json!({ "title": "gone", "user_id": ann.id }))
+        .await
+        .unwrap();
+    gone.delete(&db).await.unwrap();
+
+    let by_user = has_many_in::<Post>(
+        &db,
+        "user_id",
+        vec![json!(ann.id), json!(bob.id), json!(ann.id), json!(null), json!(424242)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_user.len(), 2);
+    assert_eq!(by_user[&key_of(&json!(ann.id))].len(), 2);
+    assert_eq!(by_user[&key_of(&json!(bob.id))][0].title, "c");
+
+    let owners = belongs_to_in::<User>(&db, posts.iter().map(|p| json!(p.user_id)).collect())
+        .await
+        .unwrap();
+    assert_eq!(owners.len(), 2);
+    assert_eq!(owners[&key_of(&json!(posts[2].user_id))].name, "Bob");
+    let _ = std::fs::remove_dir_all(dir);
 }

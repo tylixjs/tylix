@@ -8,6 +8,12 @@ import { buildCountSql, buildDeleteSql, buildSelectSql } from '../query/buildSel
  * driver.
  */
 export class DatabaseAdapter {
+  // INSERT/UPDATE ... RETURNING *: Model.create() and update() get the
+  // written row from the same statement instead of reading it back.
+  get supportsReturning() {
+    return false
+  }
+
   async connect() {
     throw new Error('connect() not implemented')
   }

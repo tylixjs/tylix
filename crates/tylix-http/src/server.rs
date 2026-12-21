@@ -50,6 +50,10 @@ pub type DocumentFn =
 
 type CheckFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 type Check = Arc<dyn Fn() -> CheckFuture + Send + Sync>;
+type CounterFuture = Pin<Box<dyn Future<Output = Result<i64, String>> + Send>>;
+/// A counter every worker and server shares (the app's store): adds 1 to
+/// `key`, which expires after `ttl_ms`, and returns the new count.
+pub type SharedCounter = Arc<dyn Fn(String, u64) -> CounterFuture + Send + Sync>;
 type Layer = Box<dyn FnOnce(axum::Router) -> axum::Router + Send>;
 
 pub(crate) struct Inner {
@@ -58,6 +62,8 @@ pub(crate) struct Inner {
     // .tylix/config.json, and the requests counted against them.
     pub(crate) rules: tylix_router::RouteRules,
     rule_counts: RuleCounts,
+    // Set when the store is shared: rules count through it instead.
+    rule_counter: Option<SharedCounter>,
     pages: Option<Bundle>,
     assets: Assets,
     static_files: StaticFiles,
@@ -137,6 +143,7 @@ pub struct App {
     pages: Option<Bundle>,
     assets: Assets,
     checks: Vec<(String, Check)>,
+    rule_counter: Option<SharedCounter>,
     document: Option<DocumentFn>,
     frontend: Option<Arc<Frontend>>,
     port_cell: Option<Arc<std::sync::atomic::AtomicU16>>,
@@ -186,6 +193,29 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
 }
 
 impl Inner {
+    /// A rule's rate limit: `Some(seconds for Retry-After)` when this
+    /// client has used it up. Counted in the shared store when there is
+    /// one, else in this process.
+    async fn rule_refusal(&self, rule: usize, limit: tylix_router::RateLimit, client: &str) -> Option<u64> {
+        let Some(counter) = &self.rule_counter else {
+            return self.rule_counts.check(rule, limit, client).err();
+        };
+        let window = limit.window_ms.max(1);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let start = now / window * window;
+        match counter(format!("ratelimit:rule:{rule}:{client}:{start}"), window).await {
+            Ok(count) if count > limit.max as i64 => Some((start + window - now).div_ceil(1000).max(1)),
+            Ok(_) => None,
+            Err(error) => {
+                tracing::warn!(%error, "A route rule's rate limit could not be checked; the request goes through");
+                None
+            }
+        }
+    }
+
     // Browsers label cross-origin requests (Sec-Fetch-Site / Origin), so a
     // browser write from another site is refused. Requests with neither
     // header (curl, webhooks) are not browser CSRF and pass.
@@ -961,10 +991,10 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
     } else if let Some(down) = shared.maintenance.holds(&info, req.headers()) {
         // "tylix off": the site is offline and this visitor isn't let through.
         shared.maintenance.respond(down, &info, req).await
-    } else if let Some(retry_after) = applied
-        .rate_limit
-        .and_then(|(limit, index)| shared.rule_counts.check(index, limit, &info.ip).err())
-    {
+    } else if let Some(retry_after) = match applied.rate_limit {
+        Some((limit, index)) => shared.rule_refusal(index, limit, &info.ip).await,
+        None => None,
+    } {
         // A rule's rate limit is used up for this client.
         let mut res = json_response(StatusCode::TOO_MANY_REQUESTS, json!({ "error": "Too many requests" }));
         res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
@@ -1358,6 +1388,7 @@ impl App {
             pages: None,
             assets: Assets::none(),
             checks: Vec::new(),
+            rule_counter: None,
             document: None,
             frontend: None,
             port_cell: None,
@@ -1490,6 +1521,20 @@ impl App {
         self
     }
 
+    /// Counts route rules' rate limits (`router.rules`) with `counter`, a
+    /// store every worker and server shares, instead of in this process:
+    /// fixed windows under `ratelimit:rule:<index>:<ip>:<window start>`,
+    /// the same keys as the Node and Go servers. A counter that fails lets
+    /// the request through.
+    pub fn shared_rule_counter<F, Fut>(mut self, counter: F) -> Self
+    where
+        F: Fn(String, u64) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<i64, String>> + Send + 'static,
+    {
+        self.rule_counter = Some(Arc::new(move |key, ttl| Box::pin(counter(key, ttl)) as CounterFuture));
+        self
+    }
+
     /// Where to record the port the server binds (for requests the app
     /// makes to itself).
     pub fn track_port(mut self, cell: Arc<std::sync::atomic::AtomicU16>) -> Self {
@@ -1605,6 +1650,7 @@ impl App {
             config: self.config,
             rules,
             rule_counts: RuleCounts::default(),
+            rule_counter: self.rule_counter,
             pages: self.pages,
             assets: self.assets,
             static_files: StaticFiles::default(),

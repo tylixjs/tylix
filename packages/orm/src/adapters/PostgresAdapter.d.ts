@@ -1,6 +1,8 @@
 import { DatabaseAdapter } from './DatabaseAdapter.js';
 
 export interface PostgresAdapterOptions {
+    /** Most connections open at once (DATABASE_POOL_MAX). Default 10. */
+    poolMax?: number;
     connectionString?: string;
     host?: string;
     port?: number;

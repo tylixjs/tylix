@@ -40,13 +40,80 @@ All Tylix packages share one version number and are released together.
   `bench/frameworks/README.md`.
 - The starter home page shows a large Tylix 3 badge.
 
+- **Eager loading**, so a list and its relations take one query per
+  relation instead of one per row:
+  - Node: declare relations on the model and ask for them with `with()`,
+    nested with dots; `Model.load(rows, ...)` for rows you already have;
+    `paginate({ with: [...] })`.
+    ```js
+    import { Model, belongsTo, hasMany } from '@tylix/orm'
+    class Post extends Model {
+      static relations = {
+        author: belongsTo(() => User, 'user_id'),
+        comments: hasMany(() => Comment, 'post_id'),
+      }
+    }
+    const posts = await Post.query().with('author', 'comments.author').get()
+    ```
+  - Go: `db.HasManyIn[C](ctx, d, "post_id", ids)` and
+    `db.BelongsToIn[P](ctx, d, ids)`, keyed by `db.KeyOf(id)`.
+  - Rust: `tylix::db::eager::{has_many_in, belongs_to_in, key_of}`.
+- **WebSocket channels are hardened**, the same on Node, Rust and Go:
+  - a message over 64 KB closes the connection with 1009
+    (`CHANNELS_MAX_PAYLOAD` changes the limit);
+  - every connection is pinged every 30 s, and one that doesn't answer is
+    dropped;
+  - a client that can't keep up loses messages instead of growing the
+    server's memory (Node: over 1 MB waiting; Rust and Go: 256 messages);
+  - `channel.authorize(req => ...)` refuses a connection (closed with 1008
+    "Not allowed") before it can subscribe; Node and Rust hand
+    `onConnect` the upgrade request.
+- **`cache.remember` computes a missing value once across workers and
+  servers**, on Node, Rust and Go: with a shared store, the process that
+  takes the lock (`cache-lock:<name>`, 10 s) computes and the others wait
+  for its value, instead of every worker running the same slow query when
+  a popular entry expires.
+- **Stale-while-revalidate for the cache:** `cache.remember(name, 60,
+  compute, { stale: 300 })` keeps answering the old value for up to 300 s
+  after it expires while one process computes the next in the background,
+  so no request waits for it. Go: `cache.RememberStale(ctx, c, name, ttl,
+  stale, compute)`; Rust: `cache.remember_stale(name, ttl, stale,
+  compute)`.
+- **`DATABASE_POOL_MAX` works on Node** (MySQL, MariaDB, PostgreSQL,
+  CockroachDB, MongoDB), as it already did on Rust and Go. MySQL's pool
+  was fixed at 10.
+
+### Changed
+- **Route rules' rate limits count across workers and servers** when the
+  store is shared (`STORE_DRIVER` database, the default, or redis), on
+  Node, Rust and Go: fixed windows under the same store keys, so
+  `WORKERS=4` no longer allows four times `max`. `Retry-After` is the
+  time left in the window. With `STORE_DRIVER=memory` they count in each
+  process as before (a sliding window). A store that can't be reached
+  lets the request through, with a warning.
+
 ### Performance
+- **`Model.create()` and `Model.update()` take one query instead of two**
+  on SQLite, PostgreSQL and CockroachDB (Node, Rust and Go): the row
+  comes back from the write itself (`RETURNING *`). MySQL and MariaDB
+  still read it back.
+- **A big JSON or HTML response no longer holds up other requests while
+  it is compressed.** From 64 KB, Node compresses it on libuv's thread
+  pool and Rust on its blocking pool. Go already did this in parallel.
 - **`tylix start` answers about 50% more requests a second, and 80% more
   for static files** (Node, one core: a JSON route 4,500 → 6,600, a CSS
   file 3,050 → 5,550). Translations from `app/lang` were listed and
   checked on every request, static files included; production now reads
   them once. A static file's `stat` is kept for a second in production,
   so a replaced file is picked up within a second.
+- Smaller per-request work on Node: a request's `query` and `cookies` are
+  parsed when a handler first reads them, a metric's labels are keyed
+  without `JSON.stringify`, the in-process rate limiter no longer copies a
+  client's hits on every request, and the access log's fields are built
+  only when it logs.
+- `bench/gate.mjs` fails CI when Tylix's server gets more than 20% slower
+  against plain `node:http` (ratios in `bench/baseline.json`, measured in
+  the same run).
 - **Big files are sent faster.** Rust sends a file kept in memory without
   copying it and reads a streamed one 256 KB at a time on the blocking
   pool (1 MB ranges: 70% more per second); Go hands a streamed file to

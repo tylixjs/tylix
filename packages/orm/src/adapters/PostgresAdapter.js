@@ -32,12 +32,19 @@ export function ensureReturningId(sql) {
 }
 
 export class PostgresAdapter extends DatabaseAdapter {
-  constructor({ connectionString, host, port, user, password, database, ssl } = {}) {
+  // RETURNING * (CockroachDB too).
+  get supportsReturning() {
+    return true
+  }
+
+  constructor({ connectionString, host, port, user, password, database, ssl, poolMax } = {}) {
     super()
     this.config = connectionString
       ? { connectionString }
       : { host, port, user, password, database }
     if (ssl !== undefined) this.config.ssl = ssl
+    // DATABASE_POOL_MAX; 10 (pg's own default) as on the Rust and Go servers.
+    this.config.max = poolMax ?? 10
     this.pool = null
     // The connection of the transaction the current code runs in, if any.
     // Per async context, so concurrent requests never share a transaction.

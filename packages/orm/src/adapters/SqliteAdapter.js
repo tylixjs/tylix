@@ -28,6 +28,11 @@ const COLUMN_TYPES = {
 const isMemory = (filename) => filename === ':memory:' || filename === '' || String(filename).startsWith('file::memory:')
 
 export class SqliteAdapter extends DatabaseAdapter {
+  // RETURNING * (SQLite 3.35+ (Node's is newer)).
+  get supportsReturning() {
+    return true
+  }
+
   // journalMode: 'wal' (default) lets readers keep reading while another
   // process (a queue worker, the Rust server) writes, instead of waiting
   // for it. It is stored in the file, so every connection to it follows.

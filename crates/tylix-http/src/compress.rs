@@ -42,6 +42,10 @@ fn pick_encoding(request_headers: &HeaderMap) -> Option<&'static str> {
     }
 }
 
+/// Bodies at least this big are compressed off the async worker threads
+/// (as `@tylix/core` does on libuv's pool).
+const OFF_THREAD_BYTES: usize = 64 * 1024;
+
 /// Compresses a JSON or HTML response of at least `min_bytes`, as
 /// `@tylix/core` does (`res.json()`, and an HTML body ended in one piece):
 /// brotli (quality 4) when accepted, else gzip (level 5).
@@ -68,7 +72,17 @@ pub(crate) async fn compress_body(res: Response, request_headers: &HeaderMap, mi
     let Some(encoding) = pick_encoding(request_headers) else {
         return Response::from_parts(parts, Body::from(bytes));
     };
-    let compressed = match Encoder::new(encoding, bytes.len()).whole(&bytes) {
+    // A big body is compressed on the blocking pool, so one large JSON
+    // response doesn't hold up the other requests on this worker thread.
+    let result = if bytes.len() >= OFF_THREAD_BYTES {
+        let input = bytes.clone();
+        tokio::task::spawn_blocking(move || Encoder::new(encoding, input.len()).whole(&input))
+            .await
+            .unwrap_or_else(|err| Err(std::io::Error::other(err)))
+    } else {
+        Encoder::new(encoding, bytes.len()).whole(&bytes)
+    };
+    let compressed = match result {
         Ok(out) => out,
         Err(_) => return Response::from_parts(parts, Body::from(bytes)),
     };
@@ -261,6 +275,22 @@ mod tests {
         let plain = compress_stream(page(Body::from("<head>")), &accepting("identity"), 1024);
         assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
         assert_eq!(plain.headers()[header::VARY], "Accept-Encoding");
+    }
+
+    #[tokio::test]
+    async fn big_bodies_are_compressed_off_thread_the_same_way() {
+        let big = "{\"rows\":[".to_string() + &"{\"id\":1,\"name\":\"row\"},".repeat(8000) + "{}]}";
+        assert!(big.len() >= super::OFF_THREAD_BYTES);
+        for encoding in ["br", "gzip"] {
+            let res = Response::builder()
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(big.clone()))
+                .unwrap();
+            let res = compress_body(res, &accepting(encoding), 1024).await;
+            assert_eq!(res.headers()[header::CONTENT_ENCODING], encoding);
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(decode(encoding, &bytes), big);
+        }
     }
 
     #[test]

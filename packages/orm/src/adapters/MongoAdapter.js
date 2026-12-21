@@ -102,10 +102,11 @@ export function parseQuery(sql) {
 }
 
 export class MongoAdapter extends DatabaseAdapter {
-  constructor({ url = 'mongodb://localhost:27017', database } = {}) {
+  constructor({ url = 'mongodb://localhost:27017', database, poolMax } = {}) {
     super()
     this.url = url
     this.dbName = database
+    this.poolMax = poolMax
     this.client = null
     this.db = null
     this.counters = {}
@@ -135,7 +136,11 @@ export class MongoAdapter extends DatabaseAdapter {
     try {
       // Fail after 5s instead of the driver's default 30s, so a stopped
       // MongoDB server shows up quickly.
-      this.client = new MongoClient(this.url, { serverSelectionTimeoutMS: 5000 })
+      this.client = new MongoClient(this.url, {
+        serverSelectionTimeoutMS: 5000,
+        // DATABASE_POOL_MAX; the driver's own default (100) without it.
+        ...(this.poolMax ? { maxPoolSize: this.poolMax } : {}),
+      })
       await this.client.connect()
       this.db = this.client.db(this.dbName)
     } catch (err) {

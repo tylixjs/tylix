@@ -2,11 +2,13 @@ package cache
 
 import (
 	"context"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.tylix.dev/db"
 	"go.tylix.dev/ordered"
 	"go.tylix.dev/store"
 )
@@ -71,5 +73,104 @@ func TestRemembersOnceWithNodesKeys(t *testing.T) {
 	time.Sleep(60 * time.Millisecond)
 	if v, _ := c.Get(ctx, "short"); v != nil {
 		t.Error("expired")
+	}
+}
+
+// Two caches on one database store: two workers or servers.
+func sharedCaches(t *testing.T) (*store.Store, *Cache, *Cache) {
+	t.Helper()
+	d, err := db.OpenSQLite(filepath.Join(t.TempDir(), "s.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	s := store.Database(d, "app:")
+	return s, New(s), New(s)
+}
+
+func TestRememberWaitsForAnotherProcess(t *testing.T) {
+	ctx := context.Background()
+	s, one, two := sharedCaches(t)
+	started := make(chan struct{})
+	var calls atomic.Int32
+	done := make(chan any)
+	go func() {
+		v, err := one.RememberValue(ctx, "stats", time.Minute, func() (any, error) {
+			calls.Add(1)
+			close(started)
+			time.Sleep(150 * time.Millisecond)
+			return "from one", nil
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		done <- v
+	}()
+	<-started
+	if _, held, _ := s.Get(ctx, "cache-lock:stats"); !held {
+		t.Fatal("no lock while computing")
+	}
+	v, err := two.RememberValue(ctx, "stats", time.Minute, func() (any, error) {
+		calls.Add(1)
+		return "from two", nil
+	})
+	if err != nil || v != "from one" {
+		t.Fatalf("two got %v, %v", v, err)
+	}
+	if <-done != "from one" || calls.Load() != 1 {
+		t.Fatalf("calls %d", calls.Load())
+	}
+	if _, held, _ := s.Get(ctx, "cache-lock:stats"); held {
+		t.Fatal("lock not let go")
+	}
+}
+
+func TestRememberComputesWhenTheLockRunsOut(t *testing.T) {
+	ctx := context.Background()
+	s, one, _ := sharedCaches(t)
+	if _, err := s.Increment(ctx, "cache-lock:gone", 1, 150*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	v, err := one.RememberValue(ctx, "gone", time.Minute, func() (any, error) { return "mine", nil })
+	if err != nil || v != "mine" {
+		t.Fatalf("%v %v", v, err)
+	}
+}
+
+func TestRememberStaleAnswersAtOnceAndRefreshes(t *testing.T) {
+	ctx := context.Background()
+	s, one, two := sharedCaches(t)
+	var n atomic.Int64
+	compute := func() (int64, error) {
+		time.Sleep(30 * time.Millisecond)
+		return n.Add(1), nil
+	}
+	if v, _ := RememberStale(ctx, one, "count", time.Minute, 30*time.Second, compute); v != 1 {
+		t.Fatalf("first %d", v)
+	}
+	if v, _ := RememberStale(ctx, two, "count", time.Minute, 30*time.Second, compute); v != 1 || n.Load() != 1 {
+		t.Fatalf("fresh %d (calls %d)", v, n.Load())
+	}
+	// Past its ttl: the old value at once, the next computed meanwhile.
+	if err := s.Delete(ctx, "cache-fresh:count"); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := RememberStale(ctx, two, "count", time.Minute, 30*time.Second, compute); v != 1 {
+		t.Fatalf("stale %d", v)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for n.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if v, _, _ := GetAs[int64](ctx, one, "count"); v != 2 {
+		t.Fatalf("refreshed %d", v)
+	}
+	if _, fresh, _ := s.Get(ctx, "cache-fresh:count"); !fresh {
+		t.Fatal("no fresh mark")
+	}
+	_ = one.Forget(ctx, "count")
+	if _, fresh, _ := s.Get(ctx, "cache-fresh:count"); fresh {
+		t.Fatal("Forget left the fresh mark")
 	}
 }

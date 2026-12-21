@@ -17,6 +17,8 @@ export declare class QueryBuilder<TRow> {
     offset(value: number): this;
     toDescriptor(): QueryDescriptor;
 
+    /** Relations to load with the rows, each in one query: with("author", "comments.author"). */
+    with(...relations: (string | string[])[]): this;
     get(): Promise<TRow[]>;
     first(): Promise<TRow | null>;
     count(): Promise<number>;

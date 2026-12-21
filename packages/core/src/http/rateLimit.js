@@ -18,6 +18,9 @@ export function createRateLimiter({ max, windowMs, store, name }) {
 }
 
 function memoryLimiter({ max, windowMs }) {
+  // key -> { times, head }: the hits in order, those before head expired.
+  // Expired hits are skipped by moving head, and dropped from the array
+  // once they are half of it, so a hit costs no copy.
   const hits = new Map()
   let lastSweep = Date.now()
 
@@ -26,22 +29,30 @@ function memoryLimiter({ max, windowMs }) {
 
     // Drop keys that have gone quiet so the map can't grow without bound.
     if (now - lastSweep > windowMs) {
-      for (const [k, times] of hits) {
-        if (times.every((t) => now - t >= windowMs)) hits.delete(k)
+      for (const [k, entry] of hits) {
+        if (!entry.times.length || now - entry.times[entry.times.length - 1] >= windowMs) hits.delete(k)
       }
       lastSweep = now
     }
 
-    const recent = (hits.get(key) ?? []).filter((t) => now - t < windowMs)
+    let entry = hits.get(key)
+    if (!entry) {
+      entry = { times: [], head: 0 }
+      hits.set(key, entry)
+    }
+    const { times } = entry
+    while (entry.head < times.length && now - times[entry.head] >= windowMs) entry.head++
+    if (entry.head > 32 && entry.head * 2 > times.length) {
+      times.splice(0, entry.head)
+      entry.head = 0
+    }
 
-    if (recent.length >= max) {
-      hits.set(key, recent)
-      const retryAfterSeconds = Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000))
+    if (times.length - entry.head >= max) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((times[entry.head] + windowMs - now) / 1000))
       return { allowed: false, retryAfterSeconds }
     }
 
-    recent.push(now)
-    hits.set(key, recent)
+    times.push(now)
     return { allowed: true, retryAfterSeconds: 0 }
   }
 }

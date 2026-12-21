@@ -1,3 +1,5 @@
+import { loadRelations } from "../model/relations.js";
+
 /**
  * Fluent query builder returned by Model.query(). Accumulates a
  * structured descriptor and only hits the database when a terminal
@@ -11,6 +13,14 @@ export class QueryBuilder {
     this.limitValue = undefined;
     this.offsetValue = undefined;
     this.columns = undefined;
+    this.eager = [];
+  }
+
+  // Relations to load with the rows, each in one query (relations.js):
+  //   await Post.query().with("author", "comments.author").get()
+  with(...relations) {
+    this.eager.push(...relations.flat());
+    return this;
   }
 
   // Only these columns: select("id", "title"). Default: every column.
@@ -104,7 +114,9 @@ export class QueryBuilder {
 
   async get() {
     const adapter = this.ModelClass.getAdapter();
-    return adapter.query(this.ModelClass.getTable(), this.toDescriptor());
+    const rows = await adapter.query(this.ModelClass.getTable(), this.toDescriptor());
+    if (this.eager.length > 0) await loadRelations(this.ModelClass, rows, this.eager);
+    return rows;
   }
 
   async first() {

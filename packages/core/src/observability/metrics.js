@@ -13,7 +13,15 @@ function labelText(labels) {
   return entries.length ? `{${entries.map(([k, v]) => `${k}="${escapeLabel(v)}"`).join(',')}}` : ''
 }
 
-const keyOf = (labels) => JSON.stringify(Object.entries(labels).sort())
+// One series per set of label values, whatever order they're given in.
+// Built by hand: it runs a few times on every request.
+function keyOf(labels) {
+  const names = Object.keys(labels)
+  if (names.length > 1) names.sort()
+  let key = ''
+  for (const name of names) key += `${name}\u0001${labels[name]}\u0002`
+  return key
+}
 
 export const DEFAULT_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]
 

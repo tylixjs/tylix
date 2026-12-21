@@ -383,15 +383,15 @@ func Create[T any](ctx context.Context, d *DB, values any) (*T, error) {
 		v.Set("created_at", now)
 		v.Set("updated_at", now)
 	}
-	id, err := d.Table(info.Table).Insert(ctx, v)
+	row, err := d.Table(info.Table).InsertReturning(ctx, v, info.Key)
 	if err != nil {
 		return nil, err
 	}
-	created, err := WithTrashed[T](d).Find(ctx, id)
-	if err == nil && created == nil {
-		err = newError("the new row in %s is gone", info.Table)
+	created, err := Decode[T](row)
+	if err != nil {
+		return nil, err
 	}
-	return created, err
+	return &created, nil
 }
 
 // Update sets the fillable values on the row with this key
@@ -409,10 +409,28 @@ func Update[T any](ctx context.Context, d *DB, id any, values any) (*T, error) {
 	if info.Timestamps {
 		v.Set("updated_at", NowISO())
 	}
-	if _, err := d.Table(info.Table).Where(info.Key, id).Update(ctx, v); err != nil {
+	rows, returned, err := d.Table(info.Table).Where(info.Key, id).UpdateReturning(ctx, v)
+	if err != nil {
 		return nil, err
 	}
-	return Find[T](ctx, d, id)
+	if !returned {
+		return Find[T](ctx, d, id)
+	}
+	// As Find would: a soft-deleted row is not there.
+	if len(rows) == 0 || (info.SoftDeletes && deleted(rows[0])) {
+		return nil, nil
+	}
+	updated, err := Decode[T](rows[0])
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
+// deleted is a row with deleted_at set.
+func deleted(row Row) bool {
+	v, ok := row.Get("deleted_at")
+	return ok && v != nil
 }
 
 // UpdateWhere updates every row matching where (Model.updateWhere: no
@@ -565,4 +583,113 @@ func BelongsTo[P any](ctx context.Context, d *DB, foreignKey any) (*P, error) {
 //	posts, err := db.HasMany[Post](d, "user_id", user.ID).Latest().Get(ctx)
 func HasMany[C any](d *DB, foreignKey string, key any) *ModelQuery[C] {
 	return Models[C](d).Where(foreignKey, key)
+}
+
+// Eager loading: the relations of many rows, one query per relation
+// (WHERE key IN (...)) instead of one per row. Results are keyed by
+// KeyOf(key), so a BIGINT read as a string or a number matches either way.
+//
+//	ids := make([]any, len(posts))
+//	for i, p := range posts { ids[i] = p.ID }
+//	comments, err := db.HasManyIn[Comment](ctx, d, "post_id", ids)
+//	for _, p := range posts { p.Comments = comments[db.KeyOf(p.ID)] }
+//
+//	authors, err := db.BelongsToIn[User](ctx, d, userIDs)  // map key -> *User
+
+// eagerChunk keys go in one query: far below every database's limit.
+const eagerChunk = 1000
+
+// KeyOf is the text a key compares by in HasManyIn and BelongsToIn: "7"
+// for 7, int64(7), 7.0 or "7"; "" for nil.
+func KeyOf(key any) string {
+	if key == nil {
+		return ""
+	}
+	rv := reflect.ValueOf(key)
+	if rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return ""
+		}
+		key = rv.Elem().Interface()
+	}
+	switch v := key.(type) {
+	case float64:
+		if v == float64(int64(v)) {
+			return fmt.Sprint(int64(v))
+		}
+	case float32:
+		if v == float32(int64(v)) {
+			return fmt.Sprint(int64(v))
+		}
+	}
+	return fmt.Sprint(key)
+}
+
+// rowsIn is the model T's rows (its scopes applied) whose column is one
+// of keys, nil and repeated keys left out.
+func rowsIn[T any](ctx context.Context, d *DB, column string, keys []any) ([]Row, error) {
+	seen := map[string]bool{}
+	unique := make([]any, 0, len(keys))
+	for _, k := range keys {
+		s := KeyOf(k)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		if rv := reflect.ValueOf(k); rv.Kind() == reflect.Pointer {
+			k = rv.Elem().Interface()
+		}
+		unique = append(unique, k)
+	}
+	var out []Row
+	for i := 0; i < len(unique); i += eagerChunk {
+		rows, err := Models[T](d).q.WhereIn(column, unique[i:min(i+eagerChunk, len(unique))]).Get(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
+}
+
+// HasManyIn is the children of many parents in one query: the rows of C
+// whose foreignKey is one of keys, grouped by KeyOf(foreign key). A
+// parent without children has no entry (a nil slice).
+func HasManyIn[C any](ctx context.Context, d *DB, foreignKey string, keys []any) (map[string][]C, error) {
+	rows, err := rowsIn[C](ctx, d, foreignKey, keys)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]C, len(keys))
+	for _, row := range rows {
+		fk, _ := row.Get(foreignKey)
+		child, err := Decode[C](row)
+		if err != nil {
+			return nil, err
+		}
+		k := KeyOf(fk)
+		out[k] = append(out[k], child)
+	}
+	return out, nil
+}
+
+// BelongsToIn is the parents many rows point at, in one query: the rows
+// of P whose key is one of keys, by KeyOf(key). A missing parent has no
+// entry.
+func BelongsToIn[P any](ctx context.Context, d *DB, keys []any) (map[string]*P, error) {
+	info := InfoOf[P]()
+	rows, err := rowsIn[P](ctx, d, info.Key, keys)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]*P, len(rows))
+	for _, row := range rows {
+		k, _ := row.Get(info.Key)
+		parent, err := Decode[P](row)
+		if err != nil {
+			return nil, err
+		}
+		out[KeyOf(k)] = &parent
+	}
+	return out, nil
 }

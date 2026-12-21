@@ -26,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -89,9 +90,14 @@ type MessageHook func(c *Client, data any, s *Server)
 // Channel is one channel's handlers.
 type Channel struct {
 	name                    string
+	authorize               func(r *http.Request) bool
 	onConnect, onDisconnect Hook
 	onMessage               MessageHook
 }
+
+// Authorize decides who may join, from the upgrade request (cookies,
+// headers, query): false closes the connection with 1008 "Not allowed".
+func (ch *Channel) Authorize(f func(r *http.Request) bool) *Channel { ch.authorize = f; return ch }
 
 // OnConnect runs when a client joins.
 func (ch *Channel) OnConnect(h Hook) *Channel { ch.onConnect = h; return ch }
@@ -149,8 +155,40 @@ func (cs *Channels) get(name string) *Channel {
 	return cs.channels[name]
 }
 
+// The same limits on the Node, Rust and Go channel servers:
+//
+//   - A message from a browser of more than MaxPayload bytes (64 KiB, or
+//     CHANNELS_MAX_PAYLOAD) closes its connection with 1009.
+//   - Every Heartbeat (30 s) each connection is pinged; one that doesn't
+//     answer within the next Heartbeat is closed.
+//   - A client 256 messages behind misses messages (Client.Send).
+//   - Channel.Authorize decides who may join.
+const (
+	DefaultMaxPayload = 64 << 10
+	DefaultHeartbeat  = 30 * time.Second
+)
+
+// MaxPayloadFromEnv is CHANNELS_MAX_PAYLOAD (bytes) from get, or
+// DefaultMaxPayload.
+func MaxPayloadFromEnv(get func(string) string) (int64, error) {
+	raw := strings.TrimSpace(get("CHANNELS_MAX_PAYLOAD"))
+	if raw == "" {
+		return DefaultMaxPayload, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("CHANNELS_MAX_PAYLOAD must be a whole number of bytes above 0, got %q.", raw)
+	}
+	return n, nil
+}
+
 // Server is a running channel server.
 type Server struct {
+	// MaxPayload is the largest message a browser may send, in bytes.
+	MaxPayload int64
+	// Heartbeat is how often connections are pinged.
+	Heartbeat time.Duration
+
 	id       string
 	channels *Channels
 	store    *store.Store
@@ -170,7 +208,15 @@ func NewServer(channels *Channels, s *store.Store, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{id: "go-" + hex.EncodeToString(b), channels: channels, store: s, log: log, clients: map[string]map[uint64]*Client{}}
+	return &Server{
+		MaxPayload: DefaultMaxPayload,
+		Heartbeat:  DefaultHeartbeat,
+		id:         "go-" + hex.EncodeToString(b),
+		channels:   channels,
+		store:      s,
+		log:        log,
+		clients:    map[string]map[uint64]*Client{},
+	}
 }
 
 // Broadcast sends to this server's clients on channel, and through the
@@ -256,8 +302,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusPolicyViolation, fmt.Sprintf("Unknown channel %q", name))
 		return
 	}
-	// ws's default maxPayload.
-	conn.SetReadLimit(100 << 20)
+	if ch.authorize != nil && !ch.authorize(r) {
+		_ = conn.Close(websocket.StatusPolicyViolation, "Not allowed")
+		return
+	}
+	conn.SetReadLimit(s.MaxPayload)
 	c := &Client{ID: s.next.Add(1), Channel: name, Request: r, send: make(chan []byte, 256), closed: make(chan struct{})}
 	s.mu.Lock()
 	if s.clients[name] == nil {
@@ -268,6 +317,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	// Heartbeat: a connection that doesn't answer a ping in time is gone.
+	go func() {
+		ticker := time.NewTicker(s.Heartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pctx, pcancel := context.WithTimeout(ctx, s.Heartbeat)
+				err := conn.Ping(pctx)
+				pcancel()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
 	go func() {
 		for {
 			select {

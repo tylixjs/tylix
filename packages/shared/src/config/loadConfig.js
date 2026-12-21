@@ -97,7 +97,20 @@ function driverDefaults(driver, cwd) {
   }
 }
 
+// DATABASE_POOL_MAX: the most connections the app opens to the database
+// (per process; default 10, as on the Rust and Go servers).
+function poolMaxFromEnv() {
+  const raw = env('DATABASE_POOL_MAX')
+  if (raw === undefined || raw === '') return undefined
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error(`DATABASE_POOL_MAX must be a whole number above 0, got ${JSON.stringify(raw)}.`)
+  }
+  return n
+}
+
 function databaseFromEnv(driver) {
+  const poolMax = driver === 'sqlite' ? undefined : poolMaxFromEnv()
   switch (driver) {
     case 'sqlite':
       return defined({ filename: env('DATABASE_FILENAME') })
@@ -114,6 +127,7 @@ function databaseFromEnv(driver) {
         password: env('DATABASE_PASSWORD'),
         database: env('DATABASE_NAME'),
         ssl: toBoolean(env('DATABASE_SSL')),
+        poolMax,
       })
     case 'mysql':
     case 'mariadb':
@@ -128,11 +142,13 @@ function databaseFromEnv(driver) {
         ssl: toBoolean(env('DATABASE_SSL')),
         sslCa: env('DATABASE_SSL_CA'),
         allowPublicKeyRetrieval: toBoolean(env('DATABASE_ALLOW_PUBLIC_KEY_RETRIEVAL')),
+        poolMax,
       })
     case 'mongodb':
       return defined({
         url: env('DATABASE_URL'),
         database: env('DATABASE_NAME'),
+        poolMax,
       })
     default:
       return {}

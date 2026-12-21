@@ -138,10 +138,13 @@ test('a model without observers skips the extra lookups', async () => {
     finds++
     return original(id)
   }
-  const post = await Post.create({ title: 'x' }) // 1 find: create returns the row
-  await Post.update(post.id, { title: 'y' }) // 1 find: update returns the row
+  // SQLite returns the written row (RETURNING *): no read back at all.
+  const post = await Post.create({ title: 'x' })
+  assert.equal(post.title, 'x')
+  const updated = await Post.update(post.id, { title: 'y' })
+  assert.equal(updated.title, 'y')
   await Post.delete(post.id) // none
-  assert.equal(finds, 2)
+  assert.equal(finds, 0)
 })
 
 test('Searchable adds search() over several columns', async () => {

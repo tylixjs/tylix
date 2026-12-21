@@ -341,6 +341,23 @@ jobs:
             editors/vscode/tylix.vsix
             devtools/extension/tylix-devtools.zip
 
+  bench:
+    name: Benchmark regression gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm ci
+        working-directory: bench
+      # Tylix's server against plain node:http in the same run: fails when
+      # a scenario's ratio falls more than 20% below bench/baseline.json.
+      - run: node gate.mjs
+        working-directory: bench
+
   compat:
     name: Framework compatibility (${{ matrix.adapter }})
     runs-on: ubuntu-latest

@@ -185,6 +185,20 @@ func TestModels(t *testing.T) {
 			if err != nil || len(all) != 3 {
 				t.Errorf("all: %d %v", len(all), err)
 			}
+
+			// Eager loading: one query for every parent's children, one
+			// for every child's parent; nil keys and repeats left out.
+			byPost, err := HasManyIn[testLink](ctx, d, "post_id", []any{parent.ID, parent.ID, int64(987654), nil})
+			if err != nil || len(byPost[KeyOf(parent.ID)]) != 2 || len(byPost) != 1 {
+				t.Errorf("hasManyIn: %+v %v", byPost, err)
+			}
+			owners, err := BelongsToIn[testPost](ctx, d, []any{kids[0].PostID, kids[1].PostID, orphan.PostID})
+			if err != nil || len(owners) != 1 || owners[KeyOf(kids[0].PostID)].ID != parent.ID {
+				t.Errorf("belongsToIn: %+v %v", owners, err)
+			}
+			if KeyOf(float64(7)) != "7" || KeyOf("7") != "7" || KeyOf(nil) != "" {
+				t.Errorf("KeyOf: %q %q %q", KeyOf(float64(7)), KeyOf("7"), KeyOf(nil))
+			}
 		})
 	}
 }

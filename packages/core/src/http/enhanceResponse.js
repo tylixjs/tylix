@@ -1,4 +1,5 @@
 import http from 'node:http'
+import { promisify } from 'node:util'
 import zlib from 'node:zlib'
 
 function serializeCookie(name, value, options = {}) {
@@ -61,31 +62,66 @@ export function createResponseEncoder(encoding) {
   return encoder
 }
 
-function compress(res, text) {
+// Bodies at least this big are compressed on libuv's thread pool, so one
+// large response doesn't stall every other request on the event loop
+// (1 MB of JSON takes several milliseconds). Smaller ones are compressed
+// in place, where the trip to the pool would cost more than it saves.
+export const OFF_THREAD_BYTES = 64 * 1024
+
+const brotliOptions = (length) => ({
+  params: { [zlib.constants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: length },
+})
+const brotliAsync = promisify(zlib.brotliCompress)
+const gzipAsync = promisify(zlib.gzip)
+
+// The encoding `text` is sent with (see responseEncoding), or null.
+function encodingFor(res, text) {
   if (!res.compressMinBytes || text.length < res.compressMinBytes) return null
-  const encoding = responseEncoding(res)
-  if (encoding === 'br') {
-    return {
-      encoding,
-      body: zlib.brotliCompressSync(text, {
-        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: text.length },
-      }),
-    }
-  }
-  if (encoding === 'gzip') return { encoding, body: zlib.gzipSync(text, { level: GZIP_LEVEL }) }
-  return null
+  return responseEncoding(res)
 }
 
-// Ends the response with `text`, compressed when compress() says so, and
-// its Content-Length.
-function endText(res, text) {
-  const compressed = compress(res, text)
-  if (compressed) {
-    res.setHeader('Content-Encoding', compressed.encoding)
-    res.setHeader('Content-Length', compressed.body.length)
-    res.end(res.req?.method === 'HEAD' ? undefined : compressed.body)
+function compressSync(encoding, text) {
+  return encoding === 'br' ? zlib.brotliCompressSync(text, brotliOptions(text.length)) : zlib.gzipSync(text, { level: GZIP_LEVEL })
+}
+
+function compressAsync(encoding, text) {
+  return encoding === 'br' ? brotliAsync(text, brotliOptions(text.length)) : gzipAsync(text, { level: GZIP_LEVEL })
+}
+
+// Sends `text` compressed with `encoding` through `end` (the response's
+// own end, so TylixResponse.end doesn't compress it again). A big body on
+// a real connection is compressed off the event loop: the response ends a
+// little later, and res.compressing is true meanwhile (the server then
+// counts it as sent). On a failure the text goes uncompressed.
+function endCompressed(res, encoding, text, end, callbacks = []) {
+  const finish = (body, used) => {
+    res.compressing = false
+    if (res.destroyed || res.headersSent) return
+    if (used) {
+      res.setHeader('Content-Encoding', used)
+      res.setHeader('Content-Length', body.length)
+    } else {
+      res.setHeader('Content-Length', Buffer.byteLength(body))
+    }
+    end.call(res, res.req?.method === 'HEAD' ? undefined : body, ...callbacks)
+  }
+  if (text.length >= OFF_THREAD_BYTES && res instanceof TylixResponse) {
+    res.compressing = true
+    compressAsync(encoding, text).then(
+      (body) => finish(body, encoding),
+      () => finish(text, null),
+    )
     return res
   }
+  finish(compressSync(encoding, text), encoding)
+  return res
+}
+
+// Ends the response with `text`, compressed when the request accepts it
+// and it is big enough, and its Content-Length.
+function endText(res, text) {
+  const encoding = encodingFor(res, text)
+  if (encoding) return endCompressed(res, encoding, text, res.end)
   res.setHeader('Content-Length', Buffer.byteLength(text))
   res.end(text)
   return res
@@ -216,12 +252,10 @@ export class TylixResponse extends http.ServerResponse {
       chunk.length >= this.compressMinBytes &&
       isHtml(this.getHeader('Content-Type'))
     ) {
-      const compressed = compress(this, chunk)
-      if (compressed) {
-        this.setHeader('Content-Encoding', compressed.encoding)
-        this.setHeader('Content-Length', compressed.body.length)
+      const encoding = encodingFor(this, chunk)
+      if (encoding) {
         // A string's encoding argument doesn't apply to the compressed bytes.
-        return super.end(compressed.body, ...rest.filter((arg) => typeof arg === 'function'))
+        return endCompressed(this, encoding, chunk, super.end, rest.filter((arg) => typeof arg === 'function'))
       }
     }
     return super.end(chunk, ...rest)

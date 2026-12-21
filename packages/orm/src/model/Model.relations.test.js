@@ -6,6 +6,8 @@ import path from "node:path";
 import { SqliteAdapter } from "../adapters/SqliteAdapter.js";
 import { ConnectionManager } from "./ConnectionManager.js";
 import { Model } from "./Model.js";
+import { belongsTo, hasMany, hasOne } from "./relations.js";
+import { onQuery } from "../instrumentation.js";
 
 class Post extends Model {
   static table = "posts";
@@ -83,4 +85,60 @@ test("hasMany() returns an empty array when there are no children", async () => 
   const post = await Post.create({ title: "Lonely Post" });
   const comments = await Post.hasMany(post, Comment, "post_id");
   assert.deepEqual(comments, []);
+});
+
+test("with() loads declared relations in one query each, nested too", async () => {
+  await adapter.run(`CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, created_at TEXT, updated_at TEXT)`);
+  await adapter.run(`ALTER TABLE comments ADD COLUMN user_id INTEGER`);
+  class User extends Model {
+    static table = "users";
+    static fillable = ["name"];
+  }
+  class Note extends Model {
+    static table = "comments";
+    static fillable = ["content", "post_id", "user_id"];
+    static relations = { author: belongsTo(User, "user_id") };
+  }
+  class Article extends Model {
+    static table = "posts";
+    static fillable = ["title"];
+    static relations = {
+      comments: hasMany(() => Note, "post_id"),
+      first: hasOne(() => Note, "post_id"),
+    };
+  }
+  const ann = await User.create({ name: "Ann" });
+  const posts = [];
+  for (let i = 0; i < 5; i++) posts.push(await Article.create({ title: `p${i}` }));
+  for (const post of posts.slice(0, 4)) {
+    await Note.create({ content: `on ${post.title}`, post_id: post.id, user_id: ann.id });
+    await Note.create({ content: `again ${post.title}`, post_id: post.id, user_id: null });
+  }
+
+  const queries = [];
+  const stop = onQuery((e) => queries.push(e.sql));
+  let loaded;
+  try {
+    loaded = await Article.query().orderBy("id").with("comments.author", "first").get();
+  } finally {
+    stop();
+  }
+  // posts, comments, their authors, and first: one query each
+  assert.equal(queries.length, 4, queries.join("\n"));
+  assert.equal(loaded[0].comments.length, 2);
+  assert.equal(loaded[0].comments[0].author.name, "Ann");
+  assert.equal(loaded[0].comments[1].author, null);
+  assert.equal(loaded[0].first.content, "on p0");
+  assert.deepEqual(loaded[4].comments, []);
+  assert.equal(loaded[4].first, null);
+
+  // load() on rows already read; a single row works too.
+  const one = await Article.find(posts[1].id);
+  await Article.load(one, "comments");
+  assert.equal(one.comments.length, 2);
+
+  const page = await Article.paginate({ limit: 2, with: ["comments"] });
+  assert.equal(page.data[0].comments.length, 2);
+
+  await assert.rejects(Article.query().with("tags").get(), /Article has no relation "tags" \(it has comments, first\)/);
 });

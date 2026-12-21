@@ -75,6 +75,10 @@ func (d Dialect) IsMySQL() bool { return d == MySQL || d == MariaDB }
 // IsPostgres is PostgreSQL or CockroachDB: $1 placeholders, RETURNING.
 func (d Dialect) IsPostgres() bool { return d == Postgres || d == Cockroach }
 
+// HasReturning is INSERT/UPDATE ... RETURNING *: a written row comes back
+// from the same statement (SQLite 3.35+, PostgreSQL, CockroachDB).
+func (d Dialect) HasReturning() bool { return !d.IsMySQL() }
+
 // Error is a database error: the driver's message, and the statement that
 // failed (kept out of Error(), so responses and logs never print
 // parameters by accident).

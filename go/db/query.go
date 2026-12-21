@@ -292,10 +292,9 @@ func (q *Query) Pluck(ctx context.Context, column string) ([]any, error) {
 	return out, nil
 }
 
-// Insert inserts a row and returns its id.
-func (q *Query) Insert(ctx context.Context, values *ordered.Object) (int64, error) {
+func (q *Query) insertSQL(values *ordered.Object) (string, []any, error) {
 	if values == nil || values.Len() == 0 {
-		return 0, newError("insert into %s needs values", q.table)
+		return "", nil, newError("insert into %s needs values", q.table)
 	}
 	cols := make([]string, 0, values.Len())
 	params := make([]any, 0, values.Len())
@@ -305,6 +304,15 @@ func (q *Query) Insert(ctx context.Context, values *ordered.Object) (int64, erro
 	}
 	query := "INSERT INTO " + q.db.Quote(q.table) + " (" + strings.Join(cols, ", ") + ") VALUES (" +
 		strings.TrimSuffix(strings.Repeat("?, ", len(cols)), ", ") + ")"
+	return query, params, nil
+}
+
+// Insert inserts a row and returns its id.
+func (q *Query) Insert(ctx context.Context, values *ordered.Object) (int64, error) {
+	query, params, err := q.insertSQL(values)
+	if err != nil {
+		return 0, err
+	}
 	res, err := q.db.Run(ctx, query, params...)
 	if err != nil {
 		return 0, err
@@ -322,22 +330,38 @@ func (q *Query) Create(ctx context.Context, values *ordered.Object) (Row, error)
 	v := values.Clone()
 	v.Set("created_at", now)
 	v.Set("updated_at", now)
-	id, err := q.Insert(ctx, v)
+	return q.InsertReturning(ctx, v, "id")
+}
+
+// InsertReturning inserts a row and returns it as stored (defaults and
+// generated columns filled in): one statement with RETURNING * where the
+// database has it, else the insert and a read by key.
+func (q *Query) InsertReturning(ctx context.Context, values *ordered.Object, key string) (Row, error) {
+	if q.db.Dialect().HasReturning() {
+		query, params, err := q.insertSQL(values)
+		if err != nil {
+			return nil, err
+		}
+		row, err := q.db.Get(ctx, query+" RETURNING *", params...)
+		if err == nil && row == nil {
+			err = newError("insert into %s returned no row", q.table)
+		}
+		return row, err
+	}
+	id, err := q.Insert(ctx, values)
 	if err != nil {
 		return nil, err
 	}
-	row, err := q.db.Table(q.table).Where("id", id).First(ctx)
+	row, err := q.db.Table(q.table).Where(key, id).First(ctx)
 	if err == nil && row == nil {
 		err = newError("the new row in %s is gone", q.table)
 	}
 	return row, err
 }
 
-// Update updates every matching row and returns how many changed. It
-// needs at least one condition.
-func (q *Query) Update(ctx context.Context, values *ordered.Object) (int64, error) {
+func (q *Query) updateSQL(values *ordered.Object) (string, []any, error) {
 	if values == nil || values.Len() == 0 || len(q.conditions) == 0 {
-		return 0, newError("update() needs values and at least one condition.")
+		return "", nil, newError("update() needs values and at least one condition.")
 	}
 	var params []any
 	sets := make([]string, 0, values.Len())
@@ -345,9 +369,35 @@ func (q *Query) Update(ctx context.Context, values *ordered.Object) (int64, erro
 		params = append(params, f.Value)
 		sets = append(sets, q.db.Quote(f.Key)+" = ?")
 	}
-	query := "UPDATE " + q.db.Quote(q.table) + " SET " + strings.Join(sets, ", ") + q.whereSQL(&params)
+	return "UPDATE " + q.db.Quote(q.table) + " SET " + strings.Join(sets, ", ") + q.whereSQL(&params), params, nil
+}
+
+// Update updates every matching row and returns how many changed. It
+// needs at least one condition.
+func (q *Query) Update(ctx context.Context, values *ordered.Object) (int64, error) {
+	query, params, err := q.updateSQL(values)
+	if err != nil {
+		return 0, err
+	}
 	res, err := q.db.Run(ctx, query, params...)
 	return res.Changes, err
+}
+
+// UpdateReturning updates the matching rows and returns them as stored,
+// in one statement (RETURNING *). Where the database has no RETURNING
+// (MySQL, MariaDB) the rows are updated and ok is false: the caller reads
+// them back.
+func (q *Query) UpdateReturning(ctx context.Context, values *ordered.Object) (rows []Row, ok bool, err error) {
+	if !q.db.Dialect().HasReturning() {
+		_, err = q.Update(ctx, values)
+		return nil, false, err
+	}
+	query, params, err := q.updateSQL(values)
+	if err != nil {
+		return nil, true, err
+	}
+	rows, err = q.db.All(ctx, query+" RETURNING *", params...)
+	return rows, true, err
 }
 
 // TouchUpdate is Update with updated_at set to now (Model.update()).

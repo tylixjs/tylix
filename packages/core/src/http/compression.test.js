@@ -159,3 +159,46 @@ test('a page streamed with createResponseEncoder arrives piece by piece, compres
     close()
   }
 })
+
+test('a big JSON or HTML body is compressed off the event loop, and still arrives whole', async () => {
+  const rows = Array.from({ length: 6000 }, (_, i) => ({ id: i, name: `row ${i}`, tags: ['a', 'b'] }))
+  const bigPage = `<!DOCTYPE html><html><body>${'<p>Tylix big page</p>'.repeat(6000)}</body></html>`
+  let compressingAfterJson = null
+  const { port, close } = await serve((router) => {
+    router.get('/rows', (req, res) => {
+      res.json(rows)
+      compressingAfterJson = res.compressing === true
+    })
+    router.get('/big-page', (req, res) => {
+      res.setHeader('Content-Type', 'text/html')
+      res.end(bigPage)
+    })
+    // The handler fails after sending: the response stays the one sent.
+    router.get('/rows-then-throw', (req, res) => {
+      res.json(rows)
+      throw new Error('after the response')
+    })
+  }, { compression: true, logger: { error() {}, warn() {}, info() {}, debug() {} } })
+  try {
+    for (const encoding of ['br', 'gzip']) {
+      const json = await request(port, { path: '/rows', headers: { 'accept-encoding': encoding } })
+      assert.equal(json.status, 200)
+      assert.equal(json.headers['content-encoding'], encoding)
+      assert.equal(Number(json.headers['content-length']), json.raw.length)
+      assert.deepEqual(JSON.parse(json.text), rows)
+      assert.equal(compressingAfterJson, true)
+
+      const page = await request(port, { path: '/big-page', headers: { 'accept-encoding': encoding } })
+      assert.equal(page.headers['content-encoding'], encoding)
+      assert.equal(page.text, bigPage)
+    }
+    const failed = await request(port, { path: '/rows-then-throw', headers: { 'accept-encoding': 'br' } })
+    assert.equal(failed.status, 200)
+    assert.deepEqual(JSON.parse(failed.text), rows)
+    const head = await request(port, { method: 'HEAD', path: '/rows', headers: { 'accept-encoding': 'br' } })
+    assert.equal(head.headers['content-encoding'], 'br')
+    assert.equal(head.raw.length, 0)
+  } finally {
+    close()
+  }
+})

@@ -371,7 +371,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// "tylix off": the site is offline and this visitor isn't let
 		// through.
 		res = s.maintenance.respond(down, &info, r)
-	} else if ok, retry := s.allowedByRule(applied, &info); !ok {
+	} else if ok, retry := s.allowedByRule(r.Context(), applied, &info); !ok {
 		// A rule's rate limit is used up for this client.
 		res = tooManyRequests(retry)
 	} else if route, params := s.router.match(r.Method, info.Path); route != nil {

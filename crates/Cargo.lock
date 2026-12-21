@@ -2932,6 +2932,7 @@ dependencies = [
  "sha2",
  "subtle",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "tracing",
  "tylix-auth",

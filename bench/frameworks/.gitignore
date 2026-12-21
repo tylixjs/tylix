@@ -1,3 +1,5 @@
 apps/
 bin/
 *.log
+video/*.mp4
+video/still-*.png

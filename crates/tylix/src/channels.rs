@@ -19,17 +19,68 @@
 //! ```
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::http::Uri;
+use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
+
+// The same limits on the Node, Rust and Go channel servers:
+//
+// - A message from a browser of more than `max_payload` bytes (64 KiB, or
+//   CHANNELS_MAX_PAYLOAD) ends its connection.
+// - Every 30 s each connection is pinged; one that hasn't answered (or
+//   sent anything) since the last ping is closed.
+// - A client 256 messages behind misses messages instead of growing the
+//   server's memory.
+// - `.authorize()` on a channel decides who may join: a refusal closes
+//   the connection with 1008 "Not allowed".
+pub const DEFAULT_MAX_PAYLOAD: usize = 64 * 1024;
+pub const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(30);
+const QUEUE: usize = 256;
+
+/// `CHANNELS_MAX_PAYLOAD` (bytes), or [`DEFAULT_MAX_PAYLOAD`].
+pub fn max_payload_from_env(value: Option<&str>) -> Result<usize, String> {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(DEFAULT_MAX_PAYLOAD),
+        Some(raw) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("CHANNELS_MAX_PAYLOAD must be a whole number of bytes above 0, got {raw:?}.")),
+    }
+}
+
+/// The upgrade request a client connected with, for `.authorize()`.
+#[derive(Debug, Clone)]
+pub struct ConnectRequest {
+    pub headers: HeaderMap,
+    pub uri: Uri,
+}
+
+impl ConnectRequest {
+    /// A cookie's value from the `Cookie` header.
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.headers
+            .get_all(axum::http::header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|pair| pair.trim().split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.to_string())
+    }
+}
 
 use crate::store::{Store, StoreError};
 
@@ -48,21 +99,26 @@ pub async fn broadcast(store: &Store, channel: &str, data: &Value) -> Result<(),
 pub struct Client {
     pub id: u64,
     pub channel: String,
-    tx: mpsc::UnboundedSender<Message>,
+    /// The upgrade request (headers, cookies, query).
+    pub request: ConnectRequest,
+    tx: mpsc::Sender<Message>,
 }
 
 impl Client {
-    /// Sends `data` (as JSON) to this client only.
+    /// Sends `data` (as JSON) to this client only. A client 256 messages
+    /// behind misses it.
     pub fn send(&self, data: &Value) {
-        let _ = self.tx.send(Message::Text(data.to_string().into()));
+        let _ = self.tx.try_send(Message::Text(data.to_string().into()));
     }
 }
 
 type Hook = Arc<dyn Fn(&Client, &ChannelServer) + Send + Sync>;
 type MessageHook = Arc<dyn Fn(&Client, Value, &ChannelServer) + Send + Sync>;
+type Authorize = Arc<dyn Fn(ConnectRequest) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 #[derive(Default, Clone)]
 struct Handlers {
+    authorize: Option<Authorize>,
     on_connect: Option<Hook>,
     on_message: Option<MessageHook>,
     on_disconnect: Option<Hook>,
@@ -87,6 +143,21 @@ impl Channels {
     fn last(&mut self) -> &mut Handlers {
         let name = self.last.clone().expect("call channel() first");
         self.handlers.get_mut(&name).expect("the last channel")
+    }
+
+    /// Decides who may join, from the upgrade request: `false` closes the
+    /// connection with 1008 "Not allowed".
+    ///
+    /// ```ignore
+    /// c.channel("team").authorize(|req| async move { req.cookie("session").is_some() }).relay();
+    /// ```
+    pub fn authorize<F, Fut>(&mut self, f: F) -> &mut Self
+    where
+        F: Fn(ConnectRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
+        self.last().authorize = Some(Arc::new(move |req| Box::pin(f(req))));
+        self
     }
 
     pub fn on_connect(&mut self, f: impl Fn(&Client, &ChannelServer) + Send + Sync + 'static) -> &mut Self {
@@ -127,6 +198,8 @@ impl Channels {
 
 struct Inner {
     id: String,
+    max_payload: usize,
+    heartbeat: Duration,
     handlers: HashMap<String, Handlers>,
     clients: Mutex<HashMap<String, Vec<Client>>>,
     next: AtomicU64,
@@ -138,9 +211,16 @@ struct Inner {
 pub struct ChannelServer(Arc<Inner>);
 
 impl ChannelServer {
-    pub(crate) fn new(channels: Channels, store: Option<Store>) -> Self {
+    pub(crate) fn with_limits(
+        channels: Channels,
+        store: Option<Store>,
+        max_payload: usize,
+        heartbeat: Duration,
+    ) -> Self {
         Self(Arc::new(Inner {
             id: uuid_like(),
+            max_payload,
+            heartbeat,
             handlers: channels.handlers,
             clients: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
@@ -166,7 +246,13 @@ impl ChannelServer {
         let text = data.to_string();
         let mut clients = self.0.clients.lock().expect("channel clients");
         if let Some(list) = clients.get_mut(channel) {
-            list.retain(|c| c.tx.send(Message::Text(text.clone().into())).is_ok());
+            // Full: that client is behind and misses this one. Closed: gone.
+            list.retain(|c| {
+                !matches!(
+                    c.tx.try_send(Message::Text(text.clone().into())),
+                    Err(TrySendError::Closed(_))
+                )
+            });
         }
     }
 
@@ -180,22 +266,30 @@ impl ChannelServer {
             .map_or(0, Vec::len)
     }
 
-    async fn connection(self, socket: WebSocket, channel: String) {
+    async fn connection(self, socket: WebSocket, channel: String, request: ConnectRequest) {
         let (mut sink, mut stream) = socket.split();
+        let refuse = |reason: String| {
+            Message::Close(Some(CloseFrame {
+                code: 1008,
+                reason: reason.into(),
+            }))
+        };
         let Some(handlers) = self.0.handlers.get(&channel).cloned() else {
-            let _ = sink
-                .send(Message::Close(Some(CloseFrame {
-                    code: 1008,
-                    reason: format!("Unknown channel \"{channel}\"").into(),
-                })))
-                .await;
+            let _ = sink.send(refuse(format!("Unknown channel \"{channel}\""))).await;
             return;
         };
-        let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+        if let Some(authorize) = &handlers.authorize
+            && !authorize(request.clone()).await
+        {
+            let _ = sink.send(refuse("Not allowed".into())).await;
+            return;
+        }
+        let (tx, mut rx) = mpsc::channel::<Message>(QUEUE);
         let client = Client {
             id: self.0.next.fetch_add(1, Ordering::Relaxed),
             channel: channel.clone(),
-            tx,
+            request,
+            tx: tx.clone(),
         };
         self.0
             .clients
@@ -214,7 +308,27 @@ impl ChannelServer {
         if let Some(hook) = &handlers.on_connect {
             hook(&client, &self);
         }
-        while let Some(Ok(message)) = stream.next().await {
+        // Heartbeat: anything from the client (a pong included) since the
+        // last ping keeps it.
+        let mut ticker = tokio::time::interval(self.0.heartbeat);
+        ticker.tick().await;
+        let mut alive = true;
+        loop {
+            let message = tokio::select! {
+                message = stream.next() => match message {
+                    Some(Ok(message)) => message,
+                    _ => break, // closed, or an error (a message over max_payload)
+                },
+                _ = ticker.tick() => {
+                    if !alive {
+                        break;
+                    }
+                    alive = false;
+                    let _ = tx.try_send(Message::Ping(Default::default()));
+                    continue;
+                }
+            };
+            alive = true;
             let text = match message {
                 Message::Text(t) => t.to_string(),
                 Message::Binary(b) => String::from_utf8_lossy(&b).into_owned(),
@@ -278,12 +392,121 @@ impl ChannelServer {
     }
 }
 
-async fn upgrade(State(server): State<ChannelServer>, uri: Uri, ws: WebSocketUpgrade) -> Response {
+async fn upgrade(State(server): State<ChannelServer>, uri: Uri, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
     // url.pathname.slice(1), as Node's ChannelServer reads it.
     let channel = uri.path().strip_prefix('/').unwrap_or(uri.path()).to_string();
-    ws.on_upgrade(move |socket| server.connection(socket, channel))
+    let request = ConnectRequest { headers, uri };
+    let max = server.0.max_payload;
+    ws.max_message_size(max)
+        .max_frame_size(max)
+        .on_upgrade(move |socket| server.connection(socket, channel, request))
 }
 
 fn uuid_like() -> String {
     format!("rust-{}", tylix_auth::random_hex(12))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    use super::{ChannelServer, Channels, max_payload_from_env};
+
+    async fn start(max_payload: usize, heartbeat: Duration) -> (ChannelServer, u16) {
+        let mut channels = Channels::default();
+        channels.channel("chat").relay();
+        channels
+            .channel("team")
+            .authorize(|req| async move { req.cookie("session").as_deref() == Some("ok") })
+            .relay();
+        let server = ChannelServer::with_limits(channels, None, max_payload, heartbeat);
+        let (port_tx, port_rx) = tokio::sync::oneshot::channel();
+        let serving = server.clone();
+        tokio::spawn(async move {
+            let _ = serving
+                .serve(0, move |port| {
+                    let _ = port_tx.send(port);
+                })
+                .await;
+        });
+        (server, port_rx.await.unwrap())
+    }
+
+    async fn until(check: impl Fn() -> bool) {
+        for _ in 0..300 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn limits_heartbeat_and_authorize() {
+        let (server, port) = start(1024, Duration::from_millis(50)).await;
+
+        // authorize: refused with 1008, allowed in.
+        let (mut refused, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/team"))
+            .await
+            .unwrap();
+        match refused.next().await {
+            Some(Ok(Message::Close(Some(frame)))) => {
+                assert_eq!(frame.code, CloseCode::Policy);
+                assert_eq!(frame.reason.as_str(), "Not allowed");
+            }
+            other => panic!("refused: {other:?}"),
+        }
+        let mut request = format!("ws://127.0.0.1:{port}/team").into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("cookie", "theme=dark; session=ok".parse().unwrap());
+        let (mut member, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        member
+            .send(Message::text(json!({ "text": "hi" }).to_string()))
+            .await
+            .unwrap();
+        // tungstenite answers pings while it is read, as a browser does.
+        let got = loop {
+            match member.next().await.unwrap().unwrap() {
+                Message::Text(t) => break t.to_string(),
+                _ => continue,
+            }
+        };
+        assert_eq!(got, r#"{"text":"hi"}"#);
+
+        // A message over max_payload ends the connection.
+        let (mut big, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/chat"))
+            .await
+            .unwrap();
+        big.send(Message::text("x".repeat(2000))).await.unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match big.next().await {
+                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                    _ => continue,
+                }
+            }
+        })
+        .await;
+        assert!(ended.is_ok(), "the big message's connection stayed open");
+
+        // A client that never reads never answers pings: it is dropped.
+        let (quiet, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/chat"))
+            .await
+            .unwrap();
+        until(|| server.count("chat") == 1).await;
+        until(|| server.count("chat") == 0).await;
+        assert_eq!(server.count("chat"), 0);
+        drop(quiet);
+
+        assert_eq!(max_payload_from_env(None), Ok(64 * 1024));
+        assert_eq!(max_payload_from_env(Some("2048")), Ok(2048));
+        assert!(max_payload_from_env(Some("lots")).is_err());
+    }
 }

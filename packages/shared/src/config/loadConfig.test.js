@@ -89,3 +89,27 @@ test("MySQL and MariaDB read their TLS settings from the environment", async () 
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("DATABASE_POOL_MAX sizes the connection pool, as on Rust and Go", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "tylix-config-test-"));
+  const keys = ["DATABASE_DRIVER", "DATABASE_POOL_MAX"];
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.DATABASE_POOL_MAX = "25";
+    for (const driver of ["mysql", "mariadb", "postgres", "cockroach", "mongodb"]) {
+      process.env.DATABASE_DRIVER = driver;
+      assert.equal((await loadConfig(tmpDir)).database.poolMax, 25, driver);
+    }
+    process.env.DATABASE_DRIVER = "sqlite";
+    assert.equal((await loadConfig(tmpDir)).database.poolMax, undefined);
+    process.env.DATABASE_DRIVER = "postgres";
+    process.env.DATABASE_POOL_MAX = "0";
+    await assert.rejects(loadConfig(tmpDir), /DATABASE_POOL_MAX must be a whole number above 0, got "0"\./);
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

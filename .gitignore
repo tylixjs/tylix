@@ -16,3 +16,6 @@ devtools/extension/*.zip
 
 # Go contract fixtures (contract/lib/backends.mjs)
 go/bin/
+
+# CPU profiles from node --cpu-prof (bench/README.md)
+bench/prof/

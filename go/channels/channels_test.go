@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,5 +81,90 @@ func TestTwoServersShareOneStore(t *testing.T) {
 	_, _, err := unknown.Read(ctx)
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Errorf("close: %v", err)
+	}
+}
+
+func TestLimitsHeartbeatAndAuthorize(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	chans := New()
+	chans.Channel("chat").Relay()
+	chans.Channel("team").Authorize(func(r *http.Request) bool {
+		c, err := r.Cookie("session")
+		return err == nil && c.Value == "ok"
+	}).Relay()
+	srv := NewServer(chans, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv.MaxPayload = 1024
+	srv.Heartbeat = 50 * time.Millisecond
+	ports := make(chan int, 1)
+	go func() { _ = srv.Serve(ctx, 0, func(p int) { ports <- p }) }()
+	port := <-ports
+
+	// authorize: refused with 1008, allowed in.
+	refused := dial(t, ctx, port, "team")
+	if _, _, err := refused.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("refused: %v", err)
+	}
+	header := http.Header{"Cookie": {"session=ok"}}
+	member, _, err := websocket.Dial(ctx, fmt.Sprintf("ws://127.0.0.1:%d/team", port), &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer member.CloseNow()
+	// Reading all the time, as a browser does, so pings are answered.
+	inbox := make(chan string, 8)
+	go func() {
+		for {
+			_, data, err := member.Read(ctx)
+			if err != nil {
+				close(inbox)
+				return
+			}
+			inbox <- string(data)
+		}
+	}()
+	next := func() string {
+		select {
+		case m := <-inbox:
+			return m
+		case <-time.After(3 * time.Second):
+			t.Fatal("no message")
+			return ""
+		}
+	}
+	_ = member.Write(ctx, websocket.MessageText, []byte(`{"text":"hi"}`))
+	if got := next(); got != `{"text":"hi"}` {
+		t.Fatalf("member got %s", got)
+	}
+
+	// A message over MaxPayload closes the connection with 1009.
+	big := dial(t, ctx, port, "chat")
+	_ = big.Write(ctx, websocket.MessageText, []byte(`{"text":"`+strings.Repeat("x", 2000)+`"}`))
+	if _, _, err := big.Read(ctx); websocket.CloseStatus(err) != websocket.StatusMessageTooBig {
+		t.Fatalf("big: %v", err)
+	}
+
+	// A client that reads (and so answers pings) stays; one that never
+	// reads stops answering and is dropped.
+	quiet := dial(t, ctx, port, "chat")
+	defer quiet.CloseNow()
+	deadline := time.Now().Add(3 * time.Second)
+	for srv.Count("chat") != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := srv.Count("chat"); n != 0 {
+		t.Fatalf("a client that never answered pings is still counted (%d)", n)
+	}
+	time.Sleep(200 * time.Millisecond) // several pings, answered by member's reader
+	_ = member.Write(ctx, websocket.MessageText, []byte(`{"text":"still here"}`))
+	if got := next(); got != `{"text":"still here"}` {
+		t.Fatalf("member after pings got %s", got)
+	}
+
+	if n, err := MaxPayloadFromEnv(func(string) string { return "" }); n != DefaultMaxPayload || err != nil {
+		t.Errorf("default max payload: %d %v", n, err)
+	}
+	if _, err := MaxPayloadFromEnv(func(string) string { return "lots" }); err == nil {
+		t.Error("CHANNELS_MAX_PAYLOAD=lots accepted")
 	}
 }

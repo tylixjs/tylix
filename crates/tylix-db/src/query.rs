@@ -275,8 +275,7 @@ impl<'a> Query<'a> {
             .collect())
     }
 
-    /// Inserts a row and returns its id.
-    pub async fn insert(self, values: Row) -> Result<i64, DbError> {
+    fn insert_sql(&self, values: Row) -> Result<(String, Vec<Value>), DbError> {
         if values.is_empty() {
             return Err(DbError::new(format!("insert into {} needs values", self.table)));
         }
@@ -287,11 +286,37 @@ impl<'a> Query<'a> {
             self.db.quote(&self.table),
             columns.join(", ")
         );
-        let params: Vec<Value> = values.into_iter().map(|(_, v)| v).collect();
+        Ok((sql, values.into_iter().map(|(_, v)| v).collect()))
+    }
+
+    /// Inserts a row and returns its id.
+    pub async fn insert(self, values: Row) -> Result<i64, DbError> {
+        let (sql, params) = self.insert_sql(values)?;
         let result = self.db.run(&sql, &params).await?;
         result
             .last_insert_id
             .ok_or_else(|| DbError::new(format!("insert into {} returned no id", self.table)))
+    }
+
+    /// Inserts a row and returns it as stored (defaults and generated
+    /// columns filled in): one statement with `RETURNING *` where the
+    /// database has it, else the insert and a read by `key`.
+    pub async fn insert_returning(self, values: Row, key: &str) -> Result<Row, DbError> {
+        let db = self.db;
+        let table = self.table.clone();
+        if db.dialect().has_returning() {
+            let (sql, params) = self.insert_sql(values)?;
+            return db
+                .get(&format!("{sql} RETURNING *"), &params)
+                .await?
+                .ok_or_else(|| DbError::new(format!("insert into {table} returned no row")));
+        }
+        let id = self.insert(values).await?;
+        db.table(&table)
+            .where_eq(key, id)
+            .first()
+            .await?
+            .ok_or_else(|| DbError::new(format!("the new row in {table} is gone")))
     }
 
     /// `Model.create()`: inserts with `created_at` and `updated_at` set to
@@ -300,18 +325,10 @@ impl<'a> Query<'a> {
         let now = now_iso();
         values.insert("created_at".into(), Value::from(now.clone()));
         values.insert("updated_at".into(), Value::from(now));
-        let db = self.db;
-        let table = self.table.clone();
-        let id = self.insert(values).await?;
-        db.table(&table)
-            .where_eq("id", id)
-            .first()
-            .await?
-            .ok_or_else(|| DbError::new(format!("the new row in {table} is gone")))
+        self.insert_returning(values, "id").await
     }
 
-    /// Updates every matching row; returns how many changed.
-    pub async fn update(self, values: Row) -> Result<u64, DbError> {
+    fn update_sql(&self, values: Row) -> Result<(String, Vec<Value>), DbError> {
         if values.is_empty() || self.conditions.is_empty() {
             return Err(DbError::new("update() needs values and at least one condition."));
         }
@@ -325,7 +342,27 @@ impl<'a> Query<'a> {
             .collect();
         let mut sql = format!("UPDATE {} SET {}", self.db.quote(&self.table), sets.join(", "));
         sql.push_str(&self.where_sql(&mut params));
+        Ok((sql, params))
+    }
+
+    /// Updates every matching row; returns how many changed.
+    pub async fn update(self, values: Row) -> Result<u64, DbError> {
+        let (sql, params) = self.update_sql(values)?;
         Ok(self.db.run(&sql, &params).await?.changes)
+    }
+
+    /// Updates the matching rows and returns them as stored, in one
+    /// statement (`RETURNING *`), or `None` where the database has no
+    /// `RETURNING` (MySQL, MariaDB): the rows are updated, and the caller
+    /// reads them back.
+    pub async fn update_returning(self, values: Row) -> Result<Option<Vec<Row>>, DbError> {
+        let db = self.db;
+        if !db.dialect().has_returning() {
+            self.update(values).await?;
+            return Ok(None);
+        }
+        let (sql, params) = self.update_sql(values)?;
+        Ok(Some(db.all(&format!("{sql} RETURNING *"), &params).await?))
     }
 
     /// [`Query::update`] with `updated_at` set to now (`Model.update()` /

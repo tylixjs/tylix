@@ -6,6 +6,8 @@ interface PaginateOptions {
     page?: number;
     limit?: number;
     where?: Record<string, unknown>;
+    /** Relations to load onto the page's rows (static relations). */
+    with?: string[];
 }
 
 interface PaginateResult<T> {
@@ -74,6 +76,13 @@ export declare class Model {
     static pluck(column: string): Promise<unknown[]>;
     static pluck(column: string, keyColumn: string): Promise<Record<string, unknown>>;
     static exists(): Promise<boolean>;
+
+    /** Declared relations, for with() and load(): { comments: hasMany(() => Comment, "post_id") }. */
+    static relations?: Record<string, import("./relations.js").Relation>;
+    /** Loads relations onto rows you already have, one query per relation. */
+    static load<R extends Row | Row[] | null>(rows: R, ...relations: string[]): Promise<R>;
+    /** A query with these relations loaded. */
+    static with(...relations: string[]): QueryBuilder<Row>;
 
     static belongsTo(
         row: Row | null,

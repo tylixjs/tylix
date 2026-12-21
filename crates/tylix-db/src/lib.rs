@@ -44,7 +44,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use error::DbError;
-pub use model::{Model, ModelQuery, Page, PageMeta, ops as model_ops};
+pub use model::{Model, ModelQuery, Page, PageMeta, eager, ops as model_ops};
 pub use query::{Direction, Query};
 pub use serde_json::{Map, Value};
 pub use settings::{DatabaseSettings, Driver};
@@ -88,6 +88,12 @@ impl Dialect {
     /// PostgreSQL or CockroachDB: `$1` placeholders, `RETURNING`.
     pub fn is_postgres(self) -> bool {
         matches!(self, Dialect::Postgres | Dialect::Cockroach)
+    }
+
+    /// `INSERT`/`UPDATE ... RETURNING *`: a written row comes back from
+    /// the same statement (SQLite 3.35+, PostgreSQL, CockroachDB).
+    pub fn has_returning(self) -> bool {
+        !self.is_mysql()
     }
 
     /// The `DATABASE_DRIVER` name.

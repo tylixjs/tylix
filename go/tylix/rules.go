@@ -1,6 +1,7 @@
 package tylix
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -111,9 +112,33 @@ func tooManyRequests(retryAfter int64) *response {
 }
 
 // allowedByRule counts the request against its rule's rate limit, if any.
-func (s *server) allowedByRule(applied router.Applied, info *RequestInfo) (bool, int64) {
+// With a shared store (database or redis) every worker and server counts
+// together, in fixed windows, under the same keys as the Node and Rust
+// servers; with the memory store, in this process (a sliding window).
+func (s *server) allowedByRule(ctx context.Context, applied router.Applied, info *RequestInfo) (bool, int64) {
 	if applied.RateLimit == nil {
 		return true, 0
 	}
+	if s.services != nil && s.services.store != nil && s.services.store.IsShared() {
+		return s.sharedRuleCheck(ctx, applied.RateIndex, *applied.RateLimit, info.IP)
+	}
 	return s.ruleCounts.check(applied.RateIndex, *applied.RateLimit, info.IP)
+}
+
+// sharedRuleCheck counts in the store: ratelimit:rule:<index>:<ip>:<window
+// start in ms>. A store that can't be reached lets the request through.
+func (s *server) sharedRuleCheck(ctx context.Context, rule int, limit router.RateLimit, client string) (bool, int64) {
+	window := max(limit.WindowMs, 1)
+	now := time.Now().UnixMilli()
+	start := now / window * window
+	key := fmt.Sprintf("ratelimit:rule:%d:%s:%d", rule, client, start)
+	count, err := s.services.store.Increment(ctx, key, 1, time.Duration(window)*time.Millisecond)
+	if err != nil {
+		s.log.Warn("A route rule's rate limit could not be checked; the request goes through", "error", err.Error())
+		return true, 0
+	}
+	if count > limit.Max {
+		return false, max(1, (start+window-now+999)/1000)
+	}
+	return true, 0
 }

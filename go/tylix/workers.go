@@ -405,6 +405,9 @@ func (a *App) runCommand(name string, args []string) int {
 		ctx, stop := signalContext()
 		defer stop()
 		srv := channels.NewServer(a.channels, a.services.store, logger)
+		if srv.MaxPayload, err = channels.MaxPayloadFromEnv(a.env.Get); err != nil {
+			return fail(err)
+		}
 		err = srv.Serve(ctx, port, func(port int) { fmt.Printf("Channel server listening on ws://localhost:%d\n", port) })
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "✘ Failed to start the channel server:", err)

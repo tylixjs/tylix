@@ -1029,6 +1029,10 @@ const ENV = {
   LOG_LEVEL: 'error',
   WORKERS: '1',
   METRICS: 'false',
+  // Every server counts route rules' rate limits in its own process (a
+  // sliding window); with a shared store they would count together, and
+  // the servers run one after another on the same database.
+  STORE_DRIVER: 'memory',
 }
 
 function freePort() {

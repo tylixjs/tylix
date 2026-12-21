@@ -1,6 +1,7 @@
 import { ConnectionManager } from './ConnectionManager.js'
 import { QueryBuilder } from '../query/QueryBuilder.js'
 import { addObservers, fire, hasHook, observersOf } from './observers.js'
+import { loadRelations } from './relations.js'
 
 export class Model {
   static table = null
@@ -86,7 +87,7 @@ export class Model {
     return this.query().oldest(column)
   }
 
-  static async paginate({ page = 1, limit = 20, where = {} } = {}) {
+  static async paginate({ page = 1, limit = 20, where = {}, with: relations = [] } = {}) {
     const safePage = Math.max(1, Math.floor(page))
     const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)))
     const offset = (safePage - 1) * safeLimit
@@ -97,7 +98,7 @@ export class Model {
     }
 
     const total = await query.count()
-    const data = await query.limit(safeLimit).offset(offset).get()
+    const data = await query.limit(safeLimit).offset(offset).with(relations).get()
 
     return {
       data,
@@ -148,12 +149,12 @@ export class Model {
     const placeholders = columns.map(() => '?').join(', ')
     const columnValues = Object.values(values)
 
-    const result = await adapter.run(
-      `INSERT INTO ${this.getTable()} (${columns.join(', ')}) VALUES (${placeholders})`,
-      columnValues,
-    )
-
-    const row = await this.find(result.lastInsertRowid)
+    const sql = `INSERT INTO ${this.getTable()} (${columns.join(', ')}) VALUES (${placeholders})`
+    // One statement where the database returns the written row; else the
+    // insert and a read by id (MySQL, MariaDB, MongoDB).
+    const row = adapter.supportsReturning
+      ? await adapter.get(`${sql} RETURNING *`, columnValues)
+      : await this.find((await adapter.run(sql, columnValues)).lastInsertRowid)
     await fire(this, observers, 'created', row)
     return row
   }
@@ -181,12 +182,14 @@ export class Model {
       .join(', ')
     const columnValues = Object.values(values)
 
-    await adapter.run(
-      `UPDATE ${this.getTable()} SET ${setClause} WHERE id = ?`,
-      [...columnValues, id],
-    )
-
-    const row = await this.find(id)
+    const sql = `UPDATE ${this.getTable()} SET ${setClause} WHERE id = ?`
+    let row
+    if (adapter.supportsReturning) {
+      row = await adapter.get(`${sql} RETURNING *`, [...columnValues, id])
+    } else {
+      await adapter.run(sql, [...columnValues, id])
+      row = await this.find(id)
+    }
     await fire(this, observers, 'updated', row, before)
     return row
   }
@@ -298,6 +301,20 @@ export class Model {
   /** True when the table has at least one row. */
   static async exists() {
     return this.query().exists()
+  }
+
+  /**
+   * Loads declared relations (static relations) onto rows you already
+   * have, each relation in one query:
+   *   await Post.load(posts, 'author', 'comments.author')
+   */
+  static async load(rows, ...relations) {
+    return loadRelations(this, rows, relations)
+  }
+
+  /** Query with relations loaded: Post.with('comments').where(...).get() */
+  static with(...relations) {
+    return this.query().with(...relations)
   }
 
   static async belongsTo(row, foreignKey, RelatedModel) {

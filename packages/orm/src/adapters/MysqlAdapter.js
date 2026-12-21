@@ -30,9 +30,11 @@ export function toMysqlDateTime(value) {
 }
 
 export class MysqlAdapter extends DatabaseAdapter {
-  constructor({ host, port, user, password, database, ssl, sslCa, allowPublicKeyRetrieval, serverPublicKey } = {}) {
+  constructor({ host, port, user, password, database, ssl, sslCa, allowPublicKeyRetrieval, serverPublicKey, poolMax } = {}) {
     super()
     this.config = { host, port, user, password, database, ssl, sslCa, allowPublicKeyRetrieval, serverPublicKey }
+    // DATABASE_POOL_MAX; 10 as on the Rust and Go servers.
+    this.poolMax = poolMax ?? 10
     this.connection = null
   }
 
@@ -49,7 +51,7 @@ export class MysqlAdapter extends DatabaseAdapter {
     this.connection = mysql.createPool({
       ...(await mysqlConnectionOptions(this.config)),
       waitForConnections: true,
-      connectionLimit: 10,
+      connectionLimit: this.poolMax,
       queueLimit: 0,
       enableKeepAlive: true,
       keepAliveInitialDelay: 10000,

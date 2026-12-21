@@ -234,14 +234,7 @@ pub mod ops {
             values.insert("created_at".into(), Value::from(now.clone()));
             values.insert("updated_at".into(), Value::from(now));
         }
-        let id = db.table(M::TABLE).insert(values).await?;
-        let row = db
-            .table(M::TABLE)
-            .where_eq(M::KEY, id)
-            .first()
-            .await?
-            .ok_or_else(|| DbError::new(format!("the new row in {} is gone", M::TABLE)))?;
-        from_row(row)
+        from_row(db.table(M::TABLE).insert_returning(values, M::KEY).await?)
     }
 
     pub async fn update<M: Model>(db: &Db, model: &M, input: impl Serialize) -> Result<M, DbError> {
@@ -260,8 +253,21 @@ pub mod ops {
         if M::TIMESTAMPS {
             values.insert("updated_at".into(), Value::from(now_iso()));
         }
-        db.table(M::TABLE).where_eq(M::KEY, id.clone()).update(values).await?;
-        find::<M>(db, id).await
+        match db
+            .table(M::TABLE)
+            .where_eq(M::KEY, id.clone())
+            .update_returning(values)
+            .await?
+        {
+            // As find() would: a soft-deleted row is not there.
+            Some(rows) => rows
+                .into_iter()
+                .next()
+                .filter(|row| !M::SOFT_DELETES || row.get("deleted_at").is_none_or(|v| v.is_null()))
+                .map(from_row)
+                .transpose(),
+            None => find::<M>(db, id).await,
+        }
     }
 
     pub async fn delete<M: Model>(db: &Db, model: &M) -> Result<bool, DbError> {
@@ -307,5 +313,104 @@ pub mod ops {
 
     pub fn has_many<'a, C: Model>(db: &'a Db, foreign_key: &str, key: Value) -> ModelQuery<'a, C> {
         query::<C>(db).where_eq(foreign_key, key)
+    }
+}
+
+/// Eager loading: the relations of many rows, one query per relation
+/// (`WHERE key IN (...)`) instead of one per row. Results are keyed by
+/// [`key_of`], so a `BIGINT` read as text or as a number matches either
+/// way.
+///
+/// ```ignore
+/// let ids: Vec<Value> = posts.iter().map(|p| p.id.into()).collect();
+/// let comments = has_many_in::<Comment>(db, "post_id", ids).await?;
+/// for post in &posts {
+///     let mine = comments.get(&key_of(&post.id.into())).cloned().unwrap_or_default();
+/// }
+/// let authors = belongs_to_in::<User>(db, user_ids).await?;  // key -> User
+/// ```
+pub mod eager {
+    use std::collections::{HashMap, HashSet};
+
+    use super::*;
+
+    /// Keys this many to a query: far below every database's limit.
+    const CHUNK: usize = 1000;
+
+    /// The text a key compares by: `"7"` for `7`, `7.0` or `"7"`; `""`
+    /// for null.
+    pub fn key_of(value: &Value) -> String {
+        match value {
+            Value::Null => String::new(),
+            Value::String(s) => s.clone(),
+            Value::Number(n) => match n.as_f64() {
+                Some(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => format!("{}", f as i64),
+                _ => n.to_string(),
+            },
+            other => other.to_string(),
+        }
+    }
+
+    /// The model `M`'s rows (its scopes applied) whose `column` is one of
+    /// `keys`; null and repeated keys left out.
+    async fn rows_in<M: Model>(db: &Db, column: &str, keys: Vec<Value>) -> Result<Vec<Row>, DbError> {
+        let mut seen = HashSet::new();
+        let unique: Vec<Value> = keys
+            .into_iter()
+            .filter(|k| !k.is_null() && seen.insert(key_of(k)))
+            .collect();
+        let mut out = Vec::new();
+        for chunk in unique.chunks(CHUNK) {
+            out.extend(
+                ops::query::<M>(db)
+                    .where_in(column, chunk.to_vec())
+                    .rows()
+                    .get()
+                    .await?,
+            );
+        }
+        Ok(out)
+    }
+
+    /// The children of many parents in one query: the rows of `C` whose
+    /// `foreign_key` is one of `keys`, grouped by [`key_of`] their foreign
+    /// key. A parent without children has no entry.
+    pub async fn has_many_in<C: Model>(
+        db: &Db,
+        foreign_key: &str,
+        keys: Vec<Value>,
+    ) -> Result<HashMap<String, Vec<C>>, DbError> {
+        let mut out: HashMap<String, Vec<C>> = HashMap::new();
+        for row in rows_in::<C>(db, foreign_key, keys).await? {
+            let key = key_of(row.get(foreign_key).unwrap_or(&Value::Null));
+            out.entry(key).or_default().push(from_row(row)?);
+        }
+        Ok(out)
+    }
+
+    /// The parents many rows point at, in one query: the rows of `P` whose
+    /// key is one of `keys`, by [`key_of`]. A missing parent has no entry.
+    pub async fn belongs_to_in<P: Model>(db: &Db, keys: Vec<Value>) -> Result<HashMap<String, P>, DbError> {
+        let mut out = HashMap::new();
+        for row in rows_in::<P>(db, P::KEY, keys).await? {
+            let key = key_of(row.get(P::KEY).unwrap_or(&Value::Null));
+            out.insert(key, from_row(row)?);
+        }
+        Ok(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::key_of;
+        use serde_json::json;
+
+        #[test]
+        fn keys_compare_as_text() {
+            assert_eq!(key_of(&json!(7)), "7");
+            assert_eq!(key_of(&json!(7.0)), "7");
+            assert_eq!(key_of(&json!("7")), "7");
+            assert_eq!(key_of(&json!(null)), "");
+            assert_eq!(key_of(&json!(1.5)), "1.5");
+        }
     }
 }

@@ -279,6 +279,18 @@ impl App {
                 async move { db.ping().await.map_err(|e| e.message().to_string()) }
             });
         }
+        if let Some(store) = store.clone().filter(|s| s.is_shared()) {
+            // Route rules' rate limits count across workers and servers.
+            http = http.shared_rule_counter(move |key, ttl_ms| {
+                let store = store.clone();
+                async move {
+                    store
+                        .increment(&key, 1, Some(ttl_ms as i64))
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            });
+        }
         if let Some(store) = store.clone().filter(|s| s.driver() == "redis") {
             http = http.readiness_check("store", move || {
                 let store = store.clone();
@@ -434,6 +446,9 @@ impl App {
             .get_non_empty("CHANNELS_PORT")
             .and_then(|p| p.trim().parse::<u16>().ok())
             .unwrap_or(6001);
+        let max_payload =
+            crate::channels::max_payload_from_env(self.env().get_non_empty("CHANNELS_MAX_PAYLOAD").as_deref())
+                .map_err(std::io::Error::other);
         let rt = Self::runtime(self.env(), production);
         let result = rt.block_on(async move {
             let (_, shared, _, channels) = self.build();
@@ -442,11 +457,17 @@ impl App {
                     "This app registers no channels: add them with App::channels(|c| c.channel(\"name\")).",
                 ));
             }
-            crate::channels::ChannelServer::new(channels, shared.store.clone())
-                .serve(port, |port| {
-                    println!("Channel server listening on ws://localhost:{port}")
-                })
-                .await
+            let max_payload = max_payload?;
+            crate::channels::ChannelServer::with_limits(
+                channels,
+                shared.store.clone(),
+                max_payload,
+                crate::channels::DEFAULT_HEARTBEAT,
+            )
+            .serve(port, |port| {
+                println!("Channel server listening on ws://localhost:{port}")
+            })
+            .await
         });
         if let Err(err) = result {
             eprintln!("✘ Failed to start the channel server: {err}");

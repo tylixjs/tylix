@@ -1,6 +1,8 @@
 import { DatabaseAdapter } from './DatabaseAdapter.js';
 
 export interface MongoAdapterOptions {
+    /** Most connections open at once (DATABASE_POOL_MAX). Default: the driver's own (100). */
+    poolMax?: number;
     url?: string;
     database?: string;
 }

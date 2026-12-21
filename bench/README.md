@@ -31,6 +31,27 @@ CPU from the servers it measures.
 This folder is not part of the workspaces; its dependencies are only for
 measuring and never reach a Tylix app.
 
+## Regression gate (CI)
+
+`gate.mjs` runs Tylix's server and plain `node:http` in turns, three
+rounds of the three scenarios above, and compares each scenario's
+ratio (Tylix req/s ÷ `node:http` req/s, median round) with
+`baseline.json`. Ratios, not req/s, so it works on any machine. CI fails
+when one falls more than 20% below the baseline (a run moves about 5%).
+
+```sh
+cd bench
+node gate.mjs             # check
+node gate.mjs --update    # after a change that is meant to cost speed, or makes it faster
+```
+
+To see where the time goes, profile the server; profiles land in
+`bench/prof/`, which git ignores:
+
+```sh
+node --cpu-prof --cpu-prof-dir prof servers/tylix.mjs
+```
+
 ## Browser benchmark for `.tyx` pages
 
 `client/` measures what a `.tyx` page does in the browser: the classic

@@ -14,6 +14,8 @@ export interface MysqlAdapterOptions {
     allowPublicKeyRetrieval?: boolean;
     /** Without TLS: the server's public key (PEM). */
     serverPublicKey?: string;
+    /** Most connections open at once (DATABASE_POOL_MAX). Default 10. */
+    poolMax?: number;
 }
 
 export declare class MysqlAdapter extends DatabaseAdapter {
