@@ -128,8 +128,9 @@ impl Frontend {
         }
         let pages = match &manifest.pages {
             Some(list) => Some(
-                tylix_router::Router::new(list.iter().map(|p| p.path.clone()))
-                    .map_err(|e| format!("{FRONTEND_DIR}/manifest.json has a bad page table ({e}). Run `tylix build` again."))?,
+                tylix_router::Router::new(list.iter().map(|p| p.path.clone())).map_err(|e| {
+                    format!("{FRONTEND_DIR}/manifest.json has a bad page table ({e}). Run `tylix build` again.")
+                })?,
             ),
             None => None,
         };
@@ -342,10 +343,13 @@ fn segments_match(pattern: &str, path: &str) -> bool {
     let want: Vec<&str> = pattern.split('/').collect();
     let have: Vec<&str> = path.split('/').collect();
     want.len() == have.len()
-        && want
-            .iter()
-            .zip(&have)
-            .all(|(w, h)| if w.len() > 1 && w.starts_with(':') { !h.is_empty() } else { w == h })
+        && want.iter().zip(&have).all(|(w, h)| {
+            if w.len() > 1 && w.starts_with(':') {
+                !h.is_empty()
+            } else {
+                w == h
+            }
+        })
 }
 
 /// JSON safe inside `<script>`: `<`, `>`, `&`, U+2028 and U+2029 as

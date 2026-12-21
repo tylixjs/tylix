@@ -45,7 +45,11 @@ async fn get(debug: bool, path: &str) -> (u16, Value) {
         })
         .into_router()
         .unwrap();
-    let req = Request::builder().uri(path).header("accept", "application/json").body(Body::empty()).unwrap();
+    let req = Request::builder()
+        .uri(path)
+        .header("accept", "application/json")
+        .body(Body::empty())
+        .unwrap();
     let res = router.oneshot(req).await.unwrap();
     let status = res.status().as_u16();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -53,7 +57,12 @@ async fn get(debug: bool, path: &str) -> (u16, Value) {
 }
 
 fn first_app(debug: &Value) -> &Value {
-    debug["frames"].as_array().unwrap().iter().find(|f| f["kind"] == "app").expect("an app frame")
+    debug["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "app")
+        .expect("an app frame")
 }
 
 #[tokio::test]
@@ -65,7 +74,10 @@ async fn an_error_is_placed_at_its_question_mark() {
     assert_eq!(debug["runtime"], "Rust");
     assert!(debug["name"].as_str().unwrap().ends_with("Gone"), "{}", debug["name"]);
     let frame = first_app(debug);
-    assert!(frame["file"].as_str().unwrap().ends_with("tests/debug_trace.rs"), "{frame}");
+    assert!(
+        frame["file"].as_str().unwrap().ends_with("tests/debug_trace.rs"),
+        "{frame}"
+    );
     assert_eq!(frame["line"], 27);
 }
 
@@ -76,7 +88,10 @@ async fn a_panic_is_placed_where_it_panicked() {
     let debug = &body["debug"];
     assert_eq!(debug["name"], "panic");
     let frame = first_app(debug);
-    assert!(frame["file"].as_str().unwrap().ends_with("tests/debug_trace.rs"), "{frame}");
+    assert!(
+        frame["file"].as_str().unwrap().ends_with("tests/debug_trace.rs"),
+        "{frame}"
+    );
     assert_eq!(frame["line"], 33);
 }
 

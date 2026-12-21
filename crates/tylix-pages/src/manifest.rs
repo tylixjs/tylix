@@ -127,7 +127,9 @@ pub struct AssetEntry {
 impl AssetEntry {
     /// Every bundle file of this asset.
     pub fn files(&self) -> impl Iterator<Item = &String> {
-        std::iter::once(&self.file).chain(self.br.iter()).chain(self.gzip.iter())
+        std::iter::once(&self.file)
+            .chain(self.br.iter())
+            .chain(self.gzip.iter())
     }
 }
 

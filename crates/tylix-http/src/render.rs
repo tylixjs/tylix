@@ -158,11 +158,12 @@ impl RenderOptions {
     /// must run the `compiler` the bundle was built with.
     pub fn for_pages(dir: &Path, compiler: Option<String>, get: impl Fn(&str) -> Option<String>) -> Self {
         let mut opts = Self::new(dir, compiler, &get);
-        opts.script = get("TYLIX_PAGE_SSR_WORKER").filter(|v| !v.is_empty()).map(PathBuf::from);
+        opts.script = get("TYLIX_PAGE_SSR_WORKER")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
         opts.entry = dir.join(".tylix").join("pages");
         opts.worker_path = PAGE_WORKER_PATH;
-        opts.build_label =
-            "another @tylix/compiler than the one that built .tylix/pages: install the same version, or run `tylix build` again";
+        opts.build_label = "another @tylix/compiler than the one that built .tylix/pages: install the same version, or run `tylix build` again";
         opts
     }
 
@@ -181,7 +182,11 @@ impl RenderOptions {
             "server rendering needs @tylix/cli's render worker (node_modules/{}), not found from {}: run npm install in the app, or set {}",
             self.worker_path,
             start.display(),
-            if self.worker_path == PAGE_WORKER_PATH { "TYLIX_PAGE_SSR_WORKER" } else { "TYLIX_SSR_WORKER" }
+            if self.worker_path == PAGE_WORKER_PATH {
+                "TYLIX_PAGE_SSR_WORKER"
+            } else {
+                "TYLIX_SSR_WORKER"
+            }
         ))
     }
 }

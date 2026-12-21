@@ -3,23 +3,22 @@
 
 import { toBytes, isDataUrl, decodeDataUrl } from './util/bytes.js'
 import { openImage } from './images/PdfImage.js'
+import { fetchRemote, isRemote } from './util/remote.js'
 
 export function isBytes(v) {
   return v instanceof Uint8Array || v instanceof ArrayBuffer || ArrayBuffer.isView(v)
 }
 
-export async function loadSource(src, basePath) {
+// remote: the document's `remote` option (util/remote.js): which URLs may
+// be fetched. Private addresses are refused unless it allows them.
+export async function loadSource(src, basePath, remote) {
   if (isBytes(src)) return toBytes(src)
   if (typeof src !== 'string') {
     if (src && typeof src.arrayBuffer === 'function') return new Uint8Array(await src.arrayBuffer()) // Blob / File / Response
     throw new TypeError('Expected bytes, a data: URL, a URL or a file path')
   }
   if (isDataUrl(src)) return decodeDataUrl(src)
-  if (/^https?:\/\//i.test(src)) {
-    const res = await fetch(src)
-    if (!res.ok) throw new Error(`Couldn't load ${src}: HTTP ${res.status}`)
-    return new Uint8Array(await res.arrayBuffer())
-  }
+  if (isRemote(src)) return fetchRemote(src, remote)
   let fs
   let path
   try {

@@ -243,6 +243,26 @@ workbook can also be a mail attachment:
 `{ filename: 'orders.xlsx', content: workbook }`. In the browser, `.tyx`
 pages can import the package from `/_tylix/excel/index.js`.
 
+## Reading files from users
+
+Reading is limited by default, so an uploaded file can't exhaust the
+server's memory (a 1 MB `.xlsx` can unzip to gigabytes):
+
+| Option | Default | |
+|---|---|---|
+| `maxBytes` | 200 MB | what all parts may unzip to together |
+| `maxPartBytes` | 100 MB | what one part (one sheet) may unzip to |
+| `maxCells` | 5,000,000 | cells kept across the sheets read |
+
+Over a limit, `readWorkbook` and `fromXlsx` fail with a message that names
+it. Raise a limit for files you trust: `fromXlsx(bytes, { maxCells: 20_000_000 })`.
+
+Sources and images given as `http(s)` URLs load from public addresses
+only (private, loopback and cloud-metadata addresses are refused, after
+every redirect too), at most 20 MB in 15 s. `remote: false` turns URLs
+off, `remote: { hosts: ['cdn.example.com'] }` allows only those hosts, and
+`remote: { allowPrivate: true }` allows an internal network you trust.
+
 ## Limits
 
 - **Formulas aren't calculated.** Excel and LibreOffice calculate them

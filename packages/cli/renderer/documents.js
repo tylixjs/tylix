@@ -4817,7 +4817,7 @@
           return tableNode(el, props, doc)
         case 'img':
         case 'img-block':
-          return imageNode(el, props)
+          return imageNode(el, props, doc)
         case 'dl':
           return { stack: blockChildren(el, inherited, doc), ...props }
         case 'dd':
@@ -4833,9 +4833,14 @@
       }
     }
 
-    function imageNode(el, props) {
+    // HTML often comes from users (a CMS, a rich-text field), so its images
+    // may be URLs or data: URLs, but not files on the server unless the
+    // document allows it (htmlFiles: true); otherwise the alt text is shown.
+    function imageNode(el, props, doc) {
       const src = el.attrs.src
       if (!src) return null
+      const isFile = !/^(https?:|data:)/i.test(src.trim())
+      if (isFile && !doc?.definition?.htmlFiles) return el.attrs.alt ? { text: el.attrs.alt, ...props } : null
       const node = { image: src, ...props }
       const w = el.attrs.width ? cssLength(el.attrs.width + (/^\d+$/.test(el.attrs.width) ? 'px' : '')) : undefined
       const h = el.attrs.height ? cssLength(el.attrs.height + (/^\d+$/.test(el.attrs.height) ? 'px' : '')) : undefined
@@ -5661,6 +5666,195 @@
     }
   }
 
+  // pdf/src/util/remote.js
+  __defs["pdf/src/util/remote.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "REMOTE_DEFAULTS": { enumerable: true, get: () => REMOTE_DEFAULTS },
+      "isRemote": { enumerable: true, get: () => isRemote },
+      "fetchRemote": { enumerable: true, get: () => fetchRemote },
+      "isPrivateAddress": { enumerable: true, get: () => isPrivateAddress },
+    })
+    // Loading http(s) URLs safely (fonts, images, workbooks). The same file is
+    // in @tylix/pdf (src/util/remote.js) and @tylix/excel (src/remote.js); a
+    // test keeps them identical.
+    //
+    // A URL can come from user content (an <img> in HTML, an avatar URL), so
+    // on a server it could reach the server's own network: cloud metadata at
+    // 169.254.169.254, admin panels on localhost, databases. By default:
+    //
+    //   - only public addresses: the host's every address is checked, and
+    //     again after each redirect;
+    //   - at most 20 MB, within 15 seconds.
+    //
+    // The `remote` option changes that:
+    //   remote: false                                no URLs at all
+    //   remote: { hosts: ['cdn.example.com', '*.example.org'] }   only these
+    //   remote: { allowPrivate: true }               also private addresses
+    //   remote: { maxBytes, timeoutMs }
+    //
+    // In a browser the browser's own rules apply; only literal private
+    // addresses are refused. Elsewhere, a runtime that can't look up names
+    // (no node:dns) loads only the hosts listed in `hosts`.
+
+    const REMOTE_DEFAULTS = { maxBytes: 20 * 1024 * 1024, timeoutMs: 15_000, maxRedirects: 5 }
+
+    function isRemote(src) {
+      return typeof src === 'string' && /^https?:\/\//i.test(src)
+    }
+
+    async function fetchRemote(src, remote = true) {
+      if (remote === false) throw new Error(`Loading ${src} is turned off (remote: false). Pass the bytes instead.`)
+      const options = { ...REMOTE_DEFAULTS, ...(remote === true || remote == null ? {} : remote) }
+      const lookup = await dnsLookup()
+      const inBrowser = typeof window !== 'undefined' && typeof document !== 'undefined'
+      const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(options.timeoutMs) : undefined
+      let url = new URL(src)
+      for (let hop = 0; ; hop++) {
+        await checkUrl(url, options, lookup, inBrowser)
+        // Off a browser, redirects are followed by hand so each one is checked.
+        const res = await fetch(url, { redirect: inBrowser ? 'follow' : 'manual', signal })
+        const location = res.headers.get('location')
+        if (!inBrowser && res.status >= 300 && res.status < 400 && location) {
+          if (hop >= options.maxRedirects) throw new Error(`Couldn't load ${src}: more than ${options.maxRedirects} redirects`)
+          await res.body?.cancel().catch(() => {})
+          url = new URL(location, url)
+          continue
+        }
+        if (!res.ok) throw new Error(`Couldn't load ${src}: HTTP ${res.status}`)
+        return readLimited(res, src, options.maxBytes)
+      }
+    }
+
+    async function checkUrl(url, options, lookup, inBrowser) {
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error(`Couldn't load ${url}: only http and https URLs are allowed`)
+      const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+      if (options.hosts && !options.hosts.some((h) => hostMatches(host, String(h).toLowerCase()))) {
+        throw new Error(`Couldn't load ${url}: ${host} is not in the allowed hosts`)
+      }
+      if (options.allowPrivate) return
+      if (!isIp(host) && !lookup && !inBrowser && !options.hosts) {
+        throw new Error(`Couldn't load ${url}: this runtime can't check where ${host} points. List it in remote: { hosts: [...] }`)
+      }
+      const addresses = isIp(host) ? [host] : lookup ? (await lookup(host)).map((a) => a.address) : []
+      const blocked = addresses.find(isPrivateAddress)
+      if (blocked) throw new Error(`Couldn't load ${url}: ${host} is a private address (${blocked}). Pass the bytes, or set remote: { allowPrivate: true }`)
+    }
+
+    function hostMatches(host, pattern) {
+      if (pattern.startsWith('*.')) return host.endsWith(pattern.slice(1)) && host.length > pattern.length - 1
+      return host === pattern
+    }
+
+    async function dnsLookup() {
+      try {
+        const dns = await __host.importNode("node:dns")
+        return (host) => dns.promises.lookup(host, { all: true, verbatim: true })
+      } catch {
+        return null
+      }
+    }
+
+    async function readLimited(res, src, maxBytes) {
+      const declared = Number(res.headers.get('content-length'))
+      const tooBig = () => new Error(`Couldn't load ${src}: larger than ${Math.round(maxBytes / 1024 / 1024)} MB`)
+      if (declared > maxBytes) {
+        await res.body?.cancel().catch(() => {})
+        throw tooBig()
+      }
+      if (!res.body) return new Uint8Array(await res.arrayBuffer())
+      const reader = res.body.getReader()
+      const chunks = []
+      let size = 0
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        size += value.length
+        if (size > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw tooBig()
+        }
+        chunks.push(value)
+      }
+      const out = new Uint8Array(size)
+      let o = 0
+      for (const c of chunks) {
+        out.set(c, o)
+        o += c.length
+      }
+      return out
+    }
+
+    // ---- addresses ----------------------------------------------------------
+
+    function isIp(host) {
+      return parseV4(host) !== null || host.includes(':')
+    }
+
+    function parseV4(s) {
+      const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s)
+      if (!m) return null
+      const parts = m.slice(1).map(Number)
+      return parts.every((n) => n <= 255) ? parts : null
+    }
+
+    // Loopback, private, link-local (cloud metadata), carrier-grade NAT,
+    // documentation, multicast and reserved ranges.
+    const V4_BLOCKED = [
+      [0, 8], [10, 8], [100, 64, 10], [127, 8], [169, 254, 16], [172, 16, 12], [192, 0, 0, 24], [192, 0, 2, 24],
+      [192, 168, 16], [198, 18, 15], [198, 51, 100, 24], [203, 0, 113, 24], [224, 4], [240, 4],
+    ]
+
+    function v4Blocked([a, b, c, d]) {
+      const n = ((a << 24) | (b << 16) | (c << 8) | d) >>> 0
+      return V4_BLOCKED.some((r) => {
+        const bits = r[r.length - 1]
+        const base = r.slice(0, -1).concat([0, 0, 0, 0]).slice(0, 4)
+        const start = ((base[0] << 24) | (base[1] << 16) | (base[2] << 8) | base[3]) >>> 0
+        const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0
+        return (n & mask) >>> 0 === (start & mask) >>> 0
+      })
+    }
+
+    function parseV6(s) {
+      let text = s.split('%')[0]
+      let tail = []
+      const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text)
+      if (v4) {
+        const parts = parseV4(v4[1])
+        if (!parts) return null
+        tail = [(parts[0] << 8) | parts[1], (parts[2] << 8) | parts[3]]
+        text = text.slice(0, -v4[1].length)
+        // "::ffff:" -> "::ffff"; "64:ff9b::" stays (its "::" is the gap).
+        if (text.endsWith(':') && !text.endsWith('::')) text = text.slice(0, -1)
+      }
+      const halves = text.split('::')
+      if (halves.length > 2) return null
+      const read = (part) => (part ? part.split(':').filter((x) => x !== '').map((x) => parseInt(x, 16)) : [])
+      const head = read(halves[0])
+      const back = halves.length === 2 ? read(halves[1]) : []
+      const missing = 8 - head.length - back.length - tail.length
+      if (missing < 0 || (halves.length === 1 && missing !== 0)) return null
+      const words = [...head, ...new Array(missing).fill(0), ...back, ...tail]
+      return words.length === 8 && words.every((w) => Number.isInteger(w) && w >= 0 && w <= 0xffff) ? words : null
+    }
+
+    function isPrivateAddress(address) {
+      const v4 = parseV4(address)
+      if (v4) return v4Blocked(v4)
+      const w = parseV6(address)
+      if (!w) return true // unreadable: refuse
+      const embedded = () => [w[6] >> 8, w[6] & 0xff, w[7] >> 8, w[7] & 0xff]
+      if (w.slice(0, 7).every((x) => x === 0)) return true // :: and ::1 (and ::a.b.c.d, deprecated)
+      if (w.slice(0, 5).every((x) => x === 0) && w[5] === 0xffff) return v4Blocked(embedded()) // ::ffff:a.b.c.d
+      if (w[0] === 0x64 && w[1] === 0xff9b && w.slice(2, 6).every((x) => x === 0)) return v4Blocked(embedded()) // NAT64
+      if ((w[0] & 0xfe00) === 0xfc00) return true // unique local
+      if ((w[0] & 0xffc0) === 0xfe80) return true // link-local
+      if ((w[0] & 0xff00) === 0xff00) return true // multicast
+      if (w[0] === 0x2001 && w[1] === 0x0db8) return true // documentation
+      return false
+    }
+  }
+
   // pdf/src/assets.js
   __defs["pdf/src/assets.js"] = function (__exports) {
     Object.defineProperties(__exports, {
@@ -5673,23 +5867,22 @@
 
     const { toBytes, isDataUrl, decodeDataUrl } = __req("pdf/src/util/bytes.js");
     const { openImage } = __req("pdf/src/images/PdfImage.js");
+    const { fetchRemote, isRemote } = __req("pdf/src/util/remote.js");
 
     function isBytes(v) {
       return v instanceof Uint8Array || v instanceof ArrayBuffer || ArrayBuffer.isView(v)
     }
 
-    async function loadSource(src, basePath) {
+    // remote: the document's `remote` option (util/remote.js): which URLs may
+    // be fetched. Private addresses are refused unless it allows them.
+    async function loadSource(src, basePath, remote) {
       if (isBytes(src)) return toBytes(src)
       if (typeof src !== 'string') {
         if (src && typeof src.arrayBuffer === 'function') return new Uint8Array(await src.arrayBuffer()) // Blob / File / Response
         throw new TypeError('Expected bytes, a data: URL, a URL or a file path')
       }
       if (isDataUrl(src)) return decodeDataUrl(src)
-      if (/^https?:\/\//i.test(src)) {
-        const res = await fetch(src)
-        if (!res.ok) throw new Error(`Couldn't load ${src}: HTTP ${res.status}`)
-        return new Uint8Array(await res.arrayBuffer())
-      }
+      if (isRemote(src)) return fetchRemote(src, remote)
       let fs
       let path
       try {
@@ -8251,7 +8444,7 @@
           for (const [family, files] of Object.entries(def.fonts)) {
             const entries = typeof files === 'string' || isBytes(files) ? { normal: files } : files
             const loaded = {}
-            for (const [variant, src] of Object.entries(entries)) if (src) loaded[variant] = await loadSource(src, base)
+            for (const [variant, src] of Object.entries(entries)) if (src) loaded[variant] = await loadSource(src, base, def.remote)
             this.fonts.register(family, loaded)
           }
         }
@@ -8270,11 +8463,11 @@
         }
         visit(this.content)
         for (const key of ['header', 'footer', 'background']) if (typeof def[key] === 'object') visit(def[key])
-        for (const [name, src] of Object.entries(def.images ?? {})) this.images.set(name, await loadSource(src, base))
+        for (const [name, src] of Object.entries(def.images ?? {})) this.images.set(name, await loadSource(src, base, def.remote))
         await Promise.all(
           [...sources]
             .filter((s) => !this.images.has(s))
-            .map(async (s) => this.images.set(s, await loadSource(s, base))),
+            .map(async (s) => this.images.set(s, await loadSource(s, base, def.remote))),
         )
         if (usesCharts || def.charts) {
           if (def.charts && typeof def.charts === 'object') this.charts = def.charts
@@ -9238,6 +9431,7 @@
       "crc32": { enumerable: true, get: () => crc32 },
       "deflateRaw": { enumerable: true, get: () => deflateRaw },
       "inflateRaw": { enumerable: true, get: () => inflateRaw },
+      "READ_LIMITS": { enumerable: true, get: () => READ_LIMITS },
       "writeZip": { enumerable: true, get: () => writeZip },
       "readZip": { enumerable: true, get: () => readZip },
     })
@@ -9264,7 +9458,9 @@
       return (c ^ 0xffffffff) >>> 0
     }
 
-    async function pipe(bytes, stream) {
+    // maxBytes: stop (and throw) once the output passes it, so a small
+    // archive can't expand into gigabytes (a zip bomb).
+    async function pipe(bytes, stream, maxBytes = Infinity) {
       const writer = stream.writable.getWriter()
       // Their failures reach the reader too; left unhandled they would crash
       // the process (damaged data in a PNG or an .xlsx).
@@ -9283,8 +9479,12 @@
         }
         const { done, value } = step
         if (done) break
-        chunks.push(value)
         size += value.length
+        if (size > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new LimitError(maxBytes)
+        }
+        chunks.push(value)
       }
       const out = new Uint8Array(size)
       let o = 0
@@ -9298,10 +9498,21 @@
     const canCompress = typeof CompressionStream === 'function'
 
     const deflateRaw = (bytes) => pipe(bytes, new CompressionStream('deflate-raw'))
-    const inflateRaw = (bytes) => {
+    const inflateRaw = (bytes, maxBytes) => {
       if (typeof DecompressionStream !== 'function') throw new Error('This runtime has no DecompressionStream')
-      return pipe(bytes, new DecompressionStream('deflate-raw'))
+      return pipe(bytes, new DecompressionStream('deflate-raw'), maxBytes)
     }
+
+    class LimitError extends Error {
+      constructor(max) {
+        super(`over ${max} bytes`)
+        this.max = max
+      }
+    }
+
+    // Reading limits: what one part, and all parts together, may unzip to.
+    const READ_LIMITS = { maxBytes: 200 * 1024 * 1024, maxPartBytes: 100 * 1024 * 1024 }
+    const mb = (n) => `${Math.round(n / 1024 / 1024)} MB`
 
     function dosDateTime(date) {
       const time = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2)
@@ -9377,7 +9588,14 @@
     }
 
     // zip bytes -> Map(name -> { read(): Promise<Uint8Array>, text(): Promise<string> }).
-    function readZip(bytes) {
+    // limits: { maxBytes, maxPartBytes } (READ_LIMITS): parts are refused
+    // before they are unzipped when they say they are bigger, and while
+    // unzipping when they turn out to be.
+    function readZip(bytes, limits = {}) {
+      const { maxBytes, maxPartBytes } = { ...READ_LIMITS, ...limits }
+      let total = 0
+      const tooBig = (name, max, what) =>
+        new Error(`This file is too large to read: ${name} unzips to more than ${mb(max)}${what}. Raise the limit with { ${what ? 'maxBytes' : 'maxPartBytes'} } if you trust it.`)
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
       let eocd = -1
       for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
@@ -9394,6 +9612,7 @@
         if (view.getUint32(p, true) !== 0x02014b50) throw new Error('Corrupt ZIP directory')
         const method = view.getUint16(p + 10, true)
         const compSize = view.getUint32(p + 20, true)
+        const declared = view.getUint32(p + 24, true)
         const nameLen = view.getUint16(p + 28, true)
         const extraLen = view.getUint16(p + 30, true)
         const commentLen = view.getUint16(p + 32, true)
@@ -9405,10 +9624,23 @@
         const start = local + 30 + localNameLen + localExtra
         const data = bytes.subarray(start, start + compSize)
         let cached
+        const unzip = async () => {
+          if (declared > maxPartBytes) throw tooBig(name, maxPartBytes, '')
+          const room = Math.min(maxPartBytes, maxBytes - total)
+          let out
+          try {
+            out = method === 0 ? data : await inflateRaw(data, room)
+          } catch (err) {
+            if (err instanceof LimitError) throw room < maxPartBytes ? tooBig(name, maxBytes, ' (with the other parts)') : tooBig(name, maxPartBytes, '')
+            throw err
+          }
+          if (out.length > room) throw room < maxPartBytes ? tooBig(name, maxBytes, ' (with the other parts)') : tooBig(name, maxPartBytes, '')
+          total += out.length
+          return out
+        }
         const read = () => {
           if (!cached) {
-            if (method === 0) cached = Promise.resolve(data)
-            else if (method === 8) cached = inflateRaw(data)
+            if (method === 0 || method === 8) cached = unzip()
             else cached = Promise.reject(new Error(`Unsupported ZIP compression method ${method} for ${name}`))
           }
           return cached
@@ -9663,6 +9895,195 @@
     }
   }
 
+  // excel/src/remote.js
+  __defs["excel/src/remote.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "REMOTE_DEFAULTS": { enumerable: true, get: () => REMOTE_DEFAULTS },
+      "isRemote": { enumerable: true, get: () => isRemote },
+      "fetchRemote": { enumerable: true, get: () => fetchRemote },
+      "isPrivateAddress": { enumerable: true, get: () => isPrivateAddress },
+    })
+    // Loading http(s) URLs safely (fonts, images, workbooks). The same file is
+    // in @tylix/pdf (src/util/remote.js) and @tylix/excel (src/remote.js); a
+    // test keeps them identical.
+    //
+    // A URL can come from user content (an <img> in HTML, an avatar URL), so
+    // on a server it could reach the server's own network: cloud metadata at
+    // 169.254.169.254, admin panels on localhost, databases. By default:
+    //
+    //   - only public addresses: the host's every address is checked, and
+    //     again after each redirect;
+    //   - at most 20 MB, within 15 seconds.
+    //
+    // The `remote` option changes that:
+    //   remote: false                                no URLs at all
+    //   remote: { hosts: ['cdn.example.com', '*.example.org'] }   only these
+    //   remote: { allowPrivate: true }               also private addresses
+    //   remote: { maxBytes, timeoutMs }
+    //
+    // In a browser the browser's own rules apply; only literal private
+    // addresses are refused. Elsewhere, a runtime that can't look up names
+    // (no node:dns) loads only the hosts listed in `hosts`.
+
+    const REMOTE_DEFAULTS = { maxBytes: 20 * 1024 * 1024, timeoutMs: 15_000, maxRedirects: 5 }
+
+    function isRemote(src) {
+      return typeof src === 'string' && /^https?:\/\//i.test(src)
+    }
+
+    async function fetchRemote(src, remote = true) {
+      if (remote === false) throw new Error(`Loading ${src} is turned off (remote: false). Pass the bytes instead.`)
+      const options = { ...REMOTE_DEFAULTS, ...(remote === true || remote == null ? {} : remote) }
+      const lookup = await dnsLookup()
+      const inBrowser = typeof window !== 'undefined' && typeof document !== 'undefined'
+      const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(options.timeoutMs) : undefined
+      let url = new URL(src)
+      for (let hop = 0; ; hop++) {
+        await checkUrl(url, options, lookup, inBrowser)
+        // Off a browser, redirects are followed by hand so each one is checked.
+        const res = await fetch(url, { redirect: inBrowser ? 'follow' : 'manual', signal })
+        const location = res.headers.get('location')
+        if (!inBrowser && res.status >= 300 && res.status < 400 && location) {
+          if (hop >= options.maxRedirects) throw new Error(`Couldn't load ${src}: more than ${options.maxRedirects} redirects`)
+          await res.body?.cancel().catch(() => {})
+          url = new URL(location, url)
+          continue
+        }
+        if (!res.ok) throw new Error(`Couldn't load ${src}: HTTP ${res.status}`)
+        return readLimited(res, src, options.maxBytes)
+      }
+    }
+
+    async function checkUrl(url, options, lookup, inBrowser) {
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error(`Couldn't load ${url}: only http and https URLs are allowed`)
+      const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+      if (options.hosts && !options.hosts.some((h) => hostMatches(host, String(h).toLowerCase()))) {
+        throw new Error(`Couldn't load ${url}: ${host} is not in the allowed hosts`)
+      }
+      if (options.allowPrivate) return
+      if (!isIp(host) && !lookup && !inBrowser && !options.hosts) {
+        throw new Error(`Couldn't load ${url}: this runtime can't check where ${host} points. List it in remote: { hosts: [...] }`)
+      }
+      const addresses = isIp(host) ? [host] : lookup ? (await lookup(host)).map((a) => a.address) : []
+      const blocked = addresses.find(isPrivateAddress)
+      if (blocked) throw new Error(`Couldn't load ${url}: ${host} is a private address (${blocked}). Pass the bytes, or set remote: { allowPrivate: true }`)
+    }
+
+    function hostMatches(host, pattern) {
+      if (pattern.startsWith('*.')) return host.endsWith(pattern.slice(1)) && host.length > pattern.length - 1
+      return host === pattern
+    }
+
+    async function dnsLookup() {
+      try {
+        const dns = await __host.importNode("node:dns")
+        return (host) => dns.promises.lookup(host, { all: true, verbatim: true })
+      } catch {
+        return null
+      }
+    }
+
+    async function readLimited(res, src, maxBytes) {
+      const declared = Number(res.headers.get('content-length'))
+      const tooBig = () => new Error(`Couldn't load ${src}: larger than ${Math.round(maxBytes / 1024 / 1024)} MB`)
+      if (declared > maxBytes) {
+        await res.body?.cancel().catch(() => {})
+        throw tooBig()
+      }
+      if (!res.body) return new Uint8Array(await res.arrayBuffer())
+      const reader = res.body.getReader()
+      const chunks = []
+      let size = 0
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        size += value.length
+        if (size > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw tooBig()
+        }
+        chunks.push(value)
+      }
+      const out = new Uint8Array(size)
+      let o = 0
+      for (const c of chunks) {
+        out.set(c, o)
+        o += c.length
+      }
+      return out
+    }
+
+    // ---- addresses ----------------------------------------------------------
+
+    function isIp(host) {
+      return parseV4(host) !== null || host.includes(':')
+    }
+
+    function parseV4(s) {
+      const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s)
+      if (!m) return null
+      const parts = m.slice(1).map(Number)
+      return parts.every((n) => n <= 255) ? parts : null
+    }
+
+    // Loopback, private, link-local (cloud metadata), carrier-grade NAT,
+    // documentation, multicast and reserved ranges.
+    const V4_BLOCKED = [
+      [0, 8], [10, 8], [100, 64, 10], [127, 8], [169, 254, 16], [172, 16, 12], [192, 0, 0, 24], [192, 0, 2, 24],
+      [192, 168, 16], [198, 18, 15], [198, 51, 100, 24], [203, 0, 113, 24], [224, 4], [240, 4],
+    ]
+
+    function v4Blocked([a, b, c, d]) {
+      const n = ((a << 24) | (b << 16) | (c << 8) | d) >>> 0
+      return V4_BLOCKED.some((r) => {
+        const bits = r[r.length - 1]
+        const base = r.slice(0, -1).concat([0, 0, 0, 0]).slice(0, 4)
+        const start = ((base[0] << 24) | (base[1] << 16) | (base[2] << 8) | base[3]) >>> 0
+        const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0
+        return (n & mask) >>> 0 === (start & mask) >>> 0
+      })
+    }
+
+    function parseV6(s) {
+      let text = s.split('%')[0]
+      let tail = []
+      const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text)
+      if (v4) {
+        const parts = parseV4(v4[1])
+        if (!parts) return null
+        tail = [(parts[0] << 8) | parts[1], (parts[2] << 8) | parts[3]]
+        text = text.slice(0, -v4[1].length)
+        // "::ffff:" -> "::ffff"; "64:ff9b::" stays (its "::" is the gap).
+        if (text.endsWith(':') && !text.endsWith('::')) text = text.slice(0, -1)
+      }
+      const halves = text.split('::')
+      if (halves.length > 2) return null
+      const read = (part) => (part ? part.split(':').filter((x) => x !== '').map((x) => parseInt(x, 16)) : [])
+      const head = read(halves[0])
+      const back = halves.length === 2 ? read(halves[1]) : []
+      const missing = 8 - head.length - back.length - tail.length
+      if (missing < 0 || (halves.length === 1 && missing !== 0)) return null
+      const words = [...head, ...new Array(missing).fill(0), ...back, ...tail]
+      return words.length === 8 && words.every((w) => Number.isInteger(w) && w >= 0 && w <= 0xffff) ? words : null
+    }
+
+    function isPrivateAddress(address) {
+      const v4 = parseV4(address)
+      if (v4) return v4Blocked(v4)
+      const w = parseV6(address)
+      if (!w) return true // unreadable: refuse
+      const embedded = () => [w[6] >> 8, w[6] & 0xff, w[7] >> 8, w[7] & 0xff]
+      if (w.slice(0, 7).every((x) => x === 0)) return true // :: and ::1 (and ::a.b.c.d, deprecated)
+      if (w.slice(0, 5).every((x) => x === 0) && w[5] === 0xffff) return v4Blocked(embedded()) // ::ffff:a.b.c.d
+      if (w[0] === 0x64 && w[1] === 0xff9b && w.slice(2, 6).every((x) => x === 0)) return v4Blocked(embedded()) // NAT64
+      if ((w[0] & 0xfe00) === 0xfc00) return true // unique local
+      if ((w[0] & 0xffc0) === 0xfe80) return true // link-local
+      if ((w[0] & 0xff00) === 0xff00) return true // multicast
+      if (w[0] === 0x2001 && w[1] === 0x0db8) return true // documentation
+      return false
+    }
+  }
+
   // excel/src/source.js
   __defs["excel/src/source.js"] = function (__exports) {
     Object.defineProperties(__exports, {
@@ -9670,6 +10091,8 @@
       "loadSource": { enumerable: true, get: () => loadSource },
     })
     // Bytes from bytes, data: URLs, http(s) URLs, Blobs or file paths.
+
+    const { fetchRemote, isRemote } = __req("excel/src/remote.js");
 
     function isBytes(v) {
       return v instanceof Uint8Array || v instanceof ArrayBuffer || ArrayBuffer.isView(v)
@@ -9681,7 +10104,8 @@
       return new Uint8Array(v.buffer, v.byteOffset, v.byteLength)
     }
 
-    async function loadSource(src, basePath) {
+    // remote: which URLs may be fetched (remote.js).
+    async function loadSource(src, basePath, remote) {
       if (isBytes(src)) return toBytes(src)
       if (src && typeof src.arrayBuffer === 'function') return new Uint8Array(await src.arrayBuffer())
       if (typeof src !== 'string') throw new TypeError('Expected bytes, a Blob, a data: URL, a URL or a file path')
@@ -9695,11 +10119,7 @@
         }
         return new TextEncoder().encode(decodeURIComponent(body))
       }
-      if (/^https?:\/\//i.test(src)) {
-        const res = await fetch(src)
-        if (!res.ok) throw new Error(`Couldn't load ${src}: HTTP ${res.status}`)
-        return new Uint8Array(await res.arrayBuffer())
-      }
+      if (isRemote(src)) return fetchRemote(src, remote)
       let fs
       let path
       try {
@@ -9955,7 +10375,7 @@
           const drawingRels = []
           let anchors = ''
           for (const [k, img] of sheet.images.entries()) {
-            const bytes = await loadSource(img.source, opts.basePath)
+            const bytes = await loadSource(img.source, opts.basePath, opts.remote)
             const info = imageInfo(bytes)
             imageCount++
             imageExts.add(info.ext)
@@ -10353,6 +10773,7 @@
   // excel/src/readXlsx.js
   __defs["excel/src/readXlsx.js"] = function (__exports) {
     Object.defineProperties(__exports, {
+      "MAX_CELLS": { enumerable: true, get: () => MAX_CELLS },
       "readXlsx": { enumerable: true, get: () => readXlsx },
     })
     // .xlsx bytes -> Workbook with values: numbers, strings (shared, inline
@@ -10363,8 +10784,15 @@
     const { attrs, unescapeXml, parseRef, serialToDate } = __req("excel/src/refs.js");
     const { isDateFormat } = __req("excel/src/styles.js");
 
+    // Excel's own limits, and how many cells a read keeps (memory).
+    const MAX_ROWS = 1048576
+    const MAX_COLS = 16384
+    const MAX_CELLS = 5_000_000
+
     async function readXlsx(bytes, Workbook, options = {}) {
-      const zip = readZip(bytes)
+      const zip = readZip(bytes, { maxBytes: options.maxBytes, maxPartBytes: options.maxPartBytes })
+      const limit = options.maxCells ?? MAX_CELLS
+      const budget = { cells: limit, limit }
       const text = async (name) => {
         const entry = zip.get(name)
         return entry ? entry.text() : null
@@ -10393,7 +10821,7 @@
         const xml = (await text(target)) ?? ''
         const sheet = workbook.addSheet(s.name, { autoFilter: false, freeze: false })
         sheet.hidden = s.state === 'hidden' || s.state === 'veryHidden'
-        parseSheet(xml, sheet, { strings, dateStyles, date1904, raw: options.raw })
+        parseSheet(xml, sheet, { strings, dateStyles, date1904, raw: options.raw, budget })
       }
       return workbook
     }
@@ -10425,12 +10853,13 @@
       return result
     }
 
-    function parseSheet(xml, sheet, { strings, dateStyles, date1904, raw }) {
+    function parseSheet(xml, sheet, { strings, dateStyles, date1904, raw, budget }) {
       const data = /<sheetData\b[^>]*>([\s\S]*?)<\/sheetData>|<sheetData\b[^>]*\/>/.exec(xml)?.[1] ?? ''
       let rowIndex = -1
       for (const rowMatch of data.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
         const ra = attrs(rowMatch[1])
         rowIndex = ra.r ? Number(ra.r) - 1 : rowIndex + 1
+        if (!(rowIndex >= 0 && rowIndex < MAX_ROWS)) throw new Error(`Damaged .xlsx: row ${rowIndex + 1} in ${sheet.name} is outside Excel's range`)
         if (ra.ht && ra.customHeight === '1') sheet.row(rowIndex + 1).height = Number(ra.ht)
         if (ra.hidden === '1') sheet.row(rowIndex + 1).hidden = true
         const body = rowMatch[2]
@@ -10439,6 +10868,7 @@
         for (const c of body.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
           const a = attrs(c[1])
           colIndex = a.r ? parseRef(a.r).col : colIndex + 1
+          if (!(colIndex >= 0 && colIndex < MAX_COLS)) throw new Error(`Damaged .xlsx: column ${colIndex + 1} in ${sheet.name} is outside Excel's range`)
           const inner = c[2] ?? ''
           const v = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1]
           const f = /<f\b[^>]*>([\s\S]*?)<\/f>/.exec(inner)?.[1]
@@ -10460,6 +10890,7 @@
           if (value === null && f == null) {
             if (!a.s) continue
           }
+          if (--budget.cells < 0) throw new Error(`This workbook has more than ${budget.limit} cells. Pass { maxCells } to read more, or { sheets } to read fewer sheets.`)
           const cell = sheet.cell(rowIndex, colIndex)
           cell.value = f != null ? { formula: unescapeXml(f), result: value } : value
           if (f != null && !raw) cell.formula = unescapeXml(f)
@@ -10786,7 +11217,7 @@
     // source: bytes, a Blob, a URL or a file path (.xlsx or .csv).
     async function readWorkbook(source, options = {}) {
       const isCsvPath = typeof source === 'string' && /\.(csv|tsv|txt)$/i.test(source)
-      const bytes = await loadSource(source, options.basePath)
+      const bytes = await loadSource(source, options.basePath, options.remote)
       const looksLikeZip = bytes[0] === 0x50 && bytes[1] === 0x4b
       if (!looksLikeZip || isCsvPath) {
         if (bytes[0] === 0xd0 && bytes[1] === 0xcf) throw new Error('This is an old .xls file. Save it as .xlsx (or .csv) first.')

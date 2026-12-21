@@ -58,7 +58,12 @@ pub(crate) fn enable() {
                     frames.push(frame_at("", at));
                 }
                 frames.extend(stack(&Backtrace::force_capture(), true));
-                LAST_PANIC.with(|slot| *slot.borrow_mut() = Some(Trace { name: "panic".into(), frames }));
+                LAST_PANIC.with(|slot| {
+                    *slot.borrow_mut() = Some(Trace {
+                        name: "panic".into(),
+                        frames,
+                    })
+                });
             }
             previous(info);
         }));
@@ -78,12 +83,21 @@ pub(crate) fn here(name: &str, at: &'static Location<'static>) -> Option<Trace> 
     }
     let mut frames = vec![frame_at("", at)];
     frames.extend(stack(&Backtrace::force_capture(), false));
-    Some(Trace { name: name.to_string(), frames })
+    Some(Trace {
+        name: name.to_string(),
+        frames,
+    })
 }
 
 fn frame_at(function: &str, at: &Location<'_>) -> Frame {
     let file = at.file().to_string();
-    Frame { function: function.to_string(), kind: kind_of(function, &file), file, line: at.line(), column: at.column() }
+    Frame {
+        function: function.to_string(),
+        kind: kind_of(function, &file),
+        file,
+        line: at.line(),
+        column: at.column(),
+    }
 }
 
 fn kind_of(function: &str, file: &str) -> &'static str {
@@ -91,18 +105,40 @@ fn kind_of(function: &str, file: &str) -> &'static str {
         || file.contains("/library/std/")
         || file.contains("/library/core/")
         || file.contains("/library/alloc/")
-        || ["std::", "core::", "alloc::", "<core::", "<std::", "<alloc::", "__rust", "rust_begin_unwind"]
-            .iter()
-            .any(|p| function.starts_with(p));
+        || [
+            "std::",
+            "core::",
+            "alloc::",
+            "<core::",
+            "<std::",
+            "<alloc::",
+            "__rust",
+            "rust_begin_unwind",
+        ]
+        .iter()
+        .any(|p| function.starts_with(p));
     if internal {
         return "internal";
     }
     let framework = file.contains("/.cargo/registry/")
         || file.contains("/.cargo/git/")
         || file.contains("/crates/tylix")
-        || ["tylix", "<tylix", "tokio::", "<tokio::", "axum::", "<axum::", "hyper::", "<hyper::", "tower::", "<tower::", "futures_", "<futures_"]
-            .iter()
-            .any(|p| function.starts_with(p));
+        || [
+            "tylix",
+            "<tylix",
+            "tokio::",
+            "<tokio::",
+            "axum::",
+            "<axum::",
+            "hyper::",
+            "<hyper::",
+            "tower::",
+            "<tower::",
+            "futures_",
+            "<futures_",
+        ]
+        .iter()
+        .any(|p| function.starts_with(p));
     if framework { "framework" } else { "app" }
 }
 
@@ -136,12 +172,22 @@ fn stack(backtrace: &Backtrace, skip_until_hook: bool) -> Vec<Frame> {
         if let Some((index, function)) = trimmed.split_once(": ")
             && index.chars().all(|c| c.is_ascii_digit())
         {
-            frames.push(Frame { function: function.to_string(), file: String::new(), line: 0, column: 0, kind: kind_of(function, "") });
+            frames.push(Frame {
+                function: function.to_string(),
+                file: String::new(),
+                line: 0,
+                column: 0,
+                kind: kind_of(function, ""),
+            });
         }
     }
     // The capture itself (this module, Backtrace) is never the answer.
     frames.retain(|f| !f.function.starts_with("tylix_http::trace::") && !f.function.starts_with("std::backtrace"));
-    if skip_until_hook && let Some(i) = frames.iter().position(|f| f.function.contains("rust_begin_unwind") || f.function.contains("begin_panic_handler")) {
+    if skip_until_hook
+        && let Some(i) = frames
+            .iter()
+            .position(|f| f.function.contains("rust_begin_unwind") || f.function.contains("begin_panic_handler"))
+    {
         frames.drain(..=i);
     }
     frames.truncate(60);

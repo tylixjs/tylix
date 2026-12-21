@@ -5,6 +5,10 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// An asset's bytes and the encoding they are in (`Some("br")`, `Some("gzip")`,
+/// or `None` when sent as they are).
+pub type EncodedAsset = (Vec<u8>, Option<&'static str>);
+
 use crate::manifest::{BUNDLE_VERSION, MIN_BUNDLE_VERSION, Manifest, supports_version};
 use crate::pack::Pack;
 use crate::props::{Props, serialize_props};
@@ -12,7 +16,9 @@ use crate::routes::{
     CompiledNotFound, CompiledRoutes, PageMatch, RouteError, compile_not_found, compile_routes, match_page,
     pick_not_found,
 };
-use tylix_router::{DEFAULT_REDIRECT_STATUS, LocaleMode, LocalePrefix, Localized, Redirect, Redirects, match_localized};
+use tylix_router::{
+    DEFAULT_REDIRECT_STATUS, LocaleMode, LocalePrefix, Localized, Redirect, Redirects, match_localized,
+};
 
 /// How much page HTML a bundle keeps in memory (as `tylix start` does).
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -139,7 +145,11 @@ impl Bundle {
             return Ok(None);
         };
         let manifest = parse_manifest(&text)?;
-        for name in manifest.files.keys().chain(manifest.assets.values().flat_map(|a| a.files())) {
+        for name in manifest
+            .files
+            .keys()
+            .chain(manifest.assets.values().flat_map(|a| a.files()))
+        {
             if !pack.contains(&format!("pages/{name}")) {
                 return Err(BundleError::Missing(name.clone()));
             }
@@ -161,11 +171,19 @@ impl Bundle {
                     })
                     .collect(),
             ),
-            locales: manifest.locale_prefix.as_ref().filter(|l| !l.locales.is_empty()).map(|l| LocalePrefix {
-                locales: l.locales.clone(),
-                default: l.default.clone(),
-                mode: if l.mode == "all" { LocaleMode::All } else { LocaleMode::ExceptDefault },
-            }),
+            locales: manifest
+                .locale_prefix
+                .as_ref()
+                .filter(|l| !l.locales.is_empty())
+                .map(|l| LocalePrefix {
+                    locales: l.locales.clone(),
+                    default: l.default.clone(),
+                    mode: if l.mode == "all" {
+                        LocaleMode::All
+                    } else {
+                        LocaleMode::ExceptDefault
+                    },
+                }),
             not_found: compile_not_found(&manifest.not_found),
             manifest,
             source,
@@ -247,11 +265,7 @@ impl Bundle {
     /// the encoding it is in: brotli when `accept_encoding` names `br` and
     /// the build made that copy, else gzip likewise, else as it is (`None`).
     /// `Ok(None)` when the bundle has no such file.
-    pub fn asset(
-        &self,
-        url_path: &str,
-        accept_encoding: &str,
-    ) -> Result<Option<(Vec<u8>, Option<&'static str>)>, BundleError> {
+    pub fn asset(&self, url_path: &str, accept_encoding: &str) -> Result<Option<EncodedAsset>, BundleError> {
         let Some(entry) = self.manifest.assets.get(url_path) else {
             return Ok(None);
         };

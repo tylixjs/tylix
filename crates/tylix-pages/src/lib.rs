@@ -26,7 +26,10 @@ mod uri;
 
 pub use assets::{Asset, AssetSource, Assets, LocatedAsset, content_type_for};
 pub use bundle::{Bundle, BundleError, accepts_encoding};
-pub use manifest::{AssetEntry, BUNDLE_VERSION, BuiltWith, MIN_BUNDLE_VERSION, Manifest, NotFoundEntry, PageEntry, PwaFiles, supports_version};
+pub use manifest::{
+    AssetEntry, BUNDLE_VERSION, BuiltWith, MIN_BUNDLE_VERSION, Manifest, NotFoundEntry, PageEntry, PwaFiles,
+    supports_version,
+};
 pub use pack::Pack;
 pub use props::{PROPS_SLOT, Props, serialize_props};
 pub use routes::{PageMatch, RouteError};

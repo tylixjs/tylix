@@ -42,7 +42,7 @@ export class PdfDocument {
       for (const [family, files] of Object.entries(def.fonts)) {
         const entries = typeof files === 'string' || isBytes(files) ? { normal: files } : files
         const loaded = {}
-        for (const [variant, src] of Object.entries(entries)) if (src) loaded[variant] = await loadSource(src, base)
+        for (const [variant, src] of Object.entries(entries)) if (src) loaded[variant] = await loadSource(src, base, def.remote)
         this.fonts.register(family, loaded)
       }
     }
@@ -61,11 +61,11 @@ export class PdfDocument {
     }
     visit(this.content)
     for (const key of ['header', 'footer', 'background']) if (typeof def[key] === 'object') visit(def[key])
-    for (const [name, src] of Object.entries(def.images ?? {})) this.images.set(name, await loadSource(src, base))
+    for (const [name, src] of Object.entries(def.images ?? {})) this.images.set(name, await loadSource(src, base, def.remote))
     await Promise.all(
       [...sources]
         .filter((s) => !this.images.has(s))
-        .map(async (s) => this.images.set(s, await loadSource(s, base))),
+        .map(async (s) => this.images.set(s, await loadSource(s, base, def.remote))),
     )
     if (usesCharts || def.charts) {
       if (def.charts && typeof def.charts === 'object') this.charts = def.charts

@@ -423,12 +423,12 @@ pub fn describe_rules(schema: &[(&str, Vec<Check>)]) -> Value {
 // "(?i)^[a-z]+$" -> ("^[a-z]+$", Some("i")): JavaScript takes the flags
 // apart from the pattern.
 fn split_flags(source: &str) -> (&str, Option<String>) {
-    if let Some(rest) = source.strip_prefix("(?") {
-        if let Some(end) = rest.find(')') {
-            let flags = &rest[..end];
-            if !flags.is_empty() && flags.chars().all(|c| matches!(c, 'i' | 's' | 'm')) {
-                return (&rest[end + 1..], Some(flags.to_string()));
-            }
+    if let Some(rest) = source.strip_prefix("(?")
+        && let Some(end) = rest.find(')')
+    {
+        let flags = &rest[..end];
+        if !flags.is_empty() && flags.chars().all(|c| matches!(c, 'i' | 's' | 'm')) {
+            return (&rest[end + 1..], Some(flags.to_string()));
         }
     }
     (source, None)

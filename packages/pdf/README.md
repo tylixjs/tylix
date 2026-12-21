@@ -319,6 +319,25 @@ createPdf({
 Built-in styles: `h1`–`h6`, `small`, `muted`, `lead`, `code`, `link`,
 `caption`, `tableHeader` and `tableFooter`.
 
+## Loading from URLs
+
+Fonts and images can come from `http(s)` URLs. A URL can come from user
+content (an `<img>` in `html`, an avatar), so on a server a URL could
+reach the server's own network. By default:
+
+- only public addresses load: private, loopback and cloud-metadata
+  addresses (`169.254.169.254`) are refused, after every redirect too;
+- each download is at most 20 MB and takes at most 15 s;
+- `<img src>` in `html` loads URLs and `data:` URLs, but not files on
+  the server (its alt text is shown instead). `htmlFiles: true` allows
+  files.
+
+```js
+createPdf({ remote: { hosts: ['cdn.example.com', '*.acme.dev'] }, content })  // only these hosts
+createPdf({ remote: false, content })                                         // no URLs
+createPdf({ remote: { allowPrivate: true }, content })                        // an internal network you trust
+```
+
 ## Document info
 
 `title`, `author`, `subject`, `keywords` and `lang` set the PDF

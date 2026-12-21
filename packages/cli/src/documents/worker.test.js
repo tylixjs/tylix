@@ -91,6 +91,18 @@ test('reading a workbook, and the errors a request can get', async () => {
   assert.equal((await w.exited).code, 0)
 })
 
+test('the worker refuses URLs whose host name points at a private address', async () => {
+  const w = start()
+  await w.next()
+  // A name, not an IP: only a DNS lookup shows it is loopback.
+  w.send({ id: 'a', render: 'pdf', doc: { content: [{ image: 'http://localhost:9/a.png' }] } })
+  assert.match((await w.next()).header.error, /localhost is a private address/)
+  w.send({ id: 'b', render: 'pdf', doc: { content: [{ html: '<img src="http://169.254.169.254/latest/x.png">' }] } })
+  assert.match((await w.next()).header.error, /private address/)
+  w.child.stdin.end()
+  assert.equal((await w.exited).code, 0)
+})
+
 test('a malformed frame ends the worker with a message', async () => {
   const w = start()
   await w.next()

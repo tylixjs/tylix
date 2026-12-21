@@ -40,19 +40,24 @@ pub fn rules_from_config(list: Option<&Value>) -> Result<RouteRules, String> {
     let Some(list) = list else {
         return Ok(RouteRules::default());
     };
-    let rules: Vec<FileRule> =
-        serde_json::from_value(list.clone()).map_err(|e| format!(".tylix/config.json router.rules: {e}. Run `tylix build` again."))?;
+    let rules: Vec<FileRule> = serde_json::from_value(list.clone())
+        .map_err(|e| format!(".tylix/config.json router.rules: {e}. Run `tylix build` again."))?;
     Ok(RouteRules::new(
         rules
             .into_iter()
             .map(|r| RouteRule {
                 path: r.path,
-                methods: r.methods.map(|m| m.into_iter().map(|x| x.to_ascii_uppercase()).collect()),
+                methods: r
+                    .methods
+                    .map(|m| m.into_iter().map(|x| x.to_ascii_uppercase()).collect()),
                 cache: r.cache,
                 rate_limit: r
                     .rate_limit
                     .filter(|r| r.max > 0 && r.window_ms > 0)
-                    .map(|r| RateLimit { max: r.max, window_ms: r.window_ms }),
+                    .map(|r| RateLimit {
+                        max: r.max,
+                        window_ms: r.window_ms,
+                    }),
                 body_limit: r.body_limit,
                 index: r.index,
             })
@@ -60,11 +65,14 @@ pub fn rules_from_config(list: Option<&Value>) -> Result<RouteRules, String> {
     ))
 }
 
+/// One client's hits on one rule: the rule's window and the hits in it.
+type RuleHits = (Duration, VecDeque<Instant>);
+
 /// Requests per rule and client, in this process.
 #[derive(Default)]
 pub(crate) struct RuleCounts {
     // (rule, client) -> the rule's window and the client's recent hits.
-    hits: Mutex<HashMap<(usize, String), (Duration, VecDeque<Instant>)>>,
+    hits: Mutex<HashMap<(usize, String), RuleHits>>,
     last_sweep: Mutex<Option<Instant>>,
 }
 
@@ -85,7 +93,9 @@ impl RuleCounts {
                 *last = Some(now);
             }
         }
-        let (_, times) = hits.entry((rule, client.to_string())).or_insert_with(|| (window, VecDeque::new()));
+        let (_, times) = hits
+            .entry((rule, client.to_string()))
+            .or_insert_with(|| (window, VecDeque::new()));
         while times.front().is_some_and(|t| now.duration_since(*t) >= window) {
             times.pop_front();
         }
@@ -106,7 +116,10 @@ mod tests {
     #[test]
     fn a_short_window_rule_keeps_a_long_ones_counts() {
         let counts = RuleCounts::default();
-        let long = RateLimit { max: 1, window_ms: 3_600_000 };
+        let long = RateLimit {
+            max: 1,
+            window_ms: 3_600_000,
+        };
         let short = RateLimit { max: 100, window_ms: 1 };
         assert!(counts.check(0, long, "a").is_ok());
         std::thread::sleep(Duration::from_millis(5));
@@ -118,7 +131,10 @@ mod tests {
     #[test]
     fn counts_per_rule_and_client() {
         let counts = RuleCounts::default();
-        let limit = RateLimit { max: 2, window_ms: 60_000 };
+        let limit = RateLimit {
+            max: 2,
+            window_ms: 60_000,
+        };
         assert!(counts.check(0, limit, "a").is_ok());
         assert!(counts.check(0, limit, "a").is_ok());
         assert_eq!(counts.check(0, limit, "a"), Err(60));

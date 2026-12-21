@@ -236,7 +236,7 @@ function blockNode(el, inherited, doc) {
       return tableNode(el, props, doc)
     case 'img':
     case 'img-block':
-      return imageNode(el, props)
+      return imageNode(el, props, doc)
     case 'dl':
       return { stack: blockChildren(el, inherited, doc), ...props }
     case 'dd':
@@ -252,9 +252,14 @@ function blockNode(el, inherited, doc) {
   }
 }
 
-function imageNode(el, props) {
+// HTML often comes from users (a CMS, a rich-text field), so its images
+// may be URLs or data: URLs, but not files on the server unless the
+// document allows it (htmlFiles: true); otherwise the alt text is shown.
+function imageNode(el, props, doc) {
   const src = el.attrs.src
   if (!src) return null
+  const isFile = !/^(https?:|data:)/i.test(src.trim())
+  if (isFile && !doc?.definition?.htmlFiles) return el.attrs.alt ? { text: el.attrs.alt, ...props } : null
   const node = { image: src, ...props }
   const w = el.attrs.width ? cssLength(el.attrs.width + (/^\d+$/.test(el.attrs.width) ? 'px' : '')) : undefined
   const h = el.attrs.height ? cssLength(el.attrs.height + (/^\d+$/.test(el.attrs.height) ? 'px' : '')) : undefined

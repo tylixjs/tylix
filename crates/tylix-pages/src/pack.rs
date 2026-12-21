@@ -620,7 +620,13 @@ pub fn build_script() {
             app_dir.join(".tylix").join("pages").display()
         );
         println!("cargo:rerun-if-changed={}", app_dir.join("public").display());
-        for watched in [".tylix/config.json", ".tylix/frontend", ".tylix/public", "dist/client", "resources/mail"] {
+        for watched in [
+            ".tylix/config.json",
+            ".tylix/frontend",
+            ".tylix/public",
+            "dist/client",
+            "resources/mail",
+        ] {
             println!("cargo:rerun-if-changed={}", app_dir.join(watched).display());
         }
     }

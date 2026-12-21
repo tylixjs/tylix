@@ -192,6 +192,8 @@ export interface WorkbookOptions {
   date1904?: boolean
   defaultColumnWidth?: number
   basePath?: string
+  /** Which http(s) URLs images may load from (default: public addresses only, 20 MB). */
+  remote?: boolean | RemoteOptions
   compress?: boolean
 }
 
@@ -247,9 +249,9 @@ export interface CsvWriteOptions {
 }
 
 export declare function createWorkbook(options?: WorkbookOptions): Workbook
-export declare function readWorkbook(source: Source, options?: { sheets?: string | number | Array<string | number>; raw?: boolean; basePath?: string; types?: boolean; delimiter?: string; sheetName?: string }): Promise<Workbook>
+export declare function readWorkbook(source: Source, options?: { sheets?: string | number | Array<string | number>; raw?: boolean; basePath?: string; types?: boolean; delimiter?: string; sheetName?: string } & ReadLimits): Promise<Workbook>
 export declare function toXlsx<Row = any>(rows: Row[] | Record<string, Row[] | SheetOptions<Row>>, options?: WorkbookOptions & SheetOptions<Row> & { sheet?: string }): Promise<Uint8Array>
-export declare function fromXlsx<T = Record<string, any>>(source: Source, options?: { sheet?: string | number; headerRow?: number; raw?: boolean; basePath?: string }): Promise<T[]>
+export declare function fromXlsx<T = Record<string, any>>(source: Source, options?: { sheet?: string | number; headerRow?: number; raw?: boolean; basePath?: string } & ReadLimits): Promise<T[]>
 /** A workbook described as plain data (JSON), e.g. by a Go, Rust or Java builder. */
 export interface WorkbookDescription extends WorkbookOptions {
   sheets?: Array<SheetOptions & { name?: string }>
@@ -271,3 +273,31 @@ export declare function parseRange(range: string): { start: { row: number; col: 
 export declare function dateToSerial(date: Date, options?: { date1904?: boolean; local?: boolean }): number
 export declare function serialToDate(serial: number, options?: { date1904?: boolean }): Date
 export declare function formatCode(format: string, options?: { currency?: string }): string | null
+
+/**
+ * Limits when reading a workbook, so an uploaded file can't exhaust memory
+ * (a small .xlsx can unzip to gigabytes). Over a limit, reading fails with
+ * a message naming it.
+ */
+export interface ReadLimits {
+  /** What all parts may unzip to together (default 200 MB). */
+  maxBytes?: number
+  /** What one part (one sheet's XML) may unzip to (default 100 MB). */
+  maxPartBytes?: number
+  /** Cells kept across the sheets read (default 5,000,000). */
+  maxCells?: number
+  /** Which http(s) URLs a source may load from (default: public addresses only, 20 MB). */
+  remote?: boolean | RemoteOptions
+}
+
+/** Limits on loading workbooks and images from http(s) URLs. */
+export interface RemoteOptions {
+  /** Only these hosts; `*.example.com` matches its subdomains. */
+  hosts?: string[]
+  /** Also allow private, loopback and link-local addresses (an internal network you trust). */
+  allowPrivate?: boolean
+  /** Largest download, in bytes (default 20 MB). */
+  maxBytes?: number
+  /** Default 15000. */
+  timeoutMs?: number
+}

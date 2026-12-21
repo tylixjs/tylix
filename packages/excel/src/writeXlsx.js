@@ -229,7 +229,7 @@ export async function writeXlsx(workbook) {
       const drawingRels = []
       let anchors = ''
       for (const [k, img] of sheet.images.entries()) {
-        const bytes = await loadSource(img.source, opts.basePath)
+        const bytes = await loadSource(img.source, opts.basePath, opts.remote)
         const info = imageInfo(bytes)
         imageCount++
         imageExts.add(info.ext)

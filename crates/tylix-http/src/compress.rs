@@ -1,9 +1,9 @@
 use std::io::Write;
 
 use axum::body::{Body, Bytes, to_bytes};
-use futures_util::StreamExt;
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::Response;
+use futures_util::StreamExt;
 
 // /\bname\b/ on the Accept-Encoding header.
 fn accepts(accept_encoding: &str, name: &str) -> bool {
@@ -149,9 +149,16 @@ impl Encoder {
             if size_hint > 0 {
                 params.size_hint = size_hint;
             }
-            Encoder::Br(Box::new(brotli::CompressorWriter::with_params(Vec::new(), 4096, &params)))
+            Encoder::Br(Box::new(brotli::CompressorWriter::with_params(
+                Vec::new(),
+                4096,
+                &params,
+            )))
         } else {
-            Encoder::Gzip(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(GZIP_LEVEL)))
+            Encoder::Gzip(flate2::write::GzEncoder::new(
+                Vec::new(),
+                flate2::Compression::new(GZIP_LEVEL),
+            ))
         }
     }
 

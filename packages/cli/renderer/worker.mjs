@@ -38,6 +38,12 @@ const MAX_BODY = 256 * 1024 * 1024
 // stdout is the protocol: route console output to stderr.
 for (const level of ['log', 'info', 'debug']) console[level] = (...args) => console.error(...args)
 
+// The renderer may look up host names (to refuse URLs that point at a
+// private address), but not read files: Go and Rust send bytes.
+globalThis.TylixDocumentsHost = {
+  importNode: (name) => (name === 'node:dns' ? import('node:dns') : Promise.reject(new Error(`${name} is not available to the document renderer`))),
+}
+
 vm.runInThisContext(fs.readFileSync(path.join(here, 'documents.js'), 'utf8'), { filename: path.join(here, 'documents.js') })
 const { handle, version } = globalThis.TylixDocuments
 

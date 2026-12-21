@@ -60,7 +60,10 @@ impl<E: std::error::Error + Send + Sync + 'static> From<E> for Error {
         let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(err);
         match boxed.downcast::<HttpError>() {
             Ok(http) => Error(Failure::Http(*http)),
-            Err(other) => Error(Failure::Internal(other.to_string(), trace::here(std::any::type_name::<E>(), at).map(Box::new))),
+            Err(other) => Error(Failure::Internal(
+                other.to_string(),
+                trace::here(std::any::type_name::<E>(), at).map(Box::new),
+            )),
         }
     }
 }
@@ -69,7 +72,10 @@ impl Error {
     /// A crash with this message (logged; shown only with `APP_DEBUG`).
     #[track_caller]
     pub fn internal(message: impl Into<String>) -> Self {
-        Error(Failure::Internal(message.into(), trace::here("Error", Location::caller()).map(Box::new)))
+        Error(Failure::Internal(
+            message.into(),
+            trace::here("Error", Location::caller()).map(Box::new),
+        ))
     }
 
     /// Answers `status` with this JSON body, as

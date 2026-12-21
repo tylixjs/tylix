@@ -1,5 +1,7 @@
 // Bytes from bytes, data: URLs, http(s) URLs, Blobs or file paths.
 
+import { fetchRemote, isRemote } from './remote.js'
+
 export function isBytes(v) {
   return v instanceof Uint8Array || v instanceof ArrayBuffer || ArrayBuffer.isView(v)
 }
@@ -10,7 +12,8 @@ function toBytes(v) {
   return new Uint8Array(v.buffer, v.byteOffset, v.byteLength)
 }
 
-export async function loadSource(src, basePath) {
+// remote: which URLs may be fetched (remote.js).
+export async function loadSource(src, basePath, remote) {
   if (isBytes(src)) return toBytes(src)
   if (src && typeof src.arrayBuffer === 'function') return new Uint8Array(await src.arrayBuffer())
   if (typeof src !== 'string') throw new TypeError('Expected bytes, a Blob, a data: URL, a URL or a file path')
@@ -24,11 +27,7 @@ export async function loadSource(src, basePath) {
     }
     return new TextEncoder().encode(decodeURIComponent(body))
   }
-  if (/^https?:\/\//i.test(src)) {
-    const res = await fetch(src)
-    if (!res.ok) throw new Error(`Couldn't load ${src}: HTTP ${res.status}`)
-    return new Uint8Array(await res.arrayBuffer())
-  }
+  if (isRemote(src)) return fetchRemote(src, remote)
   let fs
   let path
   try {

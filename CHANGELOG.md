@@ -4,6 +4,30 @@ All Tylix packages share one version number and are released together.
 
 ## Unreleased
 
+### Security
+- **`@tylix/excel`: reading an uploaded workbook can no longer exhaust
+  memory.** A small `.xlsx` could unzip to gigabytes (a zip bomb). Reading
+  now stops at 100 MB per part, 200 MB in all and 5,000,000 cells, with a
+  message naming the limit; `maxPartBytes`, `maxBytes` and `maxCells`
+  raise them. Rows and columns outside Excel's range are refused.
+- **`@tylix/pdf` and `@tylix/excel` no longer load URLs on private
+  addresses.** An image or font URL, which can come from user content (an
+  `<img>` in `html`), was fetched wherever it pointed: cloud metadata at
+  `169.254.169.254`, `localhost`, the internal network. Now:
+  - only public addresses load, checked again after every redirect;
+  - each download is at most 20 MB and takes at most 15 s;
+  - `remote: { hosts: [...] }` limits loading to the listed hosts,
+    `remote: false` turns URLs off, and `remote: { allowPrivate: true }`
+    allows an internal network you trust;
+  - in a runtime that can't look up names (no `node:dns`), only hosts
+    listed in `hosts` load.
+
+  Rust and Go apps get the same rules (their documents render through
+  the same code).
+- **`@tylix/pdf`: `<img>` in `html` no longer reads files on the server**
+  (`../../etc/...` included). It shows the alt text instead;
+  `htmlFiles: true` allows files.
+
 ### Fixed
 - **Client navigation with `ssr`: a link you hovered first opened slower
   than one you didn't.** A hover prefetches the page but not its data, and

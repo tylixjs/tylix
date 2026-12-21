@@ -21,7 +21,9 @@ export function crc32(bytes) {
   return (c ^ 0xffffffff) >>> 0
 }
 
-async function pipe(bytes, stream) {
+// maxBytes: stop (and throw) once the output passes it, so a small
+// archive can't expand into gigabytes (a zip bomb).
+async function pipe(bytes, stream, maxBytes = Infinity) {
   const writer = stream.writable.getWriter()
   // Their failures reach the reader too; left unhandled they would crash
   // the process (damaged data in a PNG or an .xlsx).
@@ -40,8 +42,12 @@ async function pipe(bytes, stream) {
     }
     const { done, value } = step
     if (done) break
-    chunks.push(value)
     size += value.length
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => {})
+      throw new LimitError(maxBytes)
+    }
+    chunks.push(value)
   }
   const out = new Uint8Array(size)
   let o = 0
@@ -55,10 +61,21 @@ async function pipe(bytes, stream) {
 const canCompress = typeof CompressionStream === 'function'
 
 export const deflateRaw = (bytes) => pipe(bytes, new CompressionStream('deflate-raw'))
-export const inflateRaw = (bytes) => {
+export const inflateRaw = (bytes, maxBytes) => {
   if (typeof DecompressionStream !== 'function') throw new Error('This runtime has no DecompressionStream')
-  return pipe(bytes, new DecompressionStream('deflate-raw'))
+  return pipe(bytes, new DecompressionStream('deflate-raw'), maxBytes)
 }
+
+class LimitError extends Error {
+  constructor(max) {
+    super(`over ${max} bytes`)
+    this.max = max
+  }
+}
+
+// Reading limits: what one part, and all parts together, may unzip to.
+export const READ_LIMITS = { maxBytes: 200 * 1024 * 1024, maxPartBytes: 100 * 1024 * 1024 }
+const mb = (n) => `${Math.round(n / 1024 / 1024)} MB`
 
 function dosDateTime(date) {
   const time = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2)
@@ -134,7 +151,14 @@ export async function writeZip(entries, { date = new Date(), compress = true } =
 }
 
 // zip bytes -> Map(name -> { read(): Promise<Uint8Array>, text(): Promise<string> }).
-export function readZip(bytes) {
+// limits: { maxBytes, maxPartBytes } (READ_LIMITS): parts are refused
+// before they are unzipped when they say they are bigger, and while
+// unzipping when they turn out to be.
+export function readZip(bytes, limits = {}) {
+  const { maxBytes, maxPartBytes } = { ...READ_LIMITS, ...limits }
+  let total = 0
+  const tooBig = (name, max, what) =>
+    new Error(`This file is too large to read: ${name} unzips to more than ${mb(max)}${what}. Raise the limit with { ${what ? 'maxBytes' : 'maxPartBytes'} } if you trust it.`)
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let eocd = -1
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
@@ -151,6 +175,7 @@ export function readZip(bytes) {
     if (view.getUint32(p, true) !== 0x02014b50) throw new Error('Corrupt ZIP directory')
     const method = view.getUint16(p + 10, true)
     const compSize = view.getUint32(p + 20, true)
+    const declared = view.getUint32(p + 24, true)
     const nameLen = view.getUint16(p + 28, true)
     const extraLen = view.getUint16(p + 30, true)
     const commentLen = view.getUint16(p + 32, true)
@@ -162,10 +187,23 @@ export function readZip(bytes) {
     const start = local + 30 + localNameLen + localExtra
     const data = bytes.subarray(start, start + compSize)
     let cached
+    const unzip = async () => {
+      if (declared > maxPartBytes) throw tooBig(name, maxPartBytes, '')
+      const room = Math.min(maxPartBytes, maxBytes - total)
+      let out
+      try {
+        out = method === 0 ? data : await inflateRaw(data, room)
+      } catch (err) {
+        if (err instanceof LimitError) throw room < maxPartBytes ? tooBig(name, maxBytes, ' (with the other parts)') : tooBig(name, maxPartBytes, '')
+        throw err
+      }
+      if (out.length > room) throw room < maxPartBytes ? tooBig(name, maxBytes, ' (with the other parts)') : tooBig(name, maxPartBytes, '')
+      total += out.length
+      return out
+    }
     const read = () => {
       if (!cached) {
-        if (method === 0) cached = Promise.resolve(data)
-        else if (method === 8) cached = inflateRaw(data)
+        if (method === 0 || method === 8) cached = unzip()
         else cached = Promise.reject(new Error(`Unsupported ZIP compression method ${method} for ${name}`))
       }
       return cached

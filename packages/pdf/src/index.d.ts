@@ -219,6 +219,15 @@ export interface PdfDefinition {
   timeZone?: string
   /** Resolve relative font / image paths from here. */
   basePath?: string
+  /**
+   * Which http(s) URLs fonts and images may load from. Default: public
+   * addresses only (private, loopback and cloud-metadata addresses are
+   * refused, after every redirect too), at most 20 MB in 15 s each.
+   * `false` turns URLs off; `hosts` limits them to those hosts (`*.example.com`).
+   */
+  remote?: boolean | RemoteOptions
+  /** Let `<img src>` in `html` read files on the server (off: HTML often comes from users). */
+  htmlFiles?: boolean
   /** Pass the @tylix/charts module directly (bundlers, browsers). */
   charts?: unknown
   compress?: boolean
@@ -321,3 +330,15 @@ export declare function htmlToNodes(html: string): Node[]
 export declare function formatValue(value: unknown, format: TableColumn['format'], options?: { locale?: string; currency?: string; timeZone?: string }, row?: unknown): Content
 export declare const PAGE_SIZES: Record<string, [number, number]>
 export declare const STANDARD_FONTS: string[]
+
+/** Limits on loading fonts, images and workbooks from http(s) URLs. */
+export interface RemoteOptions {
+  /** Only these hosts; `*.example.com` matches its subdomains. */
+  hosts?: string[]
+  /** Also allow private, loopback and link-local addresses (an internal network you trust). */
+  allowPrivate?: boolean
+  /** Largest download, in bytes (default 20 MB). */
+  maxBytes?: number
+  /** Default 15000. */
+  timeoutMs?: number
+}

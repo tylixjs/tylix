@@ -57,9 +57,15 @@ pub(crate) struct StaticFiles {
 
 fn compressible(content_type: &str) -> bool {
     content_type.starts_with("text/")
-        || ["application/javascript", "application/json", "application/xml", "application/manifest+json", "image/svg+xml"]
-            .iter()
-            .any(|t| content_type.starts_with(t))
+        || [
+            "application/javascript",
+            "application/json",
+            "application/xml",
+            "application/manifest+json",
+            "image/svg+xml",
+        ]
+        .iter()
+        .any(|t| content_type.starts_with(t))
 }
 
 fn accepts(accept_encoding: &str, name: &str) -> bool {
@@ -98,8 +104,16 @@ pub(crate) fn parse_range(header: &str, size: u64) -> Option<Range> {
     if start >= size {
         return Some(Range::Unsatisfiable);
     }
-    let end = if last.is_empty() { size - 1 } else { last.parse::<u64>().ok()?.min(size - 1) };
-    if end < start { None } else { Some(Range::Bytes(start, end)) }
+    let end = if last.is_empty() {
+        size - 1
+    } else {
+        last.parse::<u64>().ok()?.min(size - 1)
+    };
+    if end < start {
+        None
+    } else {
+        Some(Range::Bytes(start, end))
+    }
 }
 
 fn query_param<'a>(url: &'a str, name: &str) -> Option<&'a str> {
@@ -181,7 +195,10 @@ impl StaticFiles {
             }
             AssetSource::File { path, size, .. } => {
                 let path = path.clone();
-                let hash = tokio::task::spawn_blocking(move || sha256_file(&path)).await.ok()?.ok()?;
+                let hash = tokio::task::spawn_blocking(move || sha256_file(&path))
+                    .await
+                    .ok()?
+                    .ok()?;
                 Entry {
                     stamp,
                     size: *size,
@@ -195,7 +212,10 @@ impl StaticFiles {
         let entry = Arc::new(entry);
         if let Ok(mut files) = self.files.lock() {
             // Over budget: start again (rare: 64 MiB of small files).
-            let kept: usize = files.values().filter_map(|e| e.bytes.as_ref().map(|b| b.len() * 2)).sum();
+            let kept: usize = files
+                .values()
+                .filter_map(|e| e.bytes.as_ref().map(|b| b.len() * 2))
+                .sum();
             if kept > KEEP_TOTAL_MAX {
                 files.clear();
             }
@@ -251,10 +271,8 @@ impl StaticFiles {
             Some(_) if query_param(&info.url, "v") == Some(&entry.hash[..10]) => Some(IMMUTABLE),
             other => other,
         };
-        let compress = min_bytes > 0
-            && compressible(located.content_type)
-            && size >= min_bytes as u64
-            && size <= COMPRESS_MAX;
+        let compress =
+            min_bytes > 0 && compressible(located.content_type) && size >= min_bytes as u64 && size <= COMPRESS_MAX;
         let header_str = |name: header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
 
         let mut range = None;
@@ -290,7 +308,11 @@ impl StaticFiles {
         if let Some(cache) = cache {
             set(&mut res, header::CACHE_CONTROL, cache);
         }
-        let etag = if encoding.is_some() { format!("W/{tag}") } else { tag.clone() };
+        let etag = if encoding.is_some() {
+            format!("W/{tag}")
+        } else {
+            tag.clone()
+        };
         set(&mut res, header::ETAG, &etag);
         if header_str(header::IF_NONE_MATCH).is_some_and(|v| none_match(v, &tag)) {
             *res.status_mut() = StatusCode::NOT_MODIFIED;
@@ -356,9 +378,13 @@ impl StaticFiles {
                         }
                     }
                 });
-                Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) }))
+                Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
+                    rx.recv().await.map(|item| (item, rx))
+                }))
             }
-            (None, AssetSource::Bytes(bytes)) => Body::from(Bytes::copy_from_slice(&bytes[start as usize..=end as usize])),
+            (None, AssetSource::Bytes(bytes)) => {
+                Body::from(Bytes::copy_from_slice(&bytes[start as usize..=end as usize]))
+            }
         };
         Some(res)
     }

@@ -6,8 +6,15 @@ import { readZip } from './zip.js'
 import { attrs, unescapeXml, parseRef, serialToDate } from './refs.js'
 import { isDateFormat } from './styles.js'
 
+// Excel's own limits, and how many cells a read keeps (memory).
+const MAX_ROWS = 1048576
+const MAX_COLS = 16384
+export const MAX_CELLS = 5_000_000
+
 export async function readXlsx(bytes, Workbook, options = {}) {
-  const zip = readZip(bytes)
+  const zip = readZip(bytes, { maxBytes: options.maxBytes, maxPartBytes: options.maxPartBytes })
+  const limit = options.maxCells ?? MAX_CELLS
+  const budget = { cells: limit, limit }
   const text = async (name) => {
     const entry = zip.get(name)
     return entry ? entry.text() : null
@@ -36,7 +43,7 @@ export async function readXlsx(bytes, Workbook, options = {}) {
     const xml = (await text(target)) ?? ''
     const sheet = workbook.addSheet(s.name, { autoFilter: false, freeze: false })
     sheet.hidden = s.state === 'hidden' || s.state === 'veryHidden'
-    parseSheet(xml, sheet, { strings, dateStyles, date1904, raw: options.raw })
+    parseSheet(xml, sheet, { strings, dateStyles, date1904, raw: options.raw, budget })
   }
   return workbook
 }
@@ -68,12 +75,13 @@ function parseDateStyles(xml) {
   return result
 }
 
-function parseSheet(xml, sheet, { strings, dateStyles, date1904, raw }) {
+function parseSheet(xml, sheet, { strings, dateStyles, date1904, raw, budget }) {
   const data = /<sheetData\b[^>]*>([\s\S]*?)<\/sheetData>|<sheetData\b[^>]*\/>/.exec(xml)?.[1] ?? ''
   let rowIndex = -1
   for (const rowMatch of data.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
     const ra = attrs(rowMatch[1])
     rowIndex = ra.r ? Number(ra.r) - 1 : rowIndex + 1
+    if (!(rowIndex >= 0 && rowIndex < MAX_ROWS)) throw new Error(`Damaged .xlsx: row ${rowIndex + 1} in ${sheet.name} is outside Excel's range`)
     if (ra.ht && ra.customHeight === '1') sheet.row(rowIndex + 1).height = Number(ra.ht)
     if (ra.hidden === '1') sheet.row(rowIndex + 1).hidden = true
     const body = rowMatch[2]
@@ -82,6 +90,7 @@ function parseSheet(xml, sheet, { strings, dateStyles, date1904, raw }) {
     for (const c of body.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
       const a = attrs(c[1])
       colIndex = a.r ? parseRef(a.r).col : colIndex + 1
+      if (!(colIndex >= 0 && colIndex < MAX_COLS)) throw new Error(`Damaged .xlsx: column ${colIndex + 1} in ${sheet.name} is outside Excel's range`)
       const inner = c[2] ?? ''
       const v = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1]
       const f = /<f\b[^>]*>([\s\S]*?)<\/f>/.exec(inner)?.[1]
@@ -103,6 +112,7 @@ function parseSheet(xml, sheet, { strings, dateStyles, date1904, raw }) {
       if (value === null && f == null) {
         if (!a.s) continue
       }
+      if (--budget.cells < 0) throw new Error(`This workbook has more than ${budget.limit} cells. Pass { maxCells } to read more, or { sheets } to read fewer sheets.`)
       const cell = sheet.cell(rowIndex, colIndex)
       cell.value = f != null ? { formula: unescapeXml(f), result: value } : value
       if (f != null && !raw) cell.formula = unescapeXml(f)

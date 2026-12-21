@@ -133,7 +133,7 @@ export function createWorkbook(options) {
 // source: bytes, a Blob, a URL or a file path (.xlsx or .csv).
 export async function readWorkbook(source, options = {}) {
   const isCsvPath = typeof source === 'string' && /\.(csv|tsv|txt)$/i.test(source)
-  const bytes = await loadSource(source, options.basePath)
+  const bytes = await loadSource(source, options.basePath, options.remote)
   const looksLikeZip = bytes[0] === 0x50 && bytes[1] === 0x4b
   if (!looksLikeZip || isCsvPath) {
     if (bytes[0] === 0xd0 && bytes[1] === 0xcf) throw new Error('This is an old .xls file. Save it as .xlsx (or .csv) first.')

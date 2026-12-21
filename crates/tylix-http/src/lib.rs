@@ -30,13 +30,13 @@ pub mod maintenance;
 mod maintenance_text;
 pub mod render;
 mod request;
-mod trace;
 mod router;
 mod rules;
 mod server;
 mod static_files;
 mod status_page;
 mod status_page_text;
+mod trace;
 
 pub use body::{JsonBody, RawBody};
 pub use config::ServerConfig;
