@@ -856,6 +856,49 @@ template
   assert.deepEqual(errors, [])
 })
 
+test('router engine: with ssr, a navigation that uses a prefetched page still gets its loads from /_tylix/nav', async () => {
+  const { assets, pages, options } = await app({ engine: 'router' })
+  const Item = `
+page Item
+
+title "Item"
+
+load
+  item: "/api/item"
+
+template
+  <p id="item">{{ item.ok ? item.data.name : "no" }}</p>
+`
+  pages['/item'] = await renderPageDocument(Item, { Badge }, options)
+  const { dom, errors } = await open(pages['/a'], { assets, pages })
+  const { window } = dom
+  const calls = withRoutes(window, {
+    '/_tylix/nav': { status: 200, json: { page: 'Item', loads: [['/api/item', 200, 'application/json', '{"name":"from nav"}', 1]] } },
+    '/api/item': { status: 200, json: { name: 'from the network' } },
+  })
+  // Without ssr the prefetched page is used as it is, and the page loads
+  // its own data.
+  window.router.prefetch('/item')
+  await settle()
+  assert.deepEqual(calls.splice(0), ['GET /item'])
+  await window.navigateTo('/item')
+  await until(() => window.document.querySelector('#item')?.textContent === 'from the network')
+  assert.deepEqual(calls.splice(0), ['GET /api/item'])
+
+  // With ssr the hover still fetches the page only; the click adds the
+  // data, and the page isn't fetched a second time.
+  await window.navigateTo('/a')
+  calls.length = 0
+  window.eval('__tylixServerRendered = true')
+  window.router.prefetch('/item?x=1')
+  await settle()
+  assert.deepEqual(calls.splice(0), ['GET /item?x=1'])
+  await window.navigateTo('/item?x=1')
+  await until(() => window.document.querySelector('#item')?.textContent === 'from nav')
+  assert.deepEqual(calls, ['GET /_tylix/nav?url=%2Fitem%3Fx%3D1'])
+  assert.deepEqual(errors, [])
+})
+
 test('the router engine announces a page with the same title as the last one again', async () => {
   const { assets, pages } = await app({ engine: 'router' })
   const { dom, errors } = await open(pages['/a'], { assets, pages })

@@ -2,6 +2,22 @@
 
 All Tylix packages share one version number and are released together.
 
+## Unreleased
+
+### Fixed
+- **Client navigation with `ssr`: a link you hovered first opened slower
+  than one you didn't.** A hover prefetches the page but not its data, and
+  the click then used the prefetched page without asking `/_tylix/nav` for
+  the data, so the page fetched its loads from the browser after it
+  mounted. The click now asks for the data, and the page itself is still
+  fetched once. `@tylix/router/native` hosts get an optional
+  `reuse(prefetched, href, { signal })` for this.
+- **Security advisories:** `@tylix/orm` now depends on mongodb 7.10 (from
+  6.x; critical advisories) and `@tylix/core` on ws 8.23.4 (high).
+
+### Added
+- The starter home page shows a large Tylix 3 badge.
+
 ## 3.1.0
 
 ### Fixed

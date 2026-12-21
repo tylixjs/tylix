@@ -18,19 +18,16 @@ const __tylixRouterState = reactive({ status: 'idle', to: null, from: null })
 const __tylixNavigator = __tylixRouterNative.createNavigator({
   // With `ssr`, a navigation also asks /_tylix/nav for the page's data
   // (contract/pages/navigation-data.md), rendered on the server for this
-  // visitor while the page itself downloads. A hover prefetch doesn't.
+  // visitor while the page itself downloads. A hover prefetch doesn't (a
+  // hover shouldn't run the page's loads), so a navigation that uses the
+  // prefetched page asks for the data when the link is clicked.
   fetch(href, options) {
     const page = __tylixFetchPage(href, options.signal)
     if (!__tylixServerRendered || options.prefetch) return page
-    const url = new URL(href, location.href)
-    const data = fetch('/_tylix/nav?url=' + encodeURIComponent(url.pathname + url.search), {
-      credentials: 'same-origin',
-      signal: options.signal,
-      headers: { Accept: 'application/json' },
-    })
-      .then((res) => (res.status === 200 ? res.json() : null))
-      .catch(() => null)
-    return Promise.all([page, data]).then(([fetched, nav]) => Object.assign(fetched, { nav }))
+    return __tylixWithNavData(page, href, options.signal)
+  },
+  reuse(prefetched, href, options) {
+    return __tylixServerRendered ? __tylixWithNavData(prefetched, href, options.signal) : prefetched
   },
   async prepare(fetched, url, again) {
     // Down for maintenance: the engine asks listeners first (navigateerror).
@@ -89,6 +86,20 @@ const __tylixNavigator = __tylixRouterNative.createNavigator({
   // Templates reading router.state update once, after all three fields.
   setState: (next) => batch(() => Object.assign(__tylixRouterState, next)),
 })
+
+// The page's data from /_tylix/nav (null when the server has none for it:
+// the page then loads its own), added to the fetched page as `nav`.
+function __tylixWithNavData(page, href, signal) {
+  const url = new URL(href, location.href)
+  const data = fetch('/_tylix/nav?url=' + encodeURIComponent(url.pathname + url.search), {
+    credentials: 'same-origin',
+    signal,
+    headers: { Accept: 'application/json' },
+  })
+    .then((res) => (res.status === 200 ? res.json() : null))
+    .catch(() => null)
+  return Promise.all([page, data]).then(([fetched, nav]) => Object.assign(fetched, { nav }))
+}
 
 // POST /api/auth/refresh (the auth routes of `tylix make:auth`): true
 // when the session was renewed.

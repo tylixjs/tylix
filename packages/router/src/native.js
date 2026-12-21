@@ -21,6 +21,10 @@
 // The host gives:
 //   fetch(href, { signal, prefetch })  the next page, as the host reads
 //                            it (prefetch: a hover, not a navigation)
+//   reuse(prefetched, href, { signal })  optional: a navigation's answer
+//                            built on its hover's fetch(..., { prefetch })
+//                            promise, for a host whose prefetch leaves out
+//                            what a navigation needs. Default: used as is.
 //   prepare(fetched, url)    { reason } to load the URL normally instead
 //                            (plus update: true for another build, or
 //                            status and retryAfter for an HTTP failure),
@@ -287,7 +291,10 @@ export function createNavigator(host) {
       const fetchStart = Date.now()
       if (host.start) host.start()
       try {
-        fetched = await (usedPrefetch ? early.promise : host.fetch(url.href, { signal: controller ? controller.signal : undefined }))
+        const signal = controller ? controller.signal : undefined
+        fetched = await (usedPrefetch
+          ? host.reuse ? host.reuse(early.promise, url.href, { signal }) : early.promise
+          : host.fetch(url.href, { signal }))
       } catch (err) {
         failure = err
       } finally {

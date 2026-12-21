@@ -67,6 +67,8 @@ export interface PreparedPage {
 
 export interface NavigatorHost<Fetched = unknown> {
   fetch(href: string, options: { signal?: AbortSignal; prefetch?: boolean }): Promise<Fetched>
+  /** A navigation's answer built on its hover prefetch (the promise fetch() returned with `prefetch: true`). Default: the prefetch as is. */
+  reuse?(prefetched: Promise<Fetched>, href: string, options: { signal?: AbortSignal }): Promise<Fetched>
   prepare(fetched: Fetched, url: URL): PreparedPage | { reason: string; update?: boolean; status?: number; retryAfter?: string | null }
   report?(event: { type: string; url?: string; [key: string]: unknown }): void
   start?(): void
