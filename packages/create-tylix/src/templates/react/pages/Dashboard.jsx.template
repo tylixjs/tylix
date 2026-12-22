@@ -12,6 +12,7 @@ import PageLoading from '../components/PageLoading'
 import { useAuth } from '@tylix/react'
 import PageLoading from '../components/PageLoading'
 // @endif
+import PasskeyList from '../components/PasskeyList'
 import { RequireAuth } from '@tylix/react'
 import { RedirectToLogin } from '../components/Redirects'
 // @if posts
@@ -47,6 +48,8 @@ function Dashboard() {
           <p className="text-sm font-semibold">GET /api/me</p>
         </div>
       </div>
+
+      <PasskeyList />
       {/* @if posts */}
 
       <Posts />

@@ -2,6 +2,7 @@ page Login
 
 import { IconCheck } from "tylix-icons"
 import OAuthButtons from "./components/OAuthButtons"
+import PasskeyButton from "./components/PasskeyButton"
 
 title "Log in"
 
@@ -177,6 +178,8 @@ template
           >
             {{ submitting ? 'Logging in…' : 'Log in' }}
           </button>
+
+          <PasskeyButton returnTo="{{ '/dashboard' }}" />
 
           <p class="text-sm text-muted text-center mt-6">
             Need an account? <a href="/register" class="tx-link">Sign up</a>

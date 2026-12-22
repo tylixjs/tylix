@@ -9,6 +9,7 @@ import { useRoute, useRouter } from '@tylix/router/vue'
 import { useAuth, useHydrated } from '@tylix/vue'
 import { nextPath } from '../router'
 import OAuthButtons from '../components/OAuthButtons.vue'
+import PasskeyButton from '../components/PasskeyButton.vue'
 import { firstError } from '@tylix/shared/validation'
 import { validateLogin } from '../../validators/AuthValidator'
 
@@ -102,6 +103,8 @@ const hydrated = useHydrated()
           >
             {{ submitting ? 'Logging in…' : 'Log in' }}
           </button>
+
+          <PasskeyButton @signed-in="router.replace(nextPath(route.query.next))" />
 
           <p class="text-sm text-muted text-center mt-6">
             Need an account? <RouterLink to="/register" class="tx-link">Sign up</RouterLink>

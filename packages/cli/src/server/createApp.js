@@ -96,6 +96,9 @@ const PACKAGE_ASSET_ROUTES = [
   //   import { createPdf } from '/_tylix/pdf/index.js'
   { prefix: '/_tylix/pdf/', pkg: ['@tylix', 'pdf'], dir: 'src' },
   { prefix: '/_tylix/excel/', pkg: ['@tylix', 'excel'], dir: 'src' },
+  // Passkeys and sessions (the browser client only, not the server's code):
+  //   import { createAuthClient } from '/_tylix/auth/client.js'
+  { prefix: '/_tylix/auth/', pkg: ['@tylix', 'auth'], dir: 'src/client' },
 ]
 
 // Maps a URL to a file inside one of PACKAGE_ASSET_ROUTES, or null when

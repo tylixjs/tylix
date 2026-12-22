@@ -1,0 +1,107 @@
+component PasskeyList
+
+import { IconFingerprint } from "tylix-icons"
+
+state
+  passkeys: []
+  supported: false
+  busy: false
+  error: ""
+
+action
+  messageFor(err) {
+    // Closing the browser's dialog is not a failure: say nothing.
+    if ["NotAllowedError", "AbortError"].includes(err.name) {
+      return ""
+    }
+    if err.name is "InvalidStateError" {
+      return "This device already has a passkey for your account."
+    }
+    if err.name is "SecurityError" {
+      return "Passkeys only work over HTTPS (or on localhost), at the address in APP_URL."
+    }
+    if err.status {
+      return err.message
+    }
+    return "That didn't work. Check your connection and try again."
+  }
+
+  formatDate(value) {
+    return value ? new Date(value).toLocaleDateString() : ""
+  }
+
+  async load() {
+    const result = await useApi("/api/auth/passkeys")
+    if result.ok {
+      this.passkeys = result.data.passkeys
+    } else {
+      this.error = result.error ?? "Couldn't load your passkeys."
+    }
+  }
+
+  async add() {
+    if this.busy {
+      return null
+    }
+    this.busy = true
+    this.error = ""
+    try {
+      // The browser half of passkeys: it asks the device for a new one, and
+      // sends it to AuthController's addPasskey.
+      const { createAuthClient } = await import("/_tylix/auth/client.js")
+      await createAuthClient().addPasskey()
+      await this.load()
+    } catch (err) {
+      this.error = this.messageFor(err)
+    }
+    this.busy = false
+  }
+
+  async removePasskey(passkey) {
+    this.error = ""
+    const result = await useApi(`/api/auth/passkeys/${passkey.id}`, { method: "DELETE" })
+    if not result.ok {
+      this.error = result.error ?? "Couldn't remove that passkey."
+    }
+    await this.load()
+  }
+
+onMount
+  async {
+    this.supported = Boolean(window.PublicKeyCredential)
+    await this.load()
+  }
+
+template
+  <section class="mb-12">
+    <div class="flex items-center justify-between gap-4 mb-5">
+      <div>
+        <h2 class="text-lg font-semibold tracking-tight">Passkeys</h2>
+        <p class="text-sm text-muted">Sign in with your fingerprint, face or device PIN.</p>
+      </div>
+{{#if supported}}
+      <button type="button" onclick="{{ add() }}" disabled="{{ busy }}" class="tx-btn tx-btn-outline tx-btn-sm shrink-0">
+        {{ busy ? 'Waiting for your device…' : 'Add a passkey' }}
+      </button>
+{{/if}}
+    </div>
+{{#if error}}
+    <p role="alert" class="text-sm text-coral mb-3">{{ error }}</p>
+{{/if}}
+{{#if passkeys.length > 0}}
+    <div class="tx-panel divide-y divide-line" data-testid="passkeys">
+{{#each passkey in passkeys}}
+      <div class="flex items-center gap-4 p-4">
+        <IconFingerprint class="w-4 h-4 text-mint shrink-0" />
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-semibold truncate">{{ passkey.name }}</p>
+          <p class="text-xs text-muted">Added {{ formatDate(passkey.createdAt) }}</p>
+        </div>
+        <button type="button" onclick="{{ removePasskey(passkey) }}" class="text-sm text-muted hover:text-coral px-2 py-1 transition-colors">Remove</button>
+      </div>
+{{/each}}
+    </div>
+{{#else}}
+    <p class="text-sm text-muted">{{ supported ? 'No passkeys yet.' : 'This browser has no passkeys.' }}</p>
+{{/if}}
+  </section>

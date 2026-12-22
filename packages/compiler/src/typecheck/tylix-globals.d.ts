@@ -1,3 +1,7 @@
+// Packages the server serves to the browser, imported by URL:
+//   const { createPdf } = await import('/_tylix/pdf/index.js')
+declare module '/_tylix/*'
+
 // Present on failed requests only when the server runs with APP_DEBUG=true.
 interface TylixDebugInfo {
   status: number

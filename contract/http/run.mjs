@@ -522,6 +522,15 @@ const CASES = [
       file(r, 'application/javascript', fs.readFileSync(path.join(root, 'packages', 'charts', 'src', 'index.js')))
     },
   },
+  {
+    // The browser client only: the rest of @tylix/auth stays on the server.
+    id: 'http.static.package-subfolder',
+    req: { path: '/_tylix/auth/client.js' },
+    expect: (r) => {
+      file(r, 'application/javascript', fs.readFileSync(path.join(root, 'packages', 'auth', 'src', 'client', 'client.js')))
+    },
+  },
+  { id: 'http.static.package-subfolder-traversal', req: { path: '/_tylix/auth/..%2Findex.js' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
   { id: 'http.static.package-traversal', req: { path: '/_tylix/charts/..%2F..%2Fpackage.json' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
 
   // Caching: ETag, 304, ?v= versions

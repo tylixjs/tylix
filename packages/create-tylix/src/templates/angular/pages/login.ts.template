@@ -5,6 +5,7 @@ import { injectAuth, injectHydrated, nextPath } from '@tylix/angular/core'
 import { firstError } from '@tylix/shared/validation'
 import { validateLogin } from '../../validators/AuthValidator'
 import { OAuthButtons } from '../components/oauth-buttons'
+import { PasskeyButton } from '../components/passkey-button'
 
 // Signed-in visitors go on to where they were headed (router).
 export const meta = { guest: true }
@@ -14,7 +15,7 @@ const inputClass =
 
 @Component({
   selector: 'app-login',
-  imports: [FormsModule, OAuthButtons],
+  imports: [FormsModule, OAuthButtons, PasskeyButton],
   template: `
     <div class="flex items-center justify-center px-6 py-16">
       <div class="tx-auth tx-glow">
@@ -63,6 +64,8 @@ const inputClass =
               {{ submitting() ? 'Logging in…' : 'Log in' }}
             </button>
 
+            <app-passkey-button (signedIn)="goOn()" />
+
             <p class="text-sm text-muted text-center mt-6">
               Need an account? <a href="/register" class="tx-link">Sign up</a>
             </p>
@@ -101,6 +104,11 @@ export default class Login {
   // The same rules the API checks (app/validators/AuthValidator).
   private validate() {
     return firstError(validateLogin({ email: this.email(), password: this.password() }))
+  }
+
+  // After a passkey sign-in; the password form does the same in submit().
+  protected goOn() {
+    return this.router.replace(nextPath(this.next()))
   }
 
   protected async submit() {

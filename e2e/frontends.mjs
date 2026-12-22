@@ -15,10 +15,12 @@
 //   dev         parity.mjs --ssr   auth, routing, API, SSR, hydration
 //               hot-reload.mjs     saved files reach the open tab
 //               error-pages.mjs    error boundary, 404/400/500 pages
+//               passkeys.mjs       add, sign in with and remove a passkey
 //               dev-tools.mjs      native only: tylix check, compile error
 //                                  locations, runtime overlay, DevTools panel
 //   production  tylix build, then tylix start with two workers:
 //               parity.mjs --ssr --existing (the account from the dev run)
+//               passkeys.mjs
 //               error-pages.mjs --production
 //
 // With --backend rust or go (hosted frontends only), the app is scaffolded
@@ -250,7 +252,12 @@ async function runFrontend(frontend, index) {
       const parity = await check('parity.mjs', [base(devPort), ...ssrArgs], { log })
       record('dev parity', parity.ok)
       account = /account: (\S+)/.exec(parity.output)?.[1] ?? null
+    } else {
+      // The native pages' account, for the passkey checks.
+      const secret = /^AUTH_SECRET=(.+)$/m.exec(fs.readFileSync(path.join(appDir, '.env'), 'utf8'))?.[1].trim()
+      account = await createAccount(base(devPort), secret)
     }
+    if (account) record('dev passkeys', (await check('passkeys.mjs', [base(devPort), account], { log })).ok)
     record('dev hot reload', (await check('hot-reload.mjs', [appDir, base(devPort)], { log })).ok)
     // --keep: the throwing page and the abort() route file stay, so the
     // production build has them.
@@ -272,7 +279,7 @@ async function runFrontend(frontend, index) {
     if (!built) console.log(`    ✘ build failed (see ${log})`)
     else {
       console.log(`  tylix start --workers 2 on :${prodPort}`)
-      const env = { NODE_ENV: 'production', AUTH_SECRET: `e2e-${Date.now()}-${Math.random()}`, APP_DEBUG: 'false' }
+      const env = { NODE_ENV: 'production', AUTH_SECRET: `e2e-${Date.now()}-${Math.random()}`, APP_DEBUG: 'false', APP_URL: base(prodPort) }
       if (compiled) {
         // A fresh database each run: the account is made below.
         const migrated = (await run(process.execPath, [path.join(appDir, 'node_modules', '@tylix', 'cli', 'src', 'index.js'), 'migrate:fresh', '--force'], { cwd: appDir, log })) === 0
@@ -298,6 +305,7 @@ async function runFrontend(frontend, index) {
             if (account) record('production parity', (await check('parity.mjs', [base(prodPort), ...ssrArgs, '--existing', account], { log })).ok)
             else record(`production parity (no account from the ${compiled ? 'API' : 'dev run'})`, false)
           }
+          if (account) record('production passkeys', (await check('passkeys.mjs', [base(prodPort), account], { log })).ok)
           record('production error pages', (await check('error-pages.mjs', [appDir, base(prodPort), '--production'], { log })).ok)
         } finally {
           await prod.stop()

@@ -1,0 +1,46 @@
+<script setup__LANG__>
+import { computed, ref } from 'vue'
+import { IconFingerprint } from 'tylix-icons/vue'
+import { useAuth, useHydrated } from '@tylix/vue'
+import { passkeysService } from '../services/passkeys'
+
+// "Sign in with a passkey", for the login page. Only browsers that have
+// passkeys show it; people add one on the dashboard (PasskeyList).
+// @if ts
+const emit = defineEmits<{ 'signed-in': [] }>()
+// @endif
+// @if !ts
+const emit = defineEmits(['signed-in'])
+// @endif
+
+const { reload } = useAuth()
+const hydrated = useHydrated()
+const supported = computed(() => hydrated.value && passkeysService.supported())
+const error = ref('')
+const busy = ref(false)
+
+async function signIn() {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  const result = await passkeysService.signIn()
+  if (result.ok) {
+    // The session is in the cookies now: read who it belongs to.
+    await reload()
+    emit('signed-in')
+    return
+  }
+  busy.value = false
+  error.value = result.error
+}
+</script>
+
+<template>
+  <template v-if="supported">
+    <button type="button" :disabled="busy" class="tx-btn tx-btn-outline tx-btn-block mt-3" @click="signIn">
+      <IconFingerprint class="w-4 h-4" />
+      {{ busy ? 'Waiting for your device…' : 'Sign in with a passkey' }}
+    </button>
+    <p v-if="error" role="alert" class="text-sm text-coral mt-3">{{ error }}</p>
+  </template>
+</template>

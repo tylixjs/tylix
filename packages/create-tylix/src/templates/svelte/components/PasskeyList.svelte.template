@@ -1,0 +1,90 @@
+<script__LANG__>
+  import { onMount } from 'svelte'
+  import { IconFingerprint } from 'tylix-icons/svelte'
+  import { passkeysService } from '../services/passkeys'
+  // @if ts
+  import type { PasskeyInfo } from '../services/passkeys'
+  // @endif
+
+  // The account's passkeys: add one for this device, or remove one that is
+  // gone. The password keeps working either way.
+  // @if ts
+  let passkeys = $state<PasskeyInfo[]>([])
+  // @endif
+  // @if !ts
+  let passkeys = $state([])
+  // @endif
+  let supported = $state(false)
+  let error = $state('')
+  let busy = $state(false)
+
+  async function load() {
+    const result = await passkeysService.list()
+    if (result.ok) passkeys = result.data
+    else error = result.error
+  }
+
+  onMount(() => {
+    supported = passkeysService.supported()
+    load()
+  })
+
+  async function add() {
+    if (busy) return
+    busy = true
+    error = ''
+    const result = await passkeysService.add()
+    busy = false
+    if (result.ok) await load()
+    else error = result.error
+  }
+
+  // @if ts
+  async function remove(id: PasskeyInfo['id']) {
+  // @endif
+  // @if !ts
+  async function remove(id) {
+  // @endif
+    error = ''
+    const result = await passkeysService.remove(id)
+    if (!result.ok) error = result.error
+    await load()
+  }
+</script>
+
+<section class="mb-12">
+  <div class="flex items-center justify-between gap-4 mb-4">
+    <div>
+      <h2 class="text-xl font-semibold tracking-tight">Passkeys</h2>
+      <p class="text-sm text-muted mt-1">Sign in with your fingerprint, face or device PIN.</p>
+    </div>
+    {#if supported}
+      <button type="button" onclick={add} disabled={busy} class="tx-btn tx-btn-outline tx-btn-sm shrink-0">
+        {busy ? 'Waiting for your device…' : 'Add a passkey'}
+      </button>
+    {/if}
+  </div>
+  {#if error}
+    <p role="alert" class="text-sm text-coral mb-3">{error}</p>
+  {/if}
+  {#if passkeys.length > 0}
+    <ul class="tx-panel divide-y divide-line" data-testid="passkeys">
+      {#each passkeys as passkey (passkey.id)}
+        <li class="flex items-center gap-4 p-4">
+          <IconFingerprint class="w-4 h-4 text-mint shrink-0" />
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-semibold truncate">{passkey.name}</p>
+            {#if passkey.createdAt}
+              <p class="text-xs text-muted">Added {new Date(passkey.createdAt).toLocaleDateString()}</p>
+            {/if}
+          </div>
+          <button type="button" onclick={() => remove(passkey.id)} class="text-sm text-muted hover:text-coral transition-colors">
+            Remove
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {:else}
+    <p class="text-sm text-muted">{supported ? 'No passkeys yet.' : "This browser doesn't have passkeys."}</p>
+  {/if}
+</section>

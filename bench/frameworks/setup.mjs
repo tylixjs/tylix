@@ -2,17 +2,23 @@
 //
 //   tylix     the HTTP contract fixture (contract/http/fixture), built with
 //             `tylix build`; served by Node (`tylix start`), Rust and Go
-//   laravel   Laravel 12 (composer create-project), cached for production
-//             (`php artisan optimize`), served by Apache httpd + PHP-FPM
+//   laravel-php   Laravel 13 (composer create-project), cached for
+//             production (`php artisan optimize`), served by Apache httpd +
+//             PHP-FPM
+//   laravel-go    Laravel for Go (beta): the laravel/go application skeleton
+//             at a fixed commit, `go build`
+//   laravel-rust  Laravel for Rust (beta): the laravel/rust application
+//             skeleton at a fixed commit, `cargo build --release`
 //   adonis    AdonisJS 6 (create-adonisjs 2, slim kit) with @adonisjs/static,
 //             built with `node ace build`
 //
 // Every app gets the same public/ files and a GET /api/conformance/small
 // route answering {"ok":true}. Run it again after changing Tylix: the
-// Tylix build and the Rust and Go binaries are always rebuilt; Laravel and
-// Adonis are created once.
+// Tylix build and the Rust and Go binaries are always rebuilt; the Laravel
+// and Adonis apps are created once.
 //
 //   node bench/frameworks/setup.mjs
+//   node bench/frameworks/setup.mjs tylix laravel-go     # only these
 import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -102,7 +108,7 @@ function setupTylix() {
   run('go', ['build', '-o', path.join(here, 'bin', 'load'), '.'], { cwd: path.join(here, 'load') })
 }
 
-// ---- Laravel --------------------------------------------------------------
+// ---- Laravel (PHP) --------------------------------------------------------------
 
 const LARAVEL_API_ROUTES = `<?php
 
@@ -111,12 +117,12 @@ use Illuminate\\Support\\Facades\\Route;
 Route::get('/conformance/small', fn () => ['ok' => true]);
 `
 
-function setupLaravel() {
-  const dir = path.join(apps, 'laravel')
+function setupLaravelPhp() {
+  const dir = path.join(apps, 'laravel-php')
   if (!fs.existsSync(path.join(dir, 'artisan'))) {
     // --no-install: the dependencies come next, without the dev ones
     // (PHPUnit, Pint), with a retry for downloads cut short.
-    run('composer', ['create-project', '--no-interaction', '--no-install', '--no-scripts', 'laravel/laravel', 'laravel', '12.*'], { cwd: apps })
+    run('composer', ['create-project', '--no-interaction', '--no-install', '--no-scripts', 'laravel/laravel', 'laravel-php', '13.*'], { cwd: apps })
   }
   for (let attempt = 1; !fs.existsSync(path.join(dir, 'vendor', 'laravel', 'framework')); attempt++) {
     try {
@@ -146,6 +152,79 @@ function setupLaravel() {
   run('php', ['artisan', 'optimize'], { cwd: dir })
 }
 
+// ---- Laravel for Go and Rust ----------------------------------------------
+
+// The application skeletons `laravel new --go` / `--rust` start from, at the
+// commits that were current for the published results. Both frameworks are
+// betas; move these with the versions in README.md.
+const SKELETONS = {
+  'laravel-go': { repo: 'https://github.com/laravel/go.git', commit: 'a6a3e56804f5d859f2eaf0624b358808994db7b8' },
+  'laravel-rust': { repo: 'https://github.com/laravel/rust.git', commit: '8b885b91778d23800fe3cc73508d0e48315ad3b5' },
+}
+
+function checkoutSkeleton(name) {
+  const dir = path.join(apps, name)
+  if (fs.existsSync(path.join(dir, '.env.example'))) return dir
+  const { repo, commit } = SKELETONS[name]
+  fs.mkdirSync(dir, { recursive: true })
+  run('git', ['init', '-q'], { cwd: dir })
+  run('git', ['fetch', '-q', '--depth', '1', repo, commit], { cwd: dir })
+  run('git', ['checkout', '-q', 'FETCH_HEAD'], { cwd: dir })
+  // Only the files: no repository inside this one, and no instructions for
+  // coding agents working in the Tylix tree.
+  for (const extra of ['.git', '.github', '.agents', 'AGENTS.md', 'CLAUDE.md']) fs.rmSync(path.join(dir, extra), { recursive: true, force: true })
+  return dir
+}
+
+function edit(file, from, to) {
+  const source = fs.readFileSync(file, 'utf8')
+  if (source.includes(to)) return
+  if (!source.includes(from)) throw new Error(`${file}: ${JSON.stringify(from)} not found`)
+  fs.writeFileSync(file, source.replace(from, to))
+}
+
+// Production settings from Laravel's deployment docs, on SQLite as the PHP
+// app is. Neither measured route touches the database.
+function writeLaravelEnv(dir, database) {
+  const file = path.join(dir, '.env')
+  const key = /^APP_KEY=(\S+)/m.exec(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '')?.[1] ?? `base64:${crypto.randomBytes(32).toString('base64')}`
+  const settings = { APP_ENV: 'production', APP_DEBUG: 'false', APP_KEY: key, LOG_LEVEL: 'error', ...database }
+  let env = fs.readFileSync(path.join(dir, '.env.example'), 'utf8')
+  for (const [name, value] of Object.entries(settings)) {
+    const line = new RegExp(`^${name}=.*$`, 'm')
+    env = line.test(env) ? env.replace(line, `${name}=${value}`) : `${env}${name}=${value}\n`
+  }
+  fs.writeFileSync(file, env)
+}
+
+function setupLaravelGo() {
+  const dir = checkoutSkeleton('laravel-go')
+  edit(path.join(dir, 'bootstrap', 'app.go'), '"go.laravel.com/db/postgres"', '"go.laravel.com/db/sqlite"')
+  edit(path.join(dir, 'bootstrap', 'app.go'), 'postgres.Driver', 'sqlite.Driver')
+  edit(
+    path.join(dir, 'routes', 'api.go'),
+    '\troute.Get("/version", version)\n',
+    '\troute.Get("/version", version)\n\troute.Get("/conformance/small", func(*web.Request) *web.Response { return web.JSON(map[string]bool{"ok": true}) })\n',
+  )
+  writeLaravelEnv(dir, { DATABASE_URL: 'sqlite:storage/database.sqlite' })
+  writeShared(path.join(dir, 'public'))
+  run('go', ['mod', 'tidy'], { cwd: dir })
+  run('go', ['build', '-o', 'app', '.'], { cwd: dir })
+}
+
+function setupLaravelRust() {
+  const dir = checkoutSkeleton('laravel-rust')
+  edit(path.join(dir, 'Cargo.toml'), '"database-postgres"', '"database-sqlite"')
+  edit(
+    path.join(dir, 'src', 'routes', 'api.rs'),
+    'json!({ "laravel": laravel::VERSION })));\n',
+    'json!({ "laravel": laravel::VERSION })));\n    route.get("/conformance/small", async || Json(json!({ "ok": true })));\n',
+  )
+  writeLaravelEnv(dir, { DB_CONNECTION: 'sqlite', DATABASE_URL: 'sqlite://storage/app/database.sqlite?mode=rwc' })
+  writeShared(path.join(dir, 'public'))
+  run('cargo', ['build', '--release'], { cwd: dir })
+}
+
 // ---- AdonisJS -------------------------------------------------------------
 
 const ADONIS_ROUTES = `import router from '@adonisjs/core/services/router'
@@ -173,7 +252,9 @@ if (import.meta.url !== pathToFileURL(process.argv[1]).href) {
   // Imported by run.mjs for TYLIX_ENV: nothing to set up.
 } else {
 if (!only.length || only.includes('tylix')) setupTylix()
-if (!only.length || only.includes('laravel')) setupLaravel()
+if (!only.length || only.includes('laravel-php')) setupLaravelPhp()
+if (!only.length || only.includes('laravel-go')) setupLaravelGo()
+if (!only.length || only.includes('laravel-rust')) setupLaravelRust()
 if (!only.length || only.includes('adonis')) setupAdonis()
 console.log('\nReady: node bench/frameworks/run.mjs')
 }

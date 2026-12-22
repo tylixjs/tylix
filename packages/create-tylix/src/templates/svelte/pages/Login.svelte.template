@@ -8,6 +8,7 @@
   import { useRouter, useSearch } from '@tylix/router/svelte'
   import { nextPath } from '../router'
   import OAuthButtons from '../components/OAuthButtons.svelte'
+  import PasskeyButton from '../components/PasskeyButton.svelte'
   import { firstError } from '@tylix/shared/validation'
   import { validateLogin } from '../../validators/AuthValidator'
 
@@ -113,6 +114,8 @@
         >
           {submitting ? 'Logging in…' : 'Log in'}
         </button>
+
+        <PasskeyButton onSignedIn={() => router.replace(nextPath($search.next))} />
 
         <p class="text-sm text-muted text-center mt-6">
           Need an account? <a href="/register" class="tx-link">Sign up</a>

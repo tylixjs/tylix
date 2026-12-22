@@ -1,0 +1,64 @@
+component PasskeyButton
+
+import { IconFingerprint } from "tylix-icons"
+
+props
+  returnTo: string
+
+state
+  supported: false
+  busy: false
+  error: ""
+
+action
+  messageFor(err) {
+    // Closing the browser's dialog is not a failure: say nothing.
+    if ["NotAllowedError", "AbortError"].includes(err.name) {
+      return ""
+    }
+    if err.name is "SecurityError" {
+      return "Passkeys only work over HTTPS (or on localhost), at the address in APP_URL."
+    }
+    if err.status {
+      return err.message
+    }
+    return "That didn't work. Check your connection and try again."
+  }
+
+  async signIn() {
+    if this.busy {
+      return null
+    }
+    this.busy = true
+    this.error = ""
+    try {
+      // The browser half of passkeys: it asks the device to sign, and sends
+      // the answer to AuthController's passkeyLogin.
+      const { createAuthClient } = await import("/_tylix/auth/client.js")
+      await createAuthClient().signInWithPasskey()
+      window.location.href = this.returnTo or "/dashboard"
+    } catch (err) {
+      this.error = this.messageFor(err)
+      this.busy = false
+    }
+  }
+
+onMount
+  {
+    // Only browsers that have passkeys show the button; people add one on
+    // the dashboard (PasskeyList).
+    this.supported = Boolean(window.PublicKeyCredential)
+  }
+
+template
+  <div>
+{{#if supported}}
+    <button type="button" onclick="{{ signIn() }}" disabled="{{ busy }}" class="tx-btn tx-btn-outline tx-btn-block mt-3">
+      <IconFingerprint class="w-4 h-4" />
+      {{ busy ? 'Waiting for your device…' : 'Sign in with a passkey' }}
+    </button>
+{{/if}}
+{{#if error}}
+    <p role="alert" class="text-sm text-coral mt-3">{{ error }}</p>
+{{/if}}
+  </div>

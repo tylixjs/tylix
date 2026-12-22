@@ -54,6 +54,7 @@ export interface Auth {
   getState(): AuthState
   subscribe(listener: (state: AuthState) => void): () => void
   init(): Promise<void>
+  /** Asks the server who is logged in, e.g. after signing in with a passkey. Tells other tabs about a new session. */
   reload(): Promise<void>
   login(email: string, password: string): Promise<ApiResult<{ user: TylixUser }>>
   register(details: RegisterDetails): Promise<ApiResult<{ user: TylixUser; message: string }>>

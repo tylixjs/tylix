@@ -101,3 +101,8 @@ action {
   }
 }`)
 })
+test('packages served to the browser import by their /_tylix/ URL', () => {
+  assertClean(`action { async f() { const { createAuthClient } = await import("/_tylix/auth/client.js"); return createAuthClient() } }`)
+  const { diagnostics } = check(`action { async f() { return import("/nowhere/client.js") } }`)
+  assert.equal(diagnostics.length, 1)
+})

@@ -90,7 +90,7 @@ export function createAuth({
         // now stale, and init() must not bring it back.
         guest()
         initPromise = Promise.resolve()
-      } else if (type === 'login') reload()
+      } else if (type === 'login') recheck()
     }
   }
 
@@ -159,9 +159,20 @@ export function createAuth({
     }
   }
 
-  function reload() {
+  function recheck() {
     initPromise = fetchMe().then(() => undefined)
     return initPromise
+  }
+
+  // Asks the server who is logged in. After a sign-in that didn't go
+  // through login() (a passkey), other tabs hear of it as they do of one.
+  async function reload() {
+    const before = state.status
+    await recheck()
+    if (before !== 'authenticated' && state.status === 'authenticated') {
+      loggedInAt = Date.now()
+      announce('login')
+    }
   }
 
   async function login(email, password) {

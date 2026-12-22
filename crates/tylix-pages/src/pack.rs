@@ -39,6 +39,7 @@ pub const PACKAGE_MOUNTS: &[(&str, &str, &str)] = &[
     ("/_tylix/charts/", "charts", "src"),
     ("/_tylix/pdf/", "pdf", "src"),
     ("/_tylix/excel/", "excel", "src"),
+    ("/_tylix/auth/", "auth", "src/client"),
 ];
 
 // Files that are already compressed: stored as they are.

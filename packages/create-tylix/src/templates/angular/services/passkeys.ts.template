@@ -1,0 +1,39 @@
+import { createAuthClient, passkeysSupported } from '@tylix/auth/client'
+import type { PasskeyInfo } from '@tylix/auth/client'
+
+// Passkeys: signing in with a fingerprint, a face or the device's PIN. The
+// server side is AuthController's passkey methods. A passkey belongs to the
+// host name in APP_URL, and browsers want HTTPS for them (or localhost).
+
+export type { PasskeyInfo }
+
+export type PasskeyResult<T> = { ok: true; data: T; error: '' } | { ok: false; data: null; error: string }
+
+const client = createAuthClient()
+
+// What to show for a failed attempt. Closing the browser's dialog is not a
+// failure: it says nothing.
+function messageFor(err: unknown): string {
+  const { name, status, message } = err as { name?: string; status?: number; message?: string }
+  if (name === 'NotAllowedError' || name === 'AbortError') return ''
+  if (name === 'InvalidStateError') return 'This device already has a passkey for your account.'
+  if (name === 'SecurityError') return 'Passkeys only work over HTTPS (or on localhost), at the address in APP_URL.'
+  return (status && message) || "That didn't work. Check your connection and try again."
+}
+
+async function attempt<T>(run: () => Promise<T>): Promise<PasskeyResult<T>> {
+  try {
+    return { ok: true, data: await run(), error: '' }
+  } catch (err) {
+    return { ok: false, data: null, error: messageFor(err) }
+  }
+}
+
+// Each call resolves to { ok, data, error } and never throws.
+export const passkeysService = {
+  supported: passkeysSupported,
+  signIn: () => attempt(() => client.signInWithPasskey()),
+  list: () => attempt(() => client.passkeys()),
+  add: (name?: string) => attempt(() => client.addPasskey(name)),
+  remove: (id: PasskeyInfo['id']) => attempt(() => client.removePasskey(id)),
+}

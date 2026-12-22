@@ -1,0 +1,46 @@
+import { Component, computed, output, signal } from '@angular/core'
+import { IconFingerprint } from 'tylix-icons/angular'
+import { injectAuth, injectHydrated } from '@tylix/angular/core'
+import { passkeysService } from '../services/passkeys'
+
+// "Sign in with a passkey", for the login page. Only browsers that have
+// passkeys show it; people add one on the dashboard (PasskeyList).
+@Component({
+  selector: 'app-passkey-button',
+  imports: [IconFingerprint],
+  template: `
+    @if (supported()) {
+      <button type="button" [disabled]="busy()" class="tx-btn tx-btn-outline tx-btn-block mt-3" (click)="signIn()">
+        <icon-fingerprint class="w-4 h-4" />
+        {{ busy() ? 'Waiting for your device…' : 'Sign in with a passkey' }}
+      </button>
+      @if (error()) {
+        <p role="alert" class="text-sm text-coral mt-3">{{ error() }}</p>
+      }
+    }
+  `,
+})
+export class PasskeyButton {
+  readonly signedIn = output<void>()
+
+  private readonly auth = injectAuth()
+  private readonly hydrated = injectHydrated()
+  protected readonly supported = computed(() => this.hydrated() && passkeysService.supported())
+  protected readonly error = signal('')
+  protected readonly busy = signal(false)
+
+  protected async signIn() {
+    if (this.busy()) return
+    this.busy.set(true)
+    this.error.set('')
+    const result = await passkeysService.signIn()
+    if (result.ok) {
+      // The session is in the cookies now: read who it belongs to.
+      await this.auth.reload()
+      this.signedIn.emit()
+      return
+    }
+    this.busy.set(false)
+    this.error.set(result.error)
+  }
+}

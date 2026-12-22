@@ -1,0 +1,85 @@
+import { Component, afterNextRender, signal } from '@angular/core'
+import { DatePipe } from '@angular/common'
+import { IconFingerprint } from 'tylix-icons/angular'
+import { passkeysService } from '../services/passkeys'
+import type { PasskeyInfo } from '../services/passkeys'
+
+// The account's passkeys: add one for this device, or remove one that is
+// gone. The password keeps working either way.
+@Component({
+  selector: 'app-passkey-list',
+  imports: [DatePipe, IconFingerprint],
+  template: `
+    <section class="mb-12">
+      <div class="flex items-center justify-between gap-4 mb-4">
+        <div>
+          <h2 class="text-xl font-semibold tracking-tight">Passkeys</h2>
+          <p class="text-sm text-muted mt-1">Sign in with your fingerprint, face or device PIN.</p>
+        </div>
+        @if (supported()) {
+          <button type="button" [disabled]="busy()" class="tx-btn tx-btn-outline tx-btn-sm shrink-0" (click)="add()">
+            {{ busy() ? 'Waiting for your device…' : 'Add a passkey' }}
+          </button>
+        }
+      </div>
+      @if (error()) {
+        <p role="alert" class="text-sm text-coral mb-3">{{ error() }}</p>
+      }
+      @if (passkeys().length > 0) {
+        <ul class="tx-panel divide-y divide-line" data-testid="passkeys">
+          @for (passkey of passkeys(); track passkey.id) {
+            <li class="flex items-center gap-4 p-4">
+              <icon-fingerprint class="w-4 h-4 text-mint shrink-0" />
+              <div class="flex-1 min-w-0">
+                <p class="text-sm font-semibold truncate">{{ passkey.name }}</p>
+                @if (passkey.createdAt) {
+                  <p class="text-xs text-muted">Added {{ passkey.createdAt | date }}</p>
+                }
+              </div>
+              <button type="button" class="text-sm text-muted hover:text-coral transition-colors" (click)="remove(passkey.id)">Remove</button>
+            </li>
+          }
+        </ul>
+      } @else {
+        <p class="text-sm text-muted">{{ supported() ? 'No passkeys yet.' : "This browser doesn't have passkeys." }}</p>
+      }
+    </section>
+  `,
+})
+export class PasskeyList {
+  protected readonly passkeys = signal<PasskeyInfo[]>([])
+  protected readonly supported = signal(false)
+  protected readonly error = signal('')
+  protected readonly busy = signal(false)
+
+  constructor() {
+    // Browser only: the server render has no device to ask.
+    afterNextRender(() => {
+      this.supported.set(passkeysService.supported())
+      this.load()
+    })
+  }
+
+  private async load() {
+    const result = await passkeysService.list()
+    if (result.ok) this.passkeys.set(result.data)
+    else this.error.set(result.error)
+  }
+
+  protected async add() {
+    if (this.busy()) return
+    this.busy.set(true)
+    this.error.set('')
+    const result = await passkeysService.add()
+    this.busy.set(false)
+    if (result.ok) await this.load()
+    else this.error.set(result.error)
+  }
+
+  protected async remove(id: PasskeyInfo['id']) {
+    this.error.set('')
+    const result = await passkeysService.remove(id)
+    if (!result.ok) this.error.set(result.error)
+    await this.load()
+  }
+}

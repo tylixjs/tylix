@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearch } from '@tylix/router/react'
 import { useAuth, useHydrated } from '@tylix/react'
 import { nextPath } from '../router'
 import OAuthButtons from '../components/OAuthButtons'
+import PasskeyButton from '../components/PasskeyButton'
 import { firstError } from '@tylix/shared/validation'
 import { validateLogin } from '../../validators/AuthValidator'
 
@@ -132,6 +133,8 @@ export default function Login() {
             >
               {submitting ? 'Logging in…' : 'Log in'}
             </button>
+
+            <PasskeyButton onSignedIn={() => navigate(next, { replace: true })} />
 
             <p className="text-sm text-muted text-center mt-6">
               Need an account?{' '}

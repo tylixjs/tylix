@@ -1,7 +1,7 @@
 // Renders the comparison video from results.json:
 //
 //   node bench/frameworks/video/render.mjs [--results ../results.json]
-//        [--out tylix-vs-laravel-adonis.mp4] [--fps 30] [--chromium path]
+//        [--out tylix-laravel-adonis.mp4] [--fps 30] [--chromium path]
 //        [--stills 3,12.5,40 --stills-dir dir]   (PNG frames at those times)
 //
 // Each frame is drawn by scene.js on a canvas in headless Chromium
@@ -21,7 +21,7 @@ const args = process.argv.slice(2)
 const flag = (name, fallback) => (args.includes(`--${name}`) ? args[args.indexOf(`--${name}`) + 1] : fallback)
 
 const resultsFile = path.resolve(flag('results', path.join(here, '..', 'results.json')))
-const out = path.resolve(flag('out', path.join(here, 'tylix-vs-laravel-adonis.mp4')))
+const out = path.resolve(flag('out', path.join(here, 'tylix-laravel-adonis.mp4')))
 const fps = Number(flag('fps', 30))
 const chromium = flag('chromium', ['/usr/bin/chromium-browser', '/usr/bin/chromium', '/usr/bin/google-chrome'].find((p) => fs.existsSync(p)))
 
@@ -32,6 +32,16 @@ const machineLine = fs.existsSync(resultsFile.replace(/\.json$/, '.md'))
   ? /^Machine: ([^,]+)/m.exec(fs.readFileSync(resultsFile.replace(/\.json$/, '.md'), 'utf8'))?.[1]
   : null
 if (machineLine) data.machine = `${machineLine.replace(/\(R\)|\(TM\)|CPU @ [\d.]+GHz/g, '').replace(/\s+/g, ' ').trim()} laptop, 2 cores / 4 threads`
+data.machine ??= `${os.cpus()[0].model}`
+data.tylix = /Tylix ([\d.]+)/.exec(data.info['tylix-node'].version)[1]
+// How each server ran, from the versions the results were measured with.
+const version = (name, pattern) => pattern.exec(data.info[name].version)?.[1] ?? '?'
+data.setups = [
+  `Tylix ${data.tylix}: tylix start on Node ${version('tylix-node', /Node v(\d+)/)}, and the Rust and Go release binaries`,
+  `Laravel for Rust ${version('laravel-rust', /Rust (\S+)/)} and for Go ${version('laravel-go', /Go v(\S+)/)}, both in beta: release builds serving public/ themselves`,
+  `Laravel ${version('laravel-php', /Framework (\S+?),/)} on PHP ${version('laravel-php', /PHP (\d+\.\d+)/)}: Apache httpd 2.4 + PHP-FPM with OPcache. Octane, which is faster, not included`,
+  `AdonisJS ${version('adonis', /core (\S+?),/)} production build with @adonisjs/static, on Node ${version('adonis', /Node v(\d+)/)}`,
+]
 
 // scene.js as a classic script: file:// pages cannot import modules.
 const scene = fs.readFileSync(path.join(here, 'scene.js'), 'utf8').replace(/^export /gm, '')

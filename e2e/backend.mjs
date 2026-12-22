@@ -204,6 +204,10 @@ async function accountFlow(report, base, server, label) {
     const gone = await request(base, `/api/posts/${created.json.id}`, { method: 'DELETE', jar })
     check(gone.status === 204, `destroy ${gone.status}`)
   })
+  await report.step(`${label}: passkeys in the browser (e2e/passkeys.mjs)`, async () => {
+    const code = await run(process.execPath, [path.join(ROOT, 'e2e', 'passkeys.mjs'), base.replace('127.0.0.1', 'localhost'), `${email}:${password}`])
+    check(code === 0, `passkeys failed (see ${LOG})`)
+  })
   return jar
 }
 
@@ -346,7 +350,8 @@ await User.destroy(user.id)
   })
 
   const prodPort = await freePort()
-  server = serve(['start', '--port', String(prodPort)])
+  // Passkeys belong to APP_URL's address, and need a host name.
+  server = serve(['start', '--port', String(prodPort)], { env: { APP_URL: `http://localhost:${prodPort}` } })
   const prod = `http://127.0.0.1:${prodPort}`
   await report.step('tylix start runs the binary', async () => {
     await waitUntilUp(prod, server, 'tylix start')

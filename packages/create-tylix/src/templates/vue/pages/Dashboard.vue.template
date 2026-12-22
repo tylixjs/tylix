@@ -7,6 +7,7 @@ export const meta = { auth: true }
 <script setup__LANG__>
 import { IconMail, IconServer, IconShieldCheck } from 'tylix-icons/vue'
 import { useAuth, useHydrated } from '@tylix/vue'
+import PasskeyList from '../components/PasskeyList.vue'
 // @if posts
 import { ref } from 'vue'
 import { useMyPosts } from '../providers/posts'
@@ -109,6 +110,8 @@ const hydrated = useHydrated()
         <p class="text-sm font-semibold">GET /api/me</p>
       </div>
     </div>
+
+    <PasskeyList />
     <!-- @if posts -->
 
     <section>

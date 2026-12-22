@@ -1,8 +1,8 @@
-// Tylix (Node, Rust, Go) against Laravel and AdonisJS: static files from
+// Tylix (Node, Rust, Go) against Laravel (PHP, Go, Rust) and AdonisJS: static files from
 // public/ and one small JSON route. Run setup.mjs first.
 //
 //   node bench/frameworks/run.mjs [--duration 10] [--connections 50] [--rounds 3]
-//        [--only tylix-node,laravel] [--json results.json] [--md results.md]
+//        [--only tylix-node,laravel-php] [--json results.json] [--md results.md]
 //
 // Each server runs pinned to CPU 0 (taskset), whatever its process model,
 // so every framework gets one core, and CPU 0's hyperthread sibling is
@@ -18,7 +18,9 @@
 //   tylix-rust   the Rust server, release build (the HTTP contract fixture)
 //   tylix-go     the Go server (the HTTP contract fixture)
 //   adonis       AdonisJS 6 production build, @adonisjs/static
-//   laravel      Laravel 12, Apache httpd 2.4 (event MPM) serving public/
+//   laravel-go   Laravel for Go (beta), `go build`, serving public/ itself
+//   laravel-rust Laravel for Rust (beta), release build, serving public/ itself
+//   laravel-php  Laravel 13, Apache httpd 2.4 (event MPM) serving public/
 //                and passing PHP to PHP-FPM (OPcache on, 8 workers), the
 //                way Laravel's deployment docs set it up, with mod_brotli
 //                and mod_deflate on for text
@@ -87,6 +89,10 @@ function pinned(cmd, cmdArgs, options) {
 
 const tylixEnv = (port) => ({ ...process.env, ...TYLIX_ENV, PORT: String(port) })
 
+// In production Laravel for Go and Rust answer only for APP_URL's host.
+const laravelEnv = (port) => ({ ...process.env, APP_URL: `http://127.0.0.1:${port}`, SERVER_HOST: '127.0.0.1', SERVER_PORT: String(port) })
+const goVersion = () => spawnSync('go', ['version']).stdout.toString().trim().split(' ')[2]
+
 const SERVERS = {
   'tylix-node': {
     version: () => `Tylix ${JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version}, Node ${process.version}`,
@@ -97,7 +103,7 @@ const SERVERS = {
     start: (port) => [pinned(path.join(here, 'bin', 'tylix-rust'), ['--app', path.join(apps, 'tylix')], { cwd: path.join(apps, 'tylix'), env: tylixEnv(port) })],
   },
   'tylix-go': {
-    version: () => `Tylix ${JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version}, ${spawnSync('go', ['version']).stdout.toString().trim().split(' ').slice(2, 3)}`,
+    version: () => `Tylix ${JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version}, ${goVersion()}`,
     start: (port) => [pinned(path.join(here, 'bin', 'tylix-go'), ['--app', path.join(apps, 'tylix')], { cwd: path.join(apps, 'tylix'), env: tylixEnv(port) })],
   },
   adonis: {
@@ -111,9 +117,17 @@ const SERVERS = {
       return [pinned(process.execPath, ['bin/server.js'], { cwd: path.join(apps, 'adonis', 'build'), env })]
     },
   },
-  laravel: {
+  'laravel-go': {
+    version: () => `Laravel for Go ${/go\.laravel\.com (v\S+)/.exec(fs.readFileSync(path.join(apps, 'laravel-go', 'go.mod'), 'utf8'))[1]} (beta), ${goVersion()}`,
+    start: (port) => [pinned('./app', [], { cwd: path.join(apps, 'laravel-go'), env: laravelEnv(port) })],
+  },
+  'laravel-rust': {
+    version: () => `Laravel for Rust ${/name = "laravel-rust"\nversion = "([^"]+)"/.exec(fs.readFileSync(path.join(apps, 'laravel-rust', 'Cargo.lock'), 'utf8'))[1]} (beta), ${spawnSync('rustc', ['--version']).stdout.toString().trim()}`,
+    start: (port) => [pinned('target/release/laravel-rust-skeleton', [], { cwd: path.join(apps, 'laravel-rust'), env: laravelEnv(port) })],
+  },
+  'laravel-php': {
     version: () => {
-      const laravel = spawnSync('php', ['artisan', '--version'], { cwd: path.join(apps, 'laravel') }).stdout.toString().trim()
+      const laravel = spawnSync('php', ['artisan', '--version'], { cwd: path.join(apps, 'laravel-php') }).stdout.toString().trim()
       const php = spawnSync('php-fpm', ['-v']).stdout.toString().split('\n')[0].split(' (')[0]
       const httpd = spawnSync('httpd', ['-v']).stdout.toString().split('\n')[0].replace('Server version: ', '')
       return `${laravel}, ${php}-FPM, ${httpd}`
@@ -121,7 +135,7 @@ const SERVERS = {
     start: async (port) => {
       fs.mkdirSync(runDir, { recursive: true })
       const fpmPort = await freePort()
-      const pub = path.join(apps, 'laravel', 'public')
+      const pub = path.join(apps, 'laravel-php', 'public')
       fs.writeFileSync(
         path.join(runDir, 'php-fpm.conf'),
         [
@@ -174,7 +188,7 @@ const SERVERS = {
           '',
         ].join('\n'),
       )
-      const fpm = pinned('php-fpm', ['-F', '-y', path.join(runDir, 'php-fpm.conf'), '-d', 'opcache.enable=1', '-d', 'opcache.validate_timestamps=0', '-d', 'opcache.memory_consumption=128'], { cwd: path.join(apps, 'laravel') })
+      const fpm = pinned('php-fpm', ['-F', '-y', path.join(runDir, 'php-fpm.conf'), '-d', 'opcache.enable=1', '-d', 'opcache.validate_timestamps=0', '-d', 'opcache.memory_consumption=128'], { cwd: path.join(apps, 'laravel-php') })
       const httpd = pinned('httpd', ['-f', path.join(runDir, 'httpd.conf'), '-DFOREGROUND'], { cwd: runDir })
       return [fpm, httpd]
     },
@@ -228,16 +242,28 @@ function stop(children) {
 
 // ---- What each server does with a file ----------------------------------------
 
+// What a browser sends to ask whether its copy is still good: every
+// validator the server gave it.
+function validators(headers) {
+  const out = {}
+  if (headers.etag) out['if-none-match'] = headers.etag
+  if (headers['last-modified']) out['if-modified-since'] = headers['last-modified']
+  return Object.keys(out).length ? out : null
+}
+
 async function features(base) {
   const css = await request(base, '/app.css')
   const br = await request(base, '/app.css', { 'accept-encoding': 'gzip, deflate, br' })
   const etag = css.headers.etag
-  const revalidated = etag ? await request(base, '/app.css', { 'if-none-match': etag }) : null
-  const brRevalidated = br.headers.etag ? await request(base, '/app.css', { 'accept-encoding': 'gzip, deflate, br', 'if-none-match': br.headers.etag }) : null
+  const again = validators(css.headers)
+  const brAgain = validators(br.headers)
+  const revalidated = again && (await request(base, '/app.css', again))
+  const brRevalidated = brAgain && (await request(base, '/app.css', { 'accept-encoding': 'gzip, deflate, br', ...brAgain }))
   const range = await request(base, '/video.mp4', { range: 'bytes=0-1048575' })
   return {
     etag: etag ?? null,
     lastModified: Boolean(css.headers['last-modified']),
+    validators: again,
     notModified: revalidated?.status === 304,
     notModifiedCompressed: brRevalidated?.status === 304,
     range: range.status === 206,
@@ -265,7 +291,7 @@ const SCENARIOS = [
   { id: 'json', name: 'GET /api/conformance/small (JSON route)', path: '/api/conformance/small', expect: 200 },
   { id: 'css', name: 'GET /app.css (32 KB, no Accept-Encoding)', path: '/app.css', expect: 200 },
   { id: 'css-br', name: 'GET /app.css (browser Accept-Encoding)', path: '/app.css', headers: { 'accept-encoding': 'gzip, deflate, br' }, expect: 200 },
-  { id: 'css-304', name: 'GET /app.css revalidated (If-None-Match)', path: '/app.css', conditional: true, expect: 304 },
+  { id: 'css-304', name: 'GET /app.css revalidated (If-None-Match, If-Modified-Since)', path: '/app.css', conditional: true, expect: 304 },
   { id: 'photo', name: 'GET /photo.jpg (512 KB)', path: '/photo.jpg', expect: 200 },
   { id: 'range', name: 'GET /video.mp4, Range: 1 MB of 8 MB', path: '/video.mp4', headers: { range: 'bytes=0-1048575' }, expect: 206 },
 ]
@@ -275,7 +301,10 @@ const info = {}
 const names = Object.keys(SERVERS).filter((s) => !only?.length || only.includes(s))
 for (let round = 1; round <= rounds; round++) {
   console.log(`round ${round} of ${rounds}`)
-  for (const name of names) {
+  // Each round starts further down the list, so no server always gets the
+  // coolest CPU.
+  const first = Math.floor(((round - 1) * names.length) / rounds)
+  for (const name of [...names.slice(first), ...names.slice(0, first)]) {
     const server = SERVERS[name]
     const port = await freePort()
     const base = `http://127.0.0.1:${port}`
@@ -287,11 +316,11 @@ for (let round = 1; round <= rounds; round++) {
       for (const s of SCENARIOS) {
         const headers = { ...(s.headers ?? {}) }
         if (s.conditional) {
-          if (!info[name].etag) {
-            runs.push({ server: name, scenario: s.id, skipped: 'no ETag' })
+          if (!info[name].validators) {
+            runs.push({ server: name, scenario: s.id, skipped: 'no ETag or Last-Modified' })
             continue
           }
-          headers['if-none-match'] = info[name].etag
+          Object.assign(headers, info[name].validators)
         }
         load(`${base}${s.path}`, headers, 2) // warm-up
         const r = load(`${base}${s.path}`, headers, duration)
@@ -335,7 +364,7 @@ for (const name of names) {
 
 // ---- Report ----------------------------------------------------------------
 
-const servers = Object.keys(info)
+const servers = names.filter((n) => info[n])
 const lines = [
   `Machine: ${os.cpus()[0].model}, ${os.cpus().length} CPUs. Each server pinned to CPU 0 (CPU ${serverCore.filter((c) => c !== 0).join(', ') || '–'} left idle), the load generator on CPU ${clientCpus.join(', ')}. ${duration} s per scenario after a 2 s warm-up, ${connections} keep-alive connections, the median of ${rounds} round${rounds === 1 ? '' : 's'}.`,
   '',
@@ -361,7 +390,7 @@ lines.push('### What each server does with a static file', '', '| | ETag | 304 |
 const yes = (v) => (v ? 'yes' : 'no')
 for (const name of servers) {
   const f = info[name]
-  lines.push(`| ${name} | ${f.etag ? `\`${f.etag}\`` : 'no'} | ${yes(f.notModified)} | ${yes(f.notModifiedCompressed)} | ${yes(f.range)} | ${f.compression ?? 'no'} | ${f.cssBytesCompressed.toLocaleString('en-US')} B | ${f.cacheControl ?? 'none'} | ${f.memoryMb} MB |`)
+  lines.push(`| ${name} | ${f.etag ? `\`${f.etag}\`` : f.lastModified ? 'no (Last-Modified)' : 'no'} | ${yes(f.notModified)} | ${yes(f.notModifiedCompressed)} | ${yes(f.range)} | ${f.compression ?? 'no'} | ${f.cssBytesCompressed.toLocaleString('en-US')} B | ${f.cacheControl ?? 'none'} | ${f.memoryMb} MB |`)
 }
 lines.push('', 'Versions:', '', ...servers.map((n) => `- ${n}: ${info[n].version}`))
 const report = lines.join('\n')

@@ -2,7 +2,7 @@
 
 All Tylix packages share one version number and are released together.
 
-## Unreleased
+## 3.2.0
 
 ### Performance
 - **Server-rendered pages can be kept on the server.** A route rule
@@ -76,14 +76,19 @@ the tables exist.
 
 - **Passkeys.** People sign in with a fingerprint, face or device PIN.
   `createAuthClient()` has `signInWithPasskey()`, `addPasskey(name)`,
-  `passkeys()` and `removePasskey(id)`; the starter pages don't have the
-  buttons yet. A passkey belongs to the host name in `APP_URL`;
+  `passkeys()` and `removePasskey(id)`. New apps have "Sign in with a
+  passkey" on the login page and a list on the dashboard to add and remove
+  them, in every frontend; an existing app's pages stay as they are. In
+  `.tyx` pages the client comes from `import("/_tylix/auth/client.js")`,
+  on Node, Rust and Go. A passkey belongs to the host name in `APP_URL`;
   `PASSKEY_RP_ID` shares it between subdomains. Outside Tylix apps:
   `createPasskeys()` in `@tylix/auth`, without dependencies.
 - **Sign-in links by email.** `sendSignInLink(email, { returnTo })` mails a
   link that works once, for 15 minutes. Opening it shows a button, because
   mail programs open links to check them. The first use also verifies the
   address.
+- **`auth.reload()` tells other tabs about a new session**, as `login()`
+  does, so they sign in too after a passkey.
 - **Any OpenID Connect provider** (Okta, Auth0, Keycloak, Entra ID, ...):
   set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`, and
   `OIDC_NAME` for the button. `OIDC_TRUST_EMAIL=true` is for a provider that

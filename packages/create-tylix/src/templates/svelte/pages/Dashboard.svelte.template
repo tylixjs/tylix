@@ -7,6 +7,7 @@
 <script__LANG__>
   import { IconMail, IconServer, IconShieldCheck } from 'tylix-icons/svelte'
   import { useHydrated, useSession } from '@tylix/svelte'
+  import PasskeyList from '../components/PasskeyList.svelte'
   // @if posts
   import { useMyPosts } from '../providers/posts'
   import PageLoading from '../components/PageLoading.svelte'
@@ -106,6 +107,8 @@
       <p class="text-sm font-semibold">GET /api/me</p>
     </div>
   </div>
+
+  <PasskeyList />
   <!-- @if posts -->
 
   <section>

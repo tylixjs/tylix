@@ -1,0 +1,48 @@
+import { useState } from 'react'
+import { IconFingerprint } from 'tylix-icons/react'
+import { useAuth, useHydrated } from '@tylix/react'
+import { passkeysService } from '../services/passkeys'
+
+// "Sign in with a passkey", for the login page. Only browsers that have
+// passkeys show it; people add one on the dashboard (PasskeyList).
+// @if ts
+export default function PasskeyButton({ onSignedIn }: { onSignedIn: () => void }) {
+// @endif
+// @if !ts
+export default function PasskeyButton({ onSignedIn }) {
+// @endif
+  const hydrated = useHydrated()
+  const { reload } = useAuth()
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function signIn() {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    const result = await passkeysService.signIn()
+    if (result.ok) {
+      // The session is in the cookies now: read who it belongs to.
+      await reload()
+      onSignedIn()
+      return
+    }
+    setBusy(false)
+    setError(result.error)
+  }
+
+  if (!hydrated || !passkeysService.supported()) return null
+  return (
+    <>
+      <button type="button" onClick={signIn} disabled={busy} className="tx-btn tx-btn-outline tx-btn-block mt-3">
+        <IconFingerprint className="w-4 h-4" />
+        {busy ? 'Waiting for your device…' : 'Sign in with a passkey'}
+      </button>
+      {error && (
+        <p role="alert" className="text-sm text-coral mt-3">
+          {error}
+        </p>
+      )}
+    </>
+  )
+}

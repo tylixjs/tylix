@@ -347,3 +347,33 @@ async function waitFor(check, timeoutMs = 1000) {
     await new Promise((r) => setTimeout(r, 5))
   }
 }
+
+test('reload() after another kind of sign-in tells the other tabs, and only then', async () => {
+  const server = fakeServer()
+  const tabA = new BroadcastChannel('tylix:auth:test-reload')
+  const tabB = new BroadcastChannel('tylix:auth:test-reload')
+  try {
+    const a = createClient({ fetch: server.fetch, channel: tabA })
+    const b = createClient({ fetch: server.fetch, channel: tabB })
+    await a.auth.init()
+    await b.auth.init()
+    assert.equal(b.auth.getState().status, 'guest')
+
+    // A passkey sign-in sets the cookies without auth.login().
+    server.session.access = true
+    server.session.refresh = true
+    await a.auth.reload()
+    assert.equal(a.auth.getState().user.name, 'Ada')
+    for (let i = 0; i < 100 && b.auth.getState().status !== 'authenticated'; i++) await new Promise((r) => setTimeout(r, 5))
+    assert.equal(b.auth.getState().status, 'authenticated')
+
+    // Already signed in: a reload is this tab's own business.
+    const before = count(server.calls, '/api/me')
+    await a.auth.reload()
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(count(server.calls, '/api/me'), before + 1)
+  } finally {
+    tabA.close()
+    tabB.close()
+  }
+})
