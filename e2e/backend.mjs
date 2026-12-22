@@ -132,6 +132,20 @@ function stop(child) {
   })
 }
 
+// Processes still running this app's binaries (Linux only: it reads /proc).
+function leftoverBackends() {
+  if (process.platform !== 'linux') return []
+  return fs.readdirSync('/proc').filter((pid) => {
+    if (!/^\d+$/.test(pid)) return false
+    try {
+      const exe = fs.readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, '')
+      return path.basename(exe) === NAME && exe.startsWith(`${WORK}${path.sep}`)
+    } catch {
+      return false
+    }
+  }).map(Number)
+}
+
 const check = (condition, message) => {
   if (!condition) throw new Error(message)
 }
@@ -418,6 +432,11 @@ await User.destroy(user.id)
   await stop(server)
   await sleep(100)
 }
+await report.step('stopping tylix dev stops the backend too', async () => {
+  const left = leftoverBackends()
+  for (const pid of left) process.kill(pid)
+  check(left.length === 0, `still running after the stop: pid ${left.join(', ')}`)
+})
 report.print()
 console.log(`Log: ${LOG}`)
 process.exit(report.failed ? 1 : 0)

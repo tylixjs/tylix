@@ -347,6 +347,8 @@ async function runSupervisor({ port }) {
     restarting = true
     console.log(`  ↻ ${reason} changed, restarting...`)
     await stopChild()
+    // Asked to stop meanwhile: a server started now would outlive this.
+    if (shuttingDown) return
     spawnChild(true)
     restarting = false
 
@@ -555,14 +557,21 @@ async function runServer({ port } = {}) {
   )
 
   if (!underSupervisor) {
-    process.on('SIGINT', async () => {
+    // SIGTERM too (a process manager, a container): without a handler Node
+    // would end at once and leave a compiled backend running.
+    let stopping = false
+    const stop = async () => {
+      if (stopping) return
+      stopping = true
       tailwind?.close()
       watchers.forEach((w) => w.close())
       hmr.close()
       await app.close().catch(() => {})
       tracker.summary()
       process.exit(0)
-    })
+    }
+    process.on('SIGINT', stop)
+    process.on('SIGTERM', stop)
   } else {
     // The supervisor stops this child with SIGTERM on every restart. Close
     // Vite first so its HMR port is free for the next child.
