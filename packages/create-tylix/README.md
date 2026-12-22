@@ -11,7 +11,7 @@ npx create-tylix@latest my-app
 The installer asks for:
 
 - **Frontend**: native Tylix (`.tyx` pages), React, Vue, Svelte or Angular
-- **Backend**: Node.js, Rust (preview) or Go (preview), with any frontend
+- **Backend**: Node.js, Rust or Go, with any frontend
 - **Language**: JavaScript or TypeScript (Angular is TypeScript)
 - **Database**: SQLite, PostgreSQL, MySQL, MariaDB, CockroachDB or MongoDB
 - **Styling**: Tailwind CSS or plain CSS
@@ -49,7 +49,7 @@ Image uploads (up to 2 MB) work out of the box: `.env` sets
 `MAX_BODY_BYTES=4194304` because base64 makes an upload about a third
 bigger than the image.
 
-## Rust and Go backends (preview)
+## Rust and Go backends
 
 ```sh
 npx create-tylix@latest my-app --backend rust

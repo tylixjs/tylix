@@ -124,8 +124,8 @@ async function runWizard(initialProjectName, options = {}) {
       message: 'Choose your backend',
       choices: [
         { label: 'Node.js', value: 'node', hint: '(Recommended) API in JavaScript or TypeScript' },
-        { label: 'Rust', value: 'rust', hint: `Preview: API in Rust, one binary ${dim('· needs cargo; no MongoDB')}` },
-        { label: 'Go', value: 'go', hint: `Preview: API in Go, one binary ${dim('· needs Go; no MongoDB')}` },
+        { label: 'Rust', value: 'rust', hint: `API in Rust, one binary ${dim('· needs cargo; no MongoDB')}` },
+        { label: 'Go', value: 'go', hint: `API in Go, one binary ${dim('· needs Go; no MongoDB')}` },
       ],
     }),
   )

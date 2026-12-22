@@ -59,7 +59,7 @@ Fields take modifiers after their type: `slug:string:unique`,
 
 Commands that plugins add run as `tylix <command>`.
 
-## Rust backend (preview)
+## Rust backend
 
 With `backend: "rust"` in `tylix.config` (from `create-tylix --backend rust`):
 

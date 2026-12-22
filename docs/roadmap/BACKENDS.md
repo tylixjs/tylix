@@ -96,9 +96,8 @@ Tylix logo files.
 | Error and status pages (`errors/*`, maintenance) | **No change**: end users of the app shouldn't see framework branding |
 | PWA manifest, `<title>`, favicon | **No change**: they belong to the app |
 
-`create-tylix` still calls Rust a preview ("Preview: API in Rust, one
-binary"). The label goes when the reference app (§6) passes on Rust; Go
-and Java carry it until the same holds for them (found 2026-12-08).
+`create-tylix` no longer calls Rust and Go a preview (2026-12-22). Java
+carries the label until the reference app (§6) passes on it.
 
 Scaffolded pages are the developer's code once written. A later backend
 change doesn't rewrite them. `tylix doctor` notes a lockup that doesn't

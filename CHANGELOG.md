@@ -413,6 +413,11 @@ the tables exist.
   was fixed at 10.
 
 ### Changed
+- **The Rust and Go backends are no longer labelled a preview** in
+  `create-tylix`.
+- New apps ignore `public/tailwind.css` in git: `tylix dev` and `tylix
+  build` generate it. In an existing app, add it to `.gitignore` and run
+  `git rm --cached public/tailwind.css`.
 - **Go waits 10 seconds for open requests when it stops, not 30, and Rust
   now has the same limit instead of waiting forever.** Set
   `SHUTDOWN_TIMEOUT_MS` if you have requests that take longer. A second
