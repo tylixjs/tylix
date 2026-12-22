@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { TylixResponse, enhanceResponse } from './enhanceResponse.js'
 import { createMaintenanceGate } from './maintenance.js'
-import { DEFAULT_CSP, cspHeaders } from './csp.js'
+import { DEFAULT_CSP, NOT_READY_WARNING, cspHeaders, effectiveStrict } from './csp.js'
 import { requestContext } from '../observability/context.js'
 import { logger as defaultLogger } from '../observability/logger.js'
 import { metrics as defaultMetrics } from '../observability/metrics.js'
@@ -170,6 +170,7 @@ function samePagePath(url) {
 // A rule's Cache-Control goes on the answer as it is sent, whatever the
 // route or the server set before, when the status is 2xx or 304.
 function applyRuleCache(res, value) {
+  res.ruleCache = value
   const writeHead = res.writeHead
   res.writeHead = function (status, ...rest) {
     const code = typeof status === 'number' ? status : res.statusCode
@@ -200,6 +201,7 @@ export class Server {
       csp,
       cspStrict,
       cspScriptHashes,
+      cspReady = true,
       logger,
       accessLog,
       slowRequestMs,
@@ -284,19 +286,25 @@ export class Server {
       cspMode ?? (process.env.CSP_MODE || (this.production ? 'report-only' : 'off')),
     ).toLowerCase()
     this.csp = csp ?? (process.env.CSP_POLICY || DEFAULT_CSP)
-    // CSP_STRICT: report (default) | enforce | off. See csp.js.
+    // CSP_STRICT: enforce (default) | report | off. See csp.js. `cspReady`
+    // is false for pages built by 3.1 or earlier: then enforce is reported only.
+    const strict = String(cspStrict ?? (process.env.CSP_STRICT || 'enforce')).toLowerCase()
     this.cspSettings = {
       mode: this.cspMode,
-      strict: String(cspStrict ?? (process.env.CSP_STRICT || 'report')).toLowerCase(),
+      strict: effectiveStrict(strict, cspReady),
       policy: this.csp,
       custom: this.csp !== DEFAULT_CSP,
     }
+    // In development only Vite's dev server isn't ready: nothing to rebuild.
+    const reportedOnly = strict === 'enforce' && !cspReady && this.cspMode === 'enforce' && !this.cspSettings.custom
+    this.cspWarning = this.production && reportedOnly ? NOT_READY_WARNING : null
     // The inline scripts of the app's pages (the page bundle's
     // manifest.csp.scriptHashes): allowed by the strict policy.
     this.cspScriptHashes = Array.isArray(cspScriptHashes) ? cspScriptHashes : []
     this.cspDefaultHeaders = cspHeaders(this.cspSettings, this.cspScriptHashes)
 
     this.logger = logger ?? defaultLogger
+    if (this.cspWarning) this.logger.warn(this.cspWarning)
     // One line per request: true, false, or "api" (only /api/ requests,
     // the development default, so asset and page requests stay quiet).
     this.accessLog = accessLog ?? (this.production ? true : 'api')
@@ -430,6 +438,8 @@ export class Server {
     if (rules) {
       if (rules.rateLimit && !(await this.allowedByRule(req, res, rules.rateLimit))) return
       if (rules.cache !== undefined && (req.method === 'GET' || req.method === 'HEAD')) applyRuleCache(res, rules.cache)
+      // How long a rendered page is kept (pageCache.js in @tylix/cli).
+      if (rules.serverCache) req.pageCache = rules.serverCache
     }
 
     let target = req.url

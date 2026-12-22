@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import http from 'node:http'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
@@ -88,6 +89,34 @@ function compressAsync(encoding, text) {
   return encoding === 'br' ? brotliAsync(text, brotliOptions(text.length)) : gzipAsync(text, { level: GZIP_LEVEL })
 }
 
+// Compressed copies of pages sent again and again (res.keepEncoded: a page
+// from the page cache, or one that is the same for everybody), by the
+// page's SHA-256 and the encoding, so each is compressed once. The least
+// recently used go when they take more than ENCODED_BYTES.
+const ENCODED_BYTES = 32 * 1024 * 1024
+const encodedCopies = new Map()
+let encodedBytes = 0
+
+function encodedCopy(key) {
+  const body = encodedCopies.get(key)
+  if (body) {
+    encodedCopies.delete(key)
+    encodedCopies.set(key, body)
+  }
+  return body
+}
+
+function keepEncodedCopy(key, body) {
+  if (encodedCopies.has(key) || body.length > ENCODED_BYTES / 8) return
+  encodedCopies.set(key, body)
+  encodedBytes += body.length
+  for (const [oldest, bytes] of encodedCopies) {
+    if (encodedBytes <= ENCODED_BYTES) break
+    encodedCopies.delete(oldest)
+    encodedBytes -= bytes.length
+  }
+}
+
 // Sends `text` compressed with `encoding` through `end` (the response's
 // own end, so TylixResponse.end doesn't compress it again). A big body on
 // a real connection is compressed off the event loop: the response ends a
@@ -105,15 +134,26 @@ function endCompressed(res, encoding, text, end, callbacks = []) {
     }
     end.call(res, res.req?.method === 'HEAD' ? undefined : body, ...callbacks)
   }
+  const key = res.keepEncoded && res.pageDigest ? `${res.pageDigest}:${encoding}` : null
+  const kept = key && encodedCopy(key)
+  if (kept) {
+    finish(kept, encoding)
+    return res
+  }
   if (text.length >= OFF_THREAD_BYTES && res instanceof TylixResponse) {
     res.compressing = true
     compressAsync(encoding, text).then(
-      (body) => finish(body, encoding),
+      (body) => {
+        if (key) keepEncodedCopy(key, body)
+        finish(body, encoding)
+      },
       () => finish(text, null),
     )
     return res
   }
-  finish(compressSync(encoding, text), encoding)
+  const body = compressSync(encoding, text)
+  if (key) keepEncodedCopy(key, body)
+  finish(body, encoding)
   return res
 }
 
@@ -164,6 +204,11 @@ const helpers = {
   // route set (text/html when none).
   html(text) {
     if (!this.getHeader('Content-Type')) this.setHeader('Content-Type', 'text/html')
+    // TylixResponse.end compresses it and gives it its ETag.
+    if (this instanceof TylixResponse) {
+      this.end(String(text))
+      return this
+    }
     return endText(this, String(text))
   },
 
@@ -234,24 +279,52 @@ const helpers = {
 
 const isHtml = (type) => /^text\/html\b/i.test(String(type ?? ''))
 
+// If-None-Match against an ETag ("..." without W/): a list, or *.
+function noneMatch(header, tag) {
+  if (header.trim() === '*') return true
+  return header.split(',').some((t) => t.trim().replace(/^W\//, '') === tag)
+}
+
+// A 200 HTML page sent in one piece gets a weak ETag from its contents
+// (the first 16 hex digits of the SHA-256, before compression), the same on
+// every server, so a browser that has it already gets a 304. True when the
+// request's If-None-Match has it: the response is then a 304. Pages that
+// must not be stored (Cache-Control: no-store, from the route or a rule)
+// get none. contract/pages/README.md, "Page ETags".
+function pageNotModified(res, chunk) {
+  const method = res.req?.method
+  if (res.statusCode !== 200 || (method !== 'GET' && method !== 'HEAD')) return false
+  if (res.getHeader('ETag') || res.getHeader('Content-Encoding')) return false
+  if (/\bno-store\b/i.test(String(res.ruleCache ?? res.getHeader('Cache-Control') ?? ''))) return false
+  res.pageDigest = createHash('sha256').update(chunk).digest('hex')
+  const tag = `"${res.pageDigest.slice(0, 16)}"`
+  res.setHeader('ETag', `W/${tag}`)
+  const header = res.req.headers['if-none-match']
+  if (header === undefined || !noneMatch(String(header), tag)) return false
+  if (res.compressMinBytes && chunk.length >= res.compressMinBytes) res.setHeader('Vary', 'Accept-Encoding')
+  res.statusCode = 304
+  res.removeHeader('Content-Type')
+  res.removeHeader('Content-Length')
+  return true
+}
+
 // The response class the Tylix server creates its responses with. An HTML
 // document ended in one piece (res.end(html), as pages, error pages and the
-// maintenance page are sent) is compressed like res.json(), as the Rust
-// and Go servers do for every text/html response. A response written in
-// pieces (a streamed page) has sent its headers by then and is left alone.
+// maintenance page are sent) gets an ETag and is compressed like res.json(),
+// as the Rust and Go servers do for every text/html response. A response
+// written in pieces (a streamed page) has sent its headers by then and is left alone.
 export class TylixResponse extends http.ServerResponse {
   end(chunk, ...rest) {
     if (
       (typeof chunk === 'string' || Buffer.isBuffer(chunk)) &&
       !this.headersSent &&
-      this.compressMinBytes &&
       // A static file (staticFiles.js in @tylix/cli) is compressed there,
       // or not at all.
       !this.getHeader('Content-Range') &&
       !this.getHeader('Accept-Ranges') &&
-      chunk.length >= this.compressMinBytes &&
       isHtml(this.getHeader('Content-Type'))
     ) {
+      if (pageNotModified(this, chunk)) return super.end(...rest.filter((arg) => typeof arg === 'function'))
       const encoding = encodingFor(this, chunk)
       if (encoding) {
         // A string's encoding argument doesn't apply to the compressed bytes.

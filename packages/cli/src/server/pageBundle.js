@@ -24,6 +24,7 @@ import { assemblePage, discoverPages, findLoadingFile, loadApiHelpers, loadCompo
 import { pageRouteTable, resolveRedirects } from './pageRoutes.js'
 import { withRouteRules } from './routeRules.js'
 import { loadTranslations } from './i18n.js'
+import { mayPrerender, prerenderPage } from './prerender.js'
 
 export const BUNDLE_DIR = path.join('.tylix', 'pages')
 export const BUNDLE_VERSION = 2
@@ -418,6 +419,38 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
       }
     }
 
+    // Pages that are the same for everybody, rendered now (prerender.js):
+    // route -> [{ locale, file }], the default locale first. Not with
+    // i18n.prefix, where a page has another URL in each locale.
+    const prerendered = new Map()
+    if (settings.ssr && !localePrefix) {
+      const { renderPageOnServer, serializeProps } = compiler
+      const props = serializeProps({})
+      const scripts = new Map()
+      const readAsset = async (src) => {
+        if (!assetFiles[src]) return null
+        if (!scripts.has(src)) scripts.set(src, await fs.readFile(path.join(tmpDir, assetFiles[src].file), 'utf-8'))
+        return scripts.get(src)
+      }
+      await fs.mkdir(path.join(tmpDir, '_prerendered'), { recursive: true })
+      for (const { filePath, routePath } of found.pages) {
+        const route = described.get(`${path.relative(baseDir, filePath).split(path.sep).join('/')}\0${routePath}`)
+        if (!route || !mayPrerender({ ...route, path: routePath })) continue
+        const template = await fs.readFile(path.join(tmpDir, bundleFileName(pagesDir, filePath)), 'utf-8')
+        const html = template.replace(PROPS_SLOT, () => props)
+        const documents = []
+        for (const locale of i18n?.locales?.length ? i18n.locales : ['']) {
+          const rendered = await prerenderPage({ html, path: routePath, locale, renderPageOnServer, readAsset })
+          if (rendered === null) break
+          // Named by its content: one file for two routes with one page.
+          documents.push({ locale, file: `_prerendered/${sha256(rendered).slice(0, 16)}.html`, rendered })
+        }
+        if (documents.length !== (i18n?.locales?.length || 1)) continue
+        for (const { file, rendered } of documents) await fs.writeFile(path.join(tmpDir, file), rendered)
+        prerendered.set(`${filePath}\0${routePath}`, documents.map(({ locale, file }) => ({ locale, file })))
+      }
+    }
+
     const versions = await builtWith()
     const fingerprint = fingerprintOf({ builtWith: versions, settings, stylesheets, inputs })
     const manifest = {
@@ -443,6 +476,7 @@ export async function buildPageBundle(baseDir, { settings, pwa = null }) {
           .filter((s) => s.startsWith(':'))
           .map((s) => s.slice(1)),
         ...routeFields(filePath, routePath),
+        ...(prerendered.has(`${filePath}\0${routePath}`) ? { prerendered: prerendered.get(`${filePath}\0${routePath}`) } : {}),
       })),
       notFound: found.notFound.map(({ segments, file }) => ({
         prefix: '/' + segments.join('/'),
@@ -552,6 +586,10 @@ export async function loadPageBundle(baseDir, { settings }) {
     }
   }
 
+  for (const { file } of manifest.pages.flatMap((page) => page.prerendered ?? [])) {
+    if (!(await pathExists(bundleFile(dir, file)))) throw new Error(`${path.join(BUNDLE_DIR, file)} is missing. Run \`tylix build\` again.`)
+  }
+
   // Pages are read on first use and kept split at their slot, so a request
   // only joins three buffers. The cache has a byte budget; the least
   // recently used pages are read again when needed.
@@ -564,13 +602,14 @@ export async function loadPageBundle(baseDir, { settings }) {
       cache.set(name, parts)
       return parts
     }
-    const entry = manifest.files[name]
+    // A prerendered page has no slot: it is kept whole.
+    const entry = manifest.files[name] ?? (name.startsWith('_prerendered/') ? { whole: true } : null)
     if (!entry) throw new Error(`The page bundle has no file "${name}"`)
     const html = await fs.readFile(bundleFile(dir, name))
-    if (!html.subarray(entry.slot, entry.slot + slot.length).equals(slot)) {
+    if (!entry.whole && !html.subarray(entry.slot, entry.slot + slot.length).equals(slot)) {
       throw new Error(`${path.join(BUNDLE_DIR, name)} changed after the server started. Run \`tylix build\` and restart.`)
     }
-    parts = [html.subarray(0, entry.slot), html.subarray(entry.slot + slot.length)]
+    parts = entry.whole ? [html, Buffer.alloc(0)] : [html.subarray(0, entry.slot), html.subarray(entry.slot + slot.length)]
     cache.set(name, parts)
     cachedBytes += html.length
     for (const [oldName, [before, after]] of cache) {
@@ -597,6 +636,10 @@ export async function loadPageBundle(baseDir, { settings }) {
       async render(file, props = {}) {
         const [before, after] = await partsOf(file)
         return Buffer.concat([before, Buffer.from(serializeProps(props)), after])
+      },
+      // A prerendered page, as the build wrote it.
+      async prerendered(file) {
+        return (await partsOf(file))[0]
       },
       // A shared script file (`/_tylix/assets/...`) as
       // { identity, br, gzip } (the encodings it has), or null.

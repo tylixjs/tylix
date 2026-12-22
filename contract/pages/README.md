@@ -99,9 +99,10 @@ every platform.
 | `notFound` | Every `_not-found` page and the folder it covers. A prefix segment `:name` came from a `[name]` folder. |
 | `errors` | Error pages by status (`"404"`) or family (`"4xx"`, `"5xx"`). |
 | `files` | Every HTML file once, with the **byte offset** of its slot and the source it was compiled from. One file can serve several routes (`Home.html` serves `/home` and `/`). |
-| `assets` | The script files, by the URL path they are served at (below): the `file`, and optional `br` and `gzip` copies of it. The two shared files, then each page's own `page.<hash>.js` (bundles built after 3.0), once however many pages share it. |
-| `csp` | `{ "scriptHashes": [...] }`: the `'sha256-…'` sources of the inline scripts the pages still have (the theme script, the project's `app/head.html`, the loading screen), sorted, for a Content-Security-Policy without `'unsafe-inline'` (below). Bundles built after 3.0; absent means none. |
+| `assets` | The script files, by the URL path they are served at (below): the `file`, and optional `br` and `gzip` copies of it. The two shared files, then each page's own `page.<hash>.js` (bundles built after 3.1), once however many pages share it. |
+| `csp` | `{ "scriptHashes": [...] }`: the `'sha256-…'` sources of the inline scripts the pages still have (the theme script, the project's `app/head.html`, the loading screen), sorted, for a Content-Security-Policy without `'unsafe-inline'` (below). Bundles built after 3.1; absent means an older bundle, for which the strict policy is only reported. |
 | `ssr` | `true` with `ssr: true` in `tylix.config`: pages are rendered on the server (below). Absent or `false` otherwise. |
+| `pages[].prerendered` | The page as `tylix build` rendered it, when it is the same for every visitor: `[{ "locale", "file" }]`, one document per locale with the default first, or one with an empty `locale` without translations (below). Absent when the page is rendered per request (bundles built after 3.1). |
 | `builtWith`, `fingerprint`, `inputs`, `extraInputs`, `stylesheets` | Freshness, for servers that run next to the sources (below). |
 | `redirects` | `router.redirects`, route IDs turned into paths: `[{ "from", "to", "status" }]`. Apply them to `GET` and `HEAD` before pages, as `contract/router/README.md` ("Redirects") says. Absent when there are none (bundles built after 2.6.0). |
 | `localePrefix` | `i18n.prefix`: `{ "locales", "default", "mode" }`. Page URLs may start with a locale (`contract/router/README.md`, "Locale prefixes"). Absent without it (bundles built after 2.6.0). |
@@ -127,7 +128,7 @@ bytes[0 .. slot] + serialize(props) + bytes[slot + len(manifest.slot) ..]
   `<script type="application/json" id="tylix-props">`, so a prop can't end
   that element or open a comment in it. The compiler writes props the same
   way, so a filled file is byte for byte the page the compiler makes for
-  those props (bundles built before 3.1 had the slot in the inline page
+  those props (bundles built by 3.1 or earlier had the slot in the inline page
   script and used `<\/script` / `<\!--` instead).
   `contract/pages/props.json` has the vectors (`npm run test:contract`).
 - An unfilled file is a working page with no props.
@@ -214,12 +215,98 @@ identical. In format 2 those are in the two shared files and a page holds
 only its own code. Node reads pages lazily into a 64 MB cache. A server
 that embeds the bundle should store it compressed.
 
+## Page ETags
+
+A `200` HTML answer to `GET` or `HEAD` that is sent in one piece gets a weak
+ETag: `W/"` and the first 16 hex digits of the SHA-256 of the document,
+before compression. The same document has the same tag on every server.
+
+- A request whose `If-None-Match` has the tag (weak or not, in a list, or
+  `*`) is answered `304` with no body, no `Content-Type` and no
+  `Content-Length`. `Vary: Accept-Encoding` stays when the page is big
+  enough to be compressed.
+- No tag: a page sent in pieces (a server render that streams), another
+  status, `Cache-Control: no-store` (from the route or a rule), or an
+  answer that already has an `ETag`, `Content-Encoding`, `Accept-Ranges`
+  or `Content-Range`.
+
+`contract/http` checks this (`http.pages.*`).
+
+## Prerendered pages
+
+With `ssr: true`, `tylix build` renders every page that is the same for
+every visitor at every time into `_prerendered/<hash>.html` (the hash is the
+first 16 hex digits of the document's SHA-256), and lists it in the page's
+`prerendered`. These documents have no props slot. A page qualifies when:
+
+- its route has no params, it has no `permissions` and no `meta auth true`;
+- its render makes no load, logs no error, and reads neither the clock
+  (`new Date()`, `Date.now()`) nor random numbers;
+- a second render, with another origin and user agent, gives the same
+  document.
+
+`meta prerender false` in the page turns it off. With translations every
+locale gets a document; with `i18n.prefix` nothing is prerendered.
+
+A server that renders pages sends the document as it is, with
+`Cache-Control: private, no-cache` and its ETag, to a `GET` or `HEAD` for
+exactly the page's route with no query string, signed in or not. With several
+locales it picks one as a render does: the `tylix_locale` cookie, then
+`Accept-Language`, then the first. A navigation fetch gets the plain document,
+and any other URL is rendered.
+
+## Page cache
+
+A route rule `cache: { server: '30s', stale: '5m' }` (`contract/router`,
+"Route rules") keeps server-rendered pages, native and hosted, in the app's
+cache, so every worker and server that shares the store answers them.
+
+**Which requests.** `GET` and `HEAD`, in production, for a URL of at most 512
+characters, with no `Authorization` header and no `tylix_access_token` or
+`tylix_refresh_token` cookie. For a native page also no navigation fetch; for a
+hosted one, a page the visitor may see and the app has. Every other request is
+answered as if there were no rule: it neither reads the cache nor fills it.
+
+**What is kept.** Only whole renders with status 200. The page is rendered as
+nobody: its loads carry no cookie, no `Authorization`, no `Accept-Language`, no
+user agent and the address `127.0.0.1`, and its language is the locale picked
+for the visitor. A render whose load answered `429` or `5xx` isn't kept, nor
+is a document over 4 MB. When there is nothing to keep, or the store fails,
+the request is rendered for its visitor. An app that personalises pages by a
+cookie of its own must not put a rule on them.
+
+**The entry.** `cache.remember(name, server, render, { stale })`: one process
+renders a missing page while the others wait, and a stale one is answered at
+once while one process renders the next. The value is `{ "html", "by" }`, `by`
+being a random ID of the request that rendered it. The name is
+
+```
+page:<path and query>:<hash>
+```
+
+with the path and query cut to 150 characters (anything but printable ASCII as
+`?`) and the hash the first 32 hex digits of the SHA-256 of these lines, joined
+with `\n`: `1`, the origin, the URL, the locale (empty without translations or
+when the URL names it), the hex SHA-256 of the document before it was rendered,
+and a hosted frontend's `serverBuild` (else empty). So a new build never
+answers an old page, and `cache.clear('page:/posts')` drops the pages below
+`/posts` after a change.
+
+**The answer.** `Cache-Control: private, no-cache` (or the rule's `control`),
+`Cache-Status: Tylix; hit` or `Tylix; fwd=miss`, and the ETag.
+
+Servers keep the Brotli and gzip copies of kept, prerendered and unrendered
+pages in memory (up to 32 MB), so each is compressed once.
+
+`contract/http` (`ssr.page-cache.*`, `ssr.prerender.*`) and
+`contract/frontend` (`frontend.page-cache.*`) check these.
+
 ## Content-Security-Policy
 
 Every server sends the same CSP headers. `CSP_MODE` is `off`,
 `report-only` (the production default) or `enforce`; `CSP_POLICY` replaces
 the policy. The default policy still has `'unsafe-inline'` in
-`script-src`, for bundles built before 3.1. The **strict policy** is the
+`script-src`, for bundles built by 3.1 or earlier. The **strict policy** is the
 default one with `'unsafe-inline'` taken out of `script-src` and these
 sources put right after `'self'`, sorted, each once:
 
@@ -234,11 +321,17 @@ sources put right after `'self'`, sorted, each once:
 
 | `CSP_MODE` | `CSP_STRICT` | Headers |
 |---|---|---|
-| `enforce` | `report` (default) | `Content-Security-Policy`: the policy; `Content-Security-Policy-Report-Only`: the strict policy |
-| `enforce` | `enforce` | `Content-Security-Policy`: the strict policy |
-| `report-only` | `report` or `enforce` | `Content-Security-Policy-Report-Only`: the strict policy |
-| any | `off` | the policy alone, as before 3.1 |
+| `enforce` | `enforce` (default) | `Content-Security-Policy`: the strict policy |
+| `enforce` | `report` | `Content-Security-Policy`: the policy; `Content-Security-Policy-Report-Only`: the strict policy |
+| `report-only` | `enforce` or `report` | `Content-Security-Policy-Report-Only`: the strict policy |
+| any | `off` | the policy alone, as in 3.1 and earlier |
 | `off` | any | none |
+
+`enforce` needs pages made for it. When the bundle has no `csp`, or the
+hosted frontend's manifest has no `scriptHashes` (Node makes that list
+from the shell instead), the server treats
+`enforce` as `report`, and with `CSP_MODE=enforce` logs one warning at
+startup.
 
 Pages are made for the strict policy: props are a JSON block, the page's
 code is a script file, the channels port is

@@ -30,6 +30,7 @@ import { errorDocumentUrl, runServerRender } from './serverRender.js'
 import { createHostedRouter, hostedRouting, usesTylixRouter } from './hostedPages.js'
 import { writeRouterTypes } from './routerTypes.js'
 import { resolveRedirects } from '../server/pageRoutes.js'
+import { cachedPage, pageCacheFor, pageCacheHeaders, pageCacheName, watchedLoads } from '../server/pageCache.js'
 
 // Hosts a third-party frontend (React today) inside the Tylix server.
 //
@@ -140,7 +141,7 @@ async function renderDocument(shell, positions, { render, url, session, load, on
     globals,
   })
   // router.strictNotFound: a URL no page has is a 404, whatever rendered.
-  return { html, status: error ? error.status : notFound ? 404 : status, renderError }
+  return { html, status: error ? error.status : notFound ? 404 : status, renderError, rendered }
 }
 
 // Dev only: when server rendering failed, the page still works (the
@@ -520,8 +521,8 @@ async function createProductionHost(baseDir, { config, adapter, extraHead = '' }
   return {
     mode: 'production',
     // The inline scripts every document has, for the strict
-    // Content-Security-Policy (an app built before 3.1 has no list: made
-    // from its shell).
+    // Content-Security-Policy (an app built by 3.1 or earlier has no
+    // list: made from its shell).
     scriptHashes: settings.scriptHashes ?? documentScriptHashes(shell, { loadingScreen, extraHead: documentExtraHead }),
     async handle(req, res) {
       if (req.method !== 'GET' && req.method !== 'HEAD') return false
@@ -552,7 +553,33 @@ async function createProductionHost(baseDir, { config, adapter, extraHead = '' }
       })
       return true
     },
-    async serveHtml(req, res, { session = null, load, notFound = false } = {}) {
+    async serveHtml(req, res, { session = null, load, anonymousLoad = null, notFound = false } = {}) {
+      // The page cache: only a page the server rendered, for a visitor who
+      // isn't signed in.
+      const rule = render && !notFound && !session?.user && anonymousLoad ? pageCacheFor(req) : null
+      if (rule) {
+        const host = req.headers?.host
+        const url = req.url
+        const plain = await renderDocument(shell, positions, { ...options, render: null, url, session })
+        const name = pageCacheName({
+          url,
+          origin: host ? `${req.secure ? 'https' : 'http'}://${host}` : 'http://localhost',
+          source: plain.html,
+          build: settings.serverBuild ?? '',
+        })
+        const loads = watchedLoads(anonymousLoad)
+        const kept = await cachedPage(rule, name, async () => {
+          const result = await renderDocument(shell, positions, { ...options, url, session, load: loads.load })
+          return result.rendered && result.status === 200 && loads.complete() ? String(result.html) : null
+        })
+        if (kept) {
+          res.statusCode = 200
+          res.setHeader('Content-Type', 'text/html; charset=utf-8')
+          pageCacheHeaders(res, kept.hit)
+          res.end(kept.html)
+          return
+        }
+      }
       sendDocument(res, await renderDocument(shell, positions, { ...options, url: req.url, session, load, notFound }))
     },
     routing: () => routing,

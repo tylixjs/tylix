@@ -8,7 +8,7 @@
 use serde_json::{Map, Value, json};
 use tylix_router::{
     LocaleMode, LocalePrefix, Localized, Match, RateLimit, Redirect, Redirects, RouteDef, RouteRule, RouteRules,
-    Router, Search, build_path, match_localized, page_route, page_route_id, parse_location, rank_pages,
+    Router, Search, ServerCache, build_path, match_localized, page_route, page_route_id, parse_location, rank_pages,
     validate_routes,
 };
 
@@ -202,6 +202,10 @@ pub fn answers(vectors: &Value) -> Value {
                             .as_array()
                             .map(|m| m.iter().map(|x| x.as_str().unwrap().to_string()).collect()),
                         cache: r["cache"].as_str().map(String::from),
+                        server_cache: r["serverCache"].as_object().map(|o| ServerCache {
+                            ttl_ms: o["ttlMs"].as_u64().unwrap(),
+                            stale_ms: o["staleMs"].as_u64().unwrap(),
+                        }),
                         rate_limit: r["rateLimit"].as_object().map(|o| RateLimit {
                             max: o["max"].as_u64().unwrap(),
                             window_ms: o["windowMs"].as_u64().unwrap(),
@@ -221,6 +225,12 @@ pub fn answers(vectors: &Value) -> Value {
                         let mut out = Map::new();
                         if let Some(cache) = got.cache {
                             out.insert("cache".into(), json!(cache));
+                        }
+                        if let Some(c) = got.server_cache {
+                            out.insert(
+                                "serverCache".into(),
+                                json!({ "ttlMs": c.ttl_ms, "staleMs": c.stale_ms }),
+                            );
                         }
                         if let Some((rate, index)) = got.rate_limit {
                             out.insert(

@@ -1,0 +1,40 @@
+# cargo deny check (CI, "Rust backend"): security advisories, licenses and
+# sources of every crate in Cargo.lock. Locally: cargo install --locked
+# cargo-deny, then `cargo deny check` in crates/.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+# Each entry says why it doesn't apply and what removes it. An entry that no
+# longer matches a crate is reported, so delete it then.
+ignore = [
+    { id = "RUSTSEC-2023-0071", reason = "rsa: the timing leak is in private-key operations; sqlx-mysql only encrypts the password with the server's public key. Fixed by sqlx 0.9, which needs Rust 1.94 (we support 1.88)" },
+    { id = "RUSTSEC-2026-0459", reason = "bundled SQLite: needs a database file and -wal written by someone less trusted; an app opens its own. sqlx 0.8 pins libsqlite3-sys 0.30, fixed in 0.39" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no known vulnerability. sqlx's date types for the databases use it" },
+]
+
+[licenses]
+confidence-threshold = 0.9
+# Permissive licenses only: apps built with Tylix link these crates.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "BSL-1.0",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CDLA-Permissive-2.0",
+]
+
+[bans]
+# Two versions of one crate are normal while the ecosystem moves.
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

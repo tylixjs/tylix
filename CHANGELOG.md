@@ -4,6 +4,31 @@ All Tylix packages share one version number and are released together.
 
 ## Unreleased
 
+### Performance
+- **Server-rendered pages can be kept on the server.** A route rule
+  `cache: { server: '30s', stale: '5m' }` renders a page once and answers
+  it from the app's store for 30 seconds, then for up to 5 minutes more
+  while the next one is rendered in the background. It works for `.tyx`
+  pages with `ssr: true` and for hosted frontends with SSR, on Node, Rust
+  and Go, in production.
+  - Kept pages are rendered as nobody (no cookies, no login), one per
+    locale. Requests with a login are always rendered for their visitor.
+    If your pages differ by a cookie of your own, don't put a rule on them.
+  - A new build never answers an old page. After a change in your data,
+    `cache.clear('page:/posts')` drops the pages below `/posts`.
+  - `Cache-Status` in the answer says `hit` or `fwd=miss`.
+- **Pages that are the same for everybody are prerendered.** With
+  `ssr: true`, `tylix build` renders pages that load nothing and read
+  neither the clock, random numbers nor the visitor, and servers send them
+  without rendering. It is automatic; `meta prerender false` in a page
+  turns it off. Not with `i18n.prefix`.
+- **Pages have ETags.** A page sent in one piece answers `304` to a browser
+  that has it already. The brotli and gzip copies of pages that don't
+  change are kept in memory, so each is compressed once.
+- `bench/pages.mjs` measures the three. On a 2-core laptop, a page with 100
+  rows: Node 56 req/s rendered, 3,684 kept, 6,687 prerendered; Rust 101,
+  10,152 and 12,348; Go 83, 4,138 and 10,798.
+
 ### Security
 - **Pages work with a Content-Security-Policy that blocks inline
   scripts.** Until now the default policy had to allow `'unsafe-inline'`
@@ -21,19 +46,34 @@ All Tylix packages share one version number and are released together.
     loading screen) are listed by hash in the build
     (`manifest.csp.scriptHashes`).
 
-  Every response now also gets a **stricter policy as
-  `Content-Security-Policy-Report-Only`**: the default without
-  `'unsafe-inline'` scripts, with those hashes. Violations show in the
-  browser console and nothing is blocked. Set `CSP_STRICT=enforce` to
-  enforce it, or `CSP_STRICT=off` to send only the old policy. A custom
-  `CSP_POLICY` is sent as it is. With `CSP_MODE=report-only` (the
-  production default) the stricter policy is the one reported.
+  The default policy is now a **stricter one**: the same without
+  `'unsafe-inline'` scripts, with those hashes.
+  - With `CSP_MODE=report-only` (the production default) it is reported:
+    violations show in the browser console and nothing is blocked.
+  - **With `CSP_MODE=enforce` it is enforced.** An inline `<script>`
+    written in a page's or component's template is then blocked: move it
+    to `app/head.html`, whose scripts are allowed by hash, or to a file.
+    Inline event attributes in `app/head.html` (`onload="..."`) are
+    blocked too.
+  - `CSP_STRICT=report` keeps the old policy enforced and only reports the
+    stricter one, to try it first; `CSP_STRICT=off` sends only the old
+    policy. A custom `CSP_POLICY` is sent as it is.
 
-  Pages must be rebuilt (`tylix build`); bundles from before keep working
-  with the old policy. In a `.tyx` app, code of your own that reads
+  Pages must be rebuilt (`tylix build`). Bundles built by 3.1 or earlier
+  keep working: the old policy stays enforced for them, the stricter one is
+  reported, and the server logs a warning. In a `.tyx` app, code of your own that reads
   `window.__TYLIX_CHANNELS_PORT__` should read
   `<meta name="tylix-channels-port">` instead (`channel()` and
   `useChannel` already do).
+- **Rust: a small request body could stop the server.** About 40 KB of
+  specially nested JSON overflowed the stack in `serde_json`, which ends
+  the process (RUSTSEC-2026-0650). Tylix now needs `serde_json` 1.0.157,
+  which refuses it. Existing Rust apps should run `cargo update` and
+  deploy again; Node and Go are not affected.
+- **Rust: `lettre` 0.11.26** for mail, which fixes header and SMTP command
+  injection (RUSTSEC-2026-0665 to 0669).
+- CI checks the Rust dependencies with `cargo deny`: known
+  vulnerabilities, yanked versions, licenses and sources.
 - The built-in error page's logo fallback no longer uses an inline
   `onerror` handler, which a strict policy blocks.
 - **`@tylix/excel`: reading an uploaded workbook can no longer exhaust

@@ -64,7 +64,8 @@ type FrontendManifest struct {
 	ExtraHead     string          `json:"extraHead"`
 	// ScriptHashes are the inline scripts every document has ('sha256-…',
 	// sorted): the shell's, the loading screen's, the extra head's and
-	// GlobalsScript. Builds before 3.1 have none.
+	// GlobalsScript. nil for builds by 3.1 or earlier, whose inline scripts
+	// aren't known.
 	ScriptHashes []string `json:"scriptHashes"`
 	// With SSR: the digest of dist/server the render worker must report
 	// (contract/frontend/render.md).
@@ -578,6 +579,13 @@ func (s *server) hostedDocument(r *http.Request, info *RequestInfo, errObj *orde
 		scripts = append(scripts, Global{"ERROR", SerializeForScript(errObj)})
 	}
 	if s.renderer != nil {
+		// The page cache: only a page the server rendered, for a visitor
+		// who isn't signed in.
+		if errObj == nil && !signedIn && !notFound {
+			if res := s.keptDocument(r, info, session, scripts); res != nil {
+				return res
+			}
+		}
 		load := func(url string) (int, []byte) { return s.inProcessGet(r, info, url, visitorHeaders) }
 		out := s.renderer.render(r.Context(), info.URL, session, errObj, load)
 		switch {

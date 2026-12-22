@@ -58,9 +58,10 @@ pub struct Manifest {
     pub locale_prefix: Option<LocalePrefixEntry>,
     /// `csp.scriptHashes`: the inline scripts the pages have, for a
     /// Content-Security-Policy without 'unsafe-inline'. Bundles built
-    /// after 3.0.
+    /// after 3.1; `None` before, when the pages still have an inline page
+    /// script the strict policy would block.
     #[serde(default)]
-    pub csp: CspEntry,
+    pub csp: Option<CspEntry>,
 }
 
 /// `csp`: `scriptHashes`, sorted `'sha256-…'` sources.
@@ -109,6 +110,18 @@ pub struct PageEntry {
     /// The page's `permissions` block (contract/router/manifest.md).
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// The page as `tylix build` rendered it, when it is the same for every
+    /// visitor: a document per locale, the default first (one with an empty
+    /// locale without translations).
+    #[serde(default)]
+    pub prerendered: Vec<Prerendered>,
+}
+
+/// A document `tylix build` rendered.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Prerendered {
+    pub locale: String,
+    pub file: String,
 }
 
 /// A `_not-found` page and the folder it covers.

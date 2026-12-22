@@ -132,6 +132,17 @@ func FromDir(dir string) (*Bundle, error) {
 			}
 		}
 	}
+	for _, page := range m.Pages {
+		for _, doc := range page.Prerendered {
+			rel, ok := safeName(doc.File)
+			if !ok {
+				return nil, &BundleError{Kind: ManifestError, Detail: "bad file name " + strconv.Quote(doc.File)}
+			}
+			if info, err := os.Stat(filepath.Join(dir, rel)); err != nil || !info.Mode().IsRegular() {
+				return nil, &BundleError{Kind: MissingError, File: doc.File}
+			}
+		}
+	}
 	return newBundle(m, dir, nil), nil
 }
 
@@ -154,6 +165,13 @@ func FromPack(p *Pack) (*Bundle, error) {
 		for _, name := range asset.Files() {
 			if !p.Contains("pages/" + name) {
 				return nil, &BundleError{Kind: MissingError, File: name}
+			}
+		}
+	}
+	for _, page := range m.Pages {
+		for _, doc := range page.Prerendered {
+			if !p.Contains("pages/" + doc.File) {
+				return nil, &BundleError{Kind: MissingError, File: doc.File}
 			}
 		}
 	}
@@ -296,8 +314,9 @@ func (b *Bundle) pageHTML(name string) ([]byte, error) {
 		return html, nil
 	}
 	b.mu.Unlock()
+	// A prerendered page has no slot.
 	fe, ok := b.manifest.Files[name]
-	if !ok {
+	if !ok && !strings.HasPrefix(name, "_prerendered/") {
 		return nil, &BundleError{Kind: MissingError, File: name}
 	}
 	html, err := b.ReadFile(name)
@@ -307,7 +326,7 @@ func (b *Bundle) pageHTML(name string) ([]byte, error) {
 	if html == nil {
 		return nil, &BundleError{Kind: MissingError, File: name}
 	}
-	if !hasSlot(html, fe.Slot, b.manifest.Slot) {
+	if ok && !hasSlot(html, fe.Slot, b.manifest.Slot) {
 		return nil, &BundleError{Kind: SlotError, File: name, Offset: fe.Slot}
 	}
 	b.mu.Lock()
@@ -324,6 +343,12 @@ func (b *Bundle) pageHTML(name string) ([]byte, error) {
 		b.bytes -= len(old.html)
 	}
 	return html, nil
+}
+
+// Prerendered is a prerendered page (Match.Prerendered), as the build wrote
+// it. Don't change it.
+func (b *Bundle) Prerendered(file string) ([]byte, error) {
+	return b.pageHTML(file)
 }
 
 // Render is the page file with props in its slot: byte for byte the page

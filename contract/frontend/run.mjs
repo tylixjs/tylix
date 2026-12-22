@@ -184,10 +184,10 @@ const LOADING_SCREEN = '<div id="tylix-loading-screen"'
 //   session   the expected __TYLIX_SESSION__ (undefined: not checked)
 //   error     the expected __TYLIX_ERROR__ fields, or null for none
 //   status    expected status (default 200; with SSR, the render's status)
-function documentResponse(r, ctx, { session, error = null, status = 200 } = {}) {
+function documentResponse(r, ctx, { session, error = null, status = 200, cacheControl = 'no-store' } = {}) {
   eq(r.status, status, 'status')
   eq(r.headers['content-type'], 'text/html; charset=utf-8', 'content-type')
-  eq(r.headers['cache-control'], 'no-store', 'cache-control')
+  eq(r.headers['cache-control'], cacheControl, 'cache-control')
   check(r.text.startsWith('<!DOCTYPE html>'), 'the body is index.html')
   const globals = injected(r.text)
   check(globals, 'the document has a <head>')
@@ -429,6 +429,27 @@ function cases(ctx) {
       },
     },
 
+    // -- the page cache (contract/pages, "Page cache"): with SSR, a guest's
+    // page is rendered once; without, there is no render to keep --
+    ...['miss', 'hit'].map((id) => ({
+      id: `frontend.page-cache.${id}`,
+      req: { path: '/register?kept=1', headers: NAVIGATE },
+      expect: (r) => {
+        documentResponse(r, ctx, { session: guest, cacheControl: ctx.ssrRendered ? 'private, no-cache' : 'no-store' })
+        eq(r.headers['cache-status'], ctx.ssrRendered ? (id === 'hit' ? 'Tylix; hit' : 'Tylix; fwd=miss') : undefined, 'cache-status')
+      },
+    })),
+    {
+      // Signed in: rendered for the user, as without a rule.
+      id: 'frontend.page-cache.user',
+      req: { path: '/register?kept=1', headers: NAVIGATE },
+      as: 'user',
+      expect: (r) => {
+        eq(r.headers['cache-control'], 'no-store', 'cache-control')
+        eq(r.headers['cache-status'], undefined, 'cache-status')
+      },
+    },
+
     // -- the session --
     {
       id: 'frontend.session.user',
@@ -491,6 +512,7 @@ function fallbackCases(ctx) {
 const COMPARED_HEADERS = [
   'content-type',
   'cache-control',
+  'cache-status',
   'location',
   'vary',
   'x-content-type-options',
@@ -659,6 +681,16 @@ function addRedirects(appDir) {
   fs.writeFileSync(file, next)
 }
 
+// The rule the frontend.page-cache cases ask for.
+function addPageCache(appDir) {
+  const file = path.join(appDir, 'tylix.config.ts')
+  const text = fs.readFileSync(file, 'utf8')
+  if (text.includes('cache: { server:')) return
+  const next = text.replace(/strictNotFound: true,/, (m) => `${m}\n    rules: [{ path: "/register", cache: { server: "1m" } }],`)
+  if (next === text) throw new Error(`no "strictNotFound: true," in ${file}`)
+  fs.writeFileSync(file, next)
+}
+
 function prepareApp(framework) {
   const appDir = path.join(WORK, `contract-${framework}`)
   // An app scaffolded before the starters moved to the Tylix router (RT6)
@@ -666,6 +698,7 @@ function prepareApp(framework) {
   const stale = (dir) => !fs.readFileSync(path.join(dir, 'tylix.config.ts'), 'utf8').includes('router: "tylix"')
   if (flag('--fresh') || !fs.existsSync(path.join(appDir, 'node_modules')) || stale(appDir)) scaffold(framework, appDir)
   addRedirects(appDir)
+  addPageCache(appDir)
   linkSafeTypes(appDir)
   fs.writeFileSync(path.join(appDir, '.env'), Object.entries(ENV).map(([k, v]) => `${k}=${v}`).join('\n') + '\n')
   fs.mkdirSync(path.join(appDir, 'storage'), { recursive: true })

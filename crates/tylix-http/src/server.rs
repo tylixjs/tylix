@@ -6,6 +6,7 @@ use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -20,11 +21,12 @@ use tylix_core::{AppConfig, Env, describe_status};
 use tylix_pages::{Assets, Bundle, Pack, Props};
 
 use crate::body::read_body;
-use crate::compress::{compress_body, compress_stream};
+use crate::compress::{KeepEncoded, compress_body, compress_stream, page_etag};
 use crate::config::{AccessLog, ServerConfig, origin_of};
 use crate::error::{Failure, failure_response};
 use crate::frontend::{Frontend, serialize_for_script};
 use crate::maintenance::{MAINTENANCE_FILE, Maintenance};
+use crate::page_cache::{self, PageCacheFn, PageCompute, cache_name, cached_page, may_cache, visitor_locale, watched};
 use crate::render::{LoadFuture, PagePart, RenderOptions, RenderOutcome, RenderPool};
 use crate::request::{RequestInfo, request_host, request_info};
 use crate::router::Router;
@@ -67,6 +69,8 @@ pub(crate) struct Inner {
     rule_counts: RuleCounts,
     // Set when the store is shared: rules count through it instead.
     rule_counter: Option<SharedCounter>,
+    // The app's cache, for rendered pages (crate::page_cache).
+    page_cache: Option<PageCacheFn>,
     pages: Option<Bundle>,
     assets: Assets,
     static_files: StaticFiles,
@@ -147,6 +151,7 @@ pub struct App {
     assets: Assets,
     checks: Vec<(String, Check)>,
     rule_counter: Option<SharedCounter>,
+    page_cache: Option<PageCacheFn>,
     document: Option<DocumentFn>,
     frontend: Option<Arc<Frontend>>,
     port_cell: Option<Arc<std::sync::atomic::AtomicU16>>,
@@ -305,16 +310,21 @@ impl Inner {
         info: &RequestInfo,
         headers: &HeaderMap,
     ) -> Response {
-        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-        let navigation_fetch =
-            header("x-tylix-navigation").is_some() || header("sec-fetch-mode").is_some_and(|mode| mode != "navigate");
         let page = |body: Body| {
             let mut res = html_response(StatusCode::OK, "text/html", body);
             res.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
             res
         };
-        if navigation_fetch || info.method != Method::GET {
+        if is_navigation_fetch(headers) {
+            return page(Body::from(html));
+        }
+        if let Some((kept, hit)) = self.kept_page(renderer, &html, info, headers).await {
+            let mut res = html_response(StatusCode::OK, "text/html", kept);
+            page_cache::mark(&mut res, hit);
+            return res;
+        }
+        if info.method != Method::GET {
             return page(Body::from(html));
         }
         let load = self.page_loader(info, headers);
@@ -395,6 +405,78 @@ impl Inner {
         );
         res.extensions_mut().insert(Streamed);
         res
+    }
+
+    // A page `tylix build` rendered, the same for everybody
+    // (contract/pages/README.md, "Prerendered pages"), when this request
+    // would get it rendered.
+    fn prerendered(&self, page: &tylix_pages::PageMatch, info: &RequestInfo, headers: &HeaderMap) -> Option<Response> {
+        self.page_renderer.as_ref()?;
+        let default = page.prerendered.first()?;
+        if info.url != page.route || is_navigation_fetch(headers) {
+            return None;
+        }
+        let file = if page.prerendered.len() == 1 {
+            &default.file
+        } else {
+            let locales: Vec<&str> = page.prerendered.iter().map(|d| d.locale.as_str()).collect();
+            let (_, (_, language, cookie)) = self.page_visitor(headers);
+            let locale = page_cache::choose_locale(&locales, &cookie, &language);
+            let found = page.prerendered.iter().find(|d| d.locale == locale);
+            &found.unwrap_or(default).file
+        };
+        let html = match self.pages.as_ref()?.prerendered(file) {
+            Ok(html) => html,
+            Err(err) => {
+                tracing::error!(request_id = %info.id, file, "Prerendered page not sent: {err}");
+                return None;
+            }
+        };
+        let mut res = html_response(StatusCode::OK, "text/html", html);
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+        res.extensions_mut().insert(KeepEncoded);
+        Some(res)
+    }
+
+    // The route rule and the cache for this request's page, when it may be
+    // answered from there (crate::page_cache). In production only: in
+    // development a page shows the data as it is now.
+    fn page_cache_for(
+        &self,
+        info: &RequestInfo,
+        headers: &HeaderMap,
+    ) -> Option<(tylix_router::ServerCache, &PageCacheFn)> {
+        let cache = self.page_cache.as_ref().filter(|_| self.config.production)?;
+        let rule = self.rules.find(info.method.as_str(), &info.path).server_cache?;
+        may_cache(&info.method, &info.url, headers).then_some((rule, cache))
+    }
+
+    // The page from the page cache, rendered as nobody when it isn't
+    // there; `None` when this request has to be rendered for its visitor.
+    async fn kept_page(
+        &self,
+        renderer: &Arc<RenderPool>,
+        html: &[u8],
+        info: &RequestInfo,
+        headers: &HeaderMap,
+    ) -> Option<(String, bool)> {
+        let (rule, cache) = self.page_cache_for(info, headers)?;
+        let (origin, (_, language, cookie)) = self.page_visitor(headers);
+        let locale = visitor_locale(html, &cookie, &language);
+        let name = cache_name(&info.url, &origin, &locale, html, "");
+        let (load, failed) = watched(self.page_loader(&nobody(info), &HeaderMap::new()));
+        let (renderer, url, document) = (renderer.clone(), info.url.clone(), html.to_vec());
+        cached_page(cache, rule, name, move || async move {
+            let outcome = renderer
+                .render_page(&url, &origin, ("", &locale, &locale), &document, &load, None)
+                .await;
+            match outcome {
+                RenderOutcome::Page { html, .. } if !failed.load(Ordering::Relaxed) => Some(html),
+                _ => None,
+            }
+        })
+        .await
     }
 
     // What a page render worker's `load` calls: the app's own routes,
@@ -898,10 +980,18 @@ impl Inner {
                                 return res;
                             }
                         }
+                        if let Some(res) = self.prerendered(&page, info, headers) {
+                            return res;
+                        }
                         return match self.render_page(&page.file, &page.props, info) {
                             Some(html) => match &self.page_renderer {
                                 Some(renderer) => self.server_render_page(renderer, html, info, headers).await,
-                                None => html_response(StatusCode::OK, "text/html", html),
+                                None => {
+                                    // The same for every visitor: compressed once.
+                                    let mut res = html_response(StatusCode::OK, "text/html", html);
+                                    res.extensions_mut().insert(KeepEncoded);
+                                    res
+                                }
                             },
                             None => failure_response(Failure::Internal(
                                 format!("page {} failed to render", page.file),
@@ -1112,7 +1202,9 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
     let res = if res.extensions().get::<Streamed>().is_some() {
         compress_stream(res, &request_headers, shared.config.compress_min_bytes)
     } else {
-        compress_body(res, &request_headers, shared.config.compress_min_bytes).await
+        let min_bytes = shared.config.compress_min_bytes;
+        let res = page_etag(res, &info.method, &request_headers, min_bytes).await;
+        compress_body(res, &request_headers, min_bytes).await
     };
     if res.extensions().get::<Streamed>().is_some() {
         let (parts, body) = res.into_parts();
@@ -1130,6 +1222,21 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
     }
     shared.log_request(&info, res.status(), started.elapsed());
     res
+}
+
+// A fetch, not a browser loading the page: client navigation's, which gets
+// the plain document.
+fn is_navigation_fetch(headers: &HeaderMap) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    header("x-tylix-navigation").is_some() || header("sec-fetch-mode").is_some_and(|mode| mode != "navigate")
+}
+
+// The request a kept page's loads are made for: nobody's.
+fn nobody(info: &RequestInfo) -> RequestInfo {
+    RequestInfo {
+        ip: "127.0.0.1".into(),
+        ..info.clone()
+    }
 }
 
 // Whether a page request carries credentials worth checking: a non-empty
@@ -1315,6 +1422,57 @@ fn hosted_document(
                 scripts.push(("ERROR", serialize_for_script(error)));
             }
             if let Some(renderer) = &renderer {
+                // The page cache: only a page the server rendered, for a
+                // visitor who isn't signed in.
+                let server = in_process.get().and_then(|p| p.shared.upgrade());
+                if req.error.is_none()
+                    && !signed_in
+                    && !not_found
+                    && let Some(server) = &server
+                    && let Some((rule, cache)) = server.page_cache_for(&req.info, &req.headers)
+                {
+                    let (origin, _) = server.page_visitor(&req.headers);
+                    let source = frontend.document(&scripts);
+                    let build = manifest.server_build.as_deref().unwrap_or("");
+                    let name = cache_name(&req.info.url, &origin, "", &source, build);
+                    let (in_process, info) = (in_process.clone(), nobody(&req.info));
+                    let (load, failed) = watched(move |url: String| -> LoadFuture {
+                        let (in_process, info) = (in_process.clone(), info.clone());
+                        Box::pin(async move {
+                            match in_process_get(&in_process, &info, &HeaderMap::new(), &url, &[]).await {
+                                Some((status, body)) => (status.as_u16(), body),
+                                None => (500, br#"{"error":"Server error"}"#.to_vec()),
+                            }
+                        })
+                    });
+                    let (renderer, url) = (renderer.clone(), req.info.url.clone());
+                    let (frontend, session, mut scripts) = (
+                        frontend.clone(),
+                        session.clone().unwrap_or(Value::Null),
+                        scripts.clone(),
+                    );
+                    let kept = cached_page(cache, rule, name, move || async move {
+                        match renderer.render(&url, session, None, &load).await {
+                            RenderOutcome::Page {
+                                status: 200,
+                                html,
+                                head,
+                                data,
+                            } if !failed.load(Ordering::Relaxed) => {
+                                scripts.push(("SSR", "true".to_string()));
+                                scripts.push(("DATA", data));
+                                String::from_utf8(frontend.rendered_document(&scripts, &html, &head)).ok()
+                            }
+                            _ => None,
+                        }
+                    })
+                    .await;
+                    if let Some((html, hit)) = kept {
+                        let mut res = html_response(StatusCode::OK, "text/html; charset=utf-8", html);
+                        page_cache::mark(&mut res, hit);
+                        return Some(res);
+                    }
+                }
                 let load = {
                     let (in_process, info, headers) = (in_process.clone(), req.info.clone(), req.headers.clone());
                     move |url: String| -> LoadFuture {
@@ -1464,6 +1622,7 @@ impl App {
             assets: Assets::none(),
             checks: Vec::new(),
             rule_counter: None,
+            page_cache: None,
             document: None,
             frontend: None,
             port_cell: None,
@@ -1610,6 +1769,20 @@ impl App {
         self
     }
 
+    /// Keeps rendered pages in `cache`, the app's own, for the route rules
+    /// that ask for it (`cache: { server, stale }`; see
+    /// [`crate::page_cache`]). Without it those pages are rendered each time.
+    pub fn page_cache<F, Fut>(mut self, cache: F) -> Self
+    where
+        F: Fn(String, u64, u64, PageCompute) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value, String>> + Send + 'static,
+    {
+        self.page_cache = Some(Arc::new(move |name, ttl, stale, compute| {
+            Box::pin(cache(name, ttl, stale, compute))
+        }));
+        self
+    }
+
     /// Where to record the port the server binds (for requests the app
     /// makes to itself).
     pub fn track_port(mut self, cell: Arc<std::sync::atomic::AtomicU16>) -> Self {
@@ -1721,21 +1894,37 @@ impl App {
                 }
             }
         }
-        let mut page_hashes = self
-            .pages
-            .as_ref()
-            .map(|p| p.manifest().csp.script_hashes.clone())
-            .unwrap_or_default();
-        if let Some(frontend) = &hosted {
-            page_hashes.extend(frontend.manifest.script_hashes.iter().cloned());
+        // The inline scripts of what the app serves; a bundle or frontend
+        // build without them predates the strict policy.
+        let mut page_hashes = Vec::new();
+        let mut csp_ready = true;
+        if let Some(pages) = &self.pages {
+            match &pages.manifest().csp {
+                Some(csp) => page_hashes.extend(csp.script_hashes.iter().cloned()),
+                None => csp_ready = false,
+            }
         }
-        let csp_headers = crate::csp::csp_headers(&self.config, &page_hashes);
+        if let Some(frontend) = &hosted {
+            match &frontend.manifest.script_hashes {
+                Some(hashes) => page_hashes.extend(hashes.iter().cloned()),
+                None => csp_ready = false,
+            }
+        }
+        if !csp_ready
+            && self.config.csp_mode == crate::config::CspMode::Enforce
+            && self.config.csp_strict == crate::config::CspStrict::Enforce
+            && self.config.csp == crate::config::DEFAULT_CSP
+        {
+            tracing::warn!("{}", crate::csp::NOT_READY_WARNING);
+        }
+        let csp_headers = crate::csp::csp_headers(&self.config, &page_hashes, csp_ready);
         let shared = Shared(Arc::new(Inner {
             csp_headers,
             config: self.config,
             rules,
             rule_counts: RuleCounts::default(),
             rule_counter: self.rule_counter,
+            page_cache: self.page_cache,
             pages: self.pages,
             assets: self.assets,
             static_files: StaticFiles::default(),

@@ -9,6 +9,14 @@ pub struct RateLimit {
     pub window_ms: u64,
 }
 
+/// How long a server keeps a rendered page (`cache: { server, stale }`):
+/// `ttl_ms`, then `stale_ms` longer while the next one is rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerCache {
+    pub ttl_ms: u64,
+    pub stale_ms: u64,
+}
+
 /// One rule as `.tylix/routes.json` has it: one path, upper-case methods
 /// (`None`: every method), and `index`, the rule's place in the config.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -16,6 +24,7 @@ pub struct RouteRule {
     pub path: String,
     pub methods: Option<Vec<String>>,
     pub cache: Option<String>,
+    pub server_cache: Option<ServerCache>,
     pub rate_limit: Option<RateLimit>,
     pub body_limit: Option<u64>,
     pub index: usize,
@@ -27,13 +36,14 @@ pub struct RouteRule {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Applied<'a> {
     pub cache: Option<&'a str>,
+    pub server_cache: Option<ServerCache>,
     pub rate_limit: Option<(RateLimit, usize)>,
     pub body_limit: Option<u64>,
 }
 
 impl Applied<'_> {
     pub fn is_empty(&self) -> bool {
-        self.cache.is_none() && self.rate_limit.is_none() && self.body_limit.is_none()
+        self.cache.is_none() && self.server_cache.is_none() && self.rate_limit.is_none() && self.body_limit.is_none()
     }
 }
 
@@ -109,14 +119,14 @@ impl RouteRules {
             if out.cache.is_none() {
                 out.cache = rule.cache.as_deref();
             }
+            if out.server_cache.is_none() {
+                out.server_cache = rule.server_cache;
+            }
             if out.rate_limit.is_none() {
                 out.rate_limit = rule.rate_limit.map(|r| (r, rule.index));
             }
             if out.body_limit.is_none() {
                 out.body_limit = rule.body_limit;
-            }
-            if out.cache.is_some() && out.rate_limit.is_some() && out.body_limit.is_some() {
-                break;
             }
         }
         out

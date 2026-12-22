@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use tylix_router::{Match, RouteDef, Router, Severity, validate_routes};
 
-use crate::manifest::{NotFoundEntry, PageEntry};
+use crate::manifest::{NotFoundEntry, PageEntry, Prerendered};
 use crate::props::Props;
 use crate::uri::decode_uri_component;
 
@@ -16,6 +16,9 @@ pub struct PageMatch {
     /// The page's `permissions` block: checked on client navigation when
     /// the app has roles and permissions ([`crate::guard`]).
     pub permissions: Vec<String>,
+    /// The page as `tylix build` rendered it (contract/pages/README.md,
+    /// "Prerendered pages"); empty when it is rendered per request.
+    pub prerendered: Vec<Prerendered>,
 }
 
 /// A route matched but one of its params has a bad `%` escape: `400`.
@@ -63,6 +66,7 @@ pub(crate) fn match_page(routes: &CompiledRoutes, path: &str) -> Result<Option<P
                 file: entry.file.clone(),
                 props,
                 permissions: entry.permissions.clone(),
+                prerendered: entry.prerendered.clone(),
             }))
         }
     }
@@ -133,6 +137,7 @@ mod tests {
             file: file.into(),
             params,
             permissions: Vec::new(),
+            prerendered: Vec::new(),
         }
     }
 

@@ -60,9 +60,10 @@ pub struct Manifest {
     pub extra_head: String,
     /// The inline scripts every document has (`'sha256-…'`, sorted): the
     /// shell's, the loading screen's, the extra head's and
-    /// [`GLOBALS_SCRIPT`]. Builds before 3.1 have none.
+    /// [`GLOBALS_SCRIPT`]. `None` for builds by 3.1 or earlier,
+    /// whose inline scripts aren't known.
     #[serde(default)]
-    pub script_hashes: Vec<String>,
+    pub script_hashes: Option<Vec<String>>,
     /// With SSR: the digest of `dist/server` the render worker must report
     /// (contract/frontend/render.md).
     #[serde(default)]

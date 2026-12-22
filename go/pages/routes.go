@@ -22,6 +22,10 @@ type Match struct {
 	// Permissions is the page's `permissions` block: checked on client
 	// navigation when the app has roles and permissions (GuardCheck).
 	Permissions []string
+	// Prerendered is the page as `tylix build` rendered it
+	// (contract/pages/README.md, "Prerendered pages"); empty when it is
+	// rendered per request.
+	Prerendered []Prerendered
 }
 
 // compiledRoutes are the page routes, matched by the router package
@@ -77,7 +81,7 @@ func matchPage(routes compiledRoutes, path string) (*Match, error) {
 	for _, p := range m.Params {
 		props.Set(p.Name, p.Value)
 	}
-	return &Match{Route: entry.Route, File: entry.File, Props: props, Permissions: entry.Permissions}, nil
+	return &Match{Route: entry.Route, File: entry.File, Props: props, Permissions: entry.Permissions, Prerendered: entry.Prerendered}, nil
 }
 
 type compiledNotFound struct {

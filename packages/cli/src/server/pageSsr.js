@@ -22,6 +22,7 @@
 // is that status and the app's error page, as abort(status, message).
 import { HttpError, createResponseEncoder, responseEncoding } from '@tylix/core'
 import { createInProcessRequest } from '../frontend/session.js'
+import { cachedPage, pageCacheFor, pageCacheHeaders, pageCacheName, watchedLoads } from './pageCache.js'
 
 export function ssrSettings(value) {
   if (value == null || value === false) return { ssr: false }
@@ -94,6 +95,11 @@ export function endPage(res, html) {
 export function createPageSsr(router, { production = false, timeoutMs = renderTimeoutMs() } = {}) {
   const request = createInProcessRequest(router)
 
+  const originOf = (req) => {
+    const host = req.headers?.host
+    return host ? `${req.secure ? 'https' : 'http'}://${host}` : 'http://localhost'
+  }
+
   // The page's API calls, in-process as the visitor of `req`.
   const loaderFor = (req) => {
     const forward = {}
@@ -116,11 +122,10 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
   // { page, loads } from the render's payload, or null when the render
   // gave none (it failed, or a required load answered an error).
   async function navigationData(req, html, target, { renderPageOnServer, readAsset }) {
-    const host = req.headers?.host
     const result = await renderPageOnServer({
       html,
       url: target,
-      origin: host ? `${req.secure ? 'https' : 'http'}://${host}` : 'http://localhost',
+      origin: originOf(req),
       load: loaderFor(req),
       readAsset,
       timeoutMs,
@@ -142,12 +147,10 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
           write(text)
         }
       : null
-    const host = req.headers?.host
-    const origin = host ? `${req.secure ? 'https' : 'http'}://${host}` : 'http://localhost'
     const result = await renderPageOnServer({
       html,
       url: req.url,
-      origin,
+      origin: originOf(req),
       load,
       readAsset,
       timeoutMs,
@@ -170,7 +173,55 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
     if (streamed) return result.rest
     return result.rendered ? result.html : html
   }
+
+  // The page from the page cache (pageCache.js), rendered as nobody when it
+  // isn't there: { html, hit }, or null when this request has to be
+  // rendered for its visitor. In production only: in development a page
+  // shows the data as it is now.
+  async function cached(req, html, { renderPageOnServer, visitorLocale, readAsset }) {
+    if (!production || !wantsServerRender(req) || typeof renderPageOnServer !== 'function') return null
+    const rule = pageCacheFor(req)
+    if (!rule) return null
+    const source = typeof html === 'string' ? html : Buffer.from(html).toString('utf8')
+    const locale = visitorLocale?.(source, localeCookie(req.headers?.cookie), String(req.headers?.['accept-language'] ?? '')) ?? ''
+    const origin = originOf(req)
+    const url = req.url
+    const name = pageCacheName({ url, origin, locale, source })
+    // The request may be over when this runs (a stale page renders after it
+    // was answered), so it takes nothing from it.
+    const loads = watchedLoads(loaderFor({ secure: req.secure }))
+    return cachedPage(rule, name, async () => {
+      const result = await renderPageOnServer({
+        html: source,
+        url,
+        origin,
+        load: loads.load,
+        readAsset,
+        timeoutMs,
+        userAgent: '',
+        language: locale,
+        locale,
+        warn: false,
+      })
+      return result.rendered && loads.complete() ? result.html : null
+    })
+  }
+
+  // Answers `req` with the page: from the page cache, or rendered for its
+  // visitor, in pieces.
+  async function send(req, res, html, { renderPageOnServer, visitorLocale, readAsset }) {
+    const kept = await cached(req, html, { renderPageOnServer, visitorLocale, readAsset })
+    if (kept) {
+      pageCacheHeaders(res, kept.hit)
+      return endPage(res, kept.html)
+    }
+    // A rendered page can hold the visitor's own data.
+    res.setHeader('Cache-Control', 'private, no-cache')
+    endPage(res, await serverRender(req, html, { renderPageOnServer, readAsset, write: (text) => streamPart(res, text) }))
+  }
+
   serverRender.navigationData = navigationData
+  serverRender.send = send
   return serverRender
 }
 

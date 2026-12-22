@@ -52,6 +52,17 @@ To see where the time goes, profile the server; profiles land in
 node --cpu-prof --cpu-prof-dir prof servers/tylix.mjs
 ```
 
+## Server-rendered pages
+
+`pages.mjs` builds a small app with `ssr: true` and measures one page three
+ways on Node, Rust and Go: rendered for each request, kept by a route rule
+(`cache: { server: '1m' }`), and prerendered by `tylix build`. It takes about
+a minute (the first Rust release build longer).
+
+```bash
+node pages.mjs [--duration 4] [--connections 50] [--only node,rust,go]
+```
+
 ## Browser benchmark for `.tyx` pages
 
 `client/` measures what a `.tyx` page does in the browser: the classic

@@ -423,6 +423,10 @@ export async function routesExplain(args = []) {
 export function describeRules(applied) {
   const parts = []
   if (applied?.cache !== undefined) parts.push(`Cache-Control ${applied.cache}`)
+  if (applied?.serverCache) {
+    const { ttlMs, staleMs } = applied.serverCache
+    parts.push(`rendered pages kept ${formatWindow(ttlMs)}${staleMs ? ` and ${formatWindow(staleMs)} more while the next one renders` : ''}`)
+  }
   if (applied?.rateLimit) parts.push(`at most ${applied.rateLimit.max} per ${formatWindow(applied.rateLimit.windowMs)} per client (rule ${applied.rateLimit.index + 1})`)
   if (applied?.bodyLimit) parts.push(`bodies up to ${formatBytes(applied.bodyLimit)}`)
   return parts.join('; ')

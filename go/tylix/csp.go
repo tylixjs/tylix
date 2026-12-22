@@ -16,14 +16,28 @@ import (
 type CSPStrict int
 
 const (
-	// CSPStrictReport (the default) sends it as
-	// Content-Security-Policy-Report-Only next to the enforced policy.
-	CSPStrictReport CSPStrict = iota
-	// CSPStrictEnforce enforces it instead.
-	CSPStrictEnforce
+	// CSPStrictEnforce (the default) enforces it in place of the policy.
+	CSPStrictEnforce CSPStrict = iota
+	// CSPStrictReport sends it as Content-Security-Policy-Report-Only next
+	// to the enforced policy.
+	CSPStrictReport
 	// CSPStrictOff sends only the policy.
 	CSPStrictOff
 )
+
+// cspNotReadyWarning is logged once when the pages predate the strict
+// policy.
+const cspNotReadyWarning = "The pages were built by Tylix 3.1 or earlier, so the strict Content-Security-Policy (CSP_STRICT=enforce) is only reported, not enforced. Run `tylix build` again to enforce it."
+
+// effectiveCSPStrict is the CSP_STRICT a server uses: enforce only when
+// the pages it serves were built for the strict policy (ready); for older
+// pages, whose inline page script it would block, report.
+func effectiveCSPStrict(strict CSPStrict, ready bool) CSPStrict {
+	if strict == CSPStrictEnforce && !ready {
+		return CSPStrictReport
+	}
+	return strict
+}
 
 // ScriptHash is a script-src source for one inline script:
 // 'sha256-<base64>'.
@@ -115,13 +129,16 @@ func StrictCSP(policy string, hashes []string) string {
 
 // cspHeaders are the CSP headers for every response; hashes are the
 // inline scripts of the app's pages (the page bundle's
-// manifest.csp.scriptHashes). A custom CSP_POLICY is sent as it is. With
-// CSP_MODE=report-only the strict policy is the reported one.
-func cspHeaders(c ServerConfig, hashes []string) [][2]string {
+// manifest.csp.scriptHashes, a hosted frontend's scriptHashes) and ready is
+// false when the pages predate them (effectiveCSPStrict). A custom
+// CSP_POLICY is sent as it is. With CSP_MODE=report-only the strict policy
+// is the reported one.
+func cspHeaders(c ServerConfig, hashes []string, ready bool) [][2]string {
 	if c.CSPMode == CSPOff {
 		return nil
 	}
-	if c.CSP != DefaultCSP || c.CSPStrict == CSPStrictOff {
+	strictSetting := effectiveCSPStrict(c.CSPStrict, ready)
+	if c.CSP != DefaultCSP || strictSetting == CSPStrictOff {
 		name := "Content-Security-Policy-Report-Only"
 		if c.CSPMode == CSPEnforce {
 			name = "Content-Security-Policy"
@@ -132,7 +149,7 @@ func cspHeaders(c ServerConfig, hashes []string) [][2]string {
 	switch {
 	case c.CSPMode == CSPReportOnly:
 		return [][2]string{{"Content-Security-Policy-Report-Only", strict}}
-	case c.CSPStrict == CSPStrictEnforce:
+	case strictSetting == CSPStrictEnforce:
 		return [][2]string{{"Content-Security-Policy", strict}}
 	}
 	return [][2]string{{"Content-Security-Policy", c.CSP}, {"Content-Security-Policy-Report-Only", strict}}

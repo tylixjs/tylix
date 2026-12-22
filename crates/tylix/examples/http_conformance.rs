@@ -1,6 +1,7 @@
 //! The HTTP conformance fixture (contract/http/fixture) served by Rust. It
 //! registers the same routes as the fixture's app/routes/conformance.js.
-//! (It lives in the tylix crate, not tylix-http, for `Valid<T>`.)
+//! (The whole app, not only tylix-http: `Valid<T>`, and the store the page
+//! cache keeps its pages in.)
 //!
 //!   conformance --app <app dir>                         pages and public/ from disk
 //!   conformance --app <app dir> --pack <file>           pages and public/ from a pack
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tylix::{Valid, Validate};
 use tylix_core::Env;
-use tylix_http::prelude::*;
+use tylix_http::prelude::{Error, HttpError, Json, JsonBody, RawBody, abort};
 
 async fn forbidden() -> Result<(), Error> {
     abort!(403, "CONFORMANCE_FORBIDDEN");
@@ -97,9 +98,9 @@ fn main() {
         std::process::exit(2);
     };
     let env = Env::load(&app_dir, "production").unwrap_or_else(|err| panic!("reading .env: {err}"));
-    let app = App::with_env(env);
+    let app = tylix::App::with_env(env, &app_dir);
     let app = match pack {
-        Some(pack) => app.pack_file(pack, app_dir.join("public")),
+        Some(pack) => app.pack_file(pack),
         None => app.app_dir(&app_dir),
     };
     app.routes(|r| {
@@ -108,7 +109,7 @@ fn main() {
         r.get("/conformance/boom", boom);
         r.post("/api/conformance/echo", echo);
         r.post("/api/conformance/upload", upload);
-        r.post("/api/conformance/signup", signup);
+        r.untyped().post("/api/conformance/signup", signup);
         r.get("/api/conformance/big", big);
         r.get("/api/conformance/small", small);
         r.get("/api/conformance/slow", slow);

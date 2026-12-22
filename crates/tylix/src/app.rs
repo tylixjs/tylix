@@ -279,6 +279,21 @@ impl App {
                 async move { db.ping().await.map_err(|e| e.message().to_string()) }
             });
         }
+        let cache = store.clone().map(crate::cache::Cache::new);
+        if let Some(cache) = cache.clone() {
+            // Rendered pages kept by a route rule (`cache: { server }`).
+            http = http.page_cache(move |name, ttl, stale, compute| {
+                let cache = cache.clone();
+                async move {
+                    cache
+                        .remember_stale(&name, ttl, stale, move || async move {
+                            Ok::<_, std::convert::Infallible>(compute().await)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            });
+        }
         if let Some(store) = store.clone().filter(|s| s.is_shared()) {
             // Route rules' rate limits count across workers and servers.
             http = http.shared_rule_counter(move |key, ttl_ms| {
@@ -300,7 +315,7 @@ impl App {
         let shared = Arc::new(Shared {
             env,
             db,
-            cache: store.clone().map(crate::cache::Cache::new),
+            cache,
             store,
             mailer,
             auth: auth_state,

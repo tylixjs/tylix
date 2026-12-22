@@ -43,6 +43,10 @@ type response struct {
 	// Writes the body instead of body, as it comes (a server-rendered
 	// page); the request is logged when it returns.
 	stream func(w http.ResponseWriter)
+	// The page is sent again and again: its compressed copies are kept,
+	// by digest (its SHA-256, from pageETag).
+	keepEncoded bool
+	digest      string
 }
 
 func jsonResponse(status int, body any) *response {
@@ -342,15 +346,29 @@ func (a *App) Handler() (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The inline scripts of what the app serves; a bundle or frontend build
+	// without them predates the strict policy.
 	var pageHashes []string
+	cspReady := true
 	if a.pages != nil {
-		pageHashes = append(pageHashes, a.pages.Manifest().CSP.ScriptHashes...)
+		if csp := a.pages.Manifest().CSP; csp != nil {
+			pageHashes = append(pageHashes, csp.ScriptHashes...)
+		} else {
+			cspReady = false
+		}
 	}
 	if a.frontend != nil {
-		pageHashes = append(pageHashes, a.frontend.Manifest.ScriptHashes...)
+		if hashes := a.frontend.Manifest.ScriptHashes; hashes != nil {
+			pageHashes = append(pageHashes, hashes...)
+		} else {
+			cspReady = false
+		}
+	}
+	if !cspReady && a.config.CSPMode == CSPEnforce && a.config.CSPStrict == CSPStrictEnforce && a.config.CSP == DefaultCSP {
+		logger.Warn(cspNotReadyWarning)
 	}
 	return &server{
-		cspHeaders:      cspHeaders(a.config, pageHashes),
+		cspHeaders:      cspHeaders(a.config, pageHashes, cspReady),
 		rules:           rules,
 		services:        a.services,
 		documents:       a.Documents(),
@@ -403,6 +421,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		((res.status >= 200 && res.status < 300) || res.status == 304) {
 		res.header.Set("Cache-Control", *applied.Cache)
 	}
+	pageETag(res, r, s.config.CompressMinBytes)
 	compressBody(res, r, s.config.CompressMinBytes)
 	compressStream(res, r, s.config.CompressMinBytes)
 
@@ -900,9 +919,13 @@ func (s *server) serverRenderPage(html []byte, info *RequestInfo, r *http.Reques
 		res.header.Set("Cache-Control", "private, no-cache")
 		return res
 	}
-	mode := r.Header.Get("Sec-Fetch-Mode")
-	navigationFetch := r.Header.Get("X-Tylix-Navigation") != "" || (mode != "" && mode != "navigate")
-	if navigationFetch || r.Method != http.MethodGet {
+	if navigationFetch(r) {
+		return page(html)
+	}
+	if res := s.keptPage(html, info, r); res != nil {
+		return res
+	}
+	if r.Method != http.MethodGet {
 		return page(html)
 	}
 	load := s.pageLoader(r, info)
@@ -1186,6 +1209,9 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 						return res
 					}
 				}
+				if res := s.prerendered(page, info, r); res != nil {
+					return res
+				}
 				html := s.renderPage(page.File, page.Props, info)
 				if html == nil {
 					return failureResponse(&failure{internal: "page " + page.File + " failed to render"})
@@ -1193,7 +1219,10 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 				if s.pageRenderer != nil {
 					return s.serverRenderPage(html, info, r)
 				}
-				return htmlResponse(200, "text/html", html)
+				// The same for every visitor: compressed once.
+				res := htmlResponse(200, "text/html", html)
+				res.keepEncoded = true
+				return res
 			}
 		}
 		switch info.Path {

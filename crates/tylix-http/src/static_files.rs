@@ -75,7 +75,7 @@ fn accepts(accept_encoding: &str, name: &str) -> bool {
     })
 }
 
-fn none_match(header: &str, tag: &str) -> bool {
+pub(crate) fn none_match(header: &str, tag: &str) -> bool {
     header.trim() == "*" || header.split(',').any(|t| t.trim().trim_start_matches("W/") == tag)
 }
 

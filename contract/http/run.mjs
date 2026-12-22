@@ -55,6 +55,7 @@ function send(base, { method = 'GET', path: urlPath, headers = {}, body, request
   if (body !== undefined && !named('content-length') && !named('transfer-encoding')) {
     allHeaders['content-length'] = Buffer.byteLength(body)
   }
+  const sentAt = Date.now()
   return new Promise((resolve, reject) => {
     const req = http.request(
       { host: url.hostname, port: url.port, method, path: urlPath, headers: allHeaders, agent: false },
@@ -78,6 +79,7 @@ function send(base, { method = 'GET', path: urlPath, headers = {}, body, request
             body: raw,
             text: raw.toString('utf8'),
             arrivals,
+            took: Date.now() - sentAt,
             json() {
               return JSON.parse(raw.toString('utf8'))
             },
@@ -110,13 +112,18 @@ const SECURITY = {
   'permissions-policy': 'camera=(), microphone=(), geolocation=()',
   'cross-origin-opener-policy': 'same-origin-allow-popups',
 }
+// A page's ETag, from its bytes before compression.
+const pageTag = (body) => `W/"${crypto.createHash('sha256').update(body).digest('hex').slice(0, 16)}"`
+
 function secured(r) {
   for (const [name, value] of Object.entries(SECURITY)) eq(r.headers[name], value, name)
   check(r.headers['content-security-policy']?.includes("frame-ancestors 'none'"), 'CSP (CSP_MODE=enforce) missing')
-  // CSP_STRICT=report (the default): the policy without 'unsafe-inline'
-  // scripts, reported only, with the hashes of the inline scripts left
-  // (the status and maintenance pages', the bundle's csp.scriptHashes).
-  const strict = r.headers['content-security-policy-report-only'] ?? ''
+  // CSP_STRICT=enforce (the default): the enforced policy has no
+  // 'unsafe-inline' scripts, only the hashes of the inline scripts left (the
+  // status and maintenance pages', the bundle's csp.scriptHashes), and
+  // nothing is sent report-only.
+  const strict = r.headers['content-security-policy'] ?? ''
+  check(!('content-security-policy-report-only' in r.headers), 'a report-only CSP next to the enforced strict one')
   const scriptSrc = strict.split(';').map((d) => d.trim()).find((d) => d.startsWith('script-src ')) ?? ''
   check(scriptSrc.startsWith("script-src 'self' 'sha256-"), `strict CSP script-src is ${JSON.stringify(scriptSrc)}`)
   check(!scriptSrc.includes("'unsafe-inline'"), "strict CSP allows 'unsafe-inline' scripts")
@@ -234,6 +241,68 @@ const CASES = [
   { id: 'http.pages.post-is-not-a-page', req: { method: 'POST', path: '/posts/42', headers: HTML, body: '' }, expect: (r) => json(r, 404, { error: 'Not found' }) },
   { id: 'http.pages.trailing-slash', req: { path: '/posts/', headers: HTML }, expect: (r) => page(r, { status: 404, contains: ['<title>Not found</title>'] }) },
   { id: 'http.pages.case-sensitive', req: { path: '/Posts/1', headers: HTML }, expect: (r) => page(r, { status: 404, contains: ['<title>Not found</title>'] }) },
+  // Page ETags (contract/pages/README.md): weak, from the page before
+  // compression, and a 304 when the browser has it.
+  {
+    id: 'http.pages.etag',
+    req: { path: '/posts/9', headers: HTML },
+    expect: (r) => {
+      page(r, { props: '{"id":"9"}' })
+      eq(r.headers.etag, pageTag(r.body), 'etag')
+    },
+  },
+  {
+    id: 'http.pages.etag-compressed',
+    req: { path: '/posts/9', headers: { ...HTML, 'accept-encoding': 'br' } },
+    expect: (r) => {
+      eq(r.headers['content-encoding'], 'br', 'content-encoding')
+      eq(r.headers.etag, pageTag(r.body), 'etag')
+    },
+  },
+  {
+    id: 'http.pages.etag-head',
+    first: { path: '/posts/9', headers: HTML },
+    req: (first) => ({ method: 'HEAD', path: '/posts/9', headers: { ...HTML, 'if-none-match': `"other", ${first.headers.etag}` } }),
+    expect: (r) => eq(r.status, 304, 'status'),
+  },
+  {
+    id: 'http.pages.not-modified',
+    first: { path: '/posts/9', headers: HTML },
+    req: (first) => ({ path: '/posts/9', headers: { ...HTML, 'accept-encoding': 'br', 'if-none-match': first.headers.etag } }),
+    expect: (r) => {
+      eq(r.status, 304, 'status')
+      eq(r.body.length, 0, 'body length')
+      check(/^W\/"[0-9a-f]{16}"$/.test(r.headers.etag ?? ''), `etag is ${r.headers.etag}`)
+      eq(r.headers['content-type'], undefined, 'content-type')
+      eq(r.headers['content-encoding'], undefined, 'content-encoding')
+      eq(r.headers.vary, 'Accept-Encoding', 'vary')
+      secured(r)
+    },
+  },
+  {
+    id: 'http.pages.modified',
+    first: { path: '/posts/8', headers: HTML },
+    req: (first) => ({ path: '/posts/9', headers: { ...HTML, 'if-none-match': first.headers.etag } }),
+    expect: (r) => page(r, { props: '{"id":"9"}' }),
+  },
+  {
+    // A rule's Cache-Control goes on the 304 too.
+    id: 'http.pages.not-modified-rule',
+    req: { path: '/about', headers: { ...HTML, 'if-none-match': '*' } },
+    expect: (r) => {
+      eq(r.status, 304, 'status')
+      eq(r.headers['cache-control'], 'public, max-age=60', 'cache-control')
+    },
+  },
+  {
+    // Error pages are never stored: no ETag, no 304.
+    id: 'http.pages.no-etag-on-errors',
+    req: { path: '/nowhere/at/all', headers: { ...HTML, 'if-none-match': '*' } },
+    expect: (r) => {
+      eq(r.status, 404, 'status')
+      eq(r.headers.etag, undefined, 'etag')
+    },
+  },
   { id: 'http.pages.query-ignored', req: { path: '/posts/9?tab=x&y=%ZZ', headers: HTML }, expect: (r) => page(r, { props: '{"id":"9"}' }) },
   {
     id: 'http.pages.bad-escape-page',
@@ -983,6 +1052,7 @@ const maintenanceCases = (token) => [
 const COMPARED_HEADERS = [
   'content-type',
   'cache-control',
+  'cache-status',
   'content-encoding',
   'vary',
   'etag',
@@ -1003,14 +1073,15 @@ const COMPARED_HEADERS = [
 function differences(reference, other, parity) {
   const out = []
   if (reference.status !== other.status) out.push(`status ${other.status}, Node ${reference.status}`)
-  const headers = parity === 'status' ? ['content-type'] : COMPARED_HEADERS
+  // 'headers': the body is another one each time, so its hash is too.
+  const headers = parity === 'status' ? ['content-type'] : parity === 'headers' ? COMPARED_HEADERS.filter((h) => h !== 'etag' && h !== 'content-length') : COMPARED_HEADERS
   for (const name of headers) {
     // Node closes after every response on these fresh connections; only
     // "close" is part of the contract.
     const value = (r) => (name === 'connection' && r.headers[name] !== 'close' ? undefined : JSON.stringify(r.headers[name]))
     if (value(reference) !== value(other)) out.push(`${name}: ${value(other)}, Node ${value(reference)}`)
   }
-  if (parity !== 'status' && !reference.body.equals(other.body)) {
+  if (parity === 'full' && !reference.body.equals(other.body)) {
     let at = 0
     while (at < reference.body.length && reference.body[at] === other.body[at]) at++
     const around = (b) => JSON.stringify(b.subarray(Math.max(0, at - 40), at + 40).toString('utf8'))
@@ -1071,8 +1142,12 @@ function prepare(dir) {
     cwd: dir,
     env: { ...process.env, NODE_ENV: 'production' },
   })
-  // .tylix/config.json, as tylix build writes it for an app with a Rust or
-  // Go backend (the fixture names none): router.rules reach them through it.
+  writeRules(dir)
+}
+
+// .tylix/config.json, as tylix build writes it for an app with a Rust or
+// Go backend (the fixtures name none): router.rules reach them through it.
+function writeRules(dir) {
   run(process.execPath, ['--input-type=module', '-e', `import { readUserConfig, writeBackendConfig } from ${JSON.stringify(pathToFileURL(path.join(root, 'packages', 'cli', 'src', 'server', 'backendConfig.js')).href)}; await writeBackendConfig(process.cwd(), await readUserConfig(process.cwd()))`], { cwd: dir })
 }
 
@@ -1178,7 +1253,7 @@ const SCOPED_PAGE = 'page Scoped\n\ntitle "Scoped"\n\ntemplate\n  <main id="scop
 const scopeOf = (source) => `data-t-${crypto.createHash('sha256').update(source).digest('hex').slice(0, 8)}`
 
 const SSR_FILES = {
-  'tylix.config.js': "export default { pwa: { name: 'Conformance', themeColor: '#0034CA' }, ssr: true }\n",
+  'tylix.config.js': "export default { pwa: { name: 'Conformance', themeColor: '#0034CA' }, ssr: true, router: { rules: [{ path: '/kept/stale', cache: { server: '1s', stale: '1m' } }, { path: '/kept/control', cache: { server: '1m', control: 'public, max-age=5' } }, { path: '/kept/**', cache: { server: '1m' } }] } }\n",
   'app/capabilities/Conformance.tyx':
     'capability Conformance\n\nstate\n  small: null\n  count: 0\n\ninit\n  async {\n    const a = await useApi("/api/conformance/small")\n    const b = await useApi("/api/conformance/big")\n    this.small = a.data\n    this.count = b.ok ? b.data.items.length : -1\n  }\n',
   'app/pages/Rendered.tyx':
@@ -1202,6 +1277,15 @@ const SSR_FILES = {
   'app/pages/Streamed.tyx':
     'page Streamed\n\ntitle "Streamed"\n\nload\n  slow: "/api/conformance/slow" stream\n\ntemplate\n  <p id="streamed">{{ slow.loading ? "loading" : "loaded" }}</p>\n',
   'app/pages/Visitor.tyx': 'page Visitor\n\ntitle "Visitor"\n\ntemplate\n  <p id="visitor">{{ navigator.language }} {{ navigator.userAgent }}</p>\n',
+  'app/pages/Still.tyx': 'page Still\n\ntitle "Still"\n\nstate\n  n: 3\n\ntemplate\n  <main id="still"><b>{{ n }}</b><p>' + 'long enough to compress '.repeat(60) + '</p></main>\n',
+  'app/pages/StillOff.tyx': 'page StillOff\n\ntitle "Still"\n\nmeta\n  prerender false\n\ntemplate\n  <p id="still-off">still</p>\n',
+  'app/pages/Clock.tyx': 'page Clock\n\ntitle "Clock"\n\ntemplate\n  <p id="clock">{{ new Date().getFullYear() }}</p>\n',
+  // The page cache: every render of a page has another number in it.
+  'app/pages/kept/Page.tyx': 'page Page\n\ntitle "Kept"\n\ntemplate\n  <p id="kept">{{ Math.random() }}</p><p>' + 'long enough to compress '.repeat(60) + '</p>\n',
+  'app/pages/kept/Control.tyx': 'page Control\n\ntitle "Kept"\n\ntemplate\n  <p id="kept">{{ Math.random() }}</p>\n',
+  'app/pages/kept/Stale.tyx': 'page Stale\n\ntitle "Kept"\n\nneeds Slow\n\ntemplate\n  <p id="kept">{{ Math.random() }}</p><p>{{ Slow.ok ? "slow ok" : "no" }}</p>\n',
+  'app/pages/kept/Visitor.tyx': 'page Visitor\n\ntitle "Kept"\n\ntemplate\n  <p id="kept">{{ navigator.language }}|{{ navigator.userAgent }}|{{ t("greeting") }}</p>\n',
+  'app/pages/kept/Missing.tyx': 'page Missing\n\ntitle "Kept"\n\nload\n  missing: "/api/conformance/missing" required\n\ntemplate\n  <p id="kept">{{ missing.ok ? "loaded" : "no" }}</p>\n',
   // Translations: the visitor's tylix_locale cookie, else Accept-Language.
   'app/lang/en.json': '{ "greeting": "Hello", "items": { "one": "{count} item", "other": "{count} items" } }\n',
   'app/lang/fr.json': '{ "greeting": "Bonjour", "items": { "one": "{count} article", "other": "{count} articles" } }\n',
@@ -1224,9 +1308,212 @@ function prepareSsr(dir) {
     cwd: dir,
     env: { ...process.env, NODE_ENV: 'production' },
   })
+  writeRules(dir)
 }
 
+const keptNumber = (r) => /<p id="kept">([^<]*)<\/p>/.exec(r.body)?.[1]
+const keptCase = (id, query, headers, expect, extra = {}) => ({
+  id: `ssr.page-cache.${id}`,
+  first: { path: `/kept/page?${query}`, headers: NAV },
+  req: { path: `/kept/page?${query}`, headers: { ...NAV, ...headers } },
+  expect,
+  // The number in the page is another one on every server.
+  parity: 'headers',
+  ...extra,
+})
+const notFromCache = (r, first) => {
+  page(r, {})
+  eq(r.headers['cache-status'], undefined, 'Cache-Status')
+  eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
+  check(keptNumber(r) && keptNumber(r) !== keptNumber(first), 'rendered for this visitor')
+}
+
+// router.rules `cache: { server, stale }` (contract/pages, "Page cache").
+const PAGE_CACHE_CASES = [
+  keptCase('second-request', 'a=1', {}, (r, first) => {
+    page(first, { contains: ['id="tylix-ssr"'] })
+    eq(first.headers['cache-status'], 'Tylix; fwd=miss', 'the first Cache-Status')
+    eq(r.headers['cache-status'], 'Tylix; hit', 'Cache-Status')
+    eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
+    check(keptNumber(r) && r.body.equals(first.body), 'the page is not rendered again')
+    check(/^W\/"[0-9a-f]{16}"$/.test(r.headers.etag ?? ''), 'it has an ETag')
+  }),
+  keptCase('head', 'a=2', {}, (r, first) => {
+    eq(r.headers['cache-status'], 'Tylix; hit', 'Cache-Status')
+    eq(r.headers.etag, first.headers.etag, 'ETag')
+  }, { req: { method: 'HEAD', path: '/kept/page?a=2', headers: NAV } }),
+  keptCase('not-modified', 'a=3', {}, (r) => {
+    eq(r.status, 304, 'status')
+    eq(r.body.length, 0, 'body')
+  }, { req: (first) => ({ path: '/kept/page?a=3', headers: { ...NAV, 'if-none-match': first.headers.etag } }) }),
+  keptCase('compressed', 'a=4', { 'accept-encoding': 'br' }, (r, first) => {
+    eq(r.headers['content-encoding'], 'br', 'content-encoding')
+    eq(r.headers['cache-status'], 'Tylix; hit', 'Cache-Status')
+    check(r.body.equals(first.body), 'the same page')
+  }, { first: { path: '/kept/page?a=4', headers: { ...NAV, 'accept-encoding': 'br' } } }),
+  keptCase('query', 'a=5', {}, (r, first) => {
+    eq(r.headers['cache-status'], 'Tylix; fwd=miss', 'Cache-Status')
+    check(keptNumber(r) !== keptNumber(first), 'another page')
+  }, { req: { path: '/kept/page?a=6', headers: NAV } }),
+  // A login neither reads the cache nor fills it.
+  keptCase('signed-in', 'a=7', { cookie: 'tylix_access_token=x' }, notFromCache),
+  keptCase('refresh-token', 'a=8', { cookie: 'a=b; tylix_refresh_token=x' }, notFromCache),
+  keptCase('authorization', 'a=9', { authorization: 'Bearer x' }, notFromCache),
+  keptCase('signed-in-first', 'a=10', {}, (r) => eq(r.headers['cache-status'], 'Tylix; fwd=miss', 'Cache-Status'), {
+    first: { path: '/kept/page?a=10', headers: { ...NAV, cookie: 'tylix_access_token=x' } },
+  }),
+  // Client navigation gets the plain document.
+  keptCase('navigation', 'a=11', { 'x-tylix-navigation': '1' }, (r) => {
+    eq(r.headers['cache-status'], undefined, 'Cache-Status')
+    check(!r.body.includes('id="tylix-ssr"'), 'not rendered')
+  }),
+  {
+    // Rendered as nobody: nothing of the visitor who came first is in it.
+    id: 'ssr.page-cache.anonymous',
+    first: { path: '/kept/visitor', headers: { ...NAV, 'user-agent': 'First/1.0', 'accept-language': 'fr-CA,fr;q=0.8', cookie: 'theme=dark' } },
+    req: { path: '/kept/visitor', headers: { ...NAV, 'user-agent': 'Second/1.0', 'accept-language': 'fr' } },
+    expect(r, first) {
+      page(first, { contains: ['<p id="kept">fr|Tylix server render|Bonjour</p>', '<html lang="fr"'] })
+      eq(r.headers['cache-status'], 'Tylix; hit', 'Cache-Status')
+      check(r.body.equals(first.body), 'the same page')
+    },
+  },
+  {
+    // Each locale has its own.
+    id: 'ssr.page-cache.locale',
+    first: { path: '/kept/visitor?b=1', headers: { ...NAV, 'accept-language': 'fr' } },
+    req: { path: '/kept/visitor?b=1', headers: { ...NAV, 'accept-language': 'fr', cookie: 'tylix_locale=en' } },
+    expect(r) {
+      page(r, { contains: ['<p id="kept">en|Tylix server render|Hello</p>', '<html lang="en"'] })
+      eq(r.headers['cache-status'], 'Tylix; fwd=miss', 'Cache-Status')
+    },
+  },
+  {
+    // Past its time, the old page is answered at once (its render takes
+    // 400 ms) while the next one is rendered.
+    id: 'ssr.page-cache.stale',
+    first: { path: '/kept/stale', headers: NAV },
+    wait: 1300,
+    req: { path: '/kept/stale', headers: NAV },
+    parity: 'headers',
+    expect(r, first) {
+      page(r, { contains: ['slow ok'] })
+      eq(r.headers['cache-status'], 'Tylix; hit', 'Cache-Status')
+      check(r.body.equals(first.body), 'the old page')
+      check(r.took < 250, `answered at once (${r.took} ms)`)
+    },
+  },
+  {
+    id: 'ssr.page-cache.refreshed',
+    first: { path: '/kept/stale', headers: NAV },
+    wait: 700,
+    req: { path: '/kept/stale', headers: NAV },
+    parity: 'headers',
+    expect(r, first) {
+      eq(r.headers['cache-status'], 'Tylix; hit', 'Cache-Status')
+      check(keptNumber(r) !== keptNumber(first), 'the page rendered meanwhile')
+    },
+  },
+  {
+    // An error page is never kept.
+    id: 'ssr.page-cache.error',
+    first: { path: '/kept/missing', headers: NAV },
+    req: { path: '/kept/missing', headers: NAV },
+    expect(r) {
+      page(r, { status: 404, contentType: 'text/html; charset=utf-8', noStore: true })
+      eq(r.headers['cache-status'], undefined, 'Cache-Status')
+    },
+  },
+  {
+    // The rule's own Cache-Control.
+    id: 'ssr.page-cache.control',
+    first: { path: '/kept/control', headers: NAV },
+    req: { path: '/kept/control', headers: NAV },
+    parity: 'headers',
+    expect(r) {
+      eq(r.headers['cache-control'], 'public, max-age=5', 'Cache-Control')
+      eq(r.headers['cache-status'], 'Tylix; hit', 'Cache-Status')
+    },
+  },
+]
+
+// Pages `tylix build` rendered (contract/pages, "Prerendered pages"). What
+// a page is rendered from at build time is in the bundle's manifest; the
+// document is the one a render would give.
+const PRERENDER_CASES = [
+  {
+    id: 'ssr.prerender.page',
+    req: { path: '/still', headers: NAV },
+    expect(r) {
+      page(r, { contains: ['<main id="still"><b>3</b>', '<script type="application/json" id="tylix-ssr">{"page":"Still"'] })
+      eq(r.headers['cache-control'], 'private, no-cache', 'Cache-Control')
+      eq(r.headers['x-accel-buffering'], undefined, 'not streamed')
+      check(/^W\/"[0-9a-f]{16}"$/.test(r.headers.etag ?? ''), 'it has an ETag')
+      check(!r.body.includes('tylix-loading-screen'), 'the loading screen is left out')
+    },
+  },
+  {
+    id: 'ssr.prerender.not-modified',
+    first: { path: '/still', headers: NAV },
+    req: (first) => ({ path: '/still', headers: { ...NAV, 'if-none-match': first.headers.etag } }),
+    expect(r) {
+      eq(r.status, 304, 'status')
+      eq(r.body.length, 0, 'body')
+    },
+  },
+  {
+    id: 'ssr.prerender.head',
+    first: { path: '/still', headers: NAV },
+    req: { method: 'HEAD', path: '/still', headers: NAV },
+    expect: (r, first) => eq(r.headers.etag, first.headers.etag, 'ETag'),
+  },
+  {
+    id: 'ssr.prerender.compressed',
+    first: { path: '/still', headers: NAV },
+    req: { path: '/still', headers: { ...NAV, 'accept-encoding': 'br' } },
+    expect(r, first) {
+      eq(r.headers['content-encoding'], 'br', 'content-encoding')
+      check(r.body.equals(first.body), 'the same page')
+    },
+  },
+  {
+    // Signed in or not, the page is the same.
+    id: 'ssr.prerender.signed-in',
+    first: { path: '/still', headers: NAV },
+    req: { path: '/still', headers: { ...NAV, cookie: 'tylix_access_token=x' } },
+    expect: (r, first) => check(r.body.equals(first.body), 'the same page'),
+  },
+  {
+    id: 'ssr.prerender.locale',
+    req: { path: '/translated', headers: { ...NAV, 'accept-language': 'fr' } },
+    expect(r) {
+      page(r, { contains: ['<html lang="fr" data-tylix-locales="en fr">', '<p id="translated">Bonjour, 2 articles</p>'] })
+      eq(r.headers['x-accel-buffering'], undefined, 'not streamed')
+    },
+  },
+  {
+    // A query string may matter to the page: rendered.
+    id: 'ssr.prerender.query',
+    req: { path: '/still?a=1', headers: NAV },
+    expect: (r) => eq(r.headers['x-accel-buffering'], 'no', 'X-Accel-Buffering'),
+  },
+  {
+    id: 'ssr.prerender.navigation',
+    req: { path: '/still', headers: { ...NAV, 'x-tylix-navigation': '1' } },
+    expect: (r) => check(!r.body.includes('id="tylix-ssr"'), 'the plain document'),
+  },
+  // Rendered per request: turned off, or not the same each time.
+  ...['stilloff', 'clock', 'visitor', 'loaded'].map((name) => ({
+    id: `ssr.prerender.not-${name}`,
+    req: { path: `/${name}`, headers: NAV },
+    ...(name === 'clock' ? { parity: 'headers' } : {}),
+    expect: (r) => check(r.body.includes('id="tylix-ssr"') && (name === 'loaded' || r.headers['x-accel-buffering'] === 'no'), 'rendered for this request'),
+  })),
+]
+
 const SSR_CASES = [
+  ...PAGE_CACHE_CASES,
+  ...PRERENDER_CASES,
   {
     id: 'ssr.page-rendered',
     req: { path: '/rendered', headers: NAV },
@@ -1483,8 +1770,12 @@ async function runCases(target, cases = CASES) {
   for (const c of cases) {
     let response
     try {
-      response = await send(target.base, c.req)
-      c.expect(response)
+      // A case with `first` sends that request before (and waits `wait` ms
+      // after it), and may make its own from the answer.
+      const first = c.first ? await send(target.base, c.first) : null
+      if (c.wait) await new Promise((r) => setTimeout(r, c.wait))
+      response = await send(target.base, typeof c.req === 'function' ? c.req(first) : c.req)
+      c.expect(response, first)
       results.set(c.id, response)
     } catch (err) {
       failed++
@@ -1507,107 +1798,113 @@ const backends = selectBackends(only, { module: 'http', variants: Object.keys(BA
 const dir = process.env.TYLIX_HTTP_DIR ?? fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-http-'))
 const targets = []
 let exitCode = 0
+// --part app or --part ssr runs one half on its own.
+const part = option('--part')
 try {
   console.log(`HTTP conformance (contract/http), fixture built in ${dir}`)
-  prepare(dir)
-  CASES.push(...assetCases(dir))
-  targets.push(startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: dir, port: await freePort() }))
-  // Every other backend twice: serving the built app from disk, and from
-  // the pack a release build embeds (<name>-pack).
-  for (const backend of backends) {
-    const fromDisk = wanted(only, backend.name)
-    const fromPack = wanted(only, `${backend.name}-pack`)
-    if (!fromDisk && !fromPack) continue
-    const bin = backend.fixture('http')
-    if (fromDisk) targets.push(startServer(backend.name, bin, ['--app', dir], { cwd: dir, port: await freePort() }))
-    if (fromPack) {
-      const pack = path.join(dir, `${backend.name}.pack`)
-      backend.pack(dir, pack)
-      targets.push(startServer(`${backend.name}-pack`, bin, ['--app', dir, '--pack', pack], { cwd: dir, port: await freePort() }))
-    }
-  }
-  for (const t of targets) await waitUntilUp(t.base, t.child, t.label)
-
-  const runs = []
-  for (const t of targets) runs.push({ target: t, ...(await runCases(t)) })
-
-  // Maintenance mode: one state file for every server, then the same cases.
-  const { goOffline, goOnline } = await import(pathToFileURL(path.join(root, 'packages', 'core', 'src', 'http', 'maintenance.js')).href)
-  const { token } = await goOffline(dir, MAINTENANCE)
-  await new Promise((r) => setTimeout(r, 1200)) // servers look at the file once a second
-  const maintenance = maintenanceCases(token)
-  console.log('Maintenance mode')
-  for (const t of targets) {
-    const run = await runCases(t, maintenance)
-    const r = runs.find((r) => r.target === t)
-    for (const [id, response] of run.results) r.results.set(id, response)
-    r.failed += run.failed
-  }
-  await goOnline(dir)
-  for (const r of runs) if (r.failed > 0) exitCode = 1
-
-  // Every backend against Node.
-  const all = [...CASES, ...maintenance]
-  const node = runs.find((r) => r.target.label === 'node')
-  for (const r of runs) {
-    if (r === node) continue
-    let differ = 0
-    for (const c of all) {
-      const reference = node.results.get(c.id)
-      const other = r.results.get(c.id)
-      if (!reference || !other) continue
-      const diffs = differences(reference, other, c.parity ?? 'full')
-      if (diffs.length > 0) {
-        differ++
-        console.log(`  ✘ ${c.id} (${r.target.label} vs node):\n      ${diffs.join('\n      ')}`)
+  if (part !== 'ssr') {
+    prepare(dir)
+    CASES.push(...assetCases(dir))
+    targets.push(startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: dir, port: await freePort() }))
+    // Every other backend twice: serving the built app from disk, and from
+    // the pack a release build embeds (<name>-pack).
+    for (const backend of backends) {
+      const fromDisk = wanted(only, backend.name)
+      const fromPack = wanted(only, `${backend.name}-pack`)
+      if (!fromDisk && !fromPack) continue
+      const bin = backend.fixture('http')
+      if (fromDisk) targets.push(startServer(backend.name, bin, ['--app', dir], { cwd: dir, port: await freePort() }))
+      if (fromPack) {
+        const pack = path.join(dir, `${backend.name}.pack`)
+        backend.pack(dir, pack)
+        targets.push(startServer(`${backend.name}-pack`, bin, ['--app', dir, '--pack', pack], { cwd: dir, port: await freePort() }))
       }
     }
-    console.log(`${differ === 0 ? '✔' : '✘'} ${r.target.label} matches node on ${all.length - differ}/${all.length} cases`)
-    if (differ > 0) exitCode = 1
+    for (const t of targets) await waitUntilUp(t.base, t.child, t.label)
+
+    const runs = []
+    for (const t of targets) runs.push({ target: t, ...(await runCases(t)) })
+
+    // Maintenance mode: one state file for every server, then the same cases.
+    const { goOffline, goOnline } = await import(pathToFileURL(path.join(root, 'packages', 'core', 'src', 'http', 'maintenance.js')).href)
+    const { token } = await goOffline(dir, MAINTENANCE)
+    await new Promise((r) => setTimeout(r, 1200)) // servers look at the file once a second
+    const maintenance = maintenanceCases(token)
+    console.log('Maintenance mode')
+    for (const t of targets) {
+      const run = await runCases(t, maintenance)
+      const r = runs.find((r) => r.target === t)
+      for (const [id, response] of run.results) r.results.set(id, response)
+      r.failed += run.failed
+    }
+    await goOnline(dir)
+    for (const r of runs) if (r.failed > 0) exitCode = 1
+
+    // Every backend against Node.
+    const all = [...CASES, ...maintenance]
+    const node = runs.find((r) => r.target.label === 'node')
+    for (const r of runs) {
+      if (r === node) continue
+      let differ = 0
+      for (const c of all) {
+        const reference = node.results.get(c.id)
+        const other = r.results.get(c.id)
+        if (!reference || !other) continue
+        const diffs = differences(reference, other, c.parity ?? 'full')
+        if (diffs.length > 0) {
+          differ++
+          console.log(`  ✘ ${c.id} (${r.target.label} vs node):\n      ${diffs.join('\n      ')}`)
+        }
+      }
+      console.log(`${differ === 0 ? '✔' : '✘'} ${r.target.label} matches node on ${all.length - differ}/${all.length} cases`)
+      if (differ > 0) exitCode = 1
+    }
   }
 
   // Server rendering, on its own build of the fixture.
-  for (const t of targets) t.child.kill('SIGTERM')
-  targets.length = 0
-  const ssrDir = path.join(dir, 'ssr')
-  console.log('Server rendering (ssr: true)')
-  prepareSsr(ssrDir)
-  targets.push(startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: ssrDir, port: await freePort() }))
-  for (const backend of backends) {
-    const fromDisk = wanted(only, backend.name)
-    const fromPack = wanted(only, `${backend.name}-pack`)
-    if (!fromDisk && !fromPack) continue
-    const bin = backend.fixture('http')
-    if (fromDisk) targets.push(startServer(backend.name, bin, ['--app', ssrDir], { cwd: ssrDir, port: await freePort() }))
-    if (fromPack) {
-      const pack = path.join(ssrDir, `${backend.name}.pack`)
-      backend.pack(ssrDir, pack)
-      targets.push(startServer(`${backend.name}-pack`, bin, ['--app', ssrDir, '--pack', pack], { cwd: ssrDir, port: await freePort() }))
-    }
-  }
-  for (const t of targets) await waitUntilUp(t.base, t.child, t.label)
-  const ssrRuns = []
-  for (const t of targets) {
-    // The workers start with the server: the first render may still wait.
-    await new Promise((r) => setTimeout(r, t.label === 'node' ? 0 : 1500))
-    ssrRuns.push({ target: t, ...(await runCases(t, SSR_CASES)) })
-  }
-  const ssrNode = ssrRuns.find((r) => r.target.label === 'node')
-  for (const r of ssrRuns) {
-    if (r.failed > 0) exitCode = 1
-    if (r === ssrNode) continue
-    let differ = 0
-    for (const c of SSR_CASES) {
-      const a = ssrNode.results.get(c.id)
-      const b = r.results.get(c.id)
-      const found = a && b ? differences(a, b, 'full') : []
-      if (found.length > 0) {
-        differ++
-        console.log(`  ✘ ${c.id} (${r.target.label} vs node):\n      ${found.join('\n      ')}`)
+  if (part !== 'app') {
+    for (const t of targets) t.child.kill('SIGTERM')
+    targets.length = 0
+    const ssrDir = path.join(dir, 'ssr')
+    console.log('Server rendering (ssr: true)')
+    prepareSsr(ssrDir)
+    targets.push(startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: ssrDir, port: await freePort() }))
+    for (const backend of backends) {
+      const fromDisk = wanted(only, backend.name)
+      const fromPack = wanted(only, `${backend.name}-pack`)
+      if (!fromDisk && !fromPack) continue
+      const bin = backend.fixture('http')
+      if (fromDisk) targets.push(startServer(backend.name, bin, ['--app', ssrDir], { cwd: ssrDir, port: await freePort() }))
+      if (fromPack) {
+        const pack = path.join(ssrDir, `${backend.name}.pack`)
+        backend.pack(ssrDir, pack)
+        targets.push(startServer(`${backend.name}-pack`, bin, ['--app', ssrDir, '--pack', pack], { cwd: ssrDir, port: await freePort() }))
       }
     }
-    console.log(`${differ === 0 ? '✔' : '✘'} ${r.target.label} renders the same documents as node`)
-    if (differ > 0) exitCode = 1
+    for (const t of targets) await waitUntilUp(t.base, t.child, t.label)
+    const ssrRuns = []
+    for (const t of targets) {
+      // The workers start with the server: the first render may still wait.
+      await new Promise((r) => setTimeout(r, t.label === 'node' ? 0 : 1500))
+      ssrRuns.push({ target: t, ...(await runCases(t, SSR_CASES)) })
+    }
+    const ssrNode = ssrRuns.find((r) => r.target.label === 'node')
+    for (const r of ssrRuns) {
+      if (r.failed > 0) exitCode = 1
+      if (r === ssrNode) continue
+      let differ = 0
+      for (const c of SSR_CASES) {
+        const a = ssrNode.results.get(c.id)
+        const b = r.results.get(c.id)
+        const found = a && b ? differences(a, b, c.parity ?? 'full') : []
+        if (found.length > 0) {
+          differ++
+          console.log(`  ✘ ${c.id} (${r.target.label} vs node):\n      ${found.join('\n      ')}`)
+        }
+      }
+      console.log(`${differ === 0 ? '✔' : '✘'} ${r.target.label} renders the same documents as node`)
+      if (differ > 0) exitCode = 1
+    }
   }
 } catch (err) {
   console.error(err)

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
-use tylix_router::{RateLimit, RouteRule, RouteRules};
+use tylix_router::{RateLimit, RouteRule, RouteRules, ServerCache};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,11 +20,21 @@ struct FileRule {
     #[serde(default)]
     cache: Option<String>,
     #[serde(default)]
+    server_cache: Option<FileServerCache>,
+    #[serde(default)]
     rate_limit: Option<FileRate>,
     #[serde(default)]
     body_limit: Option<u64>,
     #[serde(default)]
     index: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileServerCache {
+    ttl_ms: u64,
+    #[serde(default)]
+    stale_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +61,10 @@ pub fn rules_from_config(list: Option<&Value>) -> Result<RouteRules, String> {
                     .methods
                     .map(|m| m.into_iter().map(|x| x.to_ascii_uppercase()).collect()),
                 cache: r.cache,
+                server_cache: r.server_cache.filter(|c| c.ttl_ms > 0).map(|c| ServerCache {
+                    ttl_ms: c.ttl_ms,
+                    stale_ms: c.stale_ms,
+                }),
                 rate_limit: r
                     .rate_limit
                     .filter(|r| r.max > 0 && r.window_ms > 0)

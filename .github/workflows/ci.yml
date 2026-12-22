@@ -56,6 +56,12 @@ jobs:
         working-directory: crates
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: crates
+      # Security advisories, licenses and sources of the dependencies
+      # (crates/deny.toml), as govulncheck does for Go.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: crates/Cargo.toml
+          command: check
       - run: cargo test
         working-directory: crates
       # The other direction: hashes and tokens made in Rust pass the JS code.

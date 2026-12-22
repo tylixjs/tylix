@@ -284,6 +284,12 @@ func Answers(data []byte) (map[string]any, error) {
 			if a.Cache != nil {
 				answer["cache"] = *a.Cache
 			}
+			if a.ServerCache != nil {
+				answer["serverCache"] = map[string]any{
+					"ttlMs":   json.Number(fmt.Sprint(a.ServerCache.TTLMs)),
+					"staleMs": json.Number(fmt.Sprint(a.ServerCache.StaleMs)),
+				}
+			}
 			if a.RateLimit != nil {
 				answer["rateLimit"] = map[string]any{
 					"max":      json.Number(fmt.Sprint(a.RateLimit.Max)),

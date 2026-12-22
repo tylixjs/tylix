@@ -48,7 +48,7 @@ type ServerConfig struct {
 	CSPMode        CSPMode
 	// CSP is CSP_POLICY, else DefaultCSP.
 	CSP string
-	// CSPStrict is CSP_STRICT: report (default), enforce or off.
+	// CSPStrict is CSP_STRICT: enforce (default), report or off.
 	CSPStrict CSPStrict
 	// CompressMinBytes: JSON and HTML responses at least this long are
 	// compressed, and streamed pages whatever their size (0: never).
@@ -161,8 +161,8 @@ func ConfigFromEnv(e *env.Env) ServerConfig {
 		c.CSP = p
 	}
 	switch strings.ToLower(e.Get("CSP_STRICT")) {
-	case "enforce":
-		c.CSPStrict = CSPStrictEnforce
+	case "report":
+		c.CSPStrict = CSPStrictReport
 	case "off":
 		c.CSPStrict = CSPStrictOff
 	}

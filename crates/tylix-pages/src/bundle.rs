@@ -99,6 +99,13 @@ impl fmt::Debug for Bundle {
     }
 }
 
+fn prerendered_files(manifest: &Manifest) -> impl Iterator<Item = &String> {
+    manifest
+        .pages
+        .iter()
+        .flat_map(|p| p.prerendered.iter().map(|d| &d.file))
+}
+
 // A bundle file name from the manifest, as a path inside the bundle. Names
 // that would leave it are refused.
 fn safe_name(name: &str) -> Option<PathBuf> {
@@ -130,7 +137,12 @@ impl Bundle {
                 });
             }
         }
-        for name in manifest.assets.values().flat_map(|a| a.files()) {
+        for name in manifest
+            .assets
+            .values()
+            .flat_map(|a| a.files())
+            .chain(prerendered_files(&manifest))
+        {
             let path = safe_name(name).ok_or_else(|| BundleError::Manifest(format!("bad file name {name:?}")))?;
             if !dir.join(path).is_file() {
                 return Err(BundleError::Missing(name.clone()));
@@ -149,6 +161,7 @@ impl Bundle {
             .files
             .keys()
             .chain(manifest.assets.values().flat_map(|a| a.files()))
+            .chain(prerendered_files(&manifest))
         {
             if !pack.contains(&format!("pages/{name}")) {
                 return Err(BundleError::Missing(name.clone()));
@@ -287,16 +300,18 @@ impl Bundle {
             }
             return Ok(html);
         }
-        let entry = self
-            .manifest
-            .files
-            .get(name)
-            .ok_or_else(|| BundleError::Missing(name.to_string()))?;
+        // A prerendered page has no slot.
+        let entry = self.manifest.files.get(name);
+        if entry.is_none() && !name.starts_with("_prerendered/") {
+            return Err(BundleError::Missing(name.to_string()));
+        }
         let html = self
             .read_file(name)?
             .ok_or_else(|| BundleError::Missing(name.to_string()))?;
         let slot = self.manifest.slot.as_bytes();
-        if html.get(entry.slot..entry.slot + slot.len()) != Some(slot) {
+        if let Some(entry) = entry
+            && html.get(entry.slot..entry.slot + slot.len()) != Some(slot)
+        {
             return Err(BundleError::Slot {
                 file: name.to_string(),
                 offset: entry.slot,
@@ -317,6 +332,11 @@ impl Bundle {
             }
         }
         Ok(html)
+    }
+
+    /// A prerendered page (`PageMatch::prerendered`), as the build wrote it.
+    pub fn prerendered(&self, file: &str) -> Result<Vec<u8>, BundleError> {
+        Ok(self.page_html(file)?.to_vec())
     }
 
     /// The page `file` with `props` in its slot: byte for byte the page the

@@ -116,3 +116,24 @@ pub(crate) async fn read_body(State(shared): State<Shared>, req: Request, next: 
     parts.extensions.insert(JsonBody(parsed));
     next.run(Request::from_parts(parts, Body::from(bytes))).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // RUSTSEC-2026-0650: with serde_json's raw_value feature (axum and sqlx
+    // turn it on), layers of this key got past the nesting limit and
+    // overflowed the stack, which aborts the process.
+    #[test]
+    fn a_body_of_nested_raw_values_is_refused_not_a_stack_overflow() {
+        let mut body = "1".to_string();
+        for _ in 0..50 {
+            let text = format!("{}{body}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            body = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        assert!(body.len() < 64 * 1024);
+        assert!(serde_json::from_str::<Value>(&body).is_err());
+    }
+}

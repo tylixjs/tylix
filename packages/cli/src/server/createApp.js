@@ -58,7 +58,7 @@ import {
 } from './pageSources.js'
 import { ASSETS_PATH, compressAsset, loadPageBundle, pageRenderSettings, sharedComponents } from './pageBundle.js'
 import { pageRouteTable, registerRedirects, resolveRedirects } from './pageRoutes.js'
-import { createPageSsr, endPage, navigationTarget, streamPart } from './pageSsr.js'
+import { createPageSsr, endPage, localeCookie, navigationTarget, wantsServerRender } from './pageSsr.js'
 import { createPageGuard, isNavigationFetch, sendGuardAnswer } from './pageGuard.js'
 
 export { errorPageCandidates, isErrorPageFile } from './pageSources.js'
@@ -505,6 +505,15 @@ async function appRedirects(baseDir, settings) {
   return redirects
 }
 
+// The document of a prerendered page for this visitor: the one in their
+// locale, as a render would pick it.
+function prerenderedFor(req, documents, compiler) {
+  if (documents.length === 1) return documents[0].file
+  const locales = documents.map((d) => d.locale)
+  const locale = compiler.chooseLocale(locales, localeCookie(req.headers?.cookie), String(req.headers?.['accept-language'] ?? ''))
+  return (documents.find((d) => d.locale === locale) ?? documents[0]).file
+}
+
 // Production pages from the bundle `tylix build` wrote (.tylix/pages, see
 // pageBundle.js): the routes, not-found pages and error pages
 // registerPageRoutes() would serve, already compiled, so a request only
@@ -531,18 +540,23 @@ export function registerBundleRoutes(router, bundle, { ssr = null, compiler = nu
         const stopped = await guard(req, page.permissions)
         if (stopped) return sendGuardAnswer(res, stopped)
       }
-      let html = await bundle.render(page.file, req.params)
-      if (ssr && compiler) {
-        // A rendered page can hold the visitor's own data.
+      // Rendered by the build, the same for everybody (prerender.js).
+      if (ssr && page.prerendered && req.url === page.route && wantsServerRender(req)) {
+        const file = prerenderedFor(req, page.prerendered, compiler)
         res.setHeader('Cache-Control', 'private, no-cache')
-        html = await ssr(req, html, {
-          renderPageOnServer: compiler.renderPageOnServer,
-          readAsset,
-          write: (text) => streamPart(res, text),
-        })
-        endPage(res, html)
-        return
+        res.keepEncoded = true
+        return sendHtml(res, 200, await bundle.prerendered(file))
       }
+      const html = await bundle.render(page.file, req.params)
+      if (ssr && compiler) {
+        return ssr.send(req, res, html, {
+          renderPageOnServer: compiler.renderPageOnServer,
+          visitorLocale: compiler.visitorLocale,
+          readAsset,
+        })
+      }
+      // The same for every visitor: compressed once.
+      res.keepEncoded = true
       sendHtml(res, 200, html)
     }
     router.get(page.route, handler)
@@ -1031,16 +1045,14 @@ export async function registerPageRoutes(
         if (stopped) return sendGuardAnswer(res, stopped)
       }
       res.setHeader('Content-Type', 'text/html')
-      let { html, ok, scripts } = await renderFileSafely(filePath, req.params, { requestId: req.id, path: req.url })
+      const { html, ok, scripts } = await renderFileSafely(filePath, req.params, { requestId: req.id, path: req.url })
       res.allowInlineScripts?.(scripts)
       if (!ok) res.status(500)
       else if (ssr && latestCompiler) {
-        // A rendered page can hold the visitor's own data.
-        res.setHeader('Cache-Control', 'private, no-cache')
-        html = await ssr(req, html, {
+        return ssr.send(req, res, html, {
           renderPageOnServer: latestCompiler.renderPageOnServer,
+          visitorLocale: latestCompiler.visitorLocale,
           readAsset: (src) => assetAt(src)?.identity?.toString('utf8') ?? null,
-          write: (text) => streamPart(res, text),
         })
       }
       endPage(res, html)
@@ -1355,7 +1367,10 @@ export async function createApp(
       if (loaded.status === 'ok') {
         bundle = loaded.bundle
         // The pages' inline scripts, for the strict Content-Security-Policy.
+        // A bundle without them predates it: enforcing would block its
+        // inline page scripts.
         serverOptions.cspScriptHashes = bundle.manifest.csp?.scriptHashes ?? []
+        serverOptions.cspReady = Boolean(bundle.manifest.csp)
       } else if (loaded.status === 'stale') {
         warnOnce(
           `[tylix] Not using the page bundle in .tylix/pages: ${loaded.reason}. ` +
@@ -1408,7 +1423,10 @@ export async function createApp(
     })
     loginPath = frontendHost.settings.login
     // The documents' inline scripts, for the strict Content-Security-Policy.
-    if (frontendHost.scriptHashes) serverOptions.cspScriptHashes = frontendHost.scriptHashes
+    // Without them (Vite's dev server adds inline scripts of its own) the
+    // strict policy is only reported.
+    serverOptions.cspScriptHashes = frontendHost.scriptHashes ?? []
+    serverOptions.cspReady = Boolean(frontendHost.scriptHashes)
     // Error statuses on browser navigations (abort(403), a crash in
     // production, ...) render the app's own pages/errors/ page: its
     // index.html with the error embedded, at the error's status.
@@ -1590,6 +1608,8 @@ export async function createApp(
           await frontendHost.serveHtml(req, res, {
             session,
             load: (url) => internalFetch(req, url),
+            // The page cache renders as nobody (pageCache.js).
+            anonymousLoad: (url) => internalFetch({ headers: {}, secure: req.secure }, url),
             // router.strictNotFound: no page has this URL.
             notFound: routing.notFound(pathname),
           })

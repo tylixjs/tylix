@@ -6,8 +6,12 @@ export interface RouteRuleInput {
   path: string | string[]
   /** Methods the rule covers (all when absent). GET covers HEAD. */
   methods?: string | string[]
-  /** Cache-Control for GET and HEAD answers with status 2xx or 304. */
-  cache?: string
+  /**
+   * Cache-Control for GET and HEAD answers with status 2xx or 304, or
+   * { server, stale, control } to keep server-rendered pages in the app's
+   * store: for `server`, then `stale` longer while the next one renders.
+   */
+  cache?: string | { server: string | number; stale?: string | number; control?: string }
   /** "20/m", "5/10s", or { max, window }. Per rule and client address. */
   rateLimit?: string | { max: number; window: string | number }
   /** The largest request body: "20mb", "512kb", or bytes (at most 1gb). */
@@ -19,10 +23,16 @@ export interface RateLimit {
   windowMs: number
 }
 
+export interface ServerCache {
+  ttlMs: number
+  staleMs: number
+}
+
 export interface RouteRule {
   path: string
   methods: string[] | null
   cache?: string
+  serverCache?: ServerCache
   rateLimit?: RateLimit
   bodyLimit?: number
   /** The rule's place in the config: requests count per index and client. */
@@ -37,6 +47,7 @@ export interface RuleProblem {
 
 export interface AppliedRules {
   cache?: string
+  serverCache?: ServerCache
   rateLimit?: RateLimit & { index: number }
   bodyLimit?: number
 }
@@ -57,5 +68,5 @@ export declare function checkRuleCoverage(
 ): RuleProblem[]
 export declare function routeRulesFile(rules: RouteRule[]): {
   version: 1
-  rules: { path: string; methods?: string[]; cache?: string; rateLimit?: RateLimit; bodyLimit?: number; index: number }[]
+  rules: { path: string; methods?: string[]; cache?: string; serverCache?: ServerCache; rateLimit?: RateLimit; bodyLimit?: number; index: number }[]
 }

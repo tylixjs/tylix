@@ -1709,6 +1709,68 @@
           }
         }
       ]
+    },
+    {
+      "name": "pages kept on the server: the first rule that says so, apart from Cache-Control",
+      "rules": [
+        {
+          "path": "/posts/live",
+          "cache": "no-cache",
+          "index": 0
+        },
+        {
+          "path": "/posts/**",
+          "serverCache": {
+            "ttlMs": 30000,
+            "staleMs": 300000
+          },
+          "index": 1
+        },
+        {
+          "path": "/**",
+          "cache": "private, no-cache",
+          "serverCache": {
+            "ttlMs": 5000,
+            "staleMs": 0
+          },
+          "index": 2
+        }
+      ],
+      "cases": [
+        {
+          "method": "GET",
+          "target": "/posts/live",
+          "expect": {
+            "cache": "no-cache",
+            "serverCache": {
+              "ttlMs": 30000,
+              "staleMs": 300000
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/posts/1?page=2",
+          "expect": {
+            "cache": "private, no-cache",
+            "serverCache": {
+              "ttlMs": 30000,
+              "staleMs": 300000
+            }
+          }
+        },
+        {
+          "method": "GET",
+          "target": "/",
+          "expect": {
+            "cache": "private, no-cache",
+            "serverCache": {
+              "ttlMs": 5000,
+              "staleMs": 0
+            }
+          }
+        }
+      ]
     }
   ],
   "locales": [

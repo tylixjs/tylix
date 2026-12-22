@@ -112,3 +112,20 @@ test('the file servers read', () => {
     ],
   })
 })
+
+test('pages kept on the server: whole seconds, apart from Cache-Control', () => {
+  const { rules, problems } = normalizeRouteRules([
+    { path: '/a', cache: { server: '30s', stale: '5m' } },
+    { path: '/b', cache: { server: 1500, control: ' public, max-age=60 ' } },
+    { path: '/c', cache: {} },
+    { path: '/c', cache: { server: 500 } },
+    { path: '/c', cache: { server: '30s', stale: 'soon' } },
+    { path: '/c', cache: { server: '30s', control: 'a\nb' } },
+    { path: '/c', cache: { server: '30s', max: 1 } },
+    { path: '/**', cache: 'no-cache' },
+  ])
+  assert.deepEqual(problems.map((p) => [p.index, p.code]), [2, 3, 4, 5, 6].map((i) => [i, 'rule-cache']))
+  assert.deepEqual(matchRouteRules(rules, 'GET', '/a'), { cache: 'no-cache', serverCache: { ttlMs: 30_000, staleMs: 300_000 } })
+  assert.deepEqual(matchRouteRules(rules, 'GET', '/b'), { cache: 'public, max-age=60', serverCache: { ttlMs: 2000, staleMs: 0 } })
+  assert.deepEqual(routeRulesFile(rules).rules[0], { path: '/a', serverCache: { ttlMs: 30_000, staleMs: 300_000 }, index: 0 })
+})

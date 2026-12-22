@@ -6,6 +6,7 @@
 //       { path: '/api/uploads', methods: ['POST'], bodyLimit: '20mb', rateLimit: '10/m' },
 //       { path: '/docs/**', cache: 'public, max-age=300' },
 //       { path: '/api/auth/**', rateLimit: { max: 20, window: '1m' } },
+//       { path: '/posts/**', cache: { server: '30s', stale: '5m' } },
 //     ],
 //   }
 //
@@ -64,6 +65,25 @@ export function parseRate(value) {
   return { max, windowMs }
 }
 
+// { server: '30s', stale: '5m', control: 'private, no-cache' } -> what the
+// rule sets: { serverCache: { ttlMs, staleMs }, cache }. null when it can't
+// be used.
+function parsePageCache(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  if (Object.keys(value).some((k) => !['server', 'stale', 'control'].includes(k))) return null
+  const ttlMs = parseWindow(value.server)
+  const staleMs = value.stale === undefined ? 0 : parseWindow(value.stale)
+  if (!ttlMs || ttlMs < 1000 || staleMs === null) return null
+  // The cache counts in whole seconds.
+  const whole = (ms) => Math.ceil(ms / 1000) * 1000
+  const out = { serverCache: { ttlMs: whole(ttlMs), staleMs: whole(staleMs) } }
+  if (value.control !== undefined) {
+    if (typeof value.control !== 'string' || !HEADER_VALUE.test(value.control)) return null
+    out.cache = value.control.trim()
+  }
+  return out
+}
+
 // Header values: printable ASCII and spaces, no line breaks.
 const HEADER_VALUE = /^[\x20-\x7e]+$/
 
@@ -82,7 +102,8 @@ function patternProblem(path) {
 
 // tylix.config's router.rules -> { rules, problems }. `rules` hold the
 // valid ones, one per path, in order: { path, methods, cache, rateLimit:
-// { max, windowMs }, bodyLimit, index } with `index` the position in the
+// { max, windowMs }, bodyLimit, serverCache: { ttlMs, staleMs }, index },
+// with `index` the position in the
 // config (several paths share one). `problems`: [{ index, code, message }].
 export function normalizeRouteRules(input) {
   const rules = []
@@ -113,8 +134,13 @@ export function normalizeRouteRules(input) {
 
     const out = {}
     if (raw.cache !== undefined) {
-      if (typeof raw.cache !== 'string' || !HEADER_VALUE.test(raw.cache)) return fail('rule-cache', 'cache is a Cache-Control value ("public, max-age=300").')
-      out.cache = raw.cache.trim()
+      if (typeof raw.cache === 'string' && HEADER_VALUE.test(raw.cache)) {
+        out.cache = raw.cache.trim()
+      } else {
+        const page = parsePageCache(raw.cache)
+        if (!page) return fail('rule-cache', `cache is a Cache-Control value ("public, max-age=300"), or { server: "30s", stale: "5m" } to keep rendered pages on the server (at least 1s).`)
+        Object.assign(out, page)
+      }
     }
     if (raw.rateLimit !== undefined) {
       const rate = parseRate(raw.rateLimit)
@@ -152,7 +178,7 @@ export function rulePathMatches(pattern, rawPath) {
   })
 }
 
-// What the rules give this request: { cache, rateLimit, bodyLimit }, each
+// What the rules give this request: { cache, serverCache, rateLimit, bodyLimit }, each
 // from the first rule that matches and sets it (absent when none does).
 // `rateLimit` carries the rule's `index`: requests count per rule and
 // client. `target` may carry a query string, which is ignored.
@@ -166,9 +192,9 @@ export function matchRouteRules(rules, method, target) {
     if (rule.methods && !rule.methods.includes(verb)) continue
     if (!rulePathMatches(rule.path, path)) continue
     if (out.cache === undefined && rule.cache !== undefined) out.cache = rule.cache
+    if (out.serverCache === undefined && rule.serverCache !== undefined) out.serverCache = rule.serverCache
     if (out.rateLimit === undefined && rule.rateLimit !== undefined) out.rateLimit = { ...rule.rateLimit, index: rule.index }
     if (out.bodyLimit === undefined && rule.bodyLimit !== undefined) out.bodyLimit = rule.bodyLimit
-    if (out.cache !== undefined && out.rateLimit !== undefined && out.bodyLimit !== undefined) break
   }
   return out
 }
@@ -223,8 +249,8 @@ export function routeRulesFile(rules) {
     version: ROUTE_RULES_VERSION,
     // `index` is the rule's place in the config: requests count per index
     // and client, so the paths of one rule share a rate limit.
-    rules: rules.map(({ path, methods, cache, rateLimit, bodyLimit, index }) =>
-      JSON.parse(JSON.stringify({ path, methods: methods ?? undefined, cache, rateLimit, bodyLimit, index })),
+    rules: rules.map(({ path, methods, cache, serverCache, rateLimit, bodyLimit, index }) =>
+      JSON.parse(JSON.stringify({ path, methods: methods ?? undefined, cache, serverCache, rateLimit, bodyLimit, index })),
     ),
   }
 }

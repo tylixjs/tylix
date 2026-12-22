@@ -3,6 +3,8 @@ package tylix
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"strconv"
@@ -73,6 +75,39 @@ func newGzip(out io.Writer, level int) pieceWriter {
 	return w
 }
 
+// pageETag gives a 200 HTML page sent in one piece a weak ETag from its
+// contents (the first 16 hex digits of the SHA-256, before compression),
+// the same on every server, and answers a request whose If-None-Match has
+// it with a 304. Pages that must not be stored (Cache-Control: no-store)
+// get none. contract/pages/README.md, "Page ETags".
+func pageETag(res *response, r *http.Request, minBytes int) {
+	if res.status != http.StatusOK || res.stream != nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
+		!isHTML(res.header.Get("Content-Type")) || strings.Contains(strings.ToLower(res.header.Get("Cache-Control")), "no-store") {
+		return
+	}
+	for _, name := range []string{"ETag", "Content-Encoding", "Accept-Ranges", "Content-Range"} {
+		if res.header.Get(name) != "" {
+			return
+		}
+	}
+	sum := sha256.Sum256(res.body)
+	if res.keepEncoded {
+		res.digest = hex.EncodeToString(sum[:])
+	}
+	tag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	res.header.Set("ETag", "W/"+tag)
+	match := r.Header.Get("If-None-Match")
+	if match == "" || !noneMatch(match, tag) {
+		return
+	}
+	if minBytes > 0 && len(res.body) >= minBytes {
+		res.header.Set("Vary", "Accept-Encoding")
+	}
+	res.status, res.body = http.StatusNotModified, nil
+	res.header.Del("Content-Type")
+	res.header.Del("Content-Length")
+}
+
 // compressBody compresses a JSON or HTML response of at least minBytes, as
 // @tylix/core does (res.json(), and an HTML body ended in one piece):
 // brotli (quality 4) when accepted, else gzip (level 5).
@@ -90,6 +125,15 @@ func compressBody(res *response, r *http.Request, minBytes int) {
 	if encoding == "" {
 		return
 	}
+	key := res.digest + ":" + encoding
+	if res.digest != "" {
+		if kept := pageCopies.get(key); kept != nil {
+			res.header.Set("Content-Encoding", encoding)
+			res.body = kept
+			res.header.Set("Content-Length", strconv.Itoa(len(kept)))
+			return
+		}
+	}
 	var out bytes.Buffer
 	w := newEncoder(encoding, &out)
 	if _, err := w.Write(res.body); err != nil || w.Close() != nil {
@@ -97,6 +141,9 @@ func compressBody(res *response, r *http.Request, minBytes int) {
 	}
 	res.header.Set("Content-Encoding", encoding)
 	res.body = out.Bytes()
+	if res.digest != "" {
+		pageCopies.keep(key, res.body)
+	}
 	res.header.Set("Content-Length", strconv.Itoa(len(res.body)))
 }
 

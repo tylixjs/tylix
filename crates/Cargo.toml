@@ -16,7 +16,9 @@ base64 = "0.22"
 hkdf = "0.12"
 hmac = "0.12"
 scrypt = { version = "0.11", default-features = false }
-serde_json = { version = "1", features = ["preserve_order"] }
+# 1.0.157: before it, a 40 KB request body could overflow the stack and
+# stop the server (RUSTSEC-2026-0650).
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.10"
 subtle = "2"
 getrandom = "0.3"
@@ -38,7 +40,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 redis = { version = "1.8", default-features = false, features = ["aio", "tokio-comp", "script", "connection-manager"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query", "multipart"] }
-lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots", "hostname"] }
+# 0.11.26: header and SMTP command injection fixes (RUSTSEC-2026-0665 to 0669).
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots", "hostname"] }
 aes-gcm = "0.10"
 regex = "1"
 sha1 = "0.10"

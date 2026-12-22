@@ -71,7 +71,7 @@ comes from the manifest. The Rust and Go release builds pack
 | `channelsPort` | `channels.port` from `tylix.config`, or `null`. |
 | `loadingScreen` | The loading-screen markup, or `null` when `loadingScreen: false`. |
 | `extraHead` | Tags that go before `</head>` (the PWA's), or `""`. |
-| `scriptHashes` | The `'sha256-…'` sources of the inline scripts every document has: the shell's own, the loading screen's, `extraHead`'s and the globals script (below), sorted. They go into the strict Content-Security-Policy (`contract/pages/README.md`, "Content-Security-Policy"). Optional: missing is `[]` (builds before 3.1). |
+| `scriptHashes` | The `'sha256-…'` sources of the inline scripts every document has: the shell's own, the loading screen's, `extraHead`'s and the globals script (below), sorted. They go into the strict Content-Security-Policy (`contract/pages/README.md`, "Content-Security-Policy"). Optional: missing means a build by 3.1 or earlier, for which the strict policy is only reported. |
 | `serverBuild` | With `ssr`: the SHA-256 of `dist/server` (`render.md`), which a render worker must report; else `null`. |
 | `pages` | With `frontend.router: "tylix"`: the app's pages (`app/views/pages`), `{ id, path }` in match order, the paths in the router's syntax (`contract/router`). `null` when the app routes itself. Optional: a missing field is `null`. |
 | `strictNotFound` | `router.strictNotFound` from `tylix.config`, only with `pages`: a navigation no page matches gets its document at status `404`. Optional: missing is `false`. |

@@ -259,14 +259,15 @@ export interface UserConfig {
         strictNotFound?: boolean;
         /**
          * Settings per route, applied by every backend: `cache`
-         * (Cache-Control for 2xx GET/HEAD answers), `rateLimit` ("20/m",
+         * (Cache-Control for 2xx GET/HEAD answers, or { server: "30s",
+         * stale: "5m" } to keep server-rendered pages), `rateLimit` ("20/m",
          * per client), `bodyLimit` ("20mb", in place of MAX_BODY_BYTES).
          * For each setting the first rule that covers the request wins.
          */
         rules?: Array<{
             path: string | string[];
             methods?: string | string[];
-            cache?: string;
+            cache?: string | { server: string | number; stale?: string | number; control?: string };
             rateLimit?: string | { max: number; window: string | number };
             bodyLimit?: string | number;
         }>;

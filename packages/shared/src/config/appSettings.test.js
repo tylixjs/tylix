@@ -20,7 +20,7 @@ test('defaults, with sources', () => {
   assert.equal(server.autoPort, true)
   assert.equal(server.csp.mode, 'off')
   assert.equal(server.csp.policy, undefined)
-  assert.equal(server.csp.strict, 'report')
+  assert.equal(server.csp.strict, 'enforce')
   assert.deepEqual(server.trustedOrigins, [])
   assert.equal(channels.port, 6001)
   assert.equal(sources['server.port'].from, 'default')

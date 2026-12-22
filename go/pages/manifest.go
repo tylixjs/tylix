@@ -49,8 +49,9 @@ type Manifest struct {
 	// 2.6.0.
 	LocalePrefix *router.LocalePrefix `json:"localePrefix,omitempty"`
 	// CSP: the inline scripts the pages have, for a Content-Security-Policy
-	// without 'unsafe-inline'. Bundles built after 3.0.
-	CSP CSPEntry `json:"csp"`
+	// without 'unsafe-inline'. Bundles built after 3.1; nil before, when the
+	// pages still have an inline page script the strict policy would block.
+	CSP *CSPEntry `json:"csp,omitempty"`
 }
 
 // CSPEntry is the manifest's csp: scriptHashes, sorted 'sha256-…' sources.
@@ -72,6 +73,16 @@ type PageEntry struct {
 	// Permissions is the page's `permissions` block
 	// (contract/router/manifest.md).
 	Permissions []string `json:"permissions"`
+	// Prerendered is the page as `tylix build` rendered it, when it is the
+	// same for every visitor: a document per locale, the default first (one
+	// with an empty locale without translations).
+	Prerendered []Prerendered `json:"prerendered"`
+}
+
+// Prerendered is a document `tylix build` rendered.
+type Prerendered struct {
+	Locale string `json:"locale"`
+	File   string `json:"file"`
 }
 
 // NotFoundEntry is a _not-found page and the folder it covers.

@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use tylix_core::Env;
 
 /// The default Content-Security-Policy, as in `@tylix/core`'s `http/csp.js`.
-/// 'unsafe-inline' in script-src is only for pages built before 3.1 (an
-/// inline page script); the strict policy ([`crate::csp`]) drops it.
+/// 'unsafe-inline' in script-src is only for pages built by 3.1 or earlier
+/// (an inline page script); the strict policy ([`crate::csp`]) drops it.
 pub const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
 
 /// `CSP_MODE`: off, report-only or enforce.
@@ -16,7 +16,7 @@ pub enum CspMode {
 }
 
 /// `CSP_STRICT`: how the policy without 'unsafe-inline' scripts is sent:
-/// report (default), enforce or off. See [`crate::csp::csp_headers`].
+/// enforce (default), report or off. See [`crate::csp::csp_headers`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CspStrict {
     Report,
@@ -124,9 +124,9 @@ impl ServerConfig {
             .map(|s| s.to_ascii_lowercase())
             .as_deref()
         {
-            Some("enforce") => CspStrict::Enforce,
+            Some("report") => CspStrict::Report,
             Some("off") => CspStrict::Off,
-            _ => CspStrict::Report,
+            _ => CspStrict::Enforce,
         };
         let access_log = match env.get_non_empty("ACCESS_LOG").as_deref() {
             Some("false") => AccessLog::Off,
@@ -188,6 +188,7 @@ mod tests {
         let env = Env::from_map(HashMap::from([("NODE_ENV".into(), "production".into())]));
         let c = ServerConfig::from_env(&env);
         assert_eq!(c.csp_mode, CspMode::ReportOnly);
+        assert_eq!(c.csp_strict, CspStrict::Enforce);
         assert!(!c.auto_port);
         assert_eq!(c.max_body_bytes, 1024 * 1024);
         let dev = ServerConfig::from_env(&Env::from_map(HashMap::new()));

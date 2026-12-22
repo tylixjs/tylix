@@ -29,7 +29,7 @@ mod rules;
 mod text;
 
 pub use locales::{LocaleMode, LocalePrefix, Localized, match_localized};
-pub use rules::{Applied, RateLimit, RouteRule, RouteRules, rule_path_matches};
+pub use rules::{Applied, RateLimit, RouteRule, RouteRules, ServerCache, rule_path_matches};
 
 pub use text::{decode_uri_component, encode_uri_component, parse_query, stringify_query};
 

@@ -1,9 +1,13 @@
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
+use std::sync::{LazyLock, Mutex};
 
+use axum::body::HttpBody;
 use axum::body::{Body, Bytes, to_bytes};
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 
 // /\bname\b/ on the Accept-Encoding header.
 fn accepts(accept_encoding: &str, name: &str) -> bool {
@@ -46,6 +50,127 @@ fn pick_encoding(request_headers: &HeaderMap) -> Option<&'static str> {
 /// (as `@tylix/core` does on libuv's pool).
 const OFF_THREAD_BYTES: usize = 64 * 1024;
 
+/// On a page sent again and again (from the page cache, or the same for
+/// everybody): its compressed copies are kept, so each is compressed once.
+#[derive(Clone, Copy)]
+pub(crate) struct KeepEncoded;
+
+// The SHA-256 of such a page, from `page_etag`.
+#[derive(Clone, Copy)]
+struct PageDigest([u8; 32]);
+
+type CopyKey = ([u8; 32], &'static str);
+
+// The kept copies, by the page's SHA-256 and the encoding. The least
+// recently used go when they take more than ENCODED_BYTES.
+#[derive(Default)]
+struct EncodedCopies {
+    copies: HashMap<CopyKey, (Bytes, u64)>,
+    used: BTreeMap<u64, CopyKey>,
+    tick: u64,
+    bytes: usize,
+}
+
+const ENCODED_BYTES: usize = 32 * 1024 * 1024;
+static ENCODED: LazyLock<Mutex<EncodedCopies>> = LazyLock::new(Mutex::default);
+
+impl EncodedCopies {
+    fn get(&mut self, key: &CopyKey) -> Option<Bytes> {
+        let (body, tick) = self.copies.get_mut(key)?;
+        self.used.remove(tick);
+        self.tick += 1;
+        *tick = self.tick;
+        self.used.insert(self.tick, *key);
+        Some(body.clone())
+    }
+
+    fn keep(&mut self, key: CopyKey, body: Bytes) {
+        if self.copies.contains_key(&key) || body.len() > ENCODED_BYTES / 8 {
+            return;
+        }
+        self.tick += 1;
+        self.bytes += body.len();
+        self.used.insert(self.tick, key);
+        self.copies.insert(key, (body, self.tick));
+        while self.bytes > ENCODED_BYTES {
+            let Some((_, oldest)) = self.used.pop_first() else {
+                break;
+            };
+            if let Some((body, _)) = self.copies.remove(&oldest) {
+                self.bytes -= body.len();
+            }
+        }
+    }
+}
+
+/// A 200 HTML page sent in one piece gets a weak ETag from its contents
+/// (the first 16 hex digits of the SHA-256, before compression), the same
+/// on every server, and a request whose `If-None-Match` has it a 304. Pages
+/// that must not be stored (`Cache-Control: no-store`) get none.
+/// contract/pages/README.md, "Page ETags".
+pub(crate) async fn page_etag(
+    res: Response,
+    method: &Method,
+    request_headers: &HeaderMap,
+    min_bytes: usize,
+) -> Response {
+    let headers = res.headers();
+    let no_store = headers
+        .get(header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("no-store"));
+    if res.status() != StatusCode::OK
+        || !matches!(*method, Method::GET | Method::HEAD)
+        || !is_html(headers)
+        || no_store
+        || [
+            header::ETAG,
+            header::CONTENT_ENCODING,
+            header::ACCEPT_RANGES,
+            header::CONTENT_RANGE,
+        ]
+        .iter()
+        .any(|name| headers.contains_key(name))
+        // A body of unknown length is a stream.
+        || res.body().size_hint().exact().is_none()
+    {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    let Ok(bytes) = to_bytes(body, usize::MAX).await else {
+        return Response::from_parts(parts, Body::empty());
+    };
+    // A HEAD answer whose body is already gone: nothing to hash.
+    if bytes.is_empty() && *method == Method::HEAD {
+        return Response::from_parts(parts, Body::empty());
+    }
+    let hash = Sha256::digest(&bytes);
+    if parts.extensions.get::<KeepEncoded>().is_some() {
+        parts.extensions.insert(PageDigest(hash.into()));
+    }
+    let tag: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let tag = format!("\"{tag}\"");
+    if let Ok(value) = HeaderValue::from_str(&format!("W/{tag}")) {
+        parts.headers.insert(header::ETAG, value);
+    }
+    let matches = request_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| crate::static_files::none_match(v, &tag));
+    if !matches {
+        return Response::from_parts(parts, Body::from(bytes));
+    }
+    if min_bytes > 0 && bytes.len() >= min_bytes {
+        parts
+            .headers
+            .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    parts.status = StatusCode::NOT_MODIFIED;
+    parts.headers.remove(header::CONTENT_TYPE);
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, Body::empty())
+}
+
 /// Compresses a JSON or HTML response of at least `min_bytes`, as
 /// `@tylix/core` does (`res.json()`, and an HTML body ended in one piece):
 /// brotli (quality 4) when accepted, else gzip (level 5).
@@ -72,6 +197,20 @@ pub(crate) async fn compress_body(res: Response, request_headers: &HeaderMap, mi
     let Some(encoding) = pick_encoding(request_headers) else {
         return Response::from_parts(parts, Body::from(bytes));
     };
+    let key = parts.extensions.get::<PageDigest>().map(|d| (d.0, encoding));
+    let send = |mut parts: axum::http::response::Parts, body: Bytes| {
+        parts
+            .headers
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+        Response::from_parts(parts, Body::from(body))
+    };
+    let kept = key.and_then(|key| ENCODED.lock().expect("encoded copies").get(&key));
+    if let Some(body) = kept {
+        return send(parts, body);
+    }
     // A big body is compressed on the blocking pool, so one large JSON
     // response doesn't hold up the other requests on this worker thread.
     let result = if bytes.len() >= OFF_THREAD_BYTES {
@@ -86,13 +225,10 @@ pub(crate) async fn compress_body(res: Response, request_headers: &HeaderMap, mi
         Ok(out) => out,
         Err(_) => return Response::from_parts(parts, Body::from(bytes)),
     };
-    parts
-        .headers
-        .insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
-    parts
-        .headers
-        .insert(header::CONTENT_LENGTH, HeaderValue::from(compressed.len()));
-    Response::from_parts(parts, Body::from(compressed))
+    if let Some(key) = key {
+        ENCODED.lock().expect("encoded copies").keep(key, compressed.clone());
+    }
+    send(parts, compressed)
 }
 
 /// Compresses a streamed HTML page (a server render sent in pieces) when

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { createHash } from 'node:crypto'
-import { BUILT_IN_SCRIPT_HASHES, DEFAULT_CSP, cspHeaders, scriptHash, strictCsp } from './csp.js'
+import { BUILT_IN_SCRIPT_HASHES, DEFAULT_CSP, NOT_READY_WARNING, cspHeaders, effectiveStrict, scriptHash, strictCsp } from './csp.js'
 import { MAINTENANCE_LIVE_SCRIPT } from './maintenance.js'
 import { STATUS_THEME_SCRIPT, renderStatusPage } from './statusPage.js'
 import { Router } from '../router/Router.js'
@@ -26,19 +26,44 @@ test('strictCsp drops unsafe-inline from script-src and lists the hashes after s
   assert.equal(strictCsp("default-src 'self' https://x; img-src *", []), "default-src 'self' https://x; script-src 'self' https://x; img-src *")
 })
 
-test('cspHeaders: report-only by default next to the policy, enforce on request, custom and off as before', () => {
+test('cspHeaders: the strict policy enforced by default, reported on request, custom and off as before', () => {
   const page = ["'sha256-page'"]
   const strict = strictCsp(DEFAULT_CSP, [...BUILT_IN_SCRIPT_HASHES, ...page])
   assert.deepEqual(cspHeaders({ mode: 'off' }, page), [])
-  assert.deepEqual(cspHeaders({ mode: 'enforce' }, page), [
+  assert.deepEqual(cspHeaders({ mode: 'enforce' }, page), [['Content-Security-Policy', strict]])
+  assert.deepEqual(cspHeaders({ mode: 'enforce', strict: 'report' }, page), [
     ['Content-Security-Policy', DEFAULT_CSP],
     ['Content-Security-Policy-Report-Only', strict],
   ])
-  assert.deepEqual(cspHeaders({ mode: 'enforce', strict: 'enforce' }, page), [['Content-Security-Policy', strict]])
   assert.deepEqual(cspHeaders({ mode: 'report-only' }, page), [['Content-Security-Policy-Report-Only', strict]])
   assert.deepEqual(cspHeaders({ mode: 'enforce', strict: 'off' }, page), [['Content-Security-Policy', DEFAULT_CSP]])
   assert.deepEqual(cspHeaders({ mode: 'enforce', policy: "default-src 'none'", custom: true }, page), [['Content-Security-Policy', "default-src 'none'"]])
   assert.ok(!scriptSrc(strict).includes("'unsafe-inline'"))
+})
+
+test('pages built before the strict policy get it reported, not enforced, with one warning', (t) => {
+  const env = process.env.NODE_ENV
+  t.after(() => {
+    if (env === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = env
+  })
+  process.env.NODE_ENV = 'production'
+  assert.equal(effectiveStrict('enforce', true), 'enforce')
+  assert.equal(effectiveStrict('enforce', false), 'report')
+  assert.equal(effectiveStrict('off', false), 'off')
+  const warnings = []
+  const logger = { info() {}, warn: (m) => warnings.push(m), error() {} }
+  const old = new Server(new Router(), { cspMode: 'enforce', cspReady: false, logger, accessLog: false })
+  assert.deepEqual(old.cspDefaultHeaders.map(([name]) => name), ['Content-Security-Policy', 'Content-Security-Policy-Report-Only'])
+  assert.equal(old.cspDefaultHeaders[0][1], DEFAULT_CSP)
+  assert.deepEqual(warnings, [NOT_READY_WARNING])
+  // Nothing to warn about when it was asked to report, or reports anyway,
+  // or in development (Vite's dev server, not an old build).
+  new Server(new Router(), { cspMode: 'enforce', cspStrict: 'report', cspReady: false, logger, accessLog: false })
+  new Server(new Router(), { cspMode: 'report-only', cspReady: false, logger, accessLog: false })
+  process.env.NODE_ENV = 'development'
+  new Server(new Router(), { cspMode: 'enforce', cspReady: false, logger, accessLog: false })
+  assert.equal(warnings.length, 1)
 })
 
 test('the server sends them, with the bundle hashes, and a page adds its own before it is sent', async () => {
@@ -49,7 +74,7 @@ test('the server sends them, with the bundle hashes, and a page adds its own bef
     res.setHeader('Content-Type', 'text/html')
     res.end('<p>page</p>')
   })
-  const server = new Server(router, { cspMode: 'enforce', cspScriptHashes: ["'sha256-bundle'"], logger: { info() {}, warn() {}, error() {} }, accessLog: false })
+  const server = new Server(router, { cspMode: 'enforce', cspStrict: 'report', cspScriptHashes: ["'sha256-bundle'"], logger: { info() {}, warn() {}, error() {} }, accessLog: false })
   const listening = server.listen(0)
   await new Promise((r) => listening.once('listening', r))
   const { port } = listening.address()

@@ -161,6 +161,8 @@ async function bundlePages(baseDir, config) {
     const { manifest } = await buildPageBundle(baseDir, { settings, pwa })
     const count = Object.keys(manifest.files).length
     console.log(`✔ ${count} page file(s) compiled to ${BUNDLE_DIR}.`)
+    const prerendered = manifest.pages.filter((page) => page.prerendered).length
+    if (prerendered) console.log(`✔ ${prerendered} of ${manifest.pages.length} page route(s) prerendered: they are the same for every visitor.`)
     return true
   } catch (err) {
     if (!(err instanceof PageBundleError)) {

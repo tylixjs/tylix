@@ -73,21 +73,38 @@ pub fn strict_csp(policy: &str, hashes: &[String]) -> String {
     directives.join("; ")
 }
 
+/// Logged once when the pages predate the strict policy.
+pub const NOT_READY_WARNING: &str = "The pages were built by Tylix 3.1 or earlier, so the strict Content-Security-Policy (CSP_STRICT=enforce) is only reported, not enforced. Run `tylix build` again to enforce it.";
+
+/// The `CSP_STRICT` a server uses: `enforce` only when the pages it serves
+/// were built for the strict policy (`ready`); for older pages, whose
+/// inline page script it would block, `report`.
+pub fn effective_strict(strict: CspStrict, ready: bool) -> CspStrict {
+    if strict == CspStrict::Enforce && !ready {
+        CspStrict::Report
+    } else {
+        strict
+    }
+}
+
 /// The CSP headers for every response. `hashes` are the inline scripts of
-/// the app's pages (the page bundle's `manifest.csp.scriptHashes`).
+/// the app's pages (the page bundle's `manifest.csp.scriptHashes`, a hosted
+/// frontend's `scriptHashes`); `ready` is false when the pages predate
+/// them ([`effective_strict`]).
 ///
-/// `CSP_STRICT`: `report` (the default) sends the strict policy as
-/// Content-Security-Policy-Report-Only next to the enforced one,
-/// `enforce` enforces it instead, `off` sends only the policy. A custom
-/// `CSP_POLICY` is sent as it is. With `CSP_MODE=report-only` the strict
-/// policy is the reported one.
-pub fn csp_headers(config: &ServerConfig, hashes: &[String]) -> Vec<(&'static str, String)> {
+/// `CSP_STRICT`: `enforce` (the default) enforces the strict policy in
+/// place of the policy, `report` sends it as
+/// Content-Security-Policy-Report-Only next to the enforced one, `off`
+/// sends only the policy. A custom `CSP_POLICY` is sent as it is. With
+/// `CSP_MODE=report-only` the strict policy is the reported one.
+pub fn csp_headers(config: &ServerConfig, hashes: &[String], ready: bool) -> Vec<(&'static str, String)> {
+    let strict_setting = effective_strict(config.csp_strict, ready);
     let mode = config.csp_mode;
     if mode == CspMode::Off {
         return Vec::new();
     }
     let custom = config.csp != DEFAULT_CSP;
-    if custom || config.csp_strict == CspStrict::Off {
+    if custom || strict_setting == CspStrict::Off {
         let name = if mode == CspMode::Enforce {
             "content-security-policy"
         } else {
@@ -98,7 +115,7 @@ pub fn csp_headers(config: &ServerConfig, hashes: &[String]) -> Vec<(&'static st
     let mut all = built_in_script_hashes();
     all.extend(hashes.iter().cloned());
     let strict = strict_csp(&config.csp, &all);
-    match (mode, config.csp_strict) {
+    match (mode, strict_setting) {
         (CspMode::ReportOnly, _) => vec![("content-security-policy-report-only", strict)],
         (_, CspStrict::Enforce) => vec![("content-security-policy", strict)],
         _ => vec![
@@ -124,6 +141,28 @@ mod tests {
             strict_csp("default-src 'self' https://x", &[]),
             "default-src 'self' https://x; script-src 'self' https://x"
         );
+    }
+
+    #[test]
+    fn enforce_is_the_default_unless_the_pages_predate_it() {
+        use crate::config::CspMode;
+        use std::collections::HashMap;
+        use tylix_core::Env;
+        let env = Env::from_map(HashMap::from([
+            ("NODE_ENV".into(), "production".into()),
+            ("CSP_MODE".into(), "enforce".into()),
+        ]));
+        let config = ServerConfig::from_env(&env);
+        assert_eq!(config.csp_mode, CspMode::Enforce);
+        let ready = csp_headers(&config, &[], true);
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].0, "content-security-policy");
+        assert!(!ready[0].1.contains("'unsafe-inline' https://challenges"));
+        let old = csp_headers(&config, &[], false);
+        assert_eq!(old.len(), 2);
+        assert_eq!(old[0], ("content-security-policy", DEFAULT_CSP.to_string()));
+        assert_eq!(old[1].0, "content-security-policy-report-only");
+        assert_eq!(effective_strict(CspStrict::Off, false), CspStrict::Off);
     }
 
     #[test]

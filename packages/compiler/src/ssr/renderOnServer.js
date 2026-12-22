@@ -93,6 +93,47 @@ const PLATFORM = Object.fromEntries(
     .map((name) => [name, globalThis[name]]),
 )
 
+// `new Date()`, Date.now(), Math.random(), crypto and performance, each
+// reported to onVarying. A date made from a value is the same each time.
+const WATCH_VARYING = new vm.Script(
+  `{
+    const varying = globalThis.__varying
+    delete globalThis.__varying
+    const Real = Date
+    globalThis.Date = new Proxy(Real, {
+      construct(target, args, self) {
+        if (args.length === 0) varying()
+        return Reflect.construct(target, args, self === globalThis.Date ? target : self)
+      },
+      apply(target) {
+        varying()
+        return target()
+      },
+      get(target, key) {
+        if (key === 'now') varying()
+        return Reflect.get(target, key)
+      },
+    })
+    const random = Math.random
+    Math.random = () => {
+      varying()
+      return random()
+    }
+    for (const name of ['crypto', 'performance']) {
+      const real = globalThis[name]
+      if (!real) continue
+      globalThis[name] = new Proxy(real, {
+        get(target, key) {
+          varying()
+          const value = Reflect.get(target, key)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+    }
+  }`,
+  { filename: 'tylix-varying.js' },
+)
+
 const APP_DIV = '<div id="app"></div>'
 // {{#await}} pieces streamed per render at most; blocks still waiting after
 // that finish in the browser.
@@ -242,6 +283,7 @@ function acceptedLanguages(header) {
 // then the default (the first). The head carries it as <html lang>, and
 // the render uses the same one.
 const HTML_TAG = /<html(?=[\s>])[^>]*>/i
+const LOCALE = /^[A-Za-z0-9-]{1,35}$/
 const LANG_ATTR = /\slang\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i
 
 function documentLocales(html, end) {
@@ -278,6 +320,22 @@ function pickLocale(locales, cookie, languages) {
   return locales[0]
 }
 
+// The locale a document is rendered in for a visitor (their tylix_locale
+// cookie and Accept-Language), for a cache of rendered pages: null when the
+// document has no translations, or its URL names the locale.
+export function visitorLocale(html, cookie = '', acceptLanguage = '') {
+  const end = html.indexOf('</head>')
+  const at = end === -1 ? html.length : end
+  const locales = documentLocales(html, at)
+  if (!locales || documentLocalePrefix(html, at)) return null
+  return chooseLocale(locales, cookie, acceptLanguage)
+}
+
+// Which of `locales` (the default first) a visitor gets.
+export function chooseLocale(locales, cookie = '', acceptLanguage = '') {
+  return pickLocale(locales, LOCALE.test(cookie) ? cookie : '', acceptedLanguages(acceptLanguage))
+}
+
 function withLang(text, locale) {
   return text.replace(HTML_TAG, (tag) =>
     LANG_ATTR.test(tag) ? tag.replace(LANG_ATTR, ` lang="${locale}"`) : tag.replace(/^<html/i, `<html lang="${locale}"`),
@@ -301,6 +359,10 @@ export async function renderPageOnServer({
   logger = console,
   warn = false,
   onPart = null,
+  // Called when the page reads the clock or random numbers while it
+  // renders: its HTML is then another one each time (`tylix build`'s
+  // prerendering asks).
+  onVarying = null,
 }) {
   // A bundle page comes as bytes.
   if (typeof html !== 'string') html = Buffer.from(html).toString('utf8')
@@ -315,10 +377,10 @@ export async function renderPageOnServer({
     if (streamed) onPart(text, resumeAt)
   }
   const head = documentHead(html, page)
-  const visitorLocale = typeof locale === 'string' && /^[A-Za-z0-9-]{1,35}$/.test(locale) ? locale : ''
+  const cookieLocale = typeof locale === 'string' && LOCALE.test(locale) ? locale : ''
   const languages = acceptedLanguages(language)
   const locales = documentLocales(html, page.app)
-  const renderLocale = locales ? (documentLocalePrefix(html, page.app) ? urlLocale(locales, url) : pickLocale(locales, visitorLocale, languages)) : ''
+  const renderLocale = locales ? (documentLocalePrefix(html, page.app) ? urlLocale(locales, url) : pickLocale(locales, cookieLocale, languages)) : ''
   if (head && renderLocale) head.head = withLang(head.head, renderLocale)
   // Sent before the render, unless the page holds it: with required loads
   // its answer may be an error page instead (codegen/generateHead.js).
@@ -335,7 +397,7 @@ export async function renderPageOnServer({
     userAgent,
     language: languages[0] ?? '',
     languages,
-    locale: visitorLocale,
+    locale: cookieLocale,
     renderLocale,
     maxLoads,
     load,
@@ -355,7 +417,7 @@ export async function renderPageOnServer({
     platform: PLATFORM,
     props: parseProps(page.props),
   }
-  const context = vm.createContext({ __host: host })
+  const context = vm.createContext({ __host: host, ...(onVarying ? { __varying: onVarying } : {}) })
   const started = Date.now()
   const left = () => Math.max(1, timeoutMs - (Date.now() - started))
   let env = null
@@ -371,6 +433,7 @@ export async function renderPageOnServer({
     }
     BOOT.runInContext(context)
     env = vm.runInContext('__tylixServerEnvironment(__host)', context)
+    if (onVarying) WATCH_VARYING.runInContext(context)
     for (const src of page.assets) {
       const code = await readAsset(src)
       if (code == null) throw new Error(`The asset ${src} is missing.`)

@@ -36,7 +36,9 @@ file named. Items marked **verify** need a check before work starts.
 
 These are bugs, not improvements. They go ahead of everything else.
 
-**Done 2026-12-21 (uncommitted).** The S2 default changed from the plan.
+**Done.** S1 and S2 committed 2026-12-21 (e02ac2b). S3: `cargo fmt --check`
+and `cargo clippy --all-targets -- -D warnings` are clean (checked
+2026-12-22). The S2 default changed from the plan.
 URLs still load by default, because the README documents image URLs, but
 only from public addresses, checked after every redirect, 20 MB and 15 s
 at most. `remote: false` and `remote: { hosts }` restrict further. In a
@@ -151,7 +153,7 @@ that Rust and Go use gets `node:dns` but still no file access.
 **N9. A CSP without `'unsafe-inline'` scripts.** This is the largest
 security gain available.
 
-**Done 2026-12-21 (uncommitted), with R5 (CSP part), G5 and F3.** How it
+**Done 2026-12-21 (committed in 59a76d8), with R5 (CSP part), G5 and F3.** How it
 was built, where it differs from the plan below:
 - Each page's own code is a script file, `page.<hash>.js`, served like
   the shared files (in the bundle and in dev); the props are
@@ -161,7 +163,7 @@ was built, where it differs from the plan below:
 - The strict policy is the default one without `'unsafe-inline'` in
   `script-src`, plus the hashes of the inline scripts left: the built-in
   status and maintenance pages', the bundle's `csp.scriptHashes`, and a
-  hosted frontend's `scriptHashes`. `CSP_STRICT`: `report` (default,
+  hosted frontend's `scriptHashes`. `CSP_STRICT`: `report` (at first the default,
   sent as Content-Security-Policy-Report-Only next to the current policy),
   `enforce` or `off`. Node adds a page's own hashes when it renders it per
   request. Documented in `contract/pages/README.md`, "Content-Security-Policy".
@@ -172,8 +174,18 @@ was built, where it differs from the plan below:
   by a strict policy); it is now a listener in the page's script.
 - Checked in Chromium with the strict policy enforced, in production and
   `tylix dev`: no violations, client navigation and streaming work.
-- Left: `cargo deny` in CI (the other half of R5); making `enforce` the
-  default once apps have run with the report-only header.
+- **Done 2026-12-22 (uncommitted): `CSP_STRICT=enforce` is the default**
+  on Node, Rust and Go. `CSP_MODE` still decides whether anything is
+  blocked, and production's default is still `report-only`, so only apps
+  that set `CSP_MODE=enforce` are affected: for them the strict policy is
+  enforced from the first release, without the report-only release the
+  rules above ask for.
+  - Builds by 3.1 or earlier have no hashes: they get `report`, and the
+    server logs one warning.
+  - An inline `<script>` in a page's template isn't hashed (the page's
+    code creates it), so it is blocked; one in `app/head.html` is hashed
+    and works. `CSP_STRICT=report` is the way out. Both are in the
+    CHANGELOG. Hashing static template scripts at build is possible later.
 
 - **Today:** the default CSP on all three backends allows inline scripts:
   - `Server.js:52`;
@@ -223,7 +235,7 @@ was built, where it differs from the plan below:
 - **Change:**
   - `npm publish --provenance`;
   - a CI step `npm audit --omit=dev --audit-level=high`;
-  - `cargo deny` for advisories and licenses (also R5).
+  - `cargo deny` for advisories and licenses (done with R5).
 
 ## 2. Native `.tyx` on Rust
 
@@ -234,7 +246,7 @@ was built, where it differs from the plan below:
 | R2 | Measure server rendering of `.tyx` pages | `.tyx` pages are rendered by Node render workers (the pool hosted frontends use), so each render is a round trip to another process. Add a server-rendered page scenario to `bench/frameworks` to see the cost. N1 and N3 remove most renders. An embedded JS engine (BACKENDS.md D5) remains the long-term option, not part of this plan |
 | R3 | Load shedding (N6) | A cap on requests in flight (tower's concurrency limit plus load shedding), `MAX_IN_FLIGHT` |
 | R4 | `LISTEN/NOTIFY` for the Postgres store (N8) | Same keys and channels as Node |
-| R5 | `cargo deny` in CI; CSP hashes (N9) in `config.rs` | CSP part done 2026-12-21 (`crates/tylix-http/src/csp.rs`); `cargo deny` open |
+| R5 | `cargo deny` in CI; CSP hashes (N9) in `config.rs` | CSP part done 2026-12-21 (`crates/tylix-http/src/csp.rs`, 59a76d8). `cargo deny` done 2026-12-22, uncommitted (`crates/deny.toml`, a step in the Rust CI job). It found a request body that could stop the server (`serde_json`, RUSTSEC-2026-0650) and five `lettre` advisories, all fixed by upgrades. Three are ignored with reasons in `deny.toml` (`rsa`, bundled SQLite, `chrono`): moving to sqlx 0.9 clears `rsa` and needs Rust 1.94 |
 
 ## 3. Native `.tyx` on Go
 
@@ -373,9 +385,9 @@ framework gets one module with every icon, which bundlers can tree-shake
 
 | Step | Items | Why this order |
 |---|---|---|
-| 1 | S1, S2, S3 | Security bugs and a red CI |
-| 2 | N9 + R5 + G5 + F3 (CSP) | Largest security gain, on all backends together. Ships report-only first |
-| 3 | N1-N3, R1, G1, F2 (page cache, ETags, prerender) | Largest speed gain for pages, on all backends together |
+| 1 | S1, S2, S3 | Security bugs and a red CI. **Done** |
+| 2 | N9 + R5 + G5 + F3 (CSP) | Largest security gain, on all backends together. Ships report-only first. **Done** |
+| 3 | N1-N3, R1, G1, F2 (page cache, ETags, prerender) | Largest speed gain for pages, on all backends together. **Done** (`bench/pages.mjs`: a kept page is answered 50 to 100 times as fast as a rendered one) |
 | 4 | Tinker P0 (T1-T6) | Production safety |
 | 5 | N4-N8, R2-R4, G2-G4, F1, F4 | Remaining speed and scale work |
 | 6 | A1-A5 | Auth |
