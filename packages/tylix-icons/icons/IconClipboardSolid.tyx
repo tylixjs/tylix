@@ -1,0 +1,9 @@
+component IconClipboardSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M9 3.25h6q.72 0 1.24.51.51.52.51 1.24v1a.75.75 0 0 1-.75.75H8A.75.75 0 0 1 7.25 6V5q0-1.75 1.75-1.75m-2.75 2H6Q4.25 5.25 4.25 7v12q0 .73.51 1.24.52.51 1.24.51h12q.73 0 1.24-.51t.51-1.24V7q0-1.75-1.75-1.75h-.25V6A1.75 1.75 0 0 1 16 7.75H8A1.75 1.75 0 0 1 6.25 6z"/>
+  </svg>

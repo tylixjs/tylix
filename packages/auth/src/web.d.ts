@@ -286,6 +286,110 @@ export declare function verifyRecoveryCode(code: string, hashes: string[]): Prom
 export declare function base32Encode(bytes: Uint8Array): string
 export declare function base32Decode(input: string): Uint8Array
 
+// --- passkeys ----------------------------------------------------------------
+
+/** The JSON of a PublicKeyCredential: what credential.toJSON() gives in the browser. */
+export interface PasskeyResponse {
+  id: string
+  type: string
+  response: Record<string, any>
+  [key: string]: unknown
+}
+/** What to store of a new passkey. */
+export interface PasskeyCredential {
+  id: string
+  /** COSE public key, base64url. */
+  publicKey: string
+  signCount: number
+  transports: string[]
+  backedUp: boolean
+}
+export interface PasskeyExpected {
+  challenge: string
+  rpId: string
+  origins: string[]
+  /** Default true: the device checked the person (fingerprint, face, PIN). */
+  requireUserVerification?: boolean
+}
+export type PasskeyError =
+  | 'malformed' | 'wrong_type' | 'challenge_mismatch' | 'origin_mismatch' | 'rp_mismatch' | 'user_not_present'
+  | 'user_not_verified' | 'unsupported_key' | 'bad_signature' | 'counter' | 'expired' | 'unknown_credential'
+export declare function verifyPasskeyRegistration(
+  response: PasskeyResponse,
+  expected: PasskeyExpected,
+): Promise<{ ok: true; credential: PasskeyCredential } | { ok: false; error: PasskeyError }>
+export declare function verifyPasskeyLogin(
+  response: PasskeyResponse,
+  expected: PasskeyExpected & { publicKey: string; signCount?: number },
+): Promise<{ ok: true; signCount: number; backedUp: boolean } | { ok: false; error: PasskeyError }>
+export interface Passkeys {
+  /** Signed in: options for navigator.credentials.create(). */
+  startRegistration(
+    request: RequestLike,
+    user: { id: UserId; email: string; name?: unknown },
+    options?: { exclude?: { id: string; transports?: string[] }[] },
+  ): Promise<{ options: Record<string, any>; cookies: string[] }>
+  finishRegistration(
+    request: RequestLike,
+    user: { id: UserId },
+    response: PasskeyResponse,
+  ): Promise<{ ok: boolean; credential?: PasskeyCredential; error?: PasskeyError; cookies: string[] }>
+  /** Signed out: options for navigator.credentials.get(). */
+  startLogin(request: RequestLike): Promise<{ options: Record<string, any>; cookies: string[] }>
+  finishLogin<C extends { publicKey: string; signCount: number }>(
+    request: RequestLike,
+    response: PasskeyResponse,
+    find: (credentialId: string) => Promise<C | null>,
+  ): Promise<{ ok: boolean; credential?: C; signCount?: number; error?: PasskeyError; cookies: string[] }>
+}
+export declare function createPasskeys(options: {
+  sealer: Sealer
+  /** The site's host name ("example.com"). Passkeys stop working if it changes. */
+  rpId: string
+  rpName?: string
+  /** Where the pages are served (["https://example.com"]). */
+  origins: string[]
+  /** Makes each challenge work once. */
+  store?: CounterStore
+  trustProxy?: boolean
+}): Passkeys
+
+// --- sign-in links -------------------------------------------------------------
+
+export interface MagicLinks {
+  /** The token for a link that signs `user` in. */
+  issue(user: { id: UserId; email: string }, options?: { returnTo?: string }): Promise<string>
+  /** null once the link was used, expired or isn't one. */
+  read(token: unknown): Promise<{ userId: UserId; returnTo: string; matches(user: { email: string }): Promise<boolean> } | null>
+  /** true for the one request that uses the link up. */
+  use(token: string): Promise<boolean>
+}
+export declare function createMagicLinks(options: { tokens: TokenSigner; store: CounterStore; expiresIn?: number }): MagicLinks
+
+// --- account activity ------------------------------------------------------------
+
+export interface ActivityEvent {
+  type: string
+  userId: UserId | null
+  ip: string
+  userAgent: string | null
+  details: Record<string, unknown>
+}
+export interface Activity {
+  record(request: RequestLike, type: string, details?: { userId?: UserId | null; [key: string]: unknown }): Promise<ActivityEvent>
+  /** newDevice: tell the person. Send the cookies with the answer. */
+  signedIn(request: RequestLike, userId: UserId, method: string): Promise<{ newDevice: boolean; event: ActivityEvent; cookies: string[] }>
+  list(userId: UserId, options?: { limit?: number }): Promise<{ type: string; method: string | null; ip: string | null; userAgent: string | null; at: string }[]>
+}
+export declare function createActivity(options: {
+  /** A Tylix model on the auth_events table. */
+  model: any
+  onEvent?: (event: ActivityEvent) => void
+  /** Older events are deleted now and then. Default 180; 0 keeps them. */
+  keepDays?: number
+  trustProxy?: boolean
+}): Activity
+
 // --- OAuth -------------------------------------------------------------------
 
 export interface OAuthProfile {
@@ -303,13 +407,16 @@ export interface OAuthProvider {
   authorizationUrl: string
   tokenUrl: string
   clientId: string
-  clientSecret?: string
+  clientSecret?: string | (() => Promise<string>)
   redirectUri: string
   scopes: string[]
   authorizationParams?: Record<string, string>
   clientAuth?: 'post' | 'basic'
   oidc?: boolean
-  profile(context: { get(url: string): Promise<any>; tokens: Record<string, any> }): Promise<Omit<OAuthProfile, 'provider'>>
+  /** With jwksUrl, the ID token is checked and its claims go to profile(). */
+  issuer?: string
+  jwksUrl?: string
+  profile(context: { get(url: string): Promise<any>; tokens: Record<string, any>; claims?: any; provider?: any }): Promise<Omit<OAuthProfile, 'provider'>>
 }
 type ProviderOptions = { clientId: string; clientSecret: string; redirectUri: string; scopes?: string[]; authorizationParams?: Record<string, string> }
 export declare function oauthProvider(definition: Partial<OAuthProvider> & Pick<OAuthProvider, 'id' | 'authorizationUrl' | 'tokenUrl' | 'clientId' | 'redirectUri' | 'profile'>): OAuthProvider
@@ -319,8 +426,25 @@ export declare function discord(options: ProviderOptions): OAuthProvider
 export declare function gitlab(options: ProviderOptions & { baseUrl?: string }): OAuthProvider
 export declare function microsoft(options: ProviderOptions & { tenant?: string }): OAuthProvider
 
+/** Any OpenID Connect provider, from its issuer URL (Okta, Auth0, Keycloak, Entra ID, ...). */
+export declare function oidc(options: Omit<ProviderOptions, 'clientSecret'> & {
+  issuer: string
+  clientSecret?: string
+  id?: string
+  /** Take addresses as verified though the provider doesn't say so. Only where people can't choose their own. */
+  trustEmail?: boolean
+}): OAuthProvider
+/** Sign in with Apple. clientId is the Services ID, privateKey the .p8 file's text. */
+export declare function apple(options: { clientId: string; teamId: string; keyId: string; privateKey: string; redirectUri: string }): OAuthProvider
+/** Where to send (303) a browser that came back to the callback with a form post, as Apple does. */
+export declare function formPostRedirect(pathname: string, body: unknown): string
+export declare function verifyIdToken(
+  token: string,
+  expected: { keys: any[]; issuer: string; clientId: string; nonce: string; now?: number },
+): Promise<{ ok: true; claims: Record<string, any> } | { ok: false; error: string }>
+
 export declare class OAuthError extends Error {
-  code: 'provider_error' | 'missing_params' | 'state_mismatch' | 'token_exchange_failed' | 'profile_failed'
+  code: 'provider_error' | 'missing_params' | 'state_mismatch' | 'token_exchange_failed' | 'profile_failed' | 'discovery_failed' | 'keys_failed' | 'invalid_id_token' | 'bad_private_key'
   cookies?: string[]
 }
 export interface OAuth {

@@ -1,0 +1,9 @@
+component IconPinSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M9 2.25h6a.75.75 0 0 1 .75.75l-.02.15-.92 4.6 2.72 2.72a.8.8 0 0 1 .22.53v2a.75.75 0 0 1-.75.75H7a.75.75 0 0 1-.75-.75v-2a.8.8 0 0 1 .22-.53l2.72-2.72-.92-4.6a.75.75 0 0 1 .58-.88zM12.75 22v-5a.75.75 0 0 0-.75-.75.75.75 0 0 0-.75.75v5a.75.75 0 0 0 .75.75.75.75 0 0 0 .75-.75"/>
+  </svg>

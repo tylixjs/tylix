@@ -75,7 +75,7 @@ export function installPwaRuntime(win, options) {
   function register() {
     if (!state.supported) return Promise.resolve(null)
     return nav.serviceWorker
-      .register(opts.url, { scope: opts.scope })
+      .register(win.__tylixPolicy ? win.__tylixPolicy.createScriptURL(opts.url) : opts.url, { scope: opts.scope })
       .then(function (reg) {
         registration = reg
         set({ registered: true })

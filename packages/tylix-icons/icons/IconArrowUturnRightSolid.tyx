@@ -1,0 +1,9 @@
+component IconArrowUturnRightSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="m17.59 10-3.3 3.3a1 1 0 0 0 0 1.4 1 1 0 0 0 1.42 0l5-5A1 1 0 0 0 21 9a1 1 0 0 0-.3-.7l-5-5A1 1 0 0 0 15 3a1 1 0 0 0-.7.3 1 1 0 0 0 0 1.4L17.58 8H9.5Q6.8 8 4.9 9.9T3 14.5t1.9 4.6T9.5 21H13a1 1 0 0 0 1-1 1 1 0 0 0-1-1H9.5q-1.86 0-3.18-1.32T5 14.5t1.32-3.18T9.5 10z"/>
+  </svg>

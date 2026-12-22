@@ -725,6 +725,31 @@ impl SheetSpec {
     pub fn merge(self, range: &str) -> Self {
         self.set("merge", range)
     }
+    /// A note on a cell (`"B2"`).
+    pub fn comment(mut self, cell: &str, text: &str) -> Self {
+        let notes = self
+            .options
+            .entry("comments")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(notes) = notes {
+            notes.insert(cell.into(), text.into());
+        }
+        self
+    }
+    /// Locks the sheet against edits, except in columns with
+    /// `.set("locked", false)`; `password` may be `""`. `allow` names what
+    /// people may still do (`"sort"`, `"autoFilter"`, `"formatCells"`...).
+    /// It prevents mistakes: the file isn't encrypted.
+    pub fn protect(self, password: &str, allow: &[&str]) -> Self {
+        let mut options = Map::new();
+        if !password.is_empty() {
+            options.insert("password".into(), password.into());
+        }
+        if !allow.is_empty() {
+            options.insert("allow".into(), allow.to_vec().into());
+        }
+        self.set("protect", options)
+    }
 }
 
 impl From<SheetSpec> for Value {

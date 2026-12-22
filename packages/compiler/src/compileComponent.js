@@ -25,6 +25,7 @@ import {
   lazyBlock,
   __tylixFail,
   __tylixClone,
+  __tylixMarkup,
   renderSnippet,
   renderingAs,
   injectOf,
@@ -42,6 +43,7 @@ import {
   crossfade,
 } from './runtime/reactive.js'
 import { useApi } from './runtime/useApi.js'
+import { sanitizeHtml, trusted } from '@tylix/shared/html'
 import * as validationRules from '@tylix/shared/validation'
 
 // A form's rules and requests here are the module's own (in a page they
@@ -91,6 +93,10 @@ export function compileComponent(
     .map((n) => `${JSON.stringify(n)}: ${n}`)
     .join(', ')
 
+  // The ones a page has as globals, unless the component has its own.
+  const own = new Set(helpers.flatMap(declaredNames))
+  const htmlHelpers = Object.entries({ sanitizeHtml, trusted }).filter(([name]) => !own.has(name))
+
   const { Class: ComponentClass, helperValues } = new Function(
     'reactive',
     'useApi',
@@ -105,8 +111,9 @@ export function compileComponent(
     'persistOf',
     'persistWatch',
     'crossfade',
+    ...htmlHelpers.map(([name]) => name),
     `${helperSource}\nconst __Class = ${classSource};\nreturn { Class: __Class, helperValues: { ${exposed} } };`,
-  )(reactive, useApi, computedOf, nextTick, watchOf, injectOf, formWith, loadOf, loadsReady, loadsWatch, persistOf, persistWatch, crossfade)
+  )(reactive, useApi, computedOf, nextTick, watchOf, injectOf, formWith, loadOf, loadsReady, loadsWatch, persistOf, persistWatch, crossfade, ...htmlHelpers.map(([, helper]) => helper))
 
   const templateNodes = parseTemplate(template, language)
   const { code, rootVar } = generateTemplate(templateNodes)
@@ -115,6 +122,9 @@ export function compileComponent(
     ComponentClass,
     mount(document, components = {}) {
       const instance = new ComponentClass()
+      for (const [name, helper] of htmlHelpers) {
+        if (!(name in instance)) instance[name] = helper
+      }
       for (const key of Object.keys(helperValues)) {
         instance[key] = helperValues[key]
       }
@@ -134,6 +144,7 @@ export function compileComponent(
         'lazyBlock',
         '__tylixFail',
         '__tylixClone',
+        '__tylixMarkup',
         'renderSnippet',
         'tryBlock',
         '__tylixTransition',
@@ -142,7 +153,7 @@ export function compileComponent(
         'portalBlock',
         `${code}\nreturn ${rootVar};`,
       )
-      const node = renderingAs(instance, () => renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, renderSnippet, tryBlock, __tylixTransition, __tylixRef, __tylixUse, portalBlock))
+      const node = renderingAs(instance, () => renderFn(document, effect, instance, components, reactive, untracked, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, __tylixFail, __tylixClone, __tylixMarkup, renderSnippet, tryBlock, __tylixTransition, __tylixRef, __tylixUse, portalBlock))
       return { node, instance, destroy: () => destroyInstance(instance) }
     },
   }

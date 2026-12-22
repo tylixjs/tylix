@@ -1,0 +1,9 @@
+component IconStairsSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M3 19h4v-4a1 1 0 0 1 1-1h4v-4a1 1 0 0 1 1-1h4V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1 1 1 0 0 1-1 1h-2v4a1 1 0 0 1-1 1h-4v4a1 1 0 0 1-1 1H9v4a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1 1 1 0 0 1 1-1"/>
+  </svg>

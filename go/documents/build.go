@@ -498,6 +498,33 @@ func (s *SheetSpec) AutoFilter() *SheetSpec           { return s.Set("autoFilter
 func (s *SheetSpec) TabColor(c string) *SheetSpec     { return s.Set("tabColor", c) }
 func (s *SheetSpec) Merge(ref string) *SheetSpec      { return s.Set("merge", ref) }
 
+// Comment puts a note on a cell ("B2").
+func (s *SheetSpec) Comment(cell, text string) *SheetSpec {
+	notes := ordered.New()
+	if v, ok := s.o.Get("comments"); ok {
+		if o, ok := v.(*ordered.Object); ok {
+			notes = o.Clone()
+		}
+	}
+	notes.Set(cell, text)
+	return s.Set("comments", notes)
+}
+
+// Protect locks the sheet against edits, except in columns with
+// Set("locked", false); password may be "". allow names what people may
+// still do ("sort", "autoFilter", "formatCells"...). It prevents mistakes:
+// the file isn't encrypted.
+func (s *SheetSpec) Protect(password string, allow ...string) *SheetSpec {
+	o := ordered.New()
+	if password != "" {
+		o.Set("password", password)
+	}
+	if len(allow) > 0 {
+		o.Set("allow", allow)
+	}
+	return s.Set("protect", o)
+}
+
 // Workbook is an Excel workbook description.
 type Workbook struct {
 	o      *ordered.Object

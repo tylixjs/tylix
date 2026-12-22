@@ -1,0 +1,9 @@
+component IconGitPullRequestSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M5.25 9.7q-3-.35-3-3.7 0-3.75 3.75-3.75T9.75 6q0 3.35-3 3.7V21a.75.75 0 0 1-.75.75.75.75 0 0 1-.75-.75zM13 5.26h3q2.75 0 2.75 2.75v6.3q3 .35 3 3.7 0 3.75-3.75 3.75T14.25 18q0-3.35 3-3.7V8q0-1.25-1.25-1.25h-3a.75.75 0 0 1-.75-.75.75.75 0 0 1 .75-.75"/>
+  </svg>

@@ -322,6 +322,46 @@ template
   assert.equal($('article').innerHTML.replace(/<!--.*?-->/g, ''), '<i>it</i>')
 })
 
+test('{{@html}} with sanitizeHtml() and trusted(), in the page and in a component', async () => {
+  const { $, window } = await mount(`page P
+state
+  body: "<b onclick='x()'>bold</b><script>window.__ran = true</script><img src=x onerror='window.__ran = true'>"
+  own: "<i class='mine'>own</i>"
+action
+  clean() {
+    return sanitizeHtml(this.body)
+  }
+template
+  <div>
+    <article>{{@html sanitizeHtml(body)}}</article>
+    <aside>{{@html trusted(own)}}</aside>
+    <section>{{ clean() }}</section>
+    <Note text="{{ body }}" />
+  </div>
+`, { Note: `component Note
+props
+  text: string
+template
+  <p id="note">{{@html sanitizeHtml(text)}}</p>` })
+  const clean = '<b>bold</b><img src="x">'
+  const inner = (sel) => $(sel).innerHTML.replace(/<!--.*?-->/g, '')
+  assert.equal(inner('article'), clean)
+  assert.equal(inner('#note'), clean)
+  assert.equal($('section').textContent, clean)
+  assert.equal(inner('aside'), "<i class='mine'>own</i>".replaceAll("'", '"'))
+  assert.equal(window.__ran, undefined)
+})
+
+test("a component's own trusted() is the one its template calls", async () => {
+  const { $ } = await mount(`page P
+function trusted(html) { return "<u>" + html + "</u>" }
+state
+  a: "x"
+template
+  <main>{{@html trusted(a)}}</main>`)
+  assert.equal($('main u').textContent, 'x')
+})
+
 // --------------------------------------------------------------- typecheck
 
 test('a template variable named like a generated temporary still works', async () => {

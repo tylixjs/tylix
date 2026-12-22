@@ -3,6 +3,7 @@ package tylix
 import (
 	"strconv"
 	"strings"
+	"time"
 
 	"go.tylix.dev/env"
 )
@@ -42,6 +43,22 @@ type ServerConfig struct {
 	TrustProxy bool
 	// MaxBodyBytes is MAX_BODY_BYTES (default 1 MB).
 	MaxBodyBytes int64
+	// MaxHeaderBytes is MAX_HEADER_BYTES (default 16 KB): request line and
+	// headers together; bigger gets a 431.
+	MaxHeaderBytes int
+	// MaxInFlight is MAX_IN_FLIGHT (default 0, no limit): requests answered
+	// at the same time; more get a 503 with Retry-After.
+	MaxInFlight int64
+	// KeepAliveTimeout is KEEP_ALIVE_TIMEOUT_MS (default 65 s): how long an
+	// idle connection stays open. Above the 60 s of common load balancers,
+	// so the balancer closes idle connections first.
+	KeepAliveTimeout time.Duration
+	// ShutdownDelay is SHUTDOWN_DELAY_MS (default 0): once asked to stop, how
+	// long to keep accepting connections while /ready answers 503.
+	ShutdownDelay time.Duration
+	// ShutdownTimeout is SHUTDOWN_TIMEOUT_MS (default 10 s): after that, how
+	// long open requests may take to finish.
+	ShutdownTimeout time.Duration
 	// TrustedOrigins are TRUSTED_ORIGINS and APP_URL: origins allowed to
 	// send browser write requests from another site.
 	TrustedOrigins map[string]bool
@@ -50,6 +67,16 @@ type ServerConfig struct {
 	CSP string
 	// CSPStrict is CSP_STRICT: enforce (default), report or off.
 	CSPStrict CSPStrict
+	// CSPTrustedTypes is CSP_TRUSTED_TYPES: Trusted Types in the strict
+	// policy.
+	CSPTrustedTypes bool
+	// HSTS is Strict-Transport-Security, sent over HTTPS only
+	// (HSTS_INCLUDE_SUBDOMAINS, HSTS_PRELOAD).
+	HSTS string
+	// ResourcePolicy is CROSS_ORIGIN_RESOURCE_POLICY (default same-origin):
+	// which sites may load the app's responses as images, scripts or media.
+	// Empty (off) sends no header.
+	ResourcePolicy string
 	// CompressMinBytes: JSON and HTML responses at least this long are
 	// compressed, and streamed pages whatever their size (0: never).
 	CompressMinBytes int
@@ -121,6 +148,9 @@ func ConfigFromEnv(e *env.Env) ServerConfig {
 		Debug:            e.IsTrue("APP_DEBUG"),
 		TrustProxy:       e.IsTrue("TRUST_PROXY"),
 		MaxBodyBytes:     1 << 20,
+		MaxHeaderBytes:   16 << 10,
+		KeepAliveTimeout: 65 * time.Second,
+		ShutdownTimeout:  10 * time.Second,
 		TrustedOrigins:   map[string]bool{},
 		CSP:              DefaultCSP,
 		CompressMinBytes: 1024,
@@ -135,6 +165,21 @@ func ConfigFromEnv(e *env.Env) ServerConfig {
 	}
 	if n, ok := positive("MAX_BODY_BYTES"); ok {
 		c.MaxBodyBytes = n
+	}
+	if n, ok := positive("MAX_HEADER_BYTES"); ok {
+		c.MaxHeaderBytes = int(min(n, 1<<30))
+	}
+	if n, ok := positive("MAX_IN_FLIGHT"); ok {
+		c.MaxInFlight = n
+	}
+	for key, value := range map[string]*time.Duration{
+		"KEEP_ALIVE_TIMEOUT_MS": &c.KeepAliveTimeout,
+		"SHUTDOWN_DELAY_MS":     &c.ShutdownDelay,
+		"SHUTDOWN_TIMEOUT_MS":   &c.ShutdownTimeout,
+	} {
+		if n, ok := positive(key); ok {
+			*value = time.Duration(n) * time.Millisecond
+		}
 	}
 	for _, o := range strings.Split(e.Get("TRUSTED_ORIGINS"), ",") {
 		if origin, ok := originOf(strings.TrimSpace(o)); ok {
@@ -166,6 +211,16 @@ func ConfigFromEnv(e *env.Env) ServerConfig {
 	case "off":
 		c.CSPStrict = CSPStrictOff
 	}
+	c.CSPTrustedTypes = e.IsTrue("CSP_TRUSTED_TYPES")
+	c.HSTS = hstsHeader(e.IsTrue("HSTS_INCLUDE_SUBDOMAINS"), e.IsTrue("HSTS_PRELOAD"))
+	switch policy := strings.ToLower(e.Get("CROSS_ORIGIN_RESOURCE_POLICY")); policy {
+	case "same-site", "cross-origin":
+		c.ResourcePolicy = policy
+	case "off":
+		c.ResourcePolicy = ""
+	default:
+		c.ResourcePolicy = "same-origin"
+	}
 	switch e.Get("ACCESS_LOG") {
 	case "false":
 		c.AccessLog = AccessLogOff
@@ -195,4 +250,17 @@ func ConfigFromEnv(e *env.Env) ServerConfig {
 		c.PortAttempts = int(min(n, 1000))
 	}
 	return c
+}
+
+// hstsHeader: the preload list takes only sites that include their
+// subdomains, so preload implies that.
+func hstsHeader(includeSubdomains, preload bool) string {
+	value := "max-age=31536000"
+	if includeSubdomains || preload {
+		value += "; includeSubDomains"
+	}
+	if preload {
+		value += "; preload"
+	}
+	return value
 }

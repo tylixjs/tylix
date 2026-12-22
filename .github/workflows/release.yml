@@ -1,0 +1,48 @@
+name: Release to npm
+
+# Started by hand (Actions, "Release to npm", Run workflow) once the release
+# commit is on main: `node scripts/release.mjs X.Y.Z bump` made it. Publishes
+# from CI because npm makes provenance statements only there: each package's
+# npm page then names the commit and this workflow.
+#
+# Needs one of:
+# - the NPM_TOKEN secret, a granular npm token that may publish the packages;
+# - npm trusted publishing set up for this workflow on every package.
+#
+# Packages already published are skipped, so it can be run again.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, as in package.json (X.Y.Z)
+        required: true
+      mode:
+        description: dry shows what would be published
+        type: choice
+        options: [dry, publish]
+        default: dry
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency: npm-release
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    # Add required reviewers to this environment to approve each release.
+    environment: npm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: node scripts/release.mjs "$VERSION" "$MODE"
+        env:
+          VERSION: ${{ inputs.version }}
+          MODE: ${{ inputs.mode }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

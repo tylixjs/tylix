@@ -15,11 +15,14 @@ const CRC_TABLE = (() => {
   return t
 })()
 
-export function crc32(bytes) {
-  let c = 0xffffffff
+// The running value, for data that arrives in pieces: starts as
+// 0xffffffff, and is inverted at the end.
+export function crcUpdate(c, bytes) {
   for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8)
-  return (c ^ 0xffffffff) >>> 0
+  return c
 }
+
+export const crc32 = (bytes) => (crcUpdate(0xffffffff, bytes) ^ 0xffffffff) >>> 0
 
 // maxBytes: stop (and throw) once the output passes it, so a small
 // archive can't expand into gigabytes (a zip bomb).
@@ -64,6 +67,26 @@ export const deflateRaw = (bytes) => pipe(bytes, new CompressionStream('deflate-
 export const inflateRaw = (bytes, maxBytes) => {
   if (typeof DecompressionStream !== 'function') throw new Error('This runtime has no DecompressionStream')
   return pipe(bytes, new DecompressionStream('deflate-raw'), maxBytes)
+}
+
+async function* inflated(bytes) {
+  const stream = new DecompressionStream('deflate-raw')
+  const writer = stream.writable.getWriter()
+  // Their failures reach the reader too.
+  writer.write(bytes).catch(() => {})
+  writer.close().catch(() => {})
+  const reader = stream.readable.getReader()
+  try {
+    for (;;) {
+      const { done, value } = await reader.read().catch((err) => {
+        throw new Error(`The compressed data is damaged (${err?.cause?.message || err?.message || 'unreadable'})`)
+      })
+      if (done) return
+      yield value
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
 }
 
 class LimitError extends Error {
@@ -208,7 +231,17 @@ export function readZip(bytes, limits = {}) {
       }
       return cached
     }
-    entries.set(name, { read, text: async () => decoder.decode(await read()) })
+    // The part in pieces as it is unzipped, for one that is too big to keep.
+    async function* stream({ maxBytes: most }) {
+      if (method !== 0 && method !== 8) throw new Error(`Unsupported ZIP compression method ${method} for ${name}`)
+      let size = 0
+      for await (const piece of method === 0 ? [data] : inflated(data)) {
+        size += piece.length
+        if (size > most) throw new Error(`This file is too large to read: ${name} unzips to more than ${mb(most)}. Raise the limit with { maxSheetBytes } if you trust it.`)
+        yield piece
+      }
+    }
+    entries.set(name, { read, stream, text: async () => decoder.decode(await read()) })
   }
   return entries
 }

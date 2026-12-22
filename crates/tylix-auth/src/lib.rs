@@ -16,13 +16,18 @@
 //! - [`legacy`]: two-part tokens of controllers made before 1.5
 //! - [`breach`]: the Have I Been Pwned range check's hash split
 //! - [`mfa`]: TOTP codes for authenticator apps, and one-time recovery codes
+//! - [`passkey`]: WebAuthn registrations and logins (ES256, RS256)
+//! - [`id_token`]: OpenID Connect ID tokens, and Apple's client secret
 
 pub mod breach;
+mod cbor;
 pub mod cookies;
 mod encoding;
+pub mod id_token;
 mod keyring;
 pub mod legacy;
 pub mod mfa;
+pub mod passkey;
 pub mod password;
 pub mod refresh;
 mod seal;

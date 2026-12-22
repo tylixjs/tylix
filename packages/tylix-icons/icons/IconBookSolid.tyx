@@ -1,0 +1,9 @@
+component IconBookSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M20 2.25H6.5q-3.25 0-3.25 3.25v13q0 3.25 3.25 3.25H20a.75.75 0 0 0 .75-.75V3a.75.75 0 0 0-.75-.75m0 14a.75.75 0 0 1 .75.75.75.75 0 0 1-.75.75H7a.75.75 0 0 1-.75-.75.75.75 0 0 1 .75-.75z"/>
+  </svg>

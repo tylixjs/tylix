@@ -9,7 +9,8 @@
 //   data-tylix-reload.
 // - The history entry: its scroll position and its place in history, for
 //   back and forward.
-// - Hover and touch prefetch.
+// - Prefetch on hover and touch, and of links that stay in view
+//   (install({ viewport: true })).
 // - Superseding: a newer navigation wins, and the older one's request is
 //   aborted.
 // - Leave guards (block()), `tylix:beforenavigate`, `tylix:navigate`,
@@ -64,6 +65,13 @@ export function createNavigator(host) {
   const hist = win.history
   const PREFETCH_MS = 15000
   const PREFETCH_MAX = 20
+  // Links in view: fetched two at a time once they stayed there a moment,
+  // at most VIEW_MAX per page, and kept longer than a hover's, since the
+  // click comes later.
+  const VIEW_MS = 60000
+  const VIEW_DELAY = 200
+  const VIEW_MAX = 10
+  let watchLinks = null
   const prefetched = new Map()
   const blockers = new Set()
   const state = { status: 'idle', to: null, from: null }
@@ -86,7 +94,7 @@ export function createNavigator(host) {
     if (host.setState) host.setState(state)
   }
 
-  function install() {
+  function install({ viewport = false } = {}) {
     if (installed || !hist || !win.fetch) return
     installed = true
     onScreen = loc.pathname + loc.search
@@ -148,6 +156,71 @@ export function createNavigator(host) {
     }
     doc.addEventListener('mouseover', (event) => prefetchSoon(event, 65), { passive: true })
     doc.addEventListener('touchstart', (event) => prefetchSoon(event, 0), { passive: true })
+    if (viewport && 'IntersectionObserver' in win) prefetchInView()
+  }
+
+  function prefetchInView() {
+    const waiting = new Map() // link in view -> its timer
+    let seen = new WeakSet()
+    let queue = []
+    let running = 0
+    let left = VIEW_MAX
+    const next = () => {
+      // Not while a navigation runs: it needs the connection more.
+      while (running < 2 && left > 0 && queue.length && !active && !frugal()) {
+        const url = queue.shift()
+        if (fresh(prefetched.get(url.pathname + url.search))) continue
+        running++
+        left--
+        const done = () => {
+          running--
+          next()
+        }
+        prefetch(url, true).then(done, done)
+      }
+    }
+    const observer = new win.IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        clearTimeout(waiting.get(target))
+        waiting.delete(target)
+        if (!isIntersecting) continue
+        waiting.set(target, setTimeout(() => {
+          waiting.delete(target)
+          observer.unobserve(target)
+          const url = linkTarget(target, null)
+          if (!url || url.pathname + url.search === loc.pathname + loc.search) return
+          queue.push(url)
+          next()
+        }, VIEW_DELAY))
+      }
+    })
+    const find = () => {
+      if (frugal()) return
+      for (const link of doc.querySelectorAll('a[href]')) {
+        if (seen.has(link)) continue
+        seen.add(link)
+        observer.observe(link)
+      }
+    }
+    // Again a moment after a navigation, and when scrolling pauses, for
+    // links a page added since.
+    let timer = null
+    const soon = () => {
+      clearTimeout(timer)
+      timer = setTimeout(find, VIEW_DELAY)
+    }
+    win.addEventListener('scroll', soon, { passive: true })
+    watchLinks = () => {
+      observer.disconnect()
+      for (const pending of waiting.values()) clearTimeout(pending)
+      waiting.clear()
+      seen = new WeakSet()
+      queue = []
+      left = VIEW_MAX
+      setTimeout(find, 0) // the links there already
+      soon()
+    }
+    watchLinks()
   }
 
   // The URL a click on `target` should navigate to in place, or null to
@@ -175,19 +248,31 @@ export function createNavigator(host) {
 
   // One request per URL while it is fresh, and at most PREFETCH_MAX kept:
   // the oldest goes first.
-  function prefetch(url) {
+  function prefetch(url, inView = false) {
     const key = url.pathname + url.search
     const found = prefetched.get(key)
-    if (found && Date.now() - found.at < PREFETCH_MS) return
+    if (fresh(found)) return found.promise
     prefetched.delete(key)
     for (const [old, entry] of prefetched) {
-      if (prefetched.size < PREFETCH_MAX && Date.now() - entry.at < PREFETCH_MS) break
+      if (prefetched.size < PREFETCH_MAX && fresh(entry)) break
       prefetched.delete(old)
     }
     const promise = host.fetch(url.href, { prefetch: true })
-    promise.catch(() => prefetched.delete(key))
-    prefetched.set(key, { at: Date.now(), promise })
-    report({ type: 'prefetch', url: url.href })
+    const entry = { at: Date.now(), ms: inView ? VIEW_MS : PREFETCH_MS, promise }
+    promise.then(
+      // A sign-in or a permission changes a guard's answer: not kept long.
+      (fetched) => {
+        if (fetched && fetched.guard) entry.ms = PREFETCH_MS
+      },
+      () => prefetched.delete(key),
+    )
+    prefetched.set(key, entry)
+    report(inView ? { type: 'prefetch', url: url.href, inView: true } : { type: 'prefetch', url: url.href })
+    return promise
+  }
+
+  function fresh(entry) {
+    return Boolean(entry && Date.now() - entry.at < entry.ms)
   }
 
   // Hover and touch prefetch backs off when the visitor saves data or the
@@ -283,7 +368,7 @@ export function createNavigator(host) {
       const key = url.pathname + url.search
       const early = prefetched.get(key)
       prefetched.delete(key)
-      const usedPrefetch = Boolean(early && Date.now() - early.at < PREFETCH_MS)
+      const usedPrefetch = fresh(early)
       let fetched = null
       let failure = null
       // Phase timings for the devtools: fetch, prepare (the page's script
@@ -384,6 +469,7 @@ export function createNavigator(host) {
       if (current()) {
         active = null
         setState('idle', null, null)
+        if (watchLinks) watchLinks()
       }
     }
   }

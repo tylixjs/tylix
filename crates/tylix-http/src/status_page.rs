@@ -38,6 +38,9 @@ pub struct StatusPage {
     pub request_id: Option<String>,
     /// Buttons: (label, href). The first is the primary one.
     pub actions: Vec<(String, String)>,
+    /// A button that posts, before the others: (label, action). For
+    /// something opening the page must not do by itself.
+    pub form: Option<(String, String)>,
 }
 
 impl StatusPage {
@@ -49,15 +52,27 @@ impl StatusPage {
             code: None,
             request_id: None,
             actions: vec![("Go home".into(), "/".into())],
+            form: None,
         }
     }
 
     pub fn render(&self) -> String {
         let mut buttons = String::new();
+        if let Some((label, action)) = &self.form {
+            buttons.push_str(&format!(
+                "<form method=\"post\" action=\"{}\"><button class=\"btn btn-primary\" style=\"font-family:inherit;cursor:pointer\" type=\"submit\">{}</button></form>",
+                esc(action),
+                esc(label)
+            ));
+        }
         for (i, (label, href)) in self.actions.iter().enumerate() {
             buttons.push_str(&format!(
                 "<a class=\"btn{}\" href=\"{}\">{}</a>",
-                if i == 0 { " btn-primary" } else { "" },
+                if i == 0 && self.form.is_none() {
+                    " btn-primary"
+                } else {
+                    ""
+                },
                 esc(href),
                 esc(label)
             ));

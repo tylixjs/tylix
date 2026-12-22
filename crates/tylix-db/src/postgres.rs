@@ -63,6 +63,37 @@ pub(crate) fn pool(options: &PgConnectOptions, max: u32, cockroach: bool, read_o
     pool.connect_lazy_with(options.clone())
 }
 
+/// A `LISTEN` on a connection of its own ([`crate::Db::listen`]).
+#[derive(Debug)]
+pub struct Listener(sqlx::postgres::PgListener);
+
+impl Listener {
+    /// The payload of the next `NOTIFY`; `None` once the connection is lost.
+    pub async fn next(&mut self) -> Option<String> {
+        let notification = self.0.try_recv().await.ok()??;
+        Some(notification.payload().to_string())
+    }
+}
+
+pub(crate) async fn listen(pool: &PgPool, channel: &str) -> Result<Listener, DbError> {
+    // One connection, outside the app's pool: it is never given back.
+    let own = PgPoolOptions::new()
+        .max_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .map_err(|e| DbError::query(e, "LISTEN"))?;
+    let mut listener = sqlx::postgres::PgListener::connect_with(&own)
+        .await
+        .map_err(|e| DbError::query(e, "LISTEN"))?;
+    listener
+        .listen(channel)
+        .await
+        .map_err(|e| DbError::query(e, "LISTEN"))?;
+    Ok(Listener(listener))
+}
+
 fn bad(value: &Value, ty: &str) -> DbError {
     DbError::new(format!("invalid input for a {ty} parameter: {value}"))
 }

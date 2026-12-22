@@ -85,6 +85,11 @@ func builtWorkbooks() map[string]*Workbook {
 			Add(Column("Percent", "p").Format("percent1"), Column("Decimal", "d").Format(Decimal).CellStyle(row("italic", true)), Column("When", "w").Format(DateTime)).
 			Rows([]any{row("p", 0.125, "d", 3.14159, "w", "2026-05-06T07:08:09Z"), row("p", 1, "d", -2, "w", "2026-12-31")}).
 			Freeze("B2").AutoFilter().Set("zoom", 120)),
+		"xlsx.protected": book().Sheet(NewSheet("Prices").
+			Add(Column("Item", "name"), Column("Price", "price").Set("locked", false)).
+			Rows([]any{row("name", "Oak table", "price", 1200)}).
+			Comment("A1", "Set by the warehouse").Comment("B2", "Yours to change").
+			Protect("", "sort", "formatCells")),
 	}
 }
 

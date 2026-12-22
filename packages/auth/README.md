@@ -229,6 +229,67 @@ if (valid) await db.users.update(user.id, { totpStep: step }) // the same code c
 const { codes, hashes } = await generateRecoveryCodes() // show codes once, store hashes
 ```
 
+## Passkeys
+
+```js
+import { createPasskeys } from '@tylix/auth'
+const passkeys = createPasskeys({
+  sealer: auth.sealer,
+  store,                             // a counter store: each challenge works once
+  rpId: 'example.com',               // the site's host name; changing it later loses every passkey
+  rpName: 'Example',
+  origins: ['https://example.com'],
+})
+
+// Adding one, for a signed-in user
+const { options, cookies } = await passkeys.startRegistration(request, user, { exclude: existing })
+const { ok, credential, cookies: clear } = await passkeys.finishRegistration(request, user, body.credential)
+// store credential: { id, publicKey, signCount, transports }
+
+// Signing in
+const { options, cookies } = await passkeys.startLogin(request)
+const { ok, credential, signCount, cookies: clear } = await passkeys.finishLogin(request, body.credential, (id) => db.passkeys.find(id))
+// store signCount, then auth.signIn(request, credential.userId)
+```
+
+In the browser, in a Tylix app:
+
+```js
+import { createAuthClient, passkeysSupported } from '@tylix/auth/client'
+const client = createAuthClient()
+if (passkeysSupported()) {
+  await client.addPasskey('My laptop')         // signed in: adds one
+  const user = await client.signInWithPasskey() // on the login page
+}
+```
+
+Both reject with the browser's `NotAllowedError` when the person closes its
+dialog. Elsewhere, `navigator.credentials` with your own routes does the same.
+
+## Sign-in links
+
+```js
+import { createMagicLinks } from '@tylix/auth'
+const links = createMagicLinks({ tokens: auth.tokens, store })
+const token = await links.issue(user, { returnTo: '/dashboard' }) // mail it
+
+const link = await links.read(token)  // null once used, expired or changed
+if (link && (await link.matches(user)) && (await links.use(token))) await auth.signIn(request, link.userId)
+```
+
+Mail programs open links to check them: show a page with a button for the
+link, and call `use()` in the POST that the button sends.
+
+## Recent activity
+
+`createActivity({ model, onEvent })` records sign-ins and account changes and
+says when a browser is new to an account:
+
+```js
+const { newDevice, event, cookies } = await activity.signedIn(request, user.id, 'password')
+if (newDevice) await mailAboutIt(user, event)
+```
+
 ## OAuth
 
 ```js
@@ -246,14 +307,25 @@ const { profile, returnTo, cookies: clear } = await oauth.callback(provider, req
 // Link to an existing account by email ONLY if profile.emailVerified.
 ```
 
+`oidc({ issuer, clientId, clientSecret, redirectUri })` is any OpenID Connect
+provider: its endpoints come from its discovery document, and its ID token
+is checked (signature, issuer, audience, expiry, nonce). `trustEmail: true` is
+for a provider that doesn't say whether an address is verified and where
+people can't choose their own. `apple({ clientId, teamId, keyId, privateKey,
+redirectUri })` is Sign in with Apple; Apple answers with a form post, so
+accept POST on the callback too and answer `303` with
+`formPostRedirect(path, body)`.
+
 In a Tylix app this is already wired up: `make:auth` (and `create-tylix`
 with authentication) generates `oauthStart` / `oauthCallback` on
 `AuthController`, an `OAuthAccount` model, and "Continue with Google /
 GitHub" buttons on the login and register pages. Set
 `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` and `GITHUB_CLIENT_ID` /
 `GITHUB_CLIENT_SECRET` in `.env`, and register
-`<APP_URL>/api/auth/oauth/<provider>/callback` with each provider. Other
-providers are one row in the controller's `OAUTH_PROVIDERS` table.
+`<APP_URL>/api/auth/oauth/<provider>/callback` with each provider. `OIDC_ISSUER`,
+`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` add an OpenID Connect provider and
+`APPLE_CLIENT_ID`, `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` add
+Apple. Others are one row in the controller's `OAUTH_PROVIDERS` table.
 
 ## Other building blocks
 
@@ -273,8 +345,9 @@ providers are one row in the controller's `OAUTH_PROVIDERS` table.
 `tylix make:auth` scaffolds all of this into the app. It writes an
 `AuthSession` model and migration, and an `AuthController` built on
 `createAuth` with these routes: register, login, refresh, logout,
-logout-all, sessions, change-password, verify-email, resend-verification,
-forgot-password and reset-password. `requireAuth` (every `.auth()` route)
+logout-all, sessions, activity, change-password, verify-email,
+resend-verification, forgot-password, reset-password, magic-link, passkeys
+and social sign-in. `requireAuth` (every `.auth()` route)
 rejects tokens whose session has ended.
 
 ### Upgrading from 1.4

@@ -44,6 +44,11 @@ impl Ctx {
         &self.shared.env
     }
 
+    /// The context of a request, for a hook.
+    pub(crate) fn of_request(shared: Arc<Shared>, request: RequestInfo) -> Self {
+        Self { shared, request }
+    }
+
     /// A context outside any request (a queued job).
     pub(crate) fn for_worker(shared: Arc<Shared>) -> Self {
         Self {

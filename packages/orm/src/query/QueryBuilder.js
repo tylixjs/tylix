@@ -119,6 +119,44 @@ export class QueryBuilder {
     return rows;
   }
 
+  // The rows one at a time, read `size` per query, so a table of any
+  // length fits in memory:
+  //   for await (const order of Order.where("status", "paid").each()) ...
+  //   await saveXlsx("orders.xlsx", Order.query().each())
+  // In the order of their id, continuing after the last one read, which
+  // stays fast to the end of the table and doesn't skip or repeat a row
+  // when others are added or deleted meanwhile. With an orderBy() pages
+  // are read by offset, which has neither of those properties.
+  async *each(size = 1000) {
+    if (!Number.isInteger(size) || size < 1) throw new Error("each() needs a whole number of rows per query.");
+    const byId = this.orders.length === 0 && this.offsetValue === undefined;
+    const addId = this.columns !== undefined && !this.columns.includes("id");
+    let left = this.limitValue ?? Infinity;
+    let offset = this.offsetValue ?? 0;
+    let lastId;
+    while (left > 0) {
+      const page = new QueryBuilder(this.ModelClass);
+      page.wheres = [...this.wheres];
+      page.orders = [...this.orders];
+      if (!page.orders.some((order) => order.field === "id")) page.orders.push({ field: "id", direction: "ASC" });
+      page.eager = this.eager;
+      if (this.columns) page.columns = addId ? [...this.columns, "id"] : this.columns;
+      const take = Math.min(size, left);
+      page.limit(take);
+      if (byId && lastId !== undefined) page.where("id", ">", lastId);
+      if (!byId && offset > 0) page.offset(offset);
+      const rows = await page.get();
+      if (rows.length > 0) lastId = rows[rows.length - 1].id;
+      for (const row of rows) {
+        if (addId) delete row.id;
+        yield row;
+      }
+      if (rows.length < take) return;
+      left -= rows.length;
+      offset += rows.length;
+    }
+  }
+
   async first() {
     const results = await this.limit(1).get();
     return results[0] ?? null;

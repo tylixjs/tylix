@@ -57,6 +57,45 @@ test('loads data across passes and renders it, as the session user', async () =>
   assert.deepEqual(out.data['/api/posts'], { ok: true, status: 200, data: [{ id: 1, title: 'First' }], error: null, errors: null })
 })
 
+test('a chain of requests is loaded to its end, one pass per request', async () => {
+  let pages = 0
+  const asked = []
+  function Step({ n }) {
+    const r = useApi(`/api/step/${n}`)
+    if (r.loading) return h('i', null, 'loading')
+    return n === 6 ? h('b', null, 'end') : h('div', null, h(Step, { n: n + 1 }))
+  }
+  function Chain() {
+    pages++
+    const a = useApi('/api/a')
+    const b = useApi('/api/b')
+    return h('main', null, a.loading || b.loading ? 'loading' : h(Step, { n: 1 }))
+  }
+  const out = await renderWithData(() => h(Chain), {
+    load: async (url) => {
+      asked.push(url)
+      await new Promise((r) => setTimeout(r, 1))
+      return { status: 200, data: url }
+    },
+  })
+  assert.match(out.html, /<b>end<\/b>/)
+  assert.doesNotMatch(out.html, /loading|<script|<!--\$/)
+  assert.equal(pages, 8)
+  assert.deepEqual(asked, ['/api/a', '/api/b', ...[1, 2, 3, 4, 5, 6].map((n) => `/api/step/${n}`)])
+})
+
+test('a url that is another one on every render ends as loading, not never', async () => {
+  let n = 0
+  function Restless() {
+    const first = useApi('/api/posts')
+    const r = useApi(`/api/now?${first.loading ? 0 : ++n}`)
+    return h('p', null, r.loading ? 'loading' : 'loaded')
+  }
+  const out = await renderWithData(() => h(Restless), { load: async () => ({ status: 200, data: 1 }), maxPasses: 5 })
+  assert.equal(out.html, '<p>loading</p>')
+  assert.equal(n, 4)
+})
+
 test('a guest session renders guest UI, never "loading"', async () => {
   const out = await renderWithData(() => h(Page), { session: { user: null }, load })
   assert.match(out.html, /Hi guest/)

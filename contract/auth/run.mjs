@@ -23,6 +23,11 @@
 //                  /api/me (tylix make:permissions), social sign-in up to
 //                  the provider (providers list, consent redirect, state
 //                  cookie, failed callbacks)
+//   auth.signin    a sign-in link by email (works once, claims an account
+//                  nobody verified), passkeys (a software device,
+//                  authenticator.mjs), recent activity and the mails about
+//                  it, an OpenID Connect provider (provider.mjs), Apple's
+//                  form post; and across backends in auth.mixed
 //   auth.permissions
 //                  routes behind permissions (the fixture's app/routes/
 //                  conformance.js): default and assigned roles,
@@ -59,6 +64,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { selectBackends } from '../lib/backends.mjs'
+import { Authenticator } from './authenticator.mjs'
+import { startProvider } from './provider.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const fixture = path.join(root, 'contract', 'auth', 'fixture')
@@ -90,6 +97,15 @@ const ENV = {
   // provider), Google not.
   GITHUB_CLIENT_ID: 'conformance-github-client',
   GITHUB_CLIENT_SECRET: 'conformance-github-secret',
+  // An OpenID Connect provider (provider.mjs; OIDC_ISSUER is set once it
+  // listens), and Apple as far as its consent page.
+  OIDC_CLIENT_ID: 'conformance oidc',
+  OIDC_CLIENT_SECRET: 'conformance:oidc/secret',
+  OIDC_NAME: 'Staff',
+  APPLE_CLIENT_ID: 'test.conformance.web',
+  APPLE_TEAM_ID: 'TEAM123456',
+  APPLE_KEY_ID: 'KEY1234567',
+  APPLE_PRIVATE_KEY: 'not-used-before-the-token-exchange',
   // mysql2 and pg read DATETIME/TIMESTAMP in the process's time zone; the
   // ORM writes UTC.
   TZ: 'UTC',
@@ -178,12 +194,14 @@ function safeUser(user, { email, verified }) {
 }
 // The cookies of a login or refresh: access (persistent: 15 minutes),
 // refresh on /api/auth (persistent: 30 days), the legacy path expired.
-function sessionCookies(r, { persistent = true, refresh = true } = {}) {
+// A sign-in also sets the cookie that names the browser (auth.device).
+function sessionCookies(r, { persistent = true, refresh = true, device = true } = {}) {
   const [access, refreshCookie, legacy] = r.cookies
   check(/^tylix_access_token=[\w-]+\.[\w-]+\.[\w-]+; /.test(access ?? ''), `access cookie ${access}`)
   check(access.endsWith(`${persistent ? '; Max-Age=900' : ''}; Path=/; HttpOnly; Secure; SameSite=Lax`), `access cookie attributes ${access}`)
   if (!refresh) return eq(r.cookies.length, 1, 'only the access cookie (parallel refresh)')
-  eq(r.cookies.length, 3, 'cookies')
+  eq(r.cookies.length, device ? 4 : 3, 'cookies')
+  if (device) check(/^__Host-auth\.device=[\w-]{32}; Max-Age=31536000; Path=\/; HttpOnly; Secure; SameSite=Lax$/.test(r.cookies[3]), `device cookie ${r.cookies[3]}`)
   check(/^tylix_refresh_token=[\w-]{22}\.[\w-]{43}; /.test(refreshCookie), `refresh cookie ${refreshCookie}`)
   if (persistent) {
     const age = Number(/Max-Age=(\d+)/.exec(refreshCookie)?.[1])
@@ -206,11 +224,12 @@ async function verifyToken(user) {
 
 // ---- Normalized transcripts ------------------------------------------------
 
-const TIME_KEYS = new Set(['created_at', 'updated_at', 'email_verified_at', 'createdAt', 'lastUsedAt', 'expiresAt'])
+const TIME_KEYS = new Set(['created_at', 'updated_at', 'email_verified_at', 'createdAt', 'lastUsedAt', 'expiresAt', 'at'])
 function normalizeValue(value, label, key) {
   if (Array.isArray(value)) return value.map((v) => normalizeValue(v, label))
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeValue(v, label, k)]))
   if (key && TIME_KEYS.has(key) && typeof value === 'string') return '<time>'
+  if (key === 'challenge') return '<challenge>'
   if (key === 'id') return typeof value === 'number' ? '<id>' : '<sid>'
   if (typeof value === 'string') return value.replaceAll(`${label}.`, 'X.').replace(/in \d+ seconds/, 'in N seconds')
   return value
@@ -223,16 +242,17 @@ function normalize(r, label) {
   if (r.headers.location !== undefined) {
     headers.location = r.headers.location
       .replace(/([?&](state|code_challenge)=)[^&]+/g, '$1<random>')
+      .replace(/([?&]nonce=)[^&]+/, '$1<random>')
       .replace(/redirect_uri=http%3A%2F%2F127\.0\.0\.1%3A\d+/, 'redirect_uri=<host>')
   }
   const cookies = r.cookies.map((c) =>
     c
-      .replace(/^((?:__Host-)?auth\.oauth)=[^;]+/, (m, name) => (m.endsWith('=') ? m : `${name}=<sealed>`))
+      .replace(/^((?:__Host-)?auth\.(?:oauth|passkey|device))=[^;]+/, (m, name) => (m.endsWith('=') ? m : `${name}=<sealed>`))
       .replace(/^tylix_access_token=[^;]+/, (m) => (m.endsWith('=') ? m : 'tylix_access_token=<token>'))
       .replace(/^tylix_refresh_token=[^;]+/, (m) => (m.endsWith('=') ? m : 'tylix_refresh_token=<refresh>'))
       .replace(/^(tylix_refresh_token=<refresh>; Max-Age=)\d+/, '$1<age>'),
   )
-  const body = r.json !== undefined ? normalizeValue(r.json, label) : r.text.replaceAll(`${label}.`, 'X.')
+  const body = r.json !== undefined ? normalizeValue(r.json, label) : r.text.replaceAll(`${label}.`, 'X.').replace(/token=[\w.-]+/g, 'token=<token>')
   return { status: r.status, headers, cookies, body }
 }
 
@@ -370,7 +390,7 @@ async function scenario(target, db) {
   const first = jar.tylix_refresh_token
   const refreshed = await step('auth.core.refresh', { method: 'POST', path: '/api/auth/refresh', headers: cookieHeader(jar) }, (r) => {
     json(r, 200, { ok: true })
-    sessionCookies(r)
+    sessionCookies(r, { device: false })
   })
   if (refreshed) keep(jar, refreshed)
   await step('auth.core.refresh-parallel-tab', { method: 'POST', path: '/api/auth/refresh', headers: { cookie: `tylix_refresh_token=${first}` } }, (r) => {
@@ -595,7 +615,7 @@ async function scenario(target, db) {
 
   // Social sign-in, up to the provider.
   await step('auth.extras.providers', { path: '/api/auth/providers' }, (r) =>
-    json(r, 200, { providers: [{ id: 'google', name: 'Google', enabled: false }, { id: 'github', name: 'GitHub', enabled: true }] }),
+    json(r, 200, { providers: [{ id: 'google', name: 'Google', enabled: false }, { id: 'github', name: 'GitHub', enabled: true }, { id: 'oidc', name: 'Staff', enabled: true }, { id: 'apple', name: 'Apple', enabled: true }] }),
   )
   const location = (r, where) => {
     eq(r.status, 302, 'status')
@@ -624,7 +644,278 @@ async function scenario(target, db) {
     clearsState(r)
   })
 
+  await signins({ step, L, db, register, login, location, clearsState })
   return { transcript, ...counts() }
+}
+
+// ---- auth.signin -----------------------------------------------------------
+
+let provider
+const html = { accept: 'text/html,application/xhtml+xml', 'content-type': 'application/x-www-form-urlencoded' }
+const linkIn = (mail) => /\/api\/auth\/magic-link\?token=([\w.-]+)/.exec(mail)?.[1] ?? 'x'
+const magicToken = async (user, email, type = 'magic-link') =>
+  signer.sign({ uid: user.id, eh: (await sha256Hex(`magic-link:${email}`)).slice(0, 32), r: '/' }, { type, expiresIn: '15m' })
+const device = (options = {}) => new Authenticator({ origin: ENV.APP_URL, ...options })
+const PASSKEY_CLEARED = '__Host-auth.passkey=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; Secure; SameSite=Lax'
+
+async function signins({ step, L, db, register, login, location, clearsState }) {
+  await resetRouteLimits(db)
+  const email = `${L}.eve@example.com`
+  const password = 'correct horse battery'
+  const signedIn = (r) => {
+    json(r, 200)
+    safeUser(r.json.user, { email, verified: true })
+  }
+
+  // A link by email. Eve never verified the address: the link proves it, and
+  // whoever chose that password is out.
+  const eve = (await step('auth.signin.register', register({ name: 'Eve', email, password }), (r) => json(r, 201)))?.json?.user ?? { id: 0 }
+  const ask = (body) => ({ method: 'POST', path: '/api/auth/magic-link', body })
+  const asked = { ok: true, message: 'If that email is registered, a sign-in link has been sent.' }
+  const link = async (id, body) => {
+    const before = await mailCount(db, email, 'Your sign-in link')
+    await step(id, ask(body), (r) => json(r, 200, asked))
+    return linkIn(await waitForMail(db, email, 'Your sign-in link', before))
+  }
+  await step('auth.signin.link-invalid', ask({}), (r) => json(r, 422, { errors: { email: ['Enter your email address.'] } }))
+  await step('auth.signin.link-unknown', ask({ email: `${L}.nobody@example.com` }), (r) => json(r, 200, asked))
+  const first = await link('auth.signin.link-ask', { email: email.toUpperCase(), returnTo: '/settings?tab=2' })
+  const open = (token, headers = {}) => ({ path: `/api/auth/magic-link?token=${token}`, headers })
+  const confirm = (token) => ({ method: 'POST', path: `/api/auth/magic-link/confirm?token=${token}`, headers: html, body: '' })
+  const useIt = (token) => ({ method: 'POST', path: '/api/auth/magic-link/confirm', body: { token } })
+  const badLink = (r) => json(r, 400, { error: 'Invalid or expired sign-in link.' })
+  await step('auth.signin.link-open', open(first), (r) => {
+    json(r, 200, { ok: true })
+    eq(r.headers['cache-control'], 'no-store', 'cache-control')
+  })
+  await step('auth.signin.link-page', open(first, { accept: 'text/html' }), (r) => {
+    eq([r.status, r.cookies], [200, []], 'a page, and nobody signed in')
+    check(r.text.includes(`<form method="post" action="/api/auth/magic-link/confirm?token=${first}">`) && r.text.includes(email), r.text.slice(-600))
+  })
+  await step('auth.signin.link-page-bad', open('nope', { accept: 'text/html' }), (r) => {
+    eq(r.status, 400, 'status')
+    check(r.text.includes('This link no longer works'), 'the page says so')
+  })
+  await step('auth.signin.link-bad', open('nope'), badLink)
+  await step('auth.signin.link-other-type', useIt(await magicToken(eve, email, 'email-verify')), badLink)
+  await step('auth.signin.link-other-address', useIt(await magicToken(eve, 'old@example.com')), badLink)
+  await step('auth.signin.link-confirm', confirm(first), (r) => {
+    location(r, '/settings?tab=2')
+    sessionCookies(r)
+  })
+  await step('auth.signin.link-used', useIt(first), badLink)
+  await step('auth.signin.link-used-page', confirm(first), (r) => location(r, '/login?error=link_invalid'))
+  await step('auth.signin.link-claims', login({ email, password }), (r) => json(r, 401))
+  const away = await link('auth.signin.link-ask-away', { email, returnTo: 'https://evil.example/' })
+  await step('auth.signin.link-stays-here', confirm(away), (r) => location(r, '/'))
+  const jar = {}
+  const viaCode = await step('auth.signin.link-code', useIt(await magicToken(eve, email)), (r) => {
+    signedIn(r)
+    sessionCookies(r)
+  })
+  if (viaCode) keep(jar, viaCode)
+
+  // Passkeys.
+  const me = () => cookieHeader(jar)
+  const post = (path, headers, body) => ({ method: 'POST', path, headers, body })
+  const key = device()
+  await step('auth.signin.passkeys-anonymous', { path: '/api/auth/passkeys' }, (r) => json(r, 401))
+  await step('auth.signin.passkey-options-anonymous', post('/api/auth/passkeys/options', {}), (r) => json(r, 401))
+  // The options for a new passkey; the challenge cookie joins `jar`.
+  const creation = async (id, expect = () => {}) => {
+    const r = await step(id, post('/api/auth/passkeys/options', me()), (r) => {
+      json(r, 200)
+      expect(r.json.publicKey)
+    })
+    if (r) keep(jar, r)
+    return r?.json?.publicKey
+  }
+  const add = (id, credential, expect, name) => step(id, post('/api/auth/passkeys', me(), { credential, name }), expect)
+  const notAdded = (r) => {
+    json(r, 400, { error: "This passkey couldn't be added. Please try again." })
+    eq(r.cookies, [PASSKEY_CLEARED], 'cookies')
+  }
+  const options = await creation('auth.signin.passkey-options', (o) => {
+    eq(o.rp, { id: 'conformance.test', name: 'Auth Conformance' }, 'rp')
+    eq(o.user, { id: Buffer.from(String(eve.id)).toString('base64url'), name: email, displayName: 'Eve' }, 'user')
+    eq(o.authenticatorSelection, { residentKey: 'required', requireResidentKey: true, userVerification: 'required' }, 'selection')
+    eq(o.excludeCredentials, [], 'none yet')
+  })
+  const mails = await mailCount(db, email, 'A passkey was added to your account')
+  const made = options ? key.create(options) : {}
+  const added = await add('auth.signin.passkey-add', made, (r) => {
+    json(r, 201)
+    eq(Object.keys(r.json.passkey), ['id', 'name', 'createdAt', 'lastUsedAt'], 'fields')
+    eq([r.json.passkey.name, r.json.passkey.lastUsedAt], ['Laptop', null], 'passkey')
+  }, '  Laptop ')
+  await step('auth.signin.passkey-mail', { path: '/api/auth/providers' }, async () => {
+    const mail = await waitForMail(db, email, 'A passkey was added to your account', mails)
+    check(mail.includes(`${ENV.APP_URL}/forgot-password`) && mail.includes('127.0.0.1'), `the mail: ${mail.slice(0, 300)}`)
+  })
+  await add('auth.signin.passkey-replayed', made, notAdded)
+  const again = await creation('auth.signin.passkey-options-again', (o) => eq(o.excludeCredentials, [{ type: 'public-key', id: made.id, transports: ['hybrid', 'internal'] }], 'excluded'))
+  const retold = { type: 'webauthn.create', challenge: again?.challenge, origin: ENV.APP_URL, crossOrigin: false }
+  await add('auth.signin.passkey-taken', { ...made, response: { ...made.response, clientDataJSON: Buffer.from(JSON.stringify(retold)).toString('base64url') } }, (r) => json(r, 409, { error: 'This passkey is already in use.' }))
+  const elsewhere = await creation('auth.signin.passkey-options-elsewhere')
+  await add('auth.signin.passkey-other-origin', device({ origin: 'https://evil.example' }).create(elsewhere), notAdded)
+  const unverified = await creation('auth.signin.passkey-options-unverified')
+  await add('auth.signin.passkey-no-user-check', device({ verified: false }).create(unverified), notAdded)
+  await creation('auth.signin.passkey-options-garbage')
+  await add('auth.signin.passkey-garbage', { id: 5, response: 'x' }, notAdded)
+  await step('auth.signin.passkeys', { path: '/api/auth/passkeys', headers: me() }, (r) => {
+    json(r, 200)
+    eq(r.json.passkeys.map((p) => p.name), ['Laptop'], 'passkeys')
+  })
+
+  // Signing in with one: a browser with nothing but the challenge.
+  const challenge = async (id) => {
+    const r = await step(id, post('/api/auth/passkey/options', {}), (r) => {
+      json(r, 200)
+      eq({ ...r.json.publicKey, challenge: '' }, { challenge: '', timeout: 300000, rpId: 'conformance.test', allowCredentials: [], userVerification: 'required' }, 'options')
+    })
+    return { options: r?.json?.publicKey, headers: cookieHeader(r ? keep({}, r) : {}) }
+  }
+  const enter = (id, headers, body, expect) => step(id, post('/api/auth/passkey/login', { 'user-agent': 'Device A', ...headers }, body), expect)
+  const refused = (r) => {
+    json(r, 401, { error: "This passkey isn't recognised." })
+    eq(r.cookies, [PASSKEY_CLEARED], 'cookies')
+  }
+  const c1 = await challenge('auth.signin.passkey-login-options')
+  const answer = key.get(c1.options, made.id)
+  const entered = (persistent) => (r) => {
+    signedIn(r)
+    eq(r.cookies[0], PASSKEY_CLEARED, 'the challenge is gone')
+    sessionCookies({ cookies: r.cookies.slice(1) }, { persistent })
+  }
+  await enter('auth.signin.passkey-login', c1.headers, { credential: answer }, entered(true))
+  await enter('auth.signin.passkey-login-replayed', c1.headers, { credential: answer }, refused)
+  await enter('auth.signin.passkey-login-no-challenge', {}, { credential: answer }, refused)
+  const c2 = await challenge('auth.signin.passkey-login-options-2')
+  await enter('auth.signin.passkey-login-not-remembered', c2.headers, { credential: key.get(c2.options, made.id), remember: false }, entered(false))
+  const c3 = await challenge('auth.signin.passkey-login-options-3')
+  const unknown = key.create({ rp: { id: 'conformance.test' }, user: { id: 'MQ' }, challenge: 'x' })
+  await enter('auth.signin.passkey-login-unknown', c3.headers, { credential: key.get(c3.options, unknown.id) }, refused)
+  const c4 = await challenge('auth.signin.passkey-login-options-4')
+  key.origin = 'https://evil.example'
+  await enter('auth.signin.passkey-login-other-origin', c4.headers, { credential: key.get(c4.options, made.id) }, refused)
+  key.origin = ENV.APP_URL
+  const c5 = await challenge('auth.signin.passkey-login-options-5')
+  const swapped = key.get(c5.options, made.id)
+  swapped.response.signature = answer.response.signature
+  await enter('auth.signin.passkey-login-bad-signature', c5.headers, { credential: swapped }, refused)
+
+  // Recent activity, newest first, and nobody else's.
+  await step('auth.signin.activity-anonymous', { path: '/api/auth/activity' }, (r) => json(r, 401))
+  await step('auth.signin.activity', { path: '/api/auth/activity', headers: me() }, (r) => {
+    json(r, 200)
+    eq(
+      r.json.events.map((e) => (e.method ? `${e.type}:${e.method}` : e.type)),
+      [
+        'login.failed:passkey',
+        'login.failed:passkey',
+        'login.succeeded:passkey',
+        'login.succeeded:passkey',
+        'passkey.added',
+        'login.succeeded:magic-link',
+        'login.succeeded:magic-link',
+        'login.failed:password',
+        'login.succeeded:magic-link',
+        'account.registered',
+      ],
+      'events',
+    )
+    const latest = r.json.events[0]
+    eq(Object.keys(latest), ['type', 'method', 'ip', 'userAgent', 'at'], 'fields')
+    check(latest.ip.endsWith('127.0.0.1') && latest.userAgent === 'Device A', `where from: ${latest.ip} ${latest.userAgent}`)
+    check(ISO.test(latest.at), 'at')
+  })
+
+  // A mail for a browser the account hasn't seen; none for one it has.
+  const news = () => mailCount(db, email, 'New sign-in to your account')
+  const before = await news()
+  await step('auth.signin.new-browser', { ...useIt(await magicToken(eve, email)), headers: { 'user-agent': 'Phone' } }, signedIn)
+  await step('auth.signin.new-browser-mail', { path: '/api/auth/providers' }, async () => check((await waitForMail(db, email, 'New sign-in to your account', before)).includes('Phone'), 'a mail that names the browser'))
+  // Another second, so the token (and its hash) is a new one.
+  await sleep(1100)
+  const seen = await news()
+  await step('auth.signin.known-browser', { ...useIt(await magicToken(eve, email)), headers: { 'user-agent': 'Updated', cookie: `__Host-auth.device=${jar['__Host-auth.device']}` } }, signedIn)
+  await step('auth.signin.known-browser-no-mail', { path: '/api/auth/providers' }, async () => {
+    await sleep(300)
+    eq(await news(), seen, 'mails')
+  })
+
+  // Removing one, and a password reset that removes them all.
+  const mine = added?.json?.passkey?.id
+  const remove = (id, headers) => ({ method: 'DELETE', path: `/api/auth/passkeys/${id}`, headers })
+  const dee = keep({}, (await step('auth.signin.login-dee', login({ email: `${L}.dee@example.com`, password }), (r) => json(r, 200))) ?? { cookies: [] })
+  await step('auth.signin.passkey-remove-other', remove(mine, cookieHeader(dee)), (r) => json(r, 404, { error: 'Passkey not found.' }))
+  await step('auth.signin.passkey-remove', remove(mine, me()), noContent)
+  await step('auth.signin.passkey-remove-again', remove(mine, me()), (r) => json(r, 404))
+  const c6 = await challenge('auth.signin.passkey-login-options-6')
+  await enter('auth.signin.passkey-login-removed', c6.headers, { credential: key.get(c6.options, made.id) }, refused)
+  const rsa = device({ alg: 'RS256' })
+  const last = await creation('auth.signin.passkey-options-rsa')
+  await add('auth.signin.passkey-add-rsa', rsa.create(last), (r) => {
+    json(r, 201)
+    eq(r.json.passkey.name, 'Passkey', 'the default name')
+  })
+  const resets = await mailCount(db, email, 'Reset your password')
+  const changes = await mailCount(db, email, 'Your password was changed')
+  await step('auth.signin.reset-ask', post('/api/auth/forgot-password', {}, { email }), (r) => json(r, 200))
+  const token = /token=([0-9a-f]{64})/.exec(await waitForMail(db, email, 'Reset your password', resets))?.[1]
+  await step('auth.signin.reset', post('/api/auth/reset-password', {}, { email, token, password: 'a fresh long passphrase' }), async (r) => {
+    json(r, 200)
+    eq(Number((await db.get('SELECT COUNT(*) AS n FROM passkeys WHERE user_id = ?', [eve.id])).n), 0, 'passkeys left')
+    check((await waitForMail(db, email, 'Your password was changed', changes)).includes('forgot-password'), 'a mail about it')
+  })
+
+  // An OpenID Connect provider.
+  const signIn = async (id, claims, expect, extra) => {
+    const started = await step(`${id}-start`, { path: '/api/auth/oauth/oidc' }, (r) => {
+      eq(r.status, 302, 'status')
+      check(r.headers.location.startsWith(`${ENV.OIDC_ISSUER}/authorize?response_type=code&client_id=conformance+oidc&`), r.headers.location)
+      check(r.headers.location.includes('&scope=openid+email+profile&') && /&nonce=[\w-]{32}/.test(r.headers.location), r.headers.location)
+    })
+    const back = started ? provider.answer(started.headers.location, claims, extra) : ''
+    return step(id, { path: `/api/auth/oauth/oidc/callback?${back}`, headers: cookieHeader(started ? keep({}, started) : {}) }, expect)
+  }
+  const fay = { sub: `fay-${L}`, email: `${L}.fay@example.com`, email_verified: true, name: 'Fay' }
+  const inside = (r) => {
+    location(r, '/dashboard')
+    sessionCookies({ cookies: r.cookies.slice(1) })
+  }
+  const outside = (code) => (r) => {
+    location(r, `/login?error=${code}`)
+    clearsState(r)
+  }
+  const arrived = await signIn('auth.signin.oidc', fay, inside)
+  await step('auth.signin.oidc-me', { path: '/api/me', headers: cookieHeader(arrived ? keep({}, arrived) : {}) }, (r) => {
+    json(r, 200)
+    safeUser(r.json, { email: fay.email, verified: true })
+    eq(r.json.name, 'Fay', 'name')
+  })
+  await signIn('auth.signin.oidc-again', { ...fay, email: `${L}.moved@example.com` }, inside)
+  await step('auth.signin.oidc-one-account', { path: '/api/auth/providers' }, async () => {
+    eq(Number((await db.get('SELECT COUNT(*) AS n FROM users WHERE email = ?', [`${L}.moved@example.com`])).n), 0, 'the same account')
+  })
+  await signIn('auth.signin.oidc-userinfo', { sub: `gus-${L}` }, inside, { userinfo: { email: `${L}.gus@example.com`, email_verified: true, preferred_username: 'gus' } })
+  await signIn('auth.signin.oidc-unverified', { sub: `x-${L}`, email, email_verified: false }, outside('oauth_email_unverified'))
+  await signIn('auth.signin.oidc-unsaid', { sub: `x-${L}`, email }, outside('oauth_email_unverified'))
+  await signIn('auth.signin.oidc-other-nonce', { ...fay, nonce: 'another' }, outside('oauth_failed'))
+  await signIn('auth.signin.oidc-other-audience', { ...fay, aud: 'another' }, outside('oauth_failed'))
+  await signIn('auth.signin.oidc-expired', { ...fay, exp: 1000 }, outside('oauth_failed'))
+  await signIn('auth.signin.oidc-forged', fay, outside('oauth_failed'), { forged: true })
+
+  // Apple, up to its consent page, and its answer: a form from its site.
+  await step('auth.signin.apple-start', { path: '/api/auth/oauth/apple' }, (r) => {
+    eq(r.status, 302, 'status')
+    check(r.headers.location.startsWith('https://appleid.apple.com/auth/authorize?response_type=code&client_id=test.conformance.web&') && r.headers.location.endsWith('&response_mode=form_post'), r.headers.location)
+  })
+  const fromApple = { 'content-type': 'application/x-www-form-urlencoded', origin: 'https://appleid.apple.com', 'sec-fetch-site': 'cross-site' }
+  await step('auth.signin.apple-form', { method: 'POST', path: '/api/auth/oauth/apple/callback', headers: fromApple, body: 'state=a%2Bb+c&code=x.y%26z&user=%7B%7D' }, (r) => {
+    eq([r.status, r.headers.location], [303, '/api/auth/oauth/apple/callback?code=x.y%26z&state=a%2Bb+c'], 'on to the callback')
+  })
+  await step('auth.signin.other-form', { method: 'POST', path: '/api/auth/magic-link/confirm', headers: fromApple, body: '' }, (r) => eq(r.status, 403, 'status'))
 }
 
 async function mailCount(db, to, subject) {
@@ -684,7 +975,7 @@ async function mixed(node, other, db) {
   await step(`auth.mixed.node-token-on-${o}`, other, { path: '/api/me', headers: cookieHeader(jar) }, (r) => json(r, 200, meNode?.json))
   const r1 = await step(`auth.mixed.refresh-node-session-on-${o}`, other, { method: 'POST', path: '/api/auth/refresh', headers: cookieHeader(jar) }, (r) => {
     json(r, 200, { ok: true })
-    sessionCookies(r)
+    sessionCookies(r, { device: false })
   })
   if (r1) keep(jar, r1)
   await step(`auth.mixed.${o}-token-on-node`, node, { path: '/api/me', headers: cookieHeader(jar) }, (r) => json(r, 200, meNode?.json))
@@ -734,6 +1025,39 @@ async function mixed(node, other, db) {
       const log = second.child.output.slice(mark)
       check(log.includes('token_exchange_failed') && !log.includes('state_mismatch'), `the state opened on ${second.label}: ${log.slice(0, 300)}`)
     })
+  }
+
+  // A passkey, a sign-in link and an OpenID Connect sign-in begun on one
+  // server, finished on the other.
+  for (const [here, there] of [[node, other], [other, node]]) {
+    const at = `${here.label}-to-${there.label}`
+    const me = addr('bob')
+    const post = (path, headers, body) => ({ method: 'POST', path, headers, body })
+    const ask = await mailCount(db, me, 'Your sign-in link')
+    await step(`auth.mixed.link-asked-${at}`, here, post('/api/auth/magic-link', {}, { email: me }), (r) => json(r, 200))
+    const token = linkIn(await waitForMail(db, me, 'Your sign-in link', ask))
+    const linked = await step(`auth.mixed.link-used-${at}`, there, post('/api/auth/magic-link/confirm', {}, { token }), (r) => json(r, 200))
+    await step(`auth.mixed.link-once-${at}`, here, post('/api/auth/magic-link/confirm', {}, { token }), (r) => json(r, 400))
+    const bobJar = keep({}, linked ?? { cookies: [] })
+
+    const key = device({ counts: true })
+    const made = await step(`auth.mixed.passkey-options-${at}`, here, post('/api/auth/passkeys/options', cookieHeader(bobJar)), (r) => json(r, 200))
+    if (made) keep(bobJar, made)
+    const credential = made ? key.create(made.json.publicKey) : {}
+    await step(`auth.mixed.passkey-added-${at}`, there, post('/api/auth/passkeys', cookieHeader(bobJar), { credential }), (r) => json(r, 201))
+    const asked = await step(`auth.mixed.passkey-challenge-${at}`, here, post('/api/auth/passkey/options', {}), (r) => json(r, 200))
+    const challenge = cookieHeader(asked ? keep({}, asked) : {})
+    const answer = asked ? key.get(asked.json.publicKey) : {}
+    await step(`auth.mixed.passkey-login-${at}`, there, post('/api/auth/passkey/login', challenge, { credential: answer }), (r) => json(r, 200))
+    await step(`auth.mixed.passkey-once-${at}`, here, post('/api/auth/passkey/login', challenge, { credential: answer }), (r) => json(r, 401))
+    // A copied key: its counter stands still.
+    const next = await step(`auth.mixed.passkey-challenge-2-${at}`, here, post('/api/auth/passkey/options', {}), (r) => json(r, 200))
+    key.credentials.get(credential.id).count = 0
+    await step(`auth.mixed.passkey-copy-${at}`, here, post('/api/auth/passkey/login', cookieHeader(next ? keep({}, next) : {}), { credential: next ? key.get(next.json.publicKey) : {} }), (r) => json(r, 401))
+
+    const started = await step(`auth.mixed.oidc-start-${at}`, here, { path: '/api/auth/oauth/oidc' }, (r) => eq(r.status, 302, 'status'))
+    const back = started ? provider.answer(started.headers.location, { sub: `ida-${o}`, email: addr('ida'), email_verified: true, name: 'Ida' }) : ''
+    await step(`auth.mixed.oidc-callback-${at}`, there, { path: `/api/auth/oauth/oidc/callback?${back}`, headers: cookieHeader(started ? keep({}, started) : {}) }, (r) => eq(r.headers.location, '/dashboard', 'location'))
   }
 
   // One throttle: failures on either server count together.
@@ -915,6 +1239,8 @@ async function runOn(driver) {
   try {
     console.log(`Auth conformance (contract/auth) on ${driver}, app in ${dir}`)
     drop = await freshDatabase(driver)
+    provider = await startProvider({ clientId: ENV.OIDC_CLIENT_ID, clientSecret: ENV.OIDC_CLIENT_SECRET })
+    ENV.OIDC_ISSUER = provider.issuer
     await prepare(dir)
     const node = startServer('node', process.execPath, [cli, 'start'], { cwd: dir, port: await freePort() })
     targets.push(node)
@@ -928,7 +1254,7 @@ async function runOn(driver) {
     for (const t of targets) {
       const result = await scenario(t, db)
       results.push({ target: t, ...result })
-      console.log(`${result.failed === 0 ? '✔' : '✘'} ${t.label}: ${result.passed}/${result.passed + result.failed} auth.core + auth.sessions + auth.password + auth.extras + auth.permissions + auth.pages steps`)
+      console.log(`${result.failed === 0 ? '✔' : '✘'} ${t.label}: ${result.passed}/${result.passed + result.failed} auth.core + auth.sessions + auth.password + auth.extras + auth.permissions + auth.pages + auth.signin steps`)
       if (result.failed > 0) ok = false
     }
 
@@ -968,6 +1294,7 @@ async function runOn(driver) {
     ok = false
   } finally {
     await db?.close().catch(() => {})
+    await provider?.close()
     for (const t of targets) t.child.kill('SIGTERM')
     await sleep(300)
     await drop().catch((err) => console.error(`Could not drop the ${driver} database: ${err.message}`))

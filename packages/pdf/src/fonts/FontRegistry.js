@@ -78,7 +78,9 @@ export class FontRegistry {
     let current = null
     for (const ch of text) {
       let pick = resolved
-      if (!canDraw(resolved.font, ch)) {
+      // Marks and joiners stay with their letter.
+      if (current && ATTACHED.test(ch) && (JOINERS.test(ch) || canDraw(current.font, ch))) pick = current
+      else if (!canDraw(resolved.font, ch)) {
         for (const family of this.fallbacks) {
           const alt = this.resolveStyle({ ...style, font: family })
           if (canDraw(alt.font, ch)) {
@@ -89,7 +91,7 @@ export class FontRegistry {
       }
       if (current && current.font === pick.font) current.text += ch
       else {
-        current = { text: ch, ...pick }
+        current = { ...pick, text: ch }
         pieces.push(current)
       }
     }
@@ -102,6 +104,9 @@ export class FontRegistry {
     return out
   }
 }
+
+const JOINERS = /[\u200c-\u200f]/
+const ATTACHED = /[\p{M}\u200c-\u200f]/u
 
 function canDraw(font, ch) {
   if (/\s/.test(ch)) return true

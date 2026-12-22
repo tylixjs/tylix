@@ -1,0 +1,9 @@
+component IconTriangleSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M9.65 3.47q.8-1.32 2.35-1.32t2.35 1.33l8.48 14.15q.79 1.36 0 2.73-.77 1.37-2.36 1.39H3.52q-1.58-.02-2.36-1.39t.02-2.75z"/>
+  </svg>

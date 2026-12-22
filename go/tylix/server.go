@@ -288,6 +288,7 @@ type server struct {
 	checks       []namedCheck
 	started      time.Time
 	maintenance  *maintenance
+	load         load
 	log          *slog.Logger
 	targetHeader string
 	services     *services
@@ -392,9 +393,13 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	info := requestInfo(r, s.rawTarget(r), s.config.TrustProxy)
 
+	defer s.load.add()()
+
 	applied := s.rules.Find(r.Method, info.Path)
 	var res *response
-	if s.crossSiteWrite(r) {
+	if s.load.over(s.config.MaxInFlight) && !maintenanceExempt[info.Path] {
+		res = s.overloaded(&info)
+	} else if s.crossSiteWrite(r) {
 		res = jsonResponse(403, ordered.New("error", "Cross-site request blocked."))
 	} else if down := s.maintenance.holds(&info, r); down != nil {
 		// "tylix off": the site is offline and this visitor isn't let
@@ -558,6 +563,9 @@ func (s *server) crossSiteWrite(r *http.Request) bool {
 	if site == "same-origin" || site == "none" {
 		return false
 	}
+	if isOAuthFormCallback(r.Method, r.URL.Path) {
+		return false
+	}
 	if origin == "" {
 		return true
 	}
@@ -572,6 +580,15 @@ func (s *server) crossSiteWrite(r *http.Request) bool {
 	return host != requestHost(r, s.config.TrustProxy)
 }
 
+// isOAuthFormCallback: "Sign in with Apple" posts its answer. That route
+// only sends the browser on to the GET callback, which checks the state
+// cookie.
+func isOAuthFormCallback(method, path string) bool {
+	provider, ok := strings.CutPrefix(path, "/api/auth/oauth/")
+	provider, callback := strings.CutSuffix(provider, "/callback")
+	return method == http.MethodPost && ok && callback && provider != "" && !strings.Contains(provider, "/")
+}
+
 func (s *server) applySecurityHeaders(info *RequestInfo, h http.Header) {
 	setIfAbsent(h, "X-Request-Id", info.ID)
 	setIfAbsent(h, "X-Content-Type-Options", "nosniff")
@@ -580,8 +597,11 @@ func (s *server) applySecurityHeaders(info *RequestInfo, h http.Header) {
 	setIfAbsent(h, "Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 	// allow-popups keeps OAuth and payment popups working.
 	setIfAbsent(h, "Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+	if s.config.ResourcePolicy != "" {
+		setIfAbsent(h, "Cross-Origin-Resource-Policy", s.config.ResourcePolicy)
+	}
 	if info.Secure {
-		setIfAbsent(h, "Strict-Transport-Security", "max-age=31536000")
+		setIfAbsent(h, "Strict-Transport-Security", s.config.HSTS)
 	}
 	for _, header := range s.cspHeaders {
 		setIfAbsent(h, header[0], header[1])
@@ -1075,6 +1095,11 @@ func (s *server) pwaFile(path string) *response {
 }
 
 func (s *server) ready(ctx context.Context) *response {
+	if s.load.draining.Load() {
+		res := jsonResponse(503, ordered.New("status", "draining", "checks", ordered.New()))
+		res.header.Set("Cache-Control", "no-store")
+		return res
+	}
 	results := make([]*ordered.Object, len(s.checks))
 	var wg sync.WaitGroup
 	for i, c := range s.checks {
@@ -1351,11 +1376,13 @@ func (a *App) Serve(ctx context.Context, onListen func(port int)) error {
 	srv := &http.Server{
 		Handler:                      h,
 		DisableGeneralOptionsHandler: true,
-		ReadHeaderTimeout:            60 * time.Second,
-		// Longer than a load balancer's keep-alive (60 s on most), so the
-		// balancer closes idle connections first, as Node's server does.
-		IdleTimeout: 65 * time.Second,
-		ErrorLog:    slog.NewLogLogger(h.(*server).log.Handler(), slog.LevelWarn),
+		// From a request's first byte; a connection waiting for its next
+		// request has IdleTimeout.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       config.KeepAliveTimeout,
+		// net/http allows 4096 bytes more than it is told.
+		MaxHeaderBytes: max(config.MaxHeaderBytes-4096, 1),
+		ErrorLog:       slog.NewLogLogger(h.(*server).log.Handler(), slog.LevelWarn),
 	}
 	if onListen != nil {
 		onListen(ln.Addr().(*net.TCPAddr).Port)
@@ -1367,7 +1394,13 @@ func (a *App) Serve(ctx context.Context, onListen func(port int)) error {
 		return err
 	case <-ctx.Done():
 	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// /ready answers 503 and responses close their connection from now on;
+	// new connections are still accepted for SHUTDOWN_DELAY_MS, the time a
+	// load balancer needs to notice.
+	h.(*server).load.draining.Store(true)
+	srv.SetKeepAlivesEnabled(false)
+	time.Sleep(config.ShutdownDelay)
+	shutdown, cancel := context.WithTimeout(context.Background(), config.ShutdownTimeout)
 	defer cancel()
 	err = srv.Shutdown(shutdown)
 	_ = a.Documents().Close()

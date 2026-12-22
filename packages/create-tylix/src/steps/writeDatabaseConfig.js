@@ -59,7 +59,7 @@ __BACKEND____FRONTEND__  auth: {
     // in, and ending it (logout, password reset) applies at once.
     tokenExpiresInSeconds: 15 * 60,
     // Refuse passwords found in public data breaches (Have I Been Pwned).
-    checkBreachedPasswords: false,
+    checkBreachedPasswords: true,
   },
   logging: {
     // LOG_CHANNEL picks the channel; "stack" writes to every channel in

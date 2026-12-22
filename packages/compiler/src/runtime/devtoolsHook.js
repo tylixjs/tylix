@@ -42,7 +42,7 @@
   var navigations = [] // newest last, at most 50
   var routeTable = [] // [{ id, path, file? }] from the router
   var currentRoute = null // { id, path, layouts? }
-  var counts = { hovered: 0, used: 0, navigations: 0 } // prefetch hit rate
+  var counts = { hovered: 0, inView: 0, used: 0, navigations: 0 } // prefetch hit rate
   var replayState = null // { running, steps: [{ url, status, ms }], total, error }
 
   var hook = {
@@ -83,7 +83,7 @@
     navigation: function (event) {
       navigations.push(event)
       if (navigations.length > 50) navigations.shift()
-      if (event.type === 'prefetch') counts.hovered++
+      if (event.type === 'prefetch') counts[event.inView ? 'inView' : 'hovered']++
       if (event.type === 'navigate') {
         counts.navigations++
         if (event.prefetched) counts.used++
@@ -152,6 +152,7 @@
           current: currentRoute,
           prefetch: {
             hovered: counts.hovered,
+            inView: counts.inView,
             used: counts.used,
             navigations: counts.navigations,
             hitRate: counts.navigations ? Math.round((counts.used / counts.navigations) * 100) : null,

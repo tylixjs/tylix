@@ -201,13 +201,14 @@ function isoDates(row, columns) {
 
 // .xlsx / .csv -> array of objects keyed by the header row.
 export async function fromXlsx(source, { sheet = 0, headerRow = 1, raw = false, ...options } = {}) {
-  const wb = await readWorkbook(source, { ...options, raw })
+  // Only values are used, so the styles aren't read.
+  const wb = await readWorkbook(source, { ...options, raw, styles: false })
   const s = wb.sheet(sheet)
   if (!s) throw new Error(`No sheet "${sheet}" in this workbook (${wb.sheets.map((x) => x.name).join(', ')})`)
   return s.toObjects({ headerRow })
 }
 
-function columnsFor(rows) {
+export function columnsFor(rows) {
   if (!rows.length || Array.isArray(rows[0])) return undefined
   const keys = []
   for (const r of rows.slice(0, 1000)) for (const k of Object.keys(r)) if (!keys.includes(k)) keys.push(k)

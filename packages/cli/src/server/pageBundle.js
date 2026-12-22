@@ -96,6 +96,10 @@ function navigationSettings(value) {
   if (!['classic', 'router'].includes(engine)) {
     throw new Error(`tylix.config: navigation.engine must be "classic" or "router", got ${JSON.stringify(options.engine)}`)
   }
+  const prefetch = options.prefetch ?? 'viewport'
+  if (!['viewport', 'hover'].includes(prefetch)) {
+    throw new Error(`tylix.config: navigation.prefetch must be "viewport" or "hover", got ${JSON.stringify(options.prefetch)}`)
+  }
   const client = options.mode === 'client'
   return {
     navigation: client,
@@ -103,6 +107,8 @@ function navigationSettings(value) {
     // Always written: a bundle from 2.x (classic, which wrote nothing)
     // is stale under 3.0 and gets rebuilt with the router engine.
     navigationEngine: engine,
+    // Only when it isn't the default, so other bundles stay current.
+    ...(client && prefetch === 'hover' ? { prefetch } : {}),
   }
 }
 

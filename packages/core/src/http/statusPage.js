@@ -49,13 +49,15 @@ export function renderStatusPage({
   code = null,
   requestId = null,
   actions = [{ label: 'Go home', href: '/' }],
+  form = null,
 }) {
-  const buttons = actions
-    .map(
-      (a, i) =>
-        `<a class="btn${i === 0 ? ' btn-primary' : ''}" href="${esc(a.href)}">${esc(a.label)}</a>`,
-    )
-    .join('')
+  const buttons =
+    (form
+      ? `<form method="post" action="${esc(form.action)}"><button class="btn btn-primary" style="font-family:inherit;cursor:pointer" type="submit">${esc(form.label)}</button></form>`
+      : '') +
+    actions
+      .map((a, i) => `<a class="btn${i === 0 && !form ? ' btn-primary' : ''}" href="${esc(a.href)}">${esc(a.label)}</a>`)
+      .join('')
 
   return `<!DOCTYPE html>
 <html lang="en">

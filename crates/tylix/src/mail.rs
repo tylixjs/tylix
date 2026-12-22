@@ -27,6 +27,8 @@ pub use tylix_mail::{Attachment, MailConfig, MailError, Message, Sent, Transport
 const BUILT_IN: &[(&str, &str)] = &[
     ("verify-email.html", include_str!("auth/views/verify-email.html")),
     ("reset-password.html", include_str!("auth/views/reset-password.html")),
+    ("magic-link.html", include_str!("auth/views/magic-link.html")),
+    ("security-notice.html", include_str!("auth/views/security-notice.html")),
 ];
 
 /// Views: the release binary's pack, else `resources/mail` on disk, else

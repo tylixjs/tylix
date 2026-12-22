@@ -10,11 +10,13 @@ import { renderToString } from 'vue/server-renderer'
 import { compile } from 'svelte/compiler'
 import * as react from '../react/index.js'
 import * as vue from '../vue/index.js'
-import { icons } from '../data/index.js'
+import { icons, solidIcons } from '../data/index.js'
+import { searchIcons } from '../data/search.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const source = JSON.parse(fs.readFileSync(path.join(root, 'src/icons.json'), 'utf-8'))
-const names = Object.keys(source).map((name) => `Icon${name}`)
+const outline = Object.keys(source).map((name) => `Icon${name}`)
+const names = [...outline, ...outline.map((name) => `${name}Solid`)]
 
 test('every format has every icon, and the output is up to date', () => {
   assert.ok(names.length >= 500)
@@ -28,13 +30,64 @@ test('every format has every icon, and the output is up to date', () => {
     assert.ok(svelte.includes(`as ${name} }`), `svelte ${name}`)
     assert.ok(angular.includes(`{ ${name} }`), `angular ${name}`)
   }
-  assert.equal(Object.keys(icons).length, names.length, 'data (run npm run generate after editing src/icons.json)')
+  assert.deepEqual(Object.keys(solidIcons), Object.keys(icons))
+  assert.equal(Object.keys(icons).length, outline.length, 'data (run npm run generate after editing src/icons.json)')
 })
 
-test('icon markup only uses the shapes the generator supports', () => {
-  for (const [name, markup] of Object.entries(source)) {
-    assert.match(markup, /^(<(path|circle|rect|ellipse)( [a-z-]+='[^']*')+\/>)+$/, name)
+// Pages put this markup in as it is: only shapes, with attributes that are
+// numbers, path data or a keyword. No scripts, links, handlers or styles.
+const SHAPES = /^(<(path|circle|rect|line|polyline|polygon|ellipse)( (d|cx|cy|r|rx|ry|x|y|x1|y1|x2|y2|width|height|points|fill|fill-rule|stroke|stroke-width|transform)='[\w\s.,()+-]*')+\/>)+$/
+
+test('icon markup is only plain shapes', () => {
+  for (const [name, markup] of Object.entries(source)) assert.match(markup, SHAPES, name)
+  for (const [name, d] of Object.entries(JSON.parse(fs.readFileSync(path.join(root, 'src/solid.json'), 'utf-8')))) {
+    assert.match(d, /^[Mm][\d\s.,MLHVCSQTAZmlhvcsqtaz-]+$/, `${name}Solid`)
   }
+  for (const bad of [
+    "<path d='M0 0'/><script>alert(1)</script>",
+    "<foreignObject width='1'/>",
+    "<path d='M0 0' onclick='alert(1)'/>",
+    "<path d='M0 0' style='x'/>",
+    "<path d='M0 0' fill='url(https://a.test/x)'/>",
+    "<use href='#a'/>",
+    '<path d="M0 0"/>',
+  ]) {
+    assert.doesNotMatch(bad, SHAPES)
+  }
+})
+
+test('the generator takes every shape of the source', () => {
+  for (const name of Object.keys(source)) {
+    assert.equal(icons[name].match(/<[a-z]+ /g).length, source[name].match(/<[a-z]+ /g).length, name)
+  }
+})
+
+test('solid icons are filled, without lines', async () => {
+  const html = renderToStaticMarkup(createElement(react.IconBellSolid, { strokeWidth: 3 }))
+  assert.match(html, /fill="currentColor"/)
+  assert.match(html, /<path fill-rule="evenodd"/)
+  assert.doesNotMatch(html, /stroke/)
+  assert.doesNotMatch(await renderToString(createSSRApp({ render: () => h(vue.IconBellSolid) })), /stroke/)
+  assert.match(fs.readFileSync(path.join(root, 'icons/IconBellSolid.tyx'), 'utf-8'), /fill="currentColor"/)
+})
+
+test('each icon has its own entry point', async () => {
+  for (const format of ['react', 'vue']) {
+    const one = await import(`tylix-icons/${format}/IconBell`)
+    assert.deepEqual(Object.keys(one), ['IconBell'])
+  }
+  assert.ok(import.meta.resolve('tylix-icons/svelte/IconBellSolid').endsWith('/svelte/IconBellSolid.js'))
+  assert.ok(import.meta.resolve('tylix-icons/angular/IconBell').endsWith('/angular/fesm2022/IconBell.mjs'))
+})
+
+test('searching: by name, by meaning, by several words', () => {
+  assert.equal(searchIcons('bell')[0], 'Bell')
+  assert.equal(searchIcons('IconBell')[0], 'Bell')
+  assert.equal(searchIcons('delete')[0], 'Trash')
+  assert.equal(searchIcons('sign out')[0], 'Logout')
+  assert.deepEqual(searchIcons('user lock'), ['UserLock'])
+  assert.deepEqual(searchIcons('nosuchthing'), [])
+  assert.equal(searchIcons('arrow', { limit: 3 }).length, 3)
 })
 
 test('React: decorative by default, titled icons are images, props reach the svg', () => {

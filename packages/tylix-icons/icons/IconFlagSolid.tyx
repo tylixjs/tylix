@@ -1,0 +1,9 @@
+component IconFlagSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M5.75 4.25V4A.75.75 0 0 0 5 3.25a.75.75 0 0 0-.75.75v16a.75.75 0 0 0 .75.75.75.75 0 0 0 .75-.75v-6.25H18a1 1 0 0 0 .45-.15.75.75 0 0 0 .15-1.05L15.94 9l2.66-3.55a1 1 0 0 0 .15-.45.75.75 0 0 0-.75-.75zm-.75 0h.75v9.5H5a.75.75 0 0 1-.75-.75.75.75 0 0 1 .75-.75v-6.5A.75.75 0 0 1 4.25 5 .75.75 0 0 1 5 4.25"/>
+  </svg>

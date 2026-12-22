@@ -1,0 +1,9 @@
+component IconMonitorSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M20 2.25H4Q1.25 2.25 1.25 5v10q0 2.75 2.75 2.75h7.25v2.5H8a.75.75 0 0 0-.75.75.75.75 0 0 0 .75.75h8a.75.75 0 0 0 .75-.75.75.75 0 0 0-.75-.75h-3.25v-2.5H20q1.14 0 1.95-.8.8-.81.8-1.95V5q0-2.75-2.75-2.75"/>
+  </svg>

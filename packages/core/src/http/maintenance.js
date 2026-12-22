@@ -359,6 +359,11 @@ export function createMaintenanceGate(baseDir = process.cwd()) {
     current,
     // True when the request was answered here (the site is offline and
     // this visitor isn't let through).
+    // True when the site is known to be online: nothing to wait for. False
+    // when it is offline, or when it is time to look at the file again.
+    online() {
+      return state === null && Date.now() - checkedAt < CHECK_EVERY_MS
+    },
     async intercept(req, res, { wantsHtml = false } = {}) {
       const down = await current()
       if (!down) return false

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { createHash } from 'node:crypto'
-import { BUILT_IN_SCRIPT_HASHES, DEFAULT_CSP, NOT_READY_WARNING, cspHeaders, effectiveStrict, scriptHash, strictCsp } from './csp.js'
+import { BUILT_IN_SCRIPT_HASHES, DEFAULT_CSP, NOT_READY_WARNING, TRUSTED_TYPES, cspHeaders, effectiveStrict, scriptHash, strictCsp } from './csp.js'
 import { MAINTENANCE_LIVE_SCRIPT } from './maintenance.js'
 import { STATUS_THEME_SCRIPT, renderStatusPage } from './statusPage.js'
 import { Router } from '../router/Router.js'
@@ -94,4 +94,28 @@ test('the server sends them, with the bundle hashes, and a page adds its own bef
   } finally {
     await new Promise((r) => listening.close(r))
   }
+})
+
+test('CSP_TRUSTED_TYPES goes at the end of the strict policy only', () => {
+  const strict = strictCsp(DEFAULT_CSP, BUILT_IN_SCRIPT_HASHES)
+  const on = { mode: 'enforce', trustedTypes: true }
+  assert.deepEqual(cspHeaders(on), [['Content-Security-Policy', `${strict}; ${TRUSTED_TYPES}`]])
+  assert.deepEqual(cspHeaders({ ...on, strict: 'report' }), [
+    ['Content-Security-Policy', DEFAULT_CSP],
+    ['Content-Security-Policy-Report-Only', `${strict}; ${TRUSTED_TYPES}`],
+  ])
+  assert.deepEqual(cspHeaders({ ...on, strict: 'off' }), [['Content-Security-Policy', DEFAULT_CSP]])
+})
+
+test('Cross-Origin-Resource-Policy and HSTS settings', () => {
+  const logger = { info() {}, warn() {}, error() {} }
+  const server = (options) => new Server(new Router(), { logger, accessLog: false, ...options })
+  const policy = (s) => s.defaultHeaders.find(([name]) => name === 'Cross-Origin-Resource-Policy')?.[1]
+  assert.equal(policy(server({})), 'same-origin')
+  assert.equal(policy(server({ resourcePolicy: 'cross-origin' })), 'cross-origin')
+  assert.equal(policy(server({ resourcePolicy: 'off' })), undefined)
+  assert.throws(() => server({ resourcePolicy: 'any' }), /CROSS_ORIGIN_RESOURCE_POLICY must be/)
+  assert.equal(server({}).hsts, 'max-age=31536000')
+  assert.equal(server({ hsts: { includeSubDomains: true } }).hsts, 'max-age=31536000; includeSubDomains')
+  assert.equal(server({ hsts: { preload: true } }).hsts, 'max-age=31536000; includeSubDomains; preload')
 })

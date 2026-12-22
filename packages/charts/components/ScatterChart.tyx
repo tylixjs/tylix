@@ -155,7 +155,7 @@ template
     </g>
 {{/if}}
   </svg>
-  <div style="{{ srOnly }}">{{@html table}}</div>
+  <div style="{{ srOnly }}">{{@html trusted(table)}}</div>
 {{#else}}
   <div class="w-full" style="{{ ratio }}"></div>
 {{/if}}

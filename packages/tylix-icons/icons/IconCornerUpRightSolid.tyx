@@ -1,0 +1,9 @@
+component IconCornerUpRightSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="m17.59 10-3.3 3.3a1 1 0 0 0 0 1.4 1 1 0 0 0 1.42 0l5-5A1 1 0 0 0 21 9a1 1 0 0 0-.3-.7l-5-5A1 1 0 0 0 15 3a1 1 0 0 0-.7.3 1 1 0 0 0 0 1.4L17.58 8H8Q5.93 8 4.46 9.46 3 10.93 3 13v7a1 1 0 0 0 1 1 1 1 0 0 0 1-1v-7q0-3 3-3z"/>
+  </svg>

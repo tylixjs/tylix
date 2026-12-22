@@ -1,0 +1,9 @@
+component IconBoltSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M12.4 2.56a.8.8 0 0 1 .7-.3.75.75 0 0 1 .64.85l-.87 6.14H17a1 1 0 0 1 .44.14.75.75 0 0 1 .17 1.05l-8 11a.8.8 0 0 1-.72.3.75.75 0 0 1-.63-.85l.88-6.14H5a1 1 0 0 1-.44-.14.75.75 0 0 1-.17-1.05z"/>
+  </svg>

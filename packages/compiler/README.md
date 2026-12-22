@@ -69,8 +69,8 @@ from "tylix-icons"`) by reading a `tylix-components.json` manifest
 {{/await}}
 {{#await stats then s}}{{ s.total }}{{/await}}      <!-- no pending branch -->
 
-<!-- trusted HTML (scripts in it never run) -->
-<article>{{@html post.bodyHtml}}</article>
+<!-- HTML in a value: sanitizeHtml() drops what can run code, trusted() vouches for your own -->
+<article>{{@html sanitizeHtml(post.bodyHtml)}}</article>
 ```
 
 Components take children. Inside the component, `<slot />` renders

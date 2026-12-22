@@ -1,0 +1,9 @@
+component IconPanelBottomSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M19 2.25H5Q2.25 2.25 2.25 5v14q0 2.75 2.75 2.75h14q1.14 0 1.95-.8.8-.81.8-1.95V5q0-1.14-.8-1.94-.81-.81-1.95-.81m2 12a.75.75 0 0 1 .75.75.75.75 0 0 1-.75.75H3a.75.75 0 0 1-.75-.75.75.75 0 0 1 .75-.75z"/>
+  </svg>

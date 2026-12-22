@@ -91,6 +91,9 @@ export declare function runReadinessChecks(): Promise<{
   ok: boolean
   checks: Record<string, { ok: boolean; ms: number; error?: string }>
 }>
+/** The process is shutting down: /ready answers 503 and responses close their connection. `tylix start` calls it on SIGTERM. */
+export declare function startDraining(): void
+export declare function isDraining(): boolean
 
 export interface LoggingSettings {
   default?: string

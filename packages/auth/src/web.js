@@ -40,7 +40,13 @@ export {
   base32Decode,
 } from './mfa/totp.js'
 
+export { createMagicLinks } from './mfa/magicLink.js'
+export { createActivity } from './activity/activity.js'
+export { createPasskeys, verifyPasskeyRegistration, verifyPasskeyLogin } from './mfa/passkeys.js'
+
 export { createOAuth, OAuthError } from './oauth/oauth.js'
+export { oidc, apple, formPostRedirect } from './oauth/oidc.js'
+export { verifyIdToken } from './oauth/idToken.js'
 export { oauthProvider, github, google, discord, gitlab, microsoft } from './oauth/providers.js'
 
 export { handleAuthRoute } from './integrations/routes.js'

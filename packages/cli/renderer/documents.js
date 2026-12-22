@@ -149,7 +149,7 @@
 
     const supported = typeof CompressionStream === 'function' && typeof DecompressionStream === 'function'
 
-    async function pipe(bytes, stream) {
+    async function pipe(bytes, stream, max = Infinity) {
       const writer = stream.writable.getWriter()
       // Their failures reach the reader too; left unhandled they would crash
       // the process (damaged data in a PNG or an .xlsx).
@@ -157,6 +157,7 @@
       writer.close().catch(() => {})
       const chunks = []
       const reader = stream.readable.getReader()
+      let size = 0
       for (;;) {
         let step
         try {
@@ -167,6 +168,11 @@
         }
         const { done, value } = step
         if (done) break
+        size += value.length
+        if (size > max) {
+          reader.cancel().catch(() => {})
+          throw new Error('The compressed data is damaged (it holds more than it should)')
+        }
         chunks.push(value)
       }
       return concat(chunks)
@@ -180,9 +186,10 @@
       return pipe(bytes, new CompressionStream('deflate'))
     }
 
-    async function inflate(bytes) {
+    // max: fail rather than unpack more bytes than this.
+    async function inflate(bytes, max) {
       if (!supported) throw new Error('This runtime has no DecompressionStream, which PNG images need.')
-      return pipe(bytes, new DecompressionStream('deflate'))
+      return pipe(bytes, new DecompressionStream('deflate'), max)
     }
   }
 
@@ -190,6 +197,7 @@
   __defs["pdf/src/writer/objects.js"] = function (__exports) {
     Object.defineProperties(__exports, {
       "PdfRef": { enumerable: true, get: () => PdfRef },
+      "HexString": { enumerable: true, get: () => HexString },
       "raw": { enumerable: true, get: () => raw },
       "hexString": { enumerable: true, get: () => hexString },
       "num": { enumerable: true, get: () => num },
@@ -297,6 +305,115 @@
     }
   }
 
+  // pdf/src/writer/encrypt.js
+  __defs["pdf/src/writer/encrypt.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "permissionBits": { enumerable: true, get: () => permissionBits },
+      "createEncryption": { enumerable: true, get: () => createEncryption },
+    })
+    // Encryption with AES-256 (PDF 2.0: security handler revision 6), through
+    // the platform's Web Crypto (Node, Deno, Bun, browsers over HTTPS).
+    //
+    // The file has one random key. It is stored twice: wrapped with the
+    // password that opens the file, and with the owner's, which also lifts
+    // the permissions.
+
+    const { concat, utf8 } = __req("pdf/src/util/bytes.js");
+
+    // Bits of /P (ISO 32000-2, table 22), counted from 1.
+    const PERMISSIONS = {
+      print: [3, 12],
+      printLowRes: [3],
+      modify: [4],
+      copy: [5],
+      annotate: [6],
+      fillForms: [9],
+      assemble: [11],
+    }
+
+    const subtle = () => {
+      const s = globalThis.crypto?.subtle
+      if (!s) throw new Error('Encrypting a PDF needs Web Crypto, which this page or runtime does not have (browsers offer it over HTTPS only)')
+      return s
+    }
+    const random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n))
+    const digest = async (bits, data) => new Uint8Array(await subtle().digest(`SHA-${bits}`, data))
+
+    async function aesCbc(key, iv, data) {
+      const k = await subtle().importKey('raw', key, 'AES-CBC', false, ['encrypt'])
+      return new Uint8Array(await subtle().encrypt({ name: 'AES-CBC', iv }, k, data))
+    }
+
+    // Whole blocks without padding: Web Crypto adds a block of it, dropped here.
+    const aesBlocks = async (key, iv, data) => (await aesCbc(key, iv, data)).slice(0, data.length)
+
+    // Algorithm 2.B: the slow hash passwords are checked with.
+    async function hash(password, salt, userKey = new Uint8Array(0)) {
+      let k = await digest(256, concat([password, salt, userKey]))
+      for (let round = 0; ; round++) {
+        const once = concat([password, k, userKey])
+        const block = new Uint8Array(once.length * 64)
+        for (let i = 0; i < 64; i++) block.set(once, i * once.length)
+        const e = await aesBlocks(k.subarray(0, 16), k.subarray(16, 32), block)
+        // The first 16 bytes as a number, modulo 3 (256 is 1 modulo 3).
+        let sum = 0
+        for (let i = 0; i < 16; i++) sum += e[i]
+        k = await digest([256, 384, 512][sum % 3], e)
+        if (round >= 63 && e[e.length - 1] <= round - 31) return k.slice(0, 32)
+      }
+    }
+
+    const passwordBytes = (text) => utf8(String(text).normalize('NFKC')).slice(0, 127)
+
+    function permissionBits(allow) {
+      let p = 0xfffff0c0 | (1 << 9) // reserved bits, and text for screen readers
+      const list = allow === undefined ? Object.keys(PERMISSIONS) : [].concat(allow)
+      for (const name of list) {
+        const bits = Object.hasOwn(PERMISSIONS, name) ? PERMISSIONS[name] : null
+        if (!bits) throw new Error(`encrypt: unknown permission "${name}" (${Object.keys(PERMISSIONS).join(', ')})`)
+        for (const bit of bits) p |= 1 << (bit - 1)
+      }
+      return p | 0
+    }
+
+    /**
+     * options: { password, ownerPassword, allow }. Without a password anybody
+     * can open the file, within the permissions. Returns { dict, bytes(data) }.
+     */
+    async function createEncryption({ password = '', ownerPassword, allow } = {}) {
+      const permissions = permissionBits(allow)
+      if (password === '' && allow === undefined) throw new Error('encrypt needs a password, or allow: what readers may do without one')
+      const key = random(32)
+      const user = passwordBytes(password ?? '')
+      // Without an owner password nobody has one, rather than the user's being
+      // enough to lift the permissions.
+      const owner = ownerPassword == null || ownerPassword === '' ? random(32) : passwordBytes(ownerPassword)
+      const zero = new Uint8Array(16)
+
+      const userSalts = random(16)
+      const U = concat([await hash(user, userSalts.subarray(0, 8)), userSalts])
+      const UE = await aesBlocks(await hash(user, userSalts.subarray(8)), zero, key)
+      const ownerSalts = random(16)
+      const O = concat([await hash(owner, ownerSalts.subarray(0, 8), U), ownerSalts])
+      const OE = await aesBlocks(await hash(owner, ownerSalts.subarray(8), U), zero, key)
+
+      const perms = random(16)
+      new DataView(perms.buffer).setInt32(0, permissions, true)
+      perms.fill(0xff, 4, 8)
+      perms.set(utf8('Tadb'), 8)
+      const Perms = await aesBlocks(key, zero, perms)
+
+      const cryptoKey = await subtle().importKey('raw', key, 'AES-CBC', false, ['encrypt'])
+      return {
+        fields: { O, U, OE, UE, Perms, P: permissions },
+        async bytes(data) {
+          const iv = random(16)
+          return concat([iv, new Uint8Array(await subtle().encrypt({ name: 'AES-CBC', iv }, cryptoKey, data))])
+        },
+      }
+    }
+  }
+
   // pdf/src/writer/PdfWriter.js
   __defs["pdf/src/writer/PdfWriter.js"] = function (__exports) {
     Object.defineProperties(__exports, {
@@ -307,7 +424,10 @@
 
     const { ByteWriter, latin1, hex } = __req("pdf/src/util/bytes.js");
     const { canCompress, deflate } = __req("pdf/src/util/deflate.js");
-    const { PdfRef, serialize, hexString } = __req("pdf/src/writer/objects.js");
+    const { PdfRef, serialize, hexString, pdfDate, textString, HexString } = __req("pdf/src/writer/objects.js");
+    const { createEncryption } = __req("pdf/src/writer/encrypt.js");
+
+    const COMPRESS_AT_ONCE = 8
 
     class PdfWriter {
       constructor({ compress = true } = {}) {
@@ -341,25 +461,65 @@
         return this.setStream(this.alloc(), dict, data, options)
       }
 
-      async build({ root, info, documentId }) {
-        // Compress streams in parallel; keep the raw bytes when compression
+      // Encrypts every string and stream, and adds the dictionary that says how.
+      async encrypt(options) {
+        const encryption = await createEncryption(options)
+        const seal = async (value) => {
+          if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean' || value instanceof PdfRef) return value
+          if (typeof value === 'string' && value.startsWith('/')) return value
+          if (typeof value === 'string' || value instanceof HexString || value instanceof Date) return hexString(hex(await encryption.bytes(stringBytes(value))))
+          if (Array.isArray(value)) return Promise.all(value.map(seal))
+          const proto = Object.getPrototypeOf(value)
+          if (proto !== Object.prototype && proto !== null) return value // raw()
+          const entries = await Promise.all(Object.entries(value).map(async ([k, v]) => [k, await seal(v)]))
+          return Object.fromEntries(entries)
+        }
+        for (const obj of this.objects) {
+          if (!obj) continue
+          if (obj.stream) {
+            obj.stream.dict = await seal(obj.stream.dict)
+            obj.stream.data = await encryption.bytes(obj.stream.data)
+          } else obj.value = await seal(obj.value)
+        }
+        const { P, ...keys } = encryption.fields
+        return this.add({
+          Filter: '/Standard',
+          V: 5,
+          R: 6,
+          Length: 256,
+          P,
+          ...Object.fromEntries(Object.entries(keys).map(([k, bytes]) => [k, hexString(hex(bytes))])),
+          EncryptMetadata: true,
+          CF: { StdCF: { Type: '/CryptFilter', CFM: '/AESV3', AuthEvent: '/DocOpen', Length: 32 } },
+          StmF: '/StdCF',
+          StrF: '/StdCF',
+        })
+      }
+
+      async build({ root, info, documentId, encrypt }) {
+        // Compress streams in parallel, a few at a time (each compressor takes
+        // some 300 KB, and a report can have a thousand pages); keep the raw bytes when compression
         // doesn't help (tiny streams).
         if (this.compress) {
-          await Promise.all(
-            this.objects.map(async (obj) => {
-              const s = obj?.stream
-              if (!s || !s.compress || s.data.length < 64) return
+          const streams = this.objects.map((obj) => obj?.stream).filter((s) => s?.compress && s.data.length >= 64)
+          let next = 0
+          const work = async () => {
+            while (next < streams.length) {
+              const s = streams[next++]
               const packed = await deflate(s.data)
               if (packed.length < s.data.length) {
                 s.data = packed
                 s.dict.Filter = '/FlateDecode'
               }
-            }),
-          )
+            }
+          }
+          await Promise.all(Array.from({ length: COMPRESS_AT_ONCE }, work))
         }
 
+        const encryptRef = encrypt ? await this.encrypt(encrypt) : undefined
+
         const out = new ByteWriter()
-        out.write('%PDF-1.7\n')
+        out.write(encrypt ? '%PDF-2.0\n' : '%PDF-1.7\n')
         out.write(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])) // binary marker
         const offsets = []
         this.objects.forEach((obj, i) => {
@@ -384,11 +544,25 @@
         const id = hexString(fileId(this.objects.length, documentId))
         out.write(
           'trailer\n' +
-            serialize({ Size: this.objects.length + 1, Root: root, Info: info, ID: [id, id] }) +
+            serialize({ Size: this.objects.length + 1, Root: root, Info: info, ID: [id, id], Encrypt: encryptRef }) +
             `\nstartxref\n${xref}\n%%EOF\n`,
         )
         return out.bytes()
       }
+    }
+
+    // The bytes a string stands for in a file: what serialize() would write,
+    // without the parentheses, escapes and hex.
+    function stringBytes(value) {
+      if (value instanceof HexString) return fromHex(value.hex)
+      const written = textString(value instanceof Date ? pdfDate(value) : value)
+      return written.startsWith('<') ? fromHex(written.slice(1, -1)) : latin1(String(value instanceof Date ? pdfDate(value) : value))
+    }
+
+    function fromHex(text) {
+      const out = new Uint8Array(text.length / 2)
+      for (let i = 0; i < out.length; i++) out[i] = parseInt(text.substr(i * 2, 2), 16)
+      return out
     }
 
     // A stable-enough document id (doesn't need to be cryptographic). With
@@ -848,6 +1022,1880 @@
     }
   }
 
+  // pdf/src/fonts/opentype.js
+  __defs["pdf/src/fonts/opentype.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "OpenTypeLayout": { enumerable: true, get: () => OpenTypeLayout },
+      "settlePositions": { enumerable: true, get: () => settlePositions },
+    })
+    // OpenType layout: applies a font's GSUB (glyph substitution) and GPOS
+    // (glyph positioning) lookups to a list of glyphs. shape.js decides which
+    // features apply to which glyphs.
+    //
+    // A glyph is { g, cp, ... }: g its id, cp the character it came from.
+    // Here it gains lig / comp (which ligature it belongs to, for marks),
+    // and in GPOS adv, dx, dy (font units) and attach / attachType.
+
+    const { readU16, readI16, readU32 } = __req("pdf/src/util/bytes.js");
+
+    const ZWNJ = 0x200c
+    const ZWJ = 0x200d
+
+    const BASE = 1
+    const LIGATURE = 2
+    const MARK = 3
+
+    const MAX_DEPTH = 6
+
+    let ligatureCounter = 0
+
+    class OpenTypeLayout {
+      constructor(bytes, tables) {
+        this.b = bytes
+        this.gsub = tables.GSUB ? new LayoutTable(bytes, tables.GSUB.offset, 7) : null
+        this.gpos = tables.GPOS ? new LayoutTable(bytes, tables.GPOS.offset, 9) : null
+        const gdef = tables.GDEF?.offset
+        this.classes = new Map()
+        this.attachClasses = new Map()
+        this.markSets = []
+        if (gdef) {
+          const at = (o) => (readU16(bytes, gdef + o) ? gdef + readU16(bytes, gdef + o) : 0)
+          if (at(4)) this.classes = readClasses(bytes, at(4))
+          if (at(10)) this.attachClasses = readClasses(bytes, at(10))
+          if (readU16(bytes, gdef + 2) >= 2 && at(12)) {
+            const sets = at(12)
+            const n = readU16(bytes, sets + 2)
+            for (let i = 0; i < n; i++) this.markSets.push(readCoverage(bytes, sets + readU32(bytes, sets + 4 + i * 4)))
+          }
+        }
+        this.hasClasses = this.classes.size > 0
+      }
+
+      glyphClass(glyph) {
+        if (this.hasClasses) return this.classes.get(glyph.g) ?? 0
+        return glyph.mark ? MARK : BASE
+      }
+
+      // Runs the lookups `features` name (in the order they have in the font).
+      // features: [{ tag, applies?(glyph), manualZwnj, manualZwj, perSyllable }].
+      apply(kind, glyphs, scripts, features) {
+        const table = this[kind]
+        if (!table) return
+        const lookups = new Map() // index -> features
+        for (const feature of features) {
+          for (const index of table.featureLookups(scripts, feature.tag)) {
+            if (!lookups.has(index)) lookups.set(index, [])
+            lookups.get(index).push(feature)
+          }
+        }
+        for (const index of [...lookups.keys()].sort((a, b) => a - b)) {
+          const wanted = lookups.get(index)
+          const always = wanted.some((f) => !f.applies)
+          this.run(kind, glyphs, table.lookup(index), {
+            applies: always ? null : (glyph) => wanted.some((f) => f.applies(glyph)),
+            manualZwnj: wanted.some((f) => f.manualZwnj),
+            manualZwj: wanted.some((f) => f.manualZwj),
+            perSyllable: wanted.some((f) => f.perSyllable),
+          })
+        }
+      }
+
+      run(kind, glyphs, lookup, feature) {
+        if (!lookup) return
+        const ctx = { layout: this, kind, glyphs, lookup, feature, depth: 0, end: Infinity }
+        if (kind === 'gsub' && lookup.type === 8) {
+          for (let i = glyphs.length - 1; i >= 0; i--) if (this.usable(ctx, i)) reverseChain(ctx, i)
+          return
+        }
+        let i = 0
+        while (i < glyphs.length) {
+          const next = this.usable(ctx, i) ? this.applyAt(ctx, lookup, i) : -1
+          i = next > i ? next : i + 1
+        }
+      }
+
+      usable(ctx, i) {
+        const glyph = ctx.glyphs[i]
+        if (ctx.feature.applies && !ctx.feature.applies(glyph)) return false
+        return !this.ignored(glyph, ctx.lookup)
+      }
+
+      // Whether the lookup's flags skip this glyph.
+      ignored(glyph, lookup) {
+        const { flag } = lookup
+        if (!(flag & 0xff1e)) return false
+        const cls = this.glyphClass(glyph)
+        if (cls === BASE) return Boolean(flag & 2)
+        if (cls === LIGATURE) return Boolean(flag & 4)
+        if (cls !== MARK) return false
+        if (flag & 8) return true
+        if (flag & 0x10) return !this.markSets[lookup.markSet]?.has(glyph.g)
+        if (flag & 0xff00) return this.attachClasses.get(glyph.g) !== flag >> 8
+        return false
+      }
+
+      // Applies one lookup at position i. Returns the position after, or -1.
+      applyAt(ctx, lookup, i) {
+        const fns = ctx.kind === 'gsub' ? GSUB : GPOS
+        for (const sub of lookup.subtables) {
+          const next = fns[lookup.type]?.(ctx, sub, i) ?? -1
+          if (next >= 0) return next
+        }
+        return -1
+      }
+    }
+
+    class LayoutTable {
+      constructor(bytes, offset, extensionType) {
+        this.b = bytes
+        this.offset = offset
+        this.extensionType = extensionType
+        this.scriptList = offset + readU16(bytes, offset + 4)
+        this.featureList = offset + readU16(bytes, offset + 6)
+        this.lookupList = offset + readU16(bytes, offset + 8)
+        this.lookups = new Map()
+        this.cache = new Map()
+      }
+
+      tag(o) {
+        const b = this.b
+        return String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3])
+      }
+
+      // The first of `scripts` the font has, e.g. ['dev2', 'deva'].
+      script(scripts) {
+        const n = readU16(this.b, this.scriptList)
+        for (const wanted of scripts) {
+          for (let i = 0; i < n; i++) {
+            const r = this.scriptList + 2 + i * 6
+            if (this.tag(r) === wanted) return { tag: wanted, offset: this.scriptList + readU16(this.b, r + 4) }
+          }
+        }
+        return null
+      }
+
+      // Lookup indexes of a feature in the script's default language.
+      featureLookups(scripts, tag) {
+        const key = scripts.join() + '/' + tag
+        let found = this.cache.get(key)
+        if (found) return found
+        found = []
+        this.cache.set(key, found)
+        const script = this.script(scripts)
+        if (!script) return found
+        const b = this.b
+        const lang = readU16(b, script.offset)
+        if (!lang) return found
+        const sys = script.offset + lang
+        const required = readU16(b, sys + 2)
+        const count = readU16(b, sys + 4)
+        const features = []
+        for (let i = 0; i < count; i++) features.push(readU16(b, sys + 6 + i * 2))
+        const add = (f) => {
+          const table = this.featureList + readU16(b, this.featureList + 2 + f * 6 + 4)
+          const n = readU16(b, table + 2)
+          for (let i = 0; i < n; i++) found.push(readU16(b, table + 4 + i * 2))
+        }
+        for (const f of features) if (this.tag(this.featureList + 2 + f * 6) === tag) add(f)
+        if (required !== 0xffff && this.tag(this.featureList + 2 + required * 6) === tag) add(required)
+        return found
+      }
+
+      lookup(index) {
+        if (this.lookups.has(index)) return this.lookups.get(index)
+        const b = this.b
+        if (index >= readU16(b, this.lookupList)) return null
+        const o = this.lookupList + readU16(b, this.lookupList + 2 + index * 2)
+        let type = readU16(b, o)
+        const flag = readU16(b, o + 2)
+        const n = readU16(b, o + 4)
+        const subtables = []
+        for (let i = 0; i < n; i++) {
+          let s = o + readU16(b, o + 6 + i * 2)
+          if (readU16(b, o) === this.extensionType) {
+            type = readU16(b, s + 2)
+            s += readU32(b, s + 4)
+          }
+          subtables.push(new Subtable(b, s))
+        }
+        const lookup = { type, flag, subtables, markSet: flag & 0x10 ? readU16(b, o + 6 + n * 2) : 0, table: this }
+        this.lookups.set(index, lookup)
+        return lookup
+      }
+    }
+
+    // A lookup subtable with its coverage and class tables parsed when first
+    // used.
+    class Subtable {
+      constructor(b, o) {
+        this.b = b
+        this.o = o
+        this.format = readU16(b, o)
+        this.parsed = new Map()
+      }
+
+      u16(at) {
+        return readU16(this.b, this.o + at)
+      }
+
+      // The coverage table whose offset is stored at `at`.
+      coverage(at = 2) {
+        let c = this.parsed.get(at)
+        if (!c) {
+          c = readCoverage(this.b, this.o + this.u16(at))
+          this.parsed.set(at, c)
+        }
+        return c
+      }
+
+      classes(at) {
+        let c = this.parsed.get(at)
+        if (!c) {
+          c = this.u16(at) ? readClasses(this.b, this.o + this.u16(at)) : new Map()
+          this.parsed.set(at, c)
+        }
+        return c
+      }
+    }
+
+    function readCoverage(b, o) {
+      const map = new Map()
+      const n = readU16(b, o + 2)
+      if (readU16(b, o) === 1) {
+        for (let i = 0; i < n; i++) map.set(readU16(b, o + 4 + i * 2), i)
+      } else {
+        for (let i = 0; i < n; i++) {
+          const r = o + 4 + i * 6
+          const start = readU16(b, r)
+          const end = readU16(b, r + 2)
+          const first = readU16(b, r + 4)
+          for (let g = start; g <= end; g++) map.set(g, first + g - start)
+        }
+      }
+      return map
+    }
+
+    function readClasses(b, o) {
+      const map = new Map()
+      if (readU16(b, o) === 1) {
+        const start = readU16(b, o + 2)
+        const n = readU16(b, o + 4)
+        for (let i = 0; i < n; i++) map.set(start + i, readU16(b, o + 6 + i * 2))
+      } else {
+        const n = readU16(b, o + 2)
+        for (let i = 0; i < n; i++) {
+          const r = o + 4 + i * 6
+          const cls = readU16(b, r + 4)
+          for (let g = readU16(b, r); g <= readU16(b, r + 2); g++) map.set(g, cls)
+        }
+      }
+      return map
+    }
+
+    // Matching. Glyphs the lookup ignores are passed over, and invisible
+    // joiners too, unless they are what is asked for.
+
+    // 0: must match here; 1: pass over; 2: pass over if it doesn't match.
+    function skipping(ctx, glyph, context) {
+      if (ctx.layout.ignored(glyph, ctx.lookup)) return 1
+      if (glyph.ignorable && !glyph.substituted) {
+        const zwnjOk = ctx.kind === 'gpos' || (context && !ctx.feature.manualZwnj) || glyph.cp !== ZWNJ
+        const zwjOk = context || !ctx.feature.manualZwj || glyph.cp !== ZWJ
+        if (zwnjOk && zwjOk) return 2
+      }
+      return 0
+    }
+
+    // An invisible joiner between a mark and its letter.
+    const passedOver = (ctx, glyph) => glyph.ignorable && !glyph.substituted && !(ctx.feature.manualZwj && glyph.cp === ZWJ)
+
+    // The next glyph from `i` in a direction that `matches`, or -1. Without
+    // `matches`, any that isn't passed over.
+    function step(ctx, i, dir, matches, { context = false, masked = false, syllable } = {}) {
+      const { glyphs } = ctx
+      for (let j = i + dir; j >= 0 && j < glyphs.length && j < ctx.end; j += dir) {
+        const glyph = glyphs[j]
+        const skip = skipping(ctx, glyph, context)
+        if (skip === 1) continue
+        const ok =
+          (!masked || !ctx.feature.applies || ctx.feature.applies(glyph)) &&
+          (!syllable || glyph.syllable === syllable) &&
+          (matches ? matches(glyph) : skip === 0)
+        if (ok) return j
+        if (skip === 0) return -1
+      }
+      return -1
+    }
+
+    const syllableOf = (ctx, i) => (ctx.feature.perSyllable ? ctx.glyphs[i].syllable : undefined)
+
+    // Positions of an input sequence starting at i, or null.
+    function matchInput(ctx, i, count, matches) {
+      const positions = [i]
+      const syllable = syllableOf(ctx, i)
+      let j = i
+      for (let k = 1; k < count; k++) {
+        j = step(ctx, j, 1, (glyph) => matches(glyph, k), { masked: true, syllable })
+        if (j < 0) return null
+        positions.push(j)
+      }
+      return sameLigature(ctx, positions) ? positions : null
+    }
+
+    function matchAround(ctx, i, dir, count, matches) {
+      const syllable = syllableOf(ctx, Math.min(i, ctx.glyphs.length - 1))
+      let j = i
+      for (let k = 0; k < count; k++) {
+        j = step(ctx, j, dir, (glyph) => matches(glyph, k), { context: true, syllable })
+        if (j < 0) return false
+      }
+      return true
+    }
+
+    // GSUB
+
+    function replace(ctx, i, g) {
+      const glyph = ctx.glyphs[i]
+      glyph.g = g
+      glyph.substituted = true
+      return i + 1
+    }
+
+    const GSUB = {
+      1(ctx, s, i) {
+        const index = s.coverage().get(ctx.glyphs[i].g)
+        if (index === undefined) return -1
+        return replace(ctx, i, s.format === 1 ? (ctx.glyphs[i].g + s.u16(4)) & 0xffff : s.u16(6 + index * 2))
+      },
+
+      // One glyph to several.
+      2(ctx, s, i) {
+        const glyph = ctx.glyphs[i]
+        const index = s.coverage().get(glyph.g)
+        if (index === undefined) return -1
+        const seq = s.u16(6 + index * 2)
+        const n = s.u16(seq)
+        if (n === 1) return replace(ctx, i, s.u16(seq + 2))
+        const isLigature = ctx.layout.glyphClass(glyph) === LIGATURE
+        const out = []
+        for (let k = 0; k < n; k++) {
+          out.push({
+            ...glyph,
+            g: s.u16(seq + 2 + k * 2),
+            substituted: true,
+            multiplied: true,
+            // Marks can go to one of the parts.
+            ...(isLigature || glyph.lig ? {} : { comp: k }),
+            chars: k ? '' : glyph.chars,
+          })
+        }
+        ctx.glyphs.splice(i, 1, ...out)
+        if (ctx.end !== Infinity) ctx.end += n - 1
+        ctx.grew = (ctx.grew ?? 0) + n - 1
+        return i + n
+      },
+
+      // Alternates: the first one.
+      3(ctx, s, i) {
+        const index = s.coverage().get(ctx.glyphs[i].g)
+        if (index === undefined) return -1
+        const set = s.u16(6 + index * 2)
+        return s.u16(set) ? replace(ctx, i, s.u16(set + 2)) : -1
+      },
+
+      // Several glyphs to one.
+      4(ctx, s, i) {
+        const { glyphs, layout } = ctx
+        const index = s.coverage().get(glyphs[i].g)
+        if (index === undefined) return -1
+        const set = s.u16(6 + index * 2)
+        const n = s.u16(set)
+        for (let k = 0; k < n; k++) {
+          const lig = set + s.u16(set + 2 + k * 2)
+          const count = s.u16(lig + 2)
+          if (count === 1) return replace(ctx, i, s.u16(lig))
+          const positions = matchInput(ctx, i, count, (glyph, c) => glyph.g === s.u16(lig + 2 + c * 2))
+          if (!positions) continue
+          ligate(ctx, positions, s.u16(lig), layout)
+          return i + 1
+        }
+        return -1
+      },
+
+      5: context,
+      6: chainContext,
+    }
+
+    // Marks may only join a ligature with marks of the same letter (not one
+    // from the first and one from the second part of a ligature).
+    function sameLigature(ctx, positions) {
+      const first = ctx.glyphs[positions[0]]
+      const lig = first.lig ?? 0
+      const comp = first.isLig ? 0 : (first.comp ?? 0)
+      for (const p of positions.slice(1)) {
+        const glyph = ctx.glyphs[p]
+        const thisLig = glyph.lig ?? 0
+        const thisComp = glyph.isLig ? 0 : (glyph.comp ?? 0)
+        if (lig && comp) {
+          if (thisLig !== lig || thisComp !== comp) return false
+        } else if (thisLig && thisComp && thisLig !== lig) return false
+      }
+      return true
+    }
+
+    function ligate(ctx, positions, g, layout) {
+      const { glyphs } = ctx
+      const parts = positions.map((p) => glyphs[p])
+      const isMark = (glyph) => layout.glyphClass(glyph) === MARK
+      // Marks only: the result is a mark of the same letter.
+      const marksOnly = parts.every(isMark)
+      const baseWithMarks = !marksOnly && layout.glyphClass(parts[0]) === BASE && parts.slice(1).every(isMark)
+      const plain = marksOnly || baseWithMarks
+      const id = plain ? 0 : ++ligatureCounter
+      const count = (glyph) => (glyph.isLig ? glyph.comps : 1)
+      const total = parts.reduce((s, glyph) => s + count(glyph), 0)
+
+      let lastLig = parts[0].lig ?? 0
+      let lastCount = count(parts[0])
+      let soFar = lastCount
+      // Marks between the parts now belong to the ligature's components.
+      const retag = (from, to) => {
+        for (let j = from; j < to; j++) {
+          const mark = glyphs[j]
+          if (!id || !isMark(mark)) continue
+          const own = mark.lig === lastLig && mark.comp ? mark.comp : lastCount
+          mark.comp = soFar - lastCount + Math.min(own, lastCount)
+          mark.lig = id
+          mark.isLig = false
+        }
+      }
+      for (let k = 1; k < positions.length; k++) {
+        retag(positions[k - 1] + 1, positions[k])
+        lastLig = parts[k].lig ?? 0
+        lastCount = count(parts[k])
+        soFar += lastCount
+      }
+      if (id && lastLig) {
+        let j = positions.at(-1) + 1
+        while (j < glyphs.length && isMark(glyphs[j]) && glyphs[j].lig === lastLig && glyphs[j].comp) j++
+        retag(positions.at(-1) + 1, j)
+      }
+      const first = parts[0]
+      first.g = g
+      first.substituted = true
+      first.ligated = true
+      first.multiplied = false
+      first.chars = parts.map((glyph) => glyph.chars).join('')
+      if (id) Object.assign(first, { lig: id, isLig: true, comps: total, comp: 0 })
+      for (const p of positions.slice(1).reverse()) glyphs.splice(p, 1)
+      if (ctx.end !== Infinity) ctx.end -= positions.length - 1
+      ctx.grew = (ctx.grew ?? 0) - (positions.length - 1)
+    }
+
+    function reverseChain(ctx, i) {
+      for (const s of ctx.lookup.subtables) {
+        const index = s.coverage().get(ctx.glyphs[i].g)
+        if (index === undefined) continue
+        const before = s.u16(4)
+        const after = s.u16(6 + before * 2)
+        const out = 8 + (before + after) * 2
+        if (!matchAround(ctx, i, -1, before, (glyph, k) => s.coverage(6 + k * 2).has(glyph.g))) continue
+        if (!matchAround(ctx, i, 1, after, (glyph, k) => s.coverage(8 + before * 2 + k * 2).has(glyph.g))) continue
+        replace(ctx, i, s.u16(out + index * 2))
+        return
+      }
+    }
+
+    // Lookups that apply others where a sequence is found (GSUB 5 and 6,
+    // GPOS 7 and 8).
+
+    function context(ctx, s, i) {
+      const g = ctx.glyphs[i].g
+      if (s.format === 3) {
+        const n = s.u16(2)
+        if (!s.coverage(6).has(g)) return -1
+        const positions = matchInput(ctx, i, n, (glyph, k) => s.coverage(6 + k * 2).has(glyph.g))
+        return positions ? nested(ctx, positions, s, 6 + n * 2, s.u16(4)) : -1
+      }
+      const index = s.coverage().get(g)
+      if (index === undefined) return -1
+      const byClass = s.format === 2
+      const classes = byClass ? s.classes(4) : null
+      const valueOf = byClass ? (glyph) => classes.get(glyph.g) ?? 0 : (glyph) => glyph.g
+      const set = s.u16((byClass ? 8 : 6) + (byClass ? valueOf(ctx.glyphs[i]) : index) * 2)
+      if (!set) return -1
+      for (let r = 0; r < s.u16(set); r++) {
+        const rule = set + s.u16(set + 2 + r * 2)
+        const n = s.u16(rule)
+        const positions = matchInput(ctx, i, n, (glyph, k) => valueOf(glyph) === s.u16(rule + 2 + k * 2))
+        if (positions) return nested(ctx, positions, s, rule + 4 + (n - 1) * 2, s.u16(rule + 2))
+      }
+      return -1
+    }
+
+    function chainContext(ctx, s, i) {
+      const g = ctx.glyphs[i].g
+      const around = (positions, before, after) =>
+        matchAround(ctx, positions[0], -1, before.count, before.matches) && matchAround(ctx, positions.at(-1), 1, after.count, after.matches)
+
+      if (s.format === 3) {
+        const nb = s.u16(2)
+        const input = 4 + nb * 2
+        const n = s.u16(input)
+        const look = input + 2 + n * 2
+        const na = s.u16(look)
+        const records = look + 2 + na * 2
+        if (!n || !s.coverage(input + 2).has(g)) return -1
+        const positions = matchInput(ctx, i, n, (glyph, k) => s.coverage(input + 2 + k * 2).has(glyph.g))
+        if (!positions) return -1
+        const ok = around(
+          positions,
+          { count: nb, matches: (glyph, k) => s.coverage(4 + k * 2).has(glyph.g) },
+          { count: na, matches: (glyph, k) => s.coverage(look + 2 + k * 2).has(glyph.g) },
+        )
+        return ok ? nested(ctx, positions, s, records + 2, s.u16(records)) : -1
+      }
+
+      const index = s.coverage().get(g)
+      if (index === undefined) return -1
+      const byClass = s.format === 2
+      const value = (at) => (byClass ? (glyph) => s.classes(at).get(glyph.g) ?? 0 : (glyph) => glyph.g)
+      const [back, inp, ahead] = [value(4), value(6), value(8)]
+      const set = s.u16((byClass ? 12 : 6) + (byClass ? inp(ctx.glyphs[i]) : index) * 2)
+      if (!set) return -1
+      for (let r = 0; r < s.u16(set); r++) {
+        const rule = set + s.u16(set + 2 + r * 2)
+        const nb = s.u16(rule)
+        const input = rule + 2 + nb * 2
+        const n = s.u16(input)
+        const look = input + 2 + (n - 1) * 2
+        const na = s.u16(look)
+        const records = look + 2 + na * 2
+        const positions = matchInput(ctx, i, n, (glyph, k) => inp(glyph) === s.u16(input + k * 2))
+        if (!positions) continue
+        const ok = around(
+          positions,
+          { count: nb, matches: (glyph, k) => back(glyph) === s.u16(rule + 2 + k * 2) },
+          { count: na, matches: (glyph, k) => ahead(glyph) === s.u16(look + 2 + k * 2) },
+        )
+        if (ok) return nested(ctx, positions, s, records + 2, s.u16(records))
+      }
+      return -1
+    }
+
+    // Applies the lookups a matched sequence names, each at its position.
+    function nested(ctx, positions, s, at, count) {
+      if (ctx.depth >= MAX_DEPTH) return -1
+      let list = [...positions]
+      let end = list.at(-1) + 1
+      for (let k = 0; k < count; k++) {
+        const where = s.u16(at + k * 4)
+        const lookup = ctx.lookup.table.lookup(s.u16(at + k * 4 + 2))
+        if (where >= list.length || !lookup || list[where] >= ctx.glyphs.length) continue
+        const inner = { ...ctx, lookup, depth: ctx.depth + 1, grew: 0, end: Infinity }
+        if (ctx.layout.ignored(ctx.glyphs[list[where]], lookup)) continue
+        const before = ctx.glyphs.length
+        if (ctx.kind === 'gsub' && lookup.type === 8) reverseChain(inner, list[where])
+        else ctx.layout.applyAt(inner, lookup, list[where])
+        const delta = ctx.glyphs.length - before
+        if (!delta) continue
+        end += delta
+        if (end <= list[where]) end = list[where]
+        if (delta > 0) {
+          const added = Array.from({ length: delta }, (_, d) => list[where] + d + 1)
+          list = [...list.slice(0, where + 1), ...added, ...list.slice(where + 1).map((p) => p + delta)]
+        } else {
+          const removed = Math.min(-delta, list.length - where - 1)
+          list = [...list.slice(0, where + 1), ...list.slice(where + 1 + removed).map((p) => p + delta)]
+        }
+      }
+      return end
+    }
+
+    // GPOS
+
+    const VALUE_SIZE = Array.from({ length: 256 }, (_, f) => {
+      let n = 0
+      for (let bit = f; bit; bit >>= 1) n += bit & 1
+      return n * 2
+    })
+
+    function addValue(s, at, format, glyph) {
+      let o = s.o + at
+      const next = () => {
+        const v = readI16(s.b, o)
+        o += 2
+        return v
+      }
+      if (format & 1) glyph.dx += next()
+      if (format & 2) glyph.dy += next()
+      if (format & 4) glyph.adv += next()
+    }
+
+    function anchor(s, at) {
+      return { x: readI16(s.b, s.o + at + 2), y: readI16(s.b, s.o + at + 4) }
+    }
+
+    const GPOS = {
+      1(ctx, s, i) {
+        const glyph = ctx.glyphs[i]
+        const index = s.coverage().get(glyph.g)
+        if (index === undefined) return -1
+        const format = s.u16(4)
+        addValue(s, s.format === 1 ? 6 : 8 + index * VALUE_SIZE[format], format, glyph)
+        return i + 1
+      },
+
+      // Pairs (kerning).
+      2(ctx, s, i) {
+        const { glyphs } = ctx
+        const index = s.coverage().get(glyphs[i].g)
+        if (index === undefined) return -1
+        const j = step(ctx, i, 1)
+        if (j < 0) return -1
+        const f1 = s.u16(4)
+        const f2 = s.u16(6)
+        const size = VALUE_SIZE[f1] + VALUE_SIZE[f2]
+        let record = -1
+        if (s.format === 1) {
+          const set = s.u16(10 + index * 2)
+          let lo = 0
+          let hi = s.u16(set) - 1
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1
+            const at = set + 2 + mid * (2 + size)
+            const g = s.u16(at)
+            if (g === glyphs[j].g) {
+              record = at + 2
+              break
+            }
+            if (g < glyphs[j].g) lo = mid + 1
+            else hi = mid - 1
+          }
+          if (record < 0) return -1
+        } else {
+          const c1 = s.classes(8).get(glyphs[i].g) ?? 0
+          const c2 = s.classes(10).get(glyphs[j].g) ?? 0
+          if (c1 >= s.u16(12) || c2 >= s.u16(14)) return -1
+          record = 16 + (c1 * s.u16(14) + c2) * size
+        }
+        addValue(s, record, f1, glyphs[i])
+        addValue(s, record + VALUE_SIZE[f1], f2, glyphs[j])
+        return f2 ? j + 1 : j
+      },
+
+      // Cursive joining: the exit point of one letter meets the entry point of
+      // the next.
+      3(ctx, s, i) {
+        const { glyphs } = ctx
+        const entryOf = (glyph) => {
+          const index = s.coverage().get(glyph.g)
+          const at = index === undefined ? 0 : s.u16(6 + index * 4)
+          return at ? anchor(s, at) : null
+        }
+        const exitOf = (glyph) => {
+          const index = s.coverage().get(glyph.g)
+          const at = index === undefined ? 0 : s.u16(8 + index * 4)
+          return at ? anchor(s, at) : null
+        }
+        const entry = entryOf(glyphs[i])
+        if (!entry) return -1
+        const j = step(ctx, i, -1)
+        if (j < 0) return -1
+        const exit = exitOf(glyphs[j])
+        if (!exit) return -1
+        const prev = glyphs[j]
+        const cur = glyphs[i]
+        if (ctx.layout.rtl) {
+          const d = exit.x + prev.dx
+          prev.adv -= d
+          prev.dx -= d
+          cur.adv = entry.x + cur.dx
+        } else {
+          prev.adv = exit.x + prev.dx
+          const d = entry.x + cur.dx
+          cur.adv -= d
+          cur.dx -= d
+        }
+        // Which of the two moves up or down (lookup flag: right to left).
+        let child = j
+        let parent = i
+        let y = entry.y - exit.y
+        if (!(ctx.lookup.flag & 1)) {
+          child = i
+          parent = j
+          y = -y
+        }
+        // Don't close a circle.
+        for (let p = glyphs[parent], n = 0; p?.cursive && n < 64; n++) {
+          if (p.cursive === glyphs[child]) {
+            p.cursive = null
+            break
+          }
+          p = p.cursive
+        }
+        glyphs[child].cursive = glyphs[parent]
+        glyphs[child].dy = y
+        return i + 1
+      },
+
+      // A mark on a letter.
+      4(ctx, s, i) {
+        const { glyphs, layout } = ctx
+        const markIndex = s.coverage(2).get(glyphs[i].g)
+        if (markIndex === undefined) return -1
+        let j = i - 1
+        for (; j >= 0; j--) {
+          const glyph = glyphs[j]
+          if (layout.glyphClass(glyph) === MARK) continue
+          if (passedOver(ctx, glyph)) continue
+          // Of a letter that became several glyphs, the first.
+          if (glyph.multiplied && glyph.comp && j > 0 && glyphs[j - 1].multiplied && glyphs[j - 1].cluster === glyph.cluster && glyphs[j - 1].comp === glyph.comp - 1 && !s.coverage(4).has(glyph.g)) continue
+          break
+        }
+        if (j < 0) return -1
+        const baseIndex = s.coverage(4).get(glyphs[j].g)
+        if (baseIndex === undefined) return -1
+        return attach(ctx, s, i, j, markIndex, s.u16(10), baseIndex)
+      },
+
+      // A mark on a ligature: on the part it was typed after.
+      5(ctx, s, i) {
+        const { glyphs, layout } = ctx
+        const markIndex = s.coverage(2).get(glyphs[i].g)
+        if (markIndex === undefined) return -1
+        let j = i - 1
+        while (j >= 0 && (layout.glyphClass(glyphs[j]) === MARK || passedOver(ctx, glyphs[j]))) j--
+        if (j < 0) return -1
+        const ligIndex = s.coverage(4).get(glyphs[j].g)
+        if (ligIndex === undefined) return -1
+        const array = s.u16(10)
+        const lig = array + s.u16(array + 2 + ligIndex * 2)
+        const parts = s.u16(lig)
+        if (!parts) return -1
+        const mark = glyphs[i]
+        const part = glyphs[j].lig && glyphs[j].lig === mark.lig && mark.comp > 0 ? Math.min(parts, mark.comp) - 1 : parts - 1
+        return attach(ctx, s, i, j, markIndex, lig, part)
+      },
+
+      // A mark on another mark.
+      6(ctx, s, i) {
+        const { glyphs, layout } = ctx
+        const mark = glyphs[i]
+        const markIndex = s.coverage(2).get(mark.g)
+        if (markIndex === undefined) return -1
+        const plain = { ...ctx, lookup: { ...ctx.lookup, flag: ctx.lookup.flag & ~0xe } }
+        const j = step(plain, i, -1)
+        if (j < 0 || layout.glyphClass(glyphs[j]) !== MARK) return -1
+        const other = glyphs[j]
+        const [id1, id2] = [mark.lig ?? 0, other.lig ?? 0]
+        const [c1, c2] = [mark.isLig ? 0 : (mark.comp ?? 0), other.isLig ? 0 : (other.comp ?? 0)]
+        const good = id1 === id2 ? !id1 || c1 === c2 : (id1 && !c1) || (id2 && !c2)
+        if (!good) return -1
+        const index = s.coverage(4).get(other.g)
+        if (index === undefined) return -1
+        return attach(ctx, s, i, j, markIndex, s.u16(10), index)
+      },
+
+      7: context,
+      8: chainContext,
+    }
+
+    function attach(ctx, s, i, j, markIndex, matrix, row) {
+      const classes = s.u16(6)
+      const marks = s.u16(8)
+      const cls = s.u16(marks + 2 + markIndex * 4)
+      const at = s.u16(matrix + 2 + (row * classes + cls) * 2)
+      if (!at) return -1
+      const base = anchor(s, matrix + at)
+      const own = anchor(s, marks + s.u16(marks + 4 + markIndex * 4))
+      const mark = ctx.glyphs[i]
+      mark.dx = base.x - own.x
+      mark.dy = base.y - own.y
+      mark.attached = ctx.glyphs[j]
+      return i + 1
+    }
+
+    // After GPOS: marks are placed relative to where the glyph they sit on is
+    // drawn, and joined letters follow each other up and down.
+    function settlePositions(glyphs, rtl) {
+      const index = new Map(glyphs.map((glyph, i) => [glyph, i]))
+      const done = new Set()
+      const settle = (glyph, depth = 0) => {
+        if (done.has(glyph) || depth > 64) return
+        done.add(glyph)
+        if (glyph.cursive) {
+          settle(glyph.cursive, depth + 1)
+          glyph.dy += glyph.cursive.dy
+        }
+        if (glyph.attached) {
+          settle(glyph.attached, depth + 1)
+          const i = index.get(glyph)
+          const j = index.get(glyph.attached)
+          if (j === undefined) return
+          glyph.dx += glyph.attached.dx
+          glyph.dy += glyph.attached.dy
+          if (rtl) for (let k = j + 1; k <= i; k++) glyph.dx += glyphs[k].adv
+          else for (let k = j; k < i; k++) glyph.dx -= glyphs[k].adv
+        }
+      }
+      for (const glyph of glyphs) settle(glyph)
+    }
+  }
+
+  // pdf/src/fonts/indic.js
+  __defs["pdf/src/fonts/indic.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "INDIC_SCRIPTS": { enumerable: true, get: () => INDIC_SCRIPTS },
+      "shapeIndic": { enumerable: true, get: () => shapeIndic },
+    })
+    // The scripts of India: Devanagari, Bengali, Gurmukhi, Gujarati, Odia,
+    // Tamil, Telugu, Kannada and Malayalam. Characters are typed in the order
+    // they are spoken; here each syllable is put in the order it is written
+    // (a vowel sign typed after its consonant can stand before it, an r before
+    // a group of consonants becomes a hook above it), with the font's features
+    // applied in between, following the OpenType specification for these
+    // scripts and what HarfBuzz does with it.
+
+    // virama; whether r + virama forms a hook (reph) by itself, needs a joiner
+    // or is a separate character; where the reph ends up; which consonants
+    // change below a base without a feature naming them.
+    const INDIC_SCRIPTS = {
+      deva: { block: 0x0900, virama: 0x094d, reph: 'implicit', rephAt: 'beforePost', blwf: 'preAndPost' },
+      beng: { block: 0x0980, virama: 0x09cd, reph: 'implicit', rephAt: 'afterSub', blwf: 'preAndPost' },
+      guru: { block: 0x0a00, virama: 0x0a4d, reph: 'implicit', rephAt: 'beforeSub', blwf: 'preAndPost' },
+      gujr: { block: 0x0a80, virama: 0x0acd, reph: 'implicit', rephAt: 'beforePost', blwf: 'preAndPost' },
+      orya: { block: 0x0b00, virama: 0x0b4d, reph: 'implicit', rephAt: 'afterMain', blwf: 'preAndPost' },
+      taml: { block: 0x0b80, virama: 0x0bcd, reph: 'implicit', rephAt: 'afterPost', blwf: 'preAndPost' },
+      telu: { block: 0x0c00, virama: 0x0c4d, reph: 'explicit', rephAt: 'afterPost', blwf: 'postOnly' },
+      knda: { block: 0x0c80, virama: 0x0ccd, reph: 'implicit', rephAt: 'afterPost', blwf: 'postOnly' },
+      mlym: { block: 0x0d00, virama: 0x0d4d, reph: 'logRepha', rephAt: 'afterMain', blwf: 'preAndPost' },
+    }
+
+    // Positions in a syllable, in the order they are written.
+    const P = {
+      START: 0, RA_TO_REPH: 1, PRE_M: 2, PRE_C: 3, BASE: 4, AFTER_MAIN: 5, ABOVE_C: 6, BEFORE_SUB: 7, BELOW_C: 8, AFTER_SUB: 9, BEFORE_POST: 10, POST_C: 11, AFTER_POST: 12, SMVD: 13, END: 14,
+    }
+    const REPH_AT = { afterMain: P.AFTER_MAIN, beforeSub: P.BEFORE_SUB, afterSub: P.AFTER_SUB, beforePost: P.BEFORE_POST, afterPost: P.AFTER_POST }
+
+    // Where vowel signs go when they are written after the base: [right, top,
+    // bottom] by script.
+    const MATRA_AT = {
+      deva: [P.AFTER_SUB, P.AFTER_SUB, P.AFTER_SUB],
+      beng: [P.AFTER_POST, P.AFTER_SUB, P.AFTER_SUB],
+      guru: [P.AFTER_POST, P.AFTER_POST, P.AFTER_POST],
+      gujr: [P.AFTER_POST, P.AFTER_SUB, P.AFTER_POST],
+      orya: [P.AFTER_POST, P.AFTER_MAIN, P.AFTER_SUB],
+      taml: [P.AFTER_POST, P.AFTER_SUB, P.AFTER_POST],
+      telu: [P.AFTER_SUB, P.BEFORE_SUB, P.BEFORE_SUB],
+      knda: [P.AFTER_SUB, P.BEFORE_SUB, P.BEFORE_SUB],
+      mlym: [P.AFTER_POST, P.AFTER_SUB, P.AFTER_POST],
+    }
+
+    const set = (text) => new Set(text.split(' ').flatMap((part) => {
+      const [a, b = a] = part.split('-').map((x) => parseInt(x, 16))
+      return Array.from({ length: b - a + 1 }, (_, i) => a + i)
+    }))
+
+    // Vowel signs by where they are drawn; the rest of the signs go right.
+    const LEFT = set('093f 094e 09bf 09c7-09c8 0a3f 0abf 0b47 0bc6-0bc8 0d46-0d48')
+    const TOP = set('0945-0948 0955 093a 0a47-0a48 0a4b-0a4c 0a70-0a71 0ac5 0ac7-0ac8 0b3f 0b56 0bc0 0bcd 0c3e-0c40 0c46-0c48 0c4a-0c4c 0c55 0cbf 0cc6 0ccc 0d4e')
+    const BOTTOM = set('0941-0944 0956-0957 0962-0963 09c1-09c4 09e2-09e3 0a41-0a42 0ac1-0ac4 0ae2-0ae3 0b41-0b44 0b62-0b63 0c56 0c62-0c63 0ce2-0ce3 0d43-0d44 0d62-0d63')
+    // Signs made of several parts, which come apart.
+    const SPLIT = {
+      0x09cb: [0x09c7, 0x09be], 0x09cc: [0x09c7, 0x09d7],
+      0x0b48: [0x0b47, 0x0b56], 0x0b4b: [0x0b47, 0x0b3e], 0x0b4c: [0x0b47, 0x0b57],
+      0x0bca: [0x0bc6, 0x0bbe], 0x0bcb: [0x0bc7, 0x0bbe], 0x0bcc: [0x0bc6, 0x0bd7],
+      0x0c48: [0x0c46, 0x0c56],
+      0x0cc0: [0x0cbf, 0x0cd5], 0x0cc7: [0x0cc6, 0x0cd5], 0x0cc8: [0x0cc6, 0x0cd6], 0x0cca: [0x0cc6, 0x0cc2], 0x0ccb: [0x0cc6, 0x0cc2, 0x0cd5],
+      0x0d4a: [0x0d46, 0x0d3e], 0x0d4b: [0x0d47, 0x0d3e], 0x0d4c: [0x0d46, 0x0d57],
+    }
+
+    // What a character is: C consonant, R the letter ra, V independent vowel,
+    // N nukta, H virama, M vowel sign, S sign above or after (anusvara...),
+    // J joiner, Z non-joiner, X anything else, F a repha of its own, D dotted
+    // circle or placeholder.
+    function category(cp, script) {
+      if (cp === 0x200d) return 'J'
+      if (cp === 0x200c) return 'Z'
+      if (cp === 0x25cc || cp === 0x00a0 || cp === 0x00d7 || (cp >= 0x2010 && cp <= 0x2014)) return 'D'
+      if (cp >= 0x1cd0 && cp <= 0x1cff) return 'S'
+      if (cp >= 0xa8e0 && cp <= 0xa8f1) return 'S'
+      const o = cp - script.block
+      if (o < 0 || o > 0x7f) return 'X'
+      if (cp === script.virama) return 'H'
+      if (cp === 0x0d4e) return 'F'
+      if (cp === 0x0a70 || cp === 0x0a71) return 'S'
+      if (cp === 0x0a75) return 'M'
+      if (o === 0x3c || cp === 0x0afd || cp === 0x0afe || cp === 0x0aff) return 'N'
+      if (o <= 0x03 || (cp >= 0x0afa && cp <= 0x0afc)) return cp === 0x0980 || cp === 0x0c80 ? 'D' : 'S'
+      if (o === 0x30 || cp === 0x09f0) return 'R'
+      if (o >= 0x15 && o <= 0x39) return 'C'
+      if (o >= 0x58 && o <= 0x5f) return 'C'
+      if (cp >= 0x0978 && cp <= 0x097f) return 'C'
+      if (cp === 0x09f1 || cp === 0x0af9 || cp === 0x0b71 || cp === 0x0cde) return 'C'
+      if (cp >= 0x0d7a && cp <= 0x0d7f) return 'C'
+      if ((o >= 0x04 && o <= 0x14) || o === 0x60 || o === 0x61 || (cp >= 0x0972 && cp <= 0x0977) || cp === 0x0a72 || cp === 0x0a73) return 'V'
+      if ((o >= 0x3e && o <= 0x4c) || (o >= 0x55 && o <= 0x57) || o === 0x62 || o === 0x63 || cp === 0x093a || cp === 0x093b || cp === 0x094e || cp === 0x094f) return 'M'
+      if (cp >= 0x0951 && cp <= 0x0954) return 'S'
+      if (o >= 0x66 && o <= 0x6f) return 'D'
+      return 'X'
+    }
+
+    // One syllable, as the categories of its characters. Longest first.
+    const CONSONANT = '[CR]'
+    const JOINER = '[JZ]'
+    const N = `(?:(?:${JOINER}?N)?)`
+    const HALANT_GROUP = `(?:${JOINER}?H(?:JN?)?)`
+    const FINAL_HALANT = `(?:${HALANT_GROUP}|HZ)`
+    const MATRA = `(?:${JOINER}*(?:M|SM)N?H?)`
+    const TAIL = `(?:${JOINER}?SN?S*Z?)?`
+    const HALANT_OR_MATRA = `(?:${FINAL_HALANT}|(?:${HALANT_GROUP}N?)?${MATRA}{0,4})`
+    const CN = `(?:${CONSONANT}J?${N})`
+    const REPH = '(?:RH|F)'
+    const SYLLABLE = new RegExp(
+      [
+        `(?:F)?(?:${CN}${HALANT_GROUP}){0,4}${CN}${HALANT_OR_MATRA}${TAIL}`,
+        `${REPH}?V${N}(?:J|(?:${HALANT_GROUP}${CN}){0,4}${HALANT_OR_MATRA}${TAIL})`,
+        `${REPH}?D${N}(?:${HALANT_GROUP}${CN}){0,4}${HALANT_OR_MATRA}${TAIL}`,
+        '[\\s\\S]',
+      ].join('|'),
+      'y',
+    )
+
+    /**
+     * Reorders and substitutes the glyphs of a run in place. tags: the
+     * script's OpenType tags; chosen: the one the font has (the older ones
+     * expect another order); gsub(features): applies features to the run.
+     */
+    function shapeIndic(font, glyphs, tags, chosen, gsub) {
+      const script = INDIC_SCRIPTS[tags[1]]
+      const name = tags[1]
+      const oldSpec = chosen === tags[1]
+      const layout = font.layout
+      split(font, glyphs)
+      for (const glyph of glyphs) glyph.cat = category(glyph.cp, script)
+
+      // Syllables.
+      const cats = glyphs.map((glyph) => glyph.cat).join('')
+      let serial = 0
+      for (let at = 0; at < cats.length; ) {
+        SYLLABLE.lastIndex = at
+        const length = Math.max(1, SYLLABLE.exec(cats)?.[0].length ?? 1)
+        serial++
+        for (let i = at; i < at + length; i++) glyphs[i].syllable = serial
+        glyphs[at].wordStart = at === 0 || !/[\p{Cf}\p{L}\p{M}]/u.test(String.fromCodePoint(glyphs[at - 1].cp))
+        at += length
+      }
+
+      gsub(['locl', 'ccmp'])
+      eachSyllable(glyphs, (part) => reorderFirst(part, { font, layout, script, name, tags, oldSpec }))
+
+      const manual = { manualZwnj: true, manualZwj: true, perSyllable: true }
+      const basic = (tag, applies) => gsub([{ tag, ...(applies ? { applies } : {}), ...manual }])
+      basic('nukt')
+      basic('akhn')
+      for (const tag of ['rphf', 'rkrf', 'pref', 'blwf', 'abvf', 'half', 'pstf']) basic(tag, tag === 'rkrf' ? null : (glyph) => glyph.features?.has(tag))
+      basic('vatu')
+      basic('cjct')
+
+      eachSyllable(glyphs, (part) => reorderLast(part, { font, layout, script, name, oldSpec }))
+      gsub([
+        { tag: 'init', applies: (glyph) => glyph.features?.has('init'), ...manual },
+        ...['pres', 'abvs', 'blws', 'psts', 'haln'].map((tag) => ({ tag, ...manual })),
+        ...['calt', 'clig', 'rclt'].map((tag) => ({ tag })),
+      ])
+    }
+
+    // Vowel signs written on both sides of a consonant become two characters.
+    function split(font, glyphs) {
+      for (let i = glyphs.length - 1; i >= 0; i--) {
+        const parts = SPLIT[glyphs[i].cp]
+        if (!parts || !parts.every((cp) => font.hasGlyph(String.fromCodePoint(cp)))) continue
+        glyphs.splice(i, 1, ...parts.map((cp) => ({ ...glyphs[i], cp, g: font.gid(cp) })))
+      }
+    }
+
+    // Runs fn(list) on each syllable's glyphs; fn changes the list.
+    function eachSyllable(glyphs, fn) {
+      const out = []
+      for (let i = 0; i < glyphs.length; ) {
+        let end = i + 1
+        while (end < glyphs.length && glyphs[end].syllable === glyphs[i].syllable) end++
+        const part = glyphs.slice(i, end)
+        fn(part)
+        out.push(...part)
+        i = end
+      }
+      glyphs.splice(0, glyphs.length, ...out)
+    }
+
+    const isConsonant = (glyph) => !glyph.ligated && (glyph.cat === 'C' || glyph.cat === 'R' || glyph.cat === 'V' || glyph.cat === 'D')
+    const isJoiner = (glyph) => glyph.cat === 'J' || glyph.cat === 'Z'
+    const isHalant = (glyph) => glyph.cat === 'H' && !glyph.ligated
+
+    // Whether a feature turns these characters into something else.
+    function wouldSubstitute({ layout, tags, font }, tag, cps) {
+      const glyphs = cps.map((cp) => ({ g: font.gid(cp), cp, syllable: 1 }))
+      const before = glyphs.map((glyph) => glyph.g).join()
+      layout.apply('gsub', glyphs, tags, [{ tag, manualZwnj: true, manualZwj: true }])
+      return glyphs.map((glyph) => glyph.g).join() !== before
+    }
+
+    // Where a consonant goes when it isn't the base, asked from the font.
+    const positions = new WeakMap()
+    function consonantPosition(env, cp) {
+      let known = positions.get(env.font)
+      if (!known) positions.set(env.font, (known = new Map()))
+      const key = `${env.oldSpec}:${cp}`
+      let at = known.get(key)
+      if (at === undefined) {
+        const h = env.script.virama
+        const test = (tag) => wouldSubstitute(env, tag, [h, cp]) || wouldSubstitute(env, tag, [cp, h])
+        at = test('blwf') || test('vatu') ? P.BELOW_C : test('pstf') || test('pref') ? P.POST_C : P.BASE
+        known.set(key, at)
+      }
+      return at
+    }
+
+    function reorderFirst(part, env) {
+      const { script, name, oldSpec } = env
+      if (!part.some((glyph) => 'CRVDF'.includes(glyph.cat)) && part.length === 1) return
+      const vowel = part.some((glyph) => 'CRVD'.includes(glyph.cat))
+      if (!vowel) return
+
+      for (const glyph of part) {
+        glyph.features = new Set()
+        const { cat, cp } = glyph
+        if (cat === 'C' || cat === 'R') glyph.pos = consonantPosition(env, cp)
+        else if (cat === 'V' || cat === 'D') glyph.pos = P.BASE
+        else if (cat === 'F') glyph.pos = P.RA_TO_REPH
+        else if (cat === 'S') glyph.pos = P.SMVD
+        else if (cat === 'M') {
+          const [right, top, bottom] = MATRA_AT[name]
+          glyph.pos = LEFT.has(cp) ? P.PRE_M : TOP.has(cp) ? top : BOTTOM.has(cp) ? bottom : right
+          if (glyph.pos === right && ((name === 'telu' && cp <= 0x0c42) || (name === 'knda' && cp < 0x0cc3))) glyph.pos = P.BEFORE_SUB
+        } else glyph.pos = P.END
+      }
+
+      // The base consonant: the last one that isn't written below or after.
+      let start = 0
+      let base = part.length
+      let hasReph = false
+      const end = part.length
+      let limit = 0
+      if (part.length >= 3 && script.reph !== 'logRepha' && part[0].cat === 'R' && part[1].cat === 'H') {
+        const ok = script.reph === 'implicit' ? !isJoiner(part[2]) : part[2].cat === 'J'
+        const test = [part[0].cp, part[1].cp]
+        if (ok && (wouldSubstitute(env, 'rphf', test) || (script.reph === 'explicit' && wouldSubstitute(env, 'rphf', [...test, 0x200d])))) {
+          limit = script.reph === 'explicit' ? 3 : 2
+          while (limit < end && isJoiner(part[limit])) limit++
+          base = 0
+          hasReph = true
+        }
+      } else if (script.reph === 'logRepha' && part[0].cat === 'F') {
+        limit = 1
+        while (limit < end && isJoiner(part[limit])) limit++
+        base = 0
+        hasReph = true
+      }
+      {
+        let seenBelow = false
+        let i = end
+        do {
+          i--
+          if (isConsonant(part[i])) {
+            if (part[i].pos !== P.BELOW_C && (part[i].pos !== P.POST_C || seenBelow)) {
+              base = i
+              break
+            }
+            if (part[i].pos === P.BELOW_C) seenBelow = true
+            base = i
+          } else if (start < i && part[i].cat === 'J' && part[i - 1].cat === 'H') break
+        } while (i > limit)
+      }
+      if (hasReph && base === 0 && limit - base <= 2) hasReph = false
+
+      // Consonants before the base.
+      for (let i = start; i < base; i++) part[i].pos = Math.min(P.PRE_C, part[i].pos)
+      if (base < end) part[base].pos = P.BASE
+      if (hasReph) part[0].pos = P.RA_TO_REPH
+
+      // Old fonts want the virama after the last consonant, not the first.
+      if (oldSpec) {
+        const disallowDouble = name === 'knda'
+        for (let i = base + 1; i < end; i++) {
+          if (part[i].cat !== 'H') continue
+          let j = end - 1
+          for (; j > i; j--) if (isConsonant(part[j]) || (disallowDouble && part[j].cat === 'H')) break
+          if (part[j].cat !== 'H' && j > i) {
+            const [virama] = part.splice(i, 1)
+            part.splice(j, 0, virama)
+          }
+          break
+        }
+      }
+
+      // Signs go with the letter before them.
+      let last = P.START
+      for (let i = start; i < end; i++) {
+        const glyph = part[i]
+        if (isJoiner(glyph) || glyph.cat === 'N' || glyph.cat === 'H') {
+          glyph.pos = last
+          if (glyph.cat === 'H' && glyph.pos === P.PRE_M) {
+            for (let j = i; j > start; j--) {
+              if (part[j - 1].pos !== P.PRE_M) {
+                glyph.pos = part[j - 1].pos
+                break
+              }
+            }
+          }
+        } else if (glyph.pos !== P.SMVD) last = glyph.pos
+      }
+      // What is between two consonants after the base goes with the later one.
+      last = base
+      for (let i = base + 1; i < end; i++) {
+        if (isConsonant(part[i])) {
+          for (let j = last + 1; j < i; j++) if (part[j].pos < P.SMVD) part[j].pos = part[i].pos
+          last = i
+        } else if (part[i].cat === 'M') last = i
+      }
+
+      const baseGlyph = part[base]
+      const sorted = part.map((glyph, i) => ({ glyph, i })).sort((a, b) => a.glyph.pos - b.glyph.pos || a.i - b.i)
+      part.splice(0, part.length, ...sorted.map((x) => x.glyph))
+      base = baseGlyph ? part.indexOf(baseGlyph) : end
+      // Several signs on the left: the last one typed comes first.
+      const firstLeft = part.findIndex((glyph) => glyph.pos === P.PRE_M)
+      if (firstLeft >= 0) {
+        let lastLeft = firstLeft
+        while (part[lastLeft + 1]?.pos === P.PRE_M) lastLeft++
+        if (lastLeft > firstLeft) {
+          const groups = []
+          for (const glyph of part.slice(firstLeft, lastLeft + 1)) {
+            if (glyph.cat === 'M' || !groups.length) groups.push([glyph])
+            else groups.at(-1).push(glyph)
+          }
+          part.splice(firstLeft, lastLeft - firstLeft + 1, ...groups.reverse().flat())
+        }
+      }
+
+      // Which features each glyph is a candidate for.
+      const give = (i, ...tags) => tags.forEach((tag) => part[i].features.add(tag))
+      for (let i = 0; i < end && part[i].pos === P.RA_TO_REPH; i++) give(i, 'rphf')
+      for (let i = 0; i < base; i++) {
+        give(i, 'half')
+        if (!oldSpec && script.blwf === 'preAndPost') give(i, 'blwf')
+      }
+      for (let i = base + 1; i < end; i++) give(i, 'abvf', 'blwf', 'pstf')
+
+      if (oldSpec && name === 'deva') {
+        // Old Devanagari fonts: ra below, except before a joiner.
+        for (let i = 0; i + 1 < base; i++) {
+          if (part[i].cat === 'R' && part[i + 1].cat === 'H' && (i + 2 === base || part[i + 2].cat !== 'J')) {
+            give(i, 'blwf')
+            give(i + 1, 'blwf')
+          }
+        }
+      }
+      if (base + 2 < end) {
+        for (let i = base + 1; i + 1 < end; i++) {
+          if (wouldSubstitute(env, 'pref', [part[i].cp, part[i + 1].cp])) {
+            give(i, 'pref')
+            give(i + 1, 'pref')
+            break
+          }
+        }
+      }
+      // A non-joiner stops the consonant before it from taking its half form.
+      for (let i = 1; i < end; i++) {
+        if (!isJoiner(part[i])) continue
+        const nonJoiner = part[i].cat === 'Z'
+        let j = i
+        do {
+          j--
+          if (nonJoiner) part[j].features.delete('half')
+        } while (j > 0 && !isConsonant(part[j]))
+      }
+    }
+
+    function reorderLast(part, env) {
+      const { script, name } = env
+      if (!part[0].features) return
+      const wordStart = part.some((glyph) => glyph.wordStart)
+      // A virama that became part of something else, then came back.
+      const viramaGlyph = env.font.gid(script.virama)
+      for (const glyph of part) {
+        if (glyph.g === viramaGlyph && glyph.ligated && glyph.multiplied) {
+          glyph.cat = 'H'
+          glyph.ligated = false
+          glyph.multiplied = false
+        }
+      }
+      const end = part.length
+      const start = 0
+      let tryPref = part.some((glyph) => glyph.features.has('pref'))
+      const didLigate = (glyph) => glyph.ligated && !glyph.multiplied
+
+      let base = 0
+      for (; base < end; base++) {
+        if (part[base].pos < P.BASE) continue
+        if (tryPref && base + 1 < end) {
+          for (let i = base + 1; i < end; i++) {
+            if (!part[i].features.has('pref')) continue
+            if (!(part[i].substituted && didLigate(part[i]))) {
+              // The font didn't use it: the consonant is the base after all.
+              base = i
+              while (base < end && isHalant(part[base])) base++
+              if (base < end) part[base].pos = P.BASE
+              tryPref = false
+            }
+            break
+          }
+          if (base === end) break
+        }
+        if (name === 'mlym') {
+          for (let i = base + 1; i < end; i++) {
+            while (i < end && isJoiner(part[i])) i++
+            if (i === end || !isHalant(part[i])) break
+            i++
+            while (i < end && isJoiner(part[i])) i++
+            if (i < end && isConsonant(part[i]) && part[i].pos === P.BELOW_C) {
+              base = i
+              part[base].pos = P.BASE
+            }
+          }
+        }
+        if (start < base && part[base].pos > P.BASE) base--
+        break
+      }
+      if (base === end && start < base && part[base - 1].cat === 'J') base--
+      if (base < end) while (start < base && (part[base].cat === 'N' || part[base].cat === 'H')) base--
+
+      // Vowel signs on the left: next to the base, after the last half form.
+      if (start + 1 < end && start < base) {
+        let to = base === end ? base - 2 : base - 1
+        if (name !== 'mlym' && name !== 'taml') {
+          for (;;) {
+            while (to > start && !(part[to].cat === 'M' || part[to].cat === 'H')) to--
+            if (isHalant(part[to]) && part[to].pos !== P.PRE_M) {
+              // Not when a joiner or non-joiner follows the virama.
+              if (to + 1 < end) {
+                if (part[to + 1].cat === 'J') {
+                  if (to > start) {
+                    to--
+                    continue
+                  }
+                }
+                if (part[to + 1].cat === 'Z') to++
+              }
+            } else to = start
+            break
+          }
+        }
+        if (start < to && part[to].pos !== P.PRE_M) {
+          for (let i = to; i > start; i--) {
+            if (part[i - 1].pos === P.PRE_M) {
+              const from = i - 1
+              if (from < base && base <= to) base--
+              const [sign] = part.splice(from, 1)
+              part.splice(to, 0, sign)
+              to--
+            }
+          }
+        }
+      }
+
+      // The reph, to its place after the base.
+      if (start + 1 < end && part[start].pos === P.RA_TO_REPH && (part[start].cat === 'F') !== didLigate(part[start])) {
+        let to = -1
+        const rephPos = REPH_AT[script.rephAt]
+        const afterFirstVirama = () => {
+          let i = start + 1
+          while (i < base && !isHalant(part[i])) i++
+          if (i < base && isHalant(part[i])) {
+            if (i + 1 < base && isJoiner(part[i + 1])) i++
+            return i
+          }
+          return -1
+        }
+        if (rephPos !== P.AFTER_POST) to = afterFirstVirama()
+        if (to < 0 && rephPos === P.AFTER_MAIN) {
+          to = base
+          while (to + 1 < end && part[to + 1].pos <= P.AFTER_MAIN) to++
+          if (to >= end) to = -1
+        }
+        if (to < 0 && rephPos === P.AFTER_SUB) {
+          to = base
+          while (to + 1 < end && ![P.POST_C, P.AFTER_POST, P.SMVD].includes(part[to + 1].pos)) to++
+          if (to >= end) to = -1
+        }
+        if (to < 0) to = afterFirstVirama()
+        if (to < 0) {
+          to = end - 1
+          while (to > start && part[to].pos === P.SMVD) to--
+          // Before a virama at the end, unless it is after a vowel sign.
+          if (isHalant(part[to])) for (let i = base + 1; i < to; i++) if (part[i].cat === 'M') to--
+        }
+        const [reph] = part.splice(start, 1)
+        part.splice(to, 0, reph)
+        if (start < base && base <= to) base--
+      }
+
+      // A ra written before the base (Malayalam, Telugu).
+      if (tryPref && base + 1 < end) {
+        for (let i = base + 1; i < end; i++) {
+          if (!part[i].features.has('pref')) continue
+          if (didLigate(part[i])) {
+            let to = base
+            if (name !== 'mlym' && name !== 'taml') while (to > start && !(part[to - 1].cat === 'M' || part[to - 1].cat === 'H')) to--
+            if (to > start && isHalant(part[to - 1])) if (to < end && isJoiner(part[to])) to++
+            const [ra] = part.splice(i, 1)
+            part.splice(to, 0, ra)
+            if (to <= base && base < i) base++
+          }
+          break
+        }
+      }
+
+      // A sign on the left at the start of a word has a form of its own.
+      if (part[start].pos === P.PRE_M && wordStart) part[start].features.add('init')
+    }
+  }
+
+  // pdf/src/fonts/shape.js
+  __defs["pdf/src/fonts/shape.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "COMPLEX": { enumerable: true, get: () => COMPLEX },
+      "mirrored": { enumerable: true, get: () => mirrored },
+      "shape": { enumerable: true, get: () => shape },
+    })
+    // Text shaping: which glyphs a font draws a word with, and where. Arabic
+    // letters join, Indic syllables are reordered and combined, and marks sit
+    // on their letters. Latin, Greek, Cyrillic and CJK text doesn't come here
+    // (TrueTypeFont draws it one glyph per character).
+
+    const { settlePositions } = __req("pdf/src/fonts/opentype.js");
+    const { shapeIndic, INDIC_SCRIPTS } = __req("pdf/src/fonts/indic.js");
+
+    // Scripts written with letters that change with their neighbours, or with
+    // marks to place. Khmer, Myanmar and Tibetan are drawn with their marks
+    // placed, but without the reordering they need.
+    const COMPLEX =
+      /[\u0300-\u036f\u0590-\u08ff\u0900-\u0dff\u0e00-\u0fff\u1000-\u109f\u1780-\u17ff\u1cd0-\u1cff\u200c\u200d\ua8e0-\ua8ff\ufb1d-\ufdff\ufe70-\ufeff]/
+
+    // OpenType script tags by block, the newer one first.
+    const RANGES = [
+      [0x0590, 0x05ff, ['hebr'], 'hebrew'],
+      [0x0600, 0x06ff, ['arab'], 'arabic'],
+      [0x0700, 0x074f, ['syrc'], 'arabic'],
+      [0x0750, 0x077f, ['arab'], 'arabic'],
+      [0x0860, 0x086f, ['syrc'], 'arabic'],
+      [0x0870, 0x08ff, ['arab'], 'arabic'],
+      [0x0900, 0x097f, ['dev2', 'deva'], 'indic'],
+      [0x0980, 0x09ff, ['bng2', 'beng'], 'indic'],
+      [0x0a00, 0x0a7f, ['gur2', 'guru'], 'indic'],
+      [0x0a80, 0x0aff, ['gjr2', 'gujr'], 'indic'],
+      [0x0b00, 0x0b7f, ['ory2', 'orya'], 'indic'],
+      [0x0b80, 0x0bff, ['tml2', 'taml'], 'indic'],
+      [0x0c00, 0x0c7f, ['tel2', 'telu'], 'indic'],
+      [0x0c80, 0x0cff, ['knd2', 'knda'], 'indic'],
+      [0x0d00, 0x0d7f, ['mlm2', 'mlym'], 'indic'],
+      [0x0d80, 0x0dff, ['sinh'], 'default'],
+      [0x0e00, 0x0e7f, ['thai'], 'thai'],
+      [0x0e80, 0x0eff, ['lao '], 'thai'],
+      [0x0f00, 0x0fff, ['tibt'], 'default'],
+      [0x1000, 0x109f, ['mym2', 'mymr'], 'default'],
+      [0x1780, 0x17ff, ['khmr'], 'default'],
+      [0xa8e0, 0xa8ff, ['dev2', 'deva'], 'indic'],
+      [0xfb1d, 0xfb4f, ['hebr'], 'hebrew'],
+      [0xfb50, 0xfdff, ['arab'], 'arabic'],
+      [0xfe70, 0xfeff, ['arab'], 'arabic'],
+    ]
+    const LATIN = { tags: ['latn'], kind: 'default' }
+
+    const INHERITED = /[\p{Script=Common}\p{Script=Inherited}]/u
+    const MARK = /\p{M}/u
+    const IGNORABLE = /[\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff]/
+
+    function scriptOf(cp) {
+      for (const r of RANGES) if (cp >= r[0] && cp <= r[1]) return { tags: r[2], kind: r[3] }
+      return LATIN
+    }
+
+    // Runs of one script. Digits, punctuation and joiners go with their
+    // neighbours.
+    function scriptRuns(text) {
+      const runs = []
+      let pending = ''
+      for (const ch of text) {
+        const cp = ch.codePointAt(0)
+        if (INHERITED.test(ch) && !(cp >= 0x0966 && cp <= 0x096f)) {
+          if (runs.length) runs.at(-1).text += ch
+          else pending += ch
+          continue
+        }
+        const script = scriptOf(cp)
+        const last = runs.at(-1)
+        if (last && last.script.tags[0] === script.tags[0]) last.text += ch
+        else {
+          runs.push({ script, text: pending + ch })
+          pending = ''
+        }
+      }
+      if (pending) runs.push({ script: LATIN, text: pending })
+      return runs
+    }
+
+    const MIRROR = new Map(
+      Object.entries({ '(': ')', '[': ']', '{': '}', '<': '>', '«': '»', '‹': '›', '≤': '≥', '⁅': '⁆', '〈': '〉', '⟨': '⟩', '⟦': '⟧', '（': '）', '［': '］', '｛': '｝' }).flatMap(([a, b]) => [
+        [a, b],
+        [b, a],
+      ]),
+    )
+
+    /** Brackets as they look in right-to-left text: "(" opens on the right. */
+    const mirrored = (ch) => MIRROR.get(ch) ?? ch
+
+    /**
+     * Glyphs in the order they are drawn, from left to right: [{ g, adv, dx,
+     * dy }] in font units. font: a TrueTypeFont.
+     */
+    function shape(font, text, { rtl = false } = {}) {
+      const out = []
+      for (const run of scriptRuns(text)) {
+        const glyphs = shapeRun(font, run.text, run.script, rtl)
+        if (rtl) out.unshift(...glyphs.reverse())
+        else out.push(...glyphs)
+      }
+      return out
+    }
+
+    function shapeRun(font, text, script, rtl) {
+      const layout = font.layout
+      const glyphs = characters(font, text, script, rtl)
+      for (const glyph of glyphs) glyph.g = font.gid(glyph.cp)
+      layout.rtl = rtl
+      const tags = [...script.tags, 'DFLT', 'dflt', 'latn']
+      const gsub = (features) => layout.apply('gsub', glyphs, tags, features.map((f) => (typeof f === 'string' ? { tag: f } : f)))
+
+      const markFeatures = ['abvm', 'blwm', 'mark', 'mkmk']
+      if (script.kind === 'indic' && INDIC_SCRIPTS[script.tags[1]] && layout.gsub?.script(script.tags)) {
+        shapeIndic(font, glyphs, script.tags, layout.gsub.script(script.tags).tag, gsub)
+      } else if (script.kind === 'arabic') {
+        joinArabic(glyphs)
+        gsub(['ccmp', 'locl', ...(rtl ? ['rtla', 'rtlm'] : ['ltra', 'ltrm'])])
+        for (const form of ['isol', 'fina', 'fin2', 'fin3', 'medi', 'med2', 'init']) gsub([{ tag: form, applies: (glyph) => glyph.form === form }])
+        gsub(['rlig'])
+        gsub(['calt'])
+        gsub(['liga', 'clig', 'mset', 'rclt'])
+      } else {
+        gsub(['ccmp', 'locl', 'rlig', 'calt', 'clig', 'liga', 'rclt', ...(rtl ? ['rtla', 'rtlm'] : ['ltra', 'ltrm'])])
+      }
+
+      for (const glyph of glyphs) {
+        glyph.hidden = glyph.ignorable && !glyph.substituted
+        glyph.adv = glyph.hidden ? 0 : font.unitsAdvance(glyph.g)
+        glyph.dx = 0
+        glyph.dy = 0
+      }
+      const kern = layout.gpos ? ['curs', 'dist', 'kern', ...markFeatures] : []
+      layout.apply('gpos', glyphs, tags, kern.map((tag) => ({ tag, ...(tag === 'mark' || tag === 'mkmk' ? { manualZwnj: true, manualZwj: true } : {}) })))
+      // A mark takes no room of its own, whatever the font says (Indic fonts
+      // have marks that do).
+      if (script.kind !== 'indic') for (const glyph of glyphs) if (layout.glyphClass(glyph) === 3) glyph.adv = 0
+      settlePositions(glyphs, rtl)
+      return glyphs.filter((glyph) => !glyph.hidden)
+    }
+
+    // The run's characters as glyphs to be, in reading order.
+    function characters(font, text, script, rtl) {
+      let list = [...text.normalize('NFC')]
+      // A letter with its mark as one character only when the font has it.
+      list = list.flatMap((ch) => (font.hasGlyph(ch) || IGNORABLE.test(ch) ? [ch] : decomposed(font, ch)))
+      if (script.kind === 'thai') list = thaiAm(font, list)
+      if (script.kind === 'arabic') list = orderMarks(list, ARABIC_CLASS, hamzaFirst)
+      if (script.kind === 'hebrew') list = orderMarks(list, HEBREW_CLASS)
+      return list.map((ch, cluster) => {
+        const chars = ch
+        if (rtl) {
+          const other = mirrored(ch)
+          if (other !== ch && font.hasGlyph(other)) ch = other
+        }
+        return { g: 0, cp: ch.codePointAt(0), chars, cluster, mark: MARK.test(ch), ignorable: IGNORABLE.test(ch) }
+      })
+    }
+
+    function decomposed(font, ch) {
+      const parts = [...ch.normalize('NFD')]
+      if (parts.length > 1 && parts.every((p) => font.hasGlyph(p))) return parts
+      if (ch === '\u2011' && font.hasGlyph('\u2010')) return ['\u2010']
+      if (ch === '\u00a0' || ch === '\u202f' || ch === '\u2009') return [' ']
+      return [ch]
+    }
+
+    // Marks on one letter in the order fonts expect them.
+    function orderMarks(list, classOf, then = (marks) => marks) {
+      const out = [...list]
+      for (let i = 0; i < out.length; i++) {
+        if (classOf(out[i]) === 0) continue
+        let end = i
+        while (end < out.length && classOf(out[end]) !== 0) end++
+        const marks = out.slice(i, end).sort((a, b) => classOf(a) - classOf(b))
+        out.splice(i, end - i, ...then(marks))
+        i = end
+      }
+      return out
+    }
+
+    // Shadda (U+0651) before the vowel it carries.
+    const ARABIC_ORDER = { 0x064b: 28, 0x064c: 29, 0x064d: 30, 0x064e: 31, 0x064f: 32, 0x0650: 33, 0x0651: 27, 0x0652: 34, 0x0670: 35, 0x08f0: 28, 0x08f1: 29, 0x08f2: 30 }
+    const BELOW = new Set([0x0655, 0x0656, 0x065c, 0x065f, 0x06e3, 0x06ea, 0x06ed])
+    function ARABIC_CLASS(ch) {
+      const cp = ch.codePointAt(0)
+      if (cp < 0x064b || !MARK.test(ch)) return 0
+      return ARABIC_ORDER[cp] ?? (BELOW.has(cp) ? 220 : 230)
+    }
+
+    // Marks that are part of the letter (hamza above or below) go before the
+    // others when they lead the marks of their side.
+    const OF_THE_LETTER = /[\u0654\u0655\u0658\u06dc\u06e3\u06e7\u06e8\u08d3\u08f3]/
+    function hamzaFirst(marks) {
+      const list = [...marks]
+      let front = 0
+      for (const side of [220, 230]) {
+        const from = list.findIndex((ch, i) => i >= front && ARABIC_CLASS(ch) === side)
+        let to = from
+        while (from >= 0 && to < list.length && ARABIC_CLASS(list[to]) === side && OF_THE_LETTER.test(list[to])) to++
+        if (to > from) {
+          list.splice(front, 0, ...list.splice(from, to - from))
+          front += to - from
+        }
+      }
+      return list
+    }
+
+    // Hebrew points: dagesh and the shin dot before the vowels.
+    const HEBREW_ORDER = { 0x05b0: 22, 0x05b1: 15, 0x05b2: 16, 0x05b3: 17, 0x05b4: 23, 0x05b5: 18, 0x05b6: 19, 0x05b7: 20, 0x05b8: 21, 0x05c7: 21, 0x05b9: 14, 0x05ba: 14, 0x05bb: 24, 0x05bc: 12, 0x05bd: 25, 0x05bf: 13, 0x05c1: 10, 0x05c2: 11 }
+    function HEBREW_CLASS(ch) {
+      const cp = ch.codePointAt(0)
+      if (cp < 0x0591 || !MARK.test(ch)) return 0
+      return HEBREW_ORDER[cp] ?? 230
+    }
+
+    // SARA AM is a ring above the consonant and a vowel after it. The ring
+    // goes before the tone mark.
+    function thaiAm(font, list) {
+      const out = []
+      for (const ch of list) {
+        const lao = ch === '\u0eb3'
+        if (ch !== '\u0e33' && !lao) {
+          out.push(ch)
+          continue
+        }
+        const ring = lao ? '\u0ecd' : '\u0e4d'
+        if (!font.hasGlyph(ring)) {
+          out.push(ch)
+          continue
+        }
+        let at = out.length
+        while (at > 0 && /[\u0e31\u0e34-\u0e37\u0e3b\u0e47-\u0e4e\u0eb1\u0eb4-\u0eb7\u0ebb\u0ec8-\u0ecd]/.test(out[at - 1])) at--
+        out.splice(at, 0, ring)
+        out.push(lao ? '\u0eb2' : '\u0e32')
+      }
+      return out
+    }
+
+    // Arabic joining: how each letter connects to the ones around it.
+
+    const RIGHT = new Set()
+    const NONE = new Set()
+    const fill = (set, text) => {
+      for (const part of text.split(' ')) {
+        const [a, b = a] = part.split('-').map((x) => parseInt(x, 16))
+        for (let cp = a; cp <= b; cp++) set.add(cp)
+      }
+    }
+    // Letters that only join the one before them (alef, dal, reh, waw...).
+    fill(
+      RIGHT,
+      '0622-0625 0627 0629 062f-0632 0648 0671-0673 0675-0677 0688-0699 06c0 06c3-06cb 06cd 06cf 06d2-06d3 06d5 06ee-06ef 0710 0715-0719 071e 0728 072a 072c 072f 074d 0759-075b 076b-076c 0771 0773-0774 0778-0779 0870-0882 088e 08aa-08ac 08ae 08b1-08b2 08b9',
+    )
+    // Letters and signs that join nothing.
+    fill(NONE, '0600-0605 0608 060b-060f 061b-061f 0621 0640-0640 0660-066d 0674 06d4 06dd 06de 06e9 06f0-06f9 06fd-06fe 0700-070d 0887-0888 0890-0891 08ad 08e2')
+    NONE.delete(0x0640) // tatweel joins on both sides
+
+    // 'R' joins the letter before, 'D' both sides, 'C' causes joining,
+    // 'T' is passed over, 'U' joins nothing.
+    function joining(glyph) {
+      const { cp } = glyph
+      if (cp === 0x200d || cp === 0x0640) return 'C'
+      if (cp === 0x200c) return 'U'
+      if (glyph.mark || glyph.ignorable || cp === 0x070f) return 'T'
+      if (RIGHT.has(cp)) return 'R'
+      if (NONE.has(cp)) return 'U'
+      if ((cp >= 0x0620 && cp <= 0x06ff) || (cp >= 0x0710 && cp <= 0x077f) || (cp >= 0x0860 && cp <= 0x08c9)) return 'D'
+      return 'U'
+    }
+
+    function joinArabic(glyphs) {
+      let prev = null
+      let prevType = 'U'
+      for (const glyph of glyphs) {
+        const type = joining(glyph)
+        if (type === 'T') continue
+        const joins = (prevType === 'D' || prevType === 'C') && type !== 'U'
+        if (prev && joins) prev.form = prev.form === 'fina' ? 'medi' : prev.form === 'isol' ? 'init' : prev.form
+        glyph.form = type === 'U' ? null : joins ? 'fina' : 'isol'
+        prev = glyph
+        prevType = type
+      }
+    }
+  }
+
+  // pdf/src/layout/bidi.js
+  __defs["pdf/src/layout/bidi.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "RTL": { enumerable: true, get: () => RTL },
+      "baseLevel": { enumerable: true, get: () => baseLevel },
+      "levels": { enumerable: true, get: () => levels },
+      "visualOrder": { enumerable: true, get: () => visualOrder },
+      "directRuns": { enumerable: true, get: () => directRuns },
+      "visualRuns": { enumerable: true, get: () => visualRuns },
+      "letters": { enumerable: true, get: () => letters },
+      "reversed": { enumerable: true, get: () => reversed },
+    })
+    // Text that mixes directions: which way each part of a line runs, by the
+    // Unicode Bidirectional Algorithm (UAX #9). Arabic and Hebrew run right to
+    // left; the numbers and Latin words in them run left to right.
+    //
+    // Direction marks (LRM, RLM) count; the embedding and isolate controls,
+    // which plain text rarely has, are left out.
+
+    const { mirrored } = __req("pdf/src/fonts/shape.js");
+
+    const RTL = /[\u0590-\u08ff\u200f\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u
+
+    const classes = new Map()
+
+    function classOf(ch) {
+      let c = classes.get(ch)
+      if (c === undefined) {
+        c = computeClass(ch)
+        if (classes.size < 10000) classes.set(ch, c)
+      }
+      return c
+    }
+
+    function computeClass(ch) {
+      const cp = ch.codePointAt(0)
+      if (cp === 0x200e) return 'L'
+      if (cp === 0x200f) return 'R'
+      if (cp === 0x061c) return 'AL'
+      if ((cp >= 0x30 && cp <= 0x39) || (cp >= 0x06f0 && cp <= 0x06f9) || /[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089]/.test(ch)) return 'EN'
+      if ((cp >= 0x0660 && cp <= 0x0669) || cp === 0x066b || cp === 0x066c || (cp >= 0x0600 && cp <= 0x0605) || cp === 0x06dd || cp === 0x08e2) return 'AN'
+      if (/[\p{Mn}\p{Me}]/u.test(ch)) return 'NSM'
+      if (/[+\-\u207a\u207b\u208a\u208b\u2212\ufb29\ufe62\ufe63\uff0b\uff0d]/.test(ch)) return 'ES'
+      if (/[#%\u00b0\u00b1\u066a\u2030-\u2034\u212e\p{Sc}]/u.test(ch)) return 'ET'
+      if (/[,./:\u00a0\u060c\u202f\u2044]/.test(ch)) return 'CS'
+      if (/\s/.test(ch)) return 'WS'
+      if (/\p{Cf}/u.test(ch)) return 'BN'
+      if (/\p{L}|\p{N}|\p{Mc}|[\u061b-\u061f\u066d\u06d4\u05be\u05c0\u05c3\u05c6\u05f3\u05f4]/u.test(ch)) {
+        if ((cp >= 0x0600 && cp <= 0x07bf) || (cp >= 0x0860 && cp <= 0x08ff) || (cp >= 0xfb50 && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfeff) || (cp >= 0x1ec70 && cp <= 0x1eeff)) return 'AL'
+        return RTL.test(ch) ? 'R' : 'L'
+      }
+      return 'ON'
+    }
+
+    const strong = (c) => c === 'L' || c === 'R' || c === 'AL'
+
+    /** The way a paragraph runs when nothing says so: as its first letter does. */
+    function baseLevel(chars, direction) {
+      if (direction === 'rtl') return 1
+      if (direction === 'ltr') return 0
+      for (const ch of chars) {
+        const c = classOf(ch)
+        if (strong(c)) return c === 'L' ? 0 : 1
+      }
+      return 0
+    }
+
+    const OPENING = '([{\u2329\u3008\u27e8\u27e6'
+    const CLOSING = ')]}\u232a\u3009\u27e9\u27e7'
+
+    /** The embedding level of each character (odd: right to left). */
+    function levels(chars, base) {
+      const original = chars.map(classOf)
+      const t = [...original]
+      const n = t.length
+      const edge = base ? 'R' : 'L'
+      // Invisible characters take the class of what is before them.
+      for (let i = 0; i < n; i++) if (t[i] === 'NSM' || t[i] === 'BN') t[i] = i ? t[i - 1] : edge
+      // European digits after an Arabic letter.
+      let last = edge
+      for (let i = 0; i < n; i++) {
+        if (strong(t[i])) last = t[i]
+        else if (t[i] === 'EN' && last === 'AL') t[i] = 'AN'
+      }
+      for (let i = 0; i < n; i++) if (t[i] === 'AL') t[i] = 'R'
+      // A separator inside a number, and signs next to one, are part of it.
+      for (let i = 1; i < n - 1; i++) {
+        if (t[i] === 'ES' && t[i - 1] === 'EN' && t[i + 1] === 'EN') t[i] = 'EN'
+        else if (t[i] === 'CS' && t[i - 1] === t[i + 1] && (t[i - 1] === 'EN' || t[i - 1] === 'AN')) t[i] = t[i - 1]
+      }
+      for (let i = 0; i < n; i++) {
+        if (t[i] !== 'ET') continue
+        let end = i
+        while (end < n && t[end] === 'ET') end++
+        if ((i > 0 && t[i - 1] === 'EN') || t[end] === 'EN') t.fill('EN', i, end)
+        i = end - 1
+      }
+      for (let i = 0; i < n; i++) if (t[i] === 'ES' || t[i] === 'ET' || t[i] === 'CS') t[i] = 'ON'
+      last = edge
+      for (let i = 0; i < n; i++) {
+        if (t[i] === 'L' || t[i] === 'R') last = t[i]
+        else if (t[i] === 'EN' && last === 'L') t[i] = 'L'
+      }
+
+      pairBrackets(chars, original, t, edge)
+
+      // What is between two letters of one direction runs that way; the rest
+      // as the paragraph does.
+      const side = (c) => (c === 'EN' || c === 'AN' ? 'R' : c)
+      for (let i = 0; i < n; i++) {
+        if (t[i] !== 'ON' && t[i] !== 'WS') continue
+        let end = i
+        while (end < n && (t[end] === 'ON' || t[end] === 'WS')) end++
+        const before = i ? side(t[i - 1]) : edge
+        const after = end < n ? side(t[end]) : edge
+        t.fill(before === after ? before : edge, i, end)
+        i = end - 1
+      }
+      return t.map((c) => (base ? (c === 'R' ? 1 : 2) : c === 'R' ? 1 : c === 'L' ? 0 : 2))
+    }
+
+    // Both brackets of a pair run the same way: that of the text inside, or
+    // around, them.
+    function pairBrackets(chars, original, t, edge) {
+      const open = []
+      const pairs = []
+      chars.forEach((ch, i) => {
+        if (t[i] !== 'ON') return
+        if (OPENING.includes(ch)) open.push(i)
+        else {
+          const kind = CLOSING.indexOf(ch)
+          if (kind < 0) return
+          for (let k = open.length - 1; k >= 0; k--) {
+            if (OPENING.indexOf(chars[open[k]]) !== kind) continue
+            pairs.push([open[k], i])
+            open.length = k
+            break
+          }
+        }
+      })
+      const side = (c) => (c === 'EN' || c === 'AN' ? 'R' : c)
+      for (const [a, b] of pairs.sort((x, y) => x[0] - y[0])) {
+        const inside = new Set(t.slice(a + 1, b).map(side))
+        let to = null
+        if (inside.has(edge)) to = edge
+        else if (inside.has('L') || inside.has('R')) {
+          const other = edge === 'L' ? 'R' : 'L'
+          let before = edge
+          for (let i = a - 1; i >= 0; i--) {
+            if (side(t[i]) === 'L' || side(t[i]) === 'R') {
+              before = side(t[i])
+              break
+            }
+          }
+          to = before === other ? other : edge
+        }
+        if (!to) continue
+        for (const i of [a, b]) {
+          t[i] = to
+          for (let k = i + 1; k < t.length && original[k] === 'NSM'; k++) t[k] = to
+        }
+      }
+    }
+
+    /** Items with a level, in the order they are drawn from left to right. */
+    function visualOrder(items, levelOf) {
+      const out = [...items]
+      let high = 0
+      let low = Infinity
+      for (const item of items) {
+        const level = levelOf(item)
+        high = Math.max(high, level)
+        if (level % 2) low = Math.min(low, level)
+      }
+      for (let level = high; level >= low; level--) {
+        for (let i = 0; i < out.length; i++) {
+          if (levelOf(out[i]) < level) continue
+          let end = i
+          while (end < out.length && levelOf(out[end]) >= level) end++
+          out.splice(i, end - i, ...out.slice(i, end).reverse())
+          i = end - 1
+        }
+      }
+      return out
+    }
+
+    /**
+     * Runs of rich text split where the direction changes; each part gets its
+     * level and that of its paragraph (base). The same runs when nothing in
+     * them runs right to left.
+     */
+    function directRuns(runs, direction) {
+      if (direction !== 'rtl' && !runs.some((run) => RTL.test(run.text))) return runs
+      const out = []
+      let line = [] // { ch, run }
+      const flush = (newline) => {
+        const chars = line.map((c) => c.ch)
+        const base = baseLevel(chars, direction)
+        const found = levels(chars, base)
+        let current = null
+        line.forEach(({ ch, run }, i) => {
+          if (current && current.of === run && current.level === found[i]) current.text += ch
+          else {
+            current = { ...run, of: run, text: ch, level: found[i], base }
+            out.push(current)
+          }
+        })
+        if (newline) out.push({ ...newline, text: '\n', level: base, base })
+        line = []
+      }
+      for (const run of runs) {
+        for (const ch of run.text.replace(/\r\n?/g, '\n')) {
+          if (ch === '\n') flush(run)
+          else line.push({ ch, run })
+        }
+      }
+      if (line.length) flush(null)
+      return out
+    }
+
+    /** One line of plain text as [{ text, rtl }], from left to right. */
+    function visualRuns(text, direction) {
+      const chars = [...text]
+      const base = baseLevel(chars, direction)
+      const found = levels(chars, base)
+      const runs = []
+      chars.forEach((ch, i) => {
+        const last = runs.at(-1)
+        if (last && last.level === found[i]) last.text += ch
+        else runs.push({ text: ch, level: found[i] })
+      })
+      return visualOrder(runs, (run) => run.level).map((run) => ({ text: run.text, rtl: run.level % 2 === 1 }))
+    }
+
+    const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null
+
+    /** What a reader sees as one character: a letter with its marks. */
+    const letters = (text) => (graphemes ? [...graphemes.segment(text)].map((s) => s.segment) : [...text])
+
+    /** Text in the order it is drawn, for a font without shaping. */
+    const reversed = (text) => letters(text).reverse().map((ch) => mirrored(ch)).join('')
+  }
+
   // pdf/src/graphics/Painter.js
   __defs["pdf/src/graphics/Painter.js"] = function (__exports) {
     Object.defineProperties(__exports, {
@@ -860,6 +2908,8 @@
     const { num } = __req("pdf/src/writer/objects.js");
     const { parseColor } = __req("pdf/src/util/color.js");
     const { parsePath } = __req("pdf/src/graphics/svgPath.js");
+    const { COMPLEX } = __req("pdf/src/fonts/shape.js");
+    const { RTL, visualRuns } = __req("pdf/src/layout/bidi.js");
 
     const KAPPA = 0.5522847498
 
@@ -881,6 +2931,11 @@
 
       content() {
         return this.ops.join('\n')
+      }
+
+      // Joins what was drawn so far into one string.
+      pack() {
+        if (this.ops.length > 1) this.ops = [this.content()]
       }
 
       // State
@@ -1139,8 +3194,19 @@
 
       // Text: one line at the baseline (x, y). For wrapped text use the
       // layout nodes, or doc.text() in canvas callbacks.
-      showText(text, x, y, { font, size = 12, color, wordSpacing = 0, characterSpacing = 0, render } = {}) {
+      // rtl: the text is one run in that direction. Left out, a text with
+      // right-to-left letters in it is drawn run by run.
+      showText(text, x, y, { font, size = 12, color, wordSpacing = 0, characterSpacing = 0, render, rtl } = {}) {
         if (!font) font = this.doc.fonts.resolve({})
+        if (rtl === undefined && RTL.test(text)) {
+          for (const run of visualRuns(text)) {
+            this.showText(run.text, x, y, { font, size, color, wordSpacing, characterSpacing, render, rtl: run.rtl })
+            x += (font.measure(run.text, run.rtl) * size) / 1000
+          }
+          return this
+        }
+        // Joined letters can't be spaced out.
+        if (COMPLEX.test(text)) characterSpacing = 0
         const name = this.resources.font(font)
         this.op('BT')
         if (color !== undefined) this.fillColor(color)
@@ -1148,7 +3214,7 @@
         if (characterSpacing) this.op(`${num(characterSpacing)} Tc`)
         this.op(`/${name} ${num(size)} Tf`)
         this.op(`1 0 0 -1 ${num(x)} ${num(y)} Tm`)
-        this.op(font.show(text, (wordSpacing * 1000) / size))
+        this.op(font.show(text, (wordSpacing * 1000) / size, { rtl, size }))
         return this.op('ET')
       }
 
@@ -1211,6 +3277,7 @@
     // Every viewer has them, so nothing is embedded. They cover WinAnsi
     // (Western European) text; embed a TrueType font for anything else.
 
+    const { reversed } = __req("pdf/src/layout/bidi.js");
     const { STANDARD_METRICS } = __req("pdf/src/fonts/standardMetrics.js");
 
     // Unicode -> WinAnsi for the 0x80-0x9f block (the rest matches Latin-1).
@@ -1303,7 +3370,8 @@
       // Content-stream operator that shows text, with kerning and optional
       // extra space after each space character (for justified lines; in
       // text-space units, i.e. 1/1000 em).
-      show(text, wordSpacing = 0) {
+      show(text, wordSpacing = 0, { rtl = false } = {}) {
+        if (rtl) text = reversed(text)
         const codes = this.codes(text)
         const parts = []
         let run = ''
@@ -1357,6 +3425,9 @@
     // searchable and copyable.
 
     const { readU16, readI16, readU32, concat } = __req("pdf/src/util/bytes.js");
+    const { OpenTypeLayout } = __req("pdf/src/fonts/opentype.js");
+    const { COMPLEX, shape } = __req("pdf/src/fonts/shape.js");
+    const { textString } = __req("pdf/src/writer/objects.js");
 
     let subsetCounter = 0
 
@@ -1421,6 +3492,16 @@
         return (v * 1000) / this.unitsPerEm
       }
 
+      unitsAdvance(gid) {
+        return readU16(this.bytes, this.tables.hmtx.offset + Math.min(gid, this.numberOfHMetrics - 1) * 4)
+      }
+
+      // The font's OpenType tables, read when a text first needs shaping.
+      get layout() {
+        this.openType ??= new OpenTypeLayout(this.bytes, this.tables)
+        return this.openType
+      }
+
       gid(cp) {
         return this.cmap.get(cp) ?? 0
       }
@@ -1440,7 +3521,24 @@
         return this.cmap.has(ch.codePointAt(0))
       }
 
-      measure(text) {
+      // The glyphs of a text that needs shaping (shape.js), or null.
+      shaped(text, rtl) {
+        if (!rtl && !COMPLEX.test(text)) return null
+        this.shapes ??= new Map()
+        const key = (rtl ? 'r' : 'l') + text
+        let glyphs = this.shapes.get(key)
+        if (!glyphs) {
+          glyphs = shape(this, text, { rtl })
+          if (this.shapes.size > 5000) this.shapes.clear()
+          this.shapes.set(key, glyphs)
+        }
+        return glyphs
+      }
+
+      // rtl: whether the text runs right to left (only matters to be exact).
+      measure(text, rtl = false) {
+        const glyphs = this.shaped(text, rtl)
+        if (glyphs) return glyphs.reduce((w, glyph) => w + this.scale(glyph.adv), 0)
         let w = 0
         let prev = -1
         for (const ch of text) {
@@ -1452,7 +3550,9 @@
         return w
       }
 
-      show(text, wordSpacing = 0) {
+      show(text, wordSpacing = 0, { rtl = false, size = 12 } = {}) {
+        const glyphs = this.shaped(text, rtl)
+        if (glyphs) return this.showShaped(glyphs, rtl ? null : text.split(' '), wordSpacing, size)
         const parts = []
         let run = ''
         let prev = -1
@@ -1475,6 +3575,75 @@
         if (run) parts.push('<' + run + '>')
         if (parts.length === 1) return parts[0] + ' Tj'
         return '[' + parts.join(' ') + '] TJ'
+      }
+
+      // Shaped glyphs, each at its own place. For search and copying, the text
+      // goes along (ActualText) where the glyphs don't tell it: around whole
+      // words when given, whose glyphs may have changed places; else around
+      // single glyphs that stand for something else here (a mirrored bracket).
+      // Right-to-left words aren't given: viewers turn those around themselves.
+      showShaped(glyphs, words, wordSpacing, size) {
+        const ops = []
+        let parts = []
+        let run = ''
+        let pen = 0 // where the next glyph should go, before its own offset
+        let at = 0 // where the viewer is
+        let rise = 0
+        const flush = () => {
+          if (run) parts.push('<' + run + '>')
+          run = ''
+        }
+        const show = () => {
+          flush()
+          if (parts.length) ops.push(parts.length === 1 ? parts[0] + ' Tj' : '[' + parts.join(' ') + '] TJ')
+          parts = []
+        }
+        let word = 0
+        let open = false
+        const begin = (text) => {
+          show()
+          ops.push(`/Span <</ActualText ${textString(text)}>> BDC`)
+          open = true
+        }
+        const end = () => {
+          if (!open) return
+          show()
+          ops.push('EMC')
+          open = false
+        }
+        for (const glyph of glyphs) {
+          const isSpace = glyph.cp === 32
+          if (!this.used.has(glyph.g)) this.used.set(glyph.g, glyph.ligated || glyph.multiplied ? glyph.chars : String.fromCodePoint(glyph.cp))
+          if (words) {
+            if (isSpace) {
+              end()
+              word++
+            } else if (!open) begin(words[word] ?? '')
+          } else {
+            end()
+            if (this.used.get(glyph.g) !== glyph.chars) begin(glyph.chars)
+          }
+          const y = Math.round(this.scale(glyph.dy) * size) / 1000
+          if (y !== rise) {
+            show()
+            ops.push(`${y} Ts`)
+            rise = y
+          }
+          const x = pen + this.scale(glyph.dx)
+          const move = Math.round((at - x) * 100) / 100
+          if (move) {
+            flush()
+            parts.push(String(move))
+            at -= move
+          }
+          run += glyph.g.toString(16).padStart(4, '0')
+          at += Math.round(this.advance(glyph.g))
+          pen += this.scale(glyph.adv) + (isSpace ? wordSpacing : 0)
+        }
+        end()
+        show()
+        if (rise) ops.push('0 Ts')
+        return ops.join('\n')
       }
 
       embed(writer) {
@@ -1904,7 +4073,9 @@
         let current = null
         for (const ch of text) {
           let pick = resolved
-          if (!canDraw(resolved.font, ch)) {
+          // Marks and joiners stay with their letter.
+          if (current && ATTACHED.test(ch) && (JOINERS.test(ch) || canDraw(current.font, ch))) pick = current
+          else if (!canDraw(resolved.font, ch)) {
             for (const family of this.fallbacks) {
               const alt = this.resolveStyle({ ...style, font: family })
               if (canDraw(alt.font, ch)) {
@@ -1915,7 +4086,7 @@
           }
           if (current && current.font === pick.font) current.text += ch
           else {
-            current = { text: ch, ...pick }
+            current = { ...pick, text: ch }
             pieces.push(current)
           }
         }
@@ -1928,6 +4099,9 @@
         return out
       }
     }
+
+    const JOINERS = /[\u200c-\u200f]/
+    const ATTACHED = /[\p{M}\u200c-\u200f]/u
 
     function canDraw(font, ch) {
       if (/\s/.test(ch)) return true
@@ -2012,7 +4186,7 @@
     // Text properties that children inherit.
     const TEXT_PROPS = [
       'font', 'size', 'bold', 'italic', 'color', 'lineHeight', 'align', 'characterSpacing', 'underline', 'strike',
-      'decorationColor', 'background', 'link', 'opacity', 'baseline',
+      'decorationColor', 'background', 'link', 'opacity', 'baseline', 'direction',
     ]
 
     const DEFAULT_STYLE = {
@@ -2020,7 +4194,7 @@
       size: 10.5,
       color: '#111827',
       lineHeight: 1.4,
-      align: 'left',
+      align: 'start',
     }
 
     // Built-in named styles; documents can override or add to them.
@@ -2100,12 +4274,15 @@
     // hyphens, around CJK characters and at zero-width spaces; a word wider
     // than the line is broken between characters.
 
+    const { COMPLEX } = __req("pdf/src/fonts/shape.js");
+    const { directRuns, letters, visualOrder } = __req("pdf/src/layout/bidi.js");
+
     const CJK = /[⺀-鿿가-힯豈-﫿＀-￯\u{20000}-\u{2fa1f}]/u
     const SOFT_HYPHEN = '­'
 
     function runWidth(run, text = run.text) {
-      const chars = [...text].length
-      return (run.font.measure(text) * run.size) / 1000 + (run.characterSpacing || 0) * chars
+      const width = (run.font.measure(text, run.level % 2 === 1) * run.size) / 1000
+      return run.characterSpacing && !COMPLEX.test(text) ? width + run.characterSpacing * [...text].length : width
     }
 
     // Split runs into tokens: { type: 'word' | 'space' | 'newline', run,
@@ -2132,9 +4309,15 @@
       return tokens
     }
 
+    // Thai, Lao, Myanmar and Khmer are written without spaces: the platform's
+    // dictionary tells the words.
+    const UNSPACED = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]/
+    const words = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }) : null
+
     // Pieces of a word, split where a line may break: after hyphens, slashes
     // and soft hyphens, and around CJK characters.
     function splitWord(word) {
+      if (UNSPACED.test(word) && words) return [...words.segment(word)].map((s) => ({ text: s.segment, glue: false }))
       const pieces = []
       let current = ''
       for (const ch of word) {
@@ -2159,7 +4342,8 @@
     // Lay runs into lines no wider than `width`.
     // Returns [{ items: [{ run, text, width }], width, spaces, height,
     // ascent, descent, hard }].
-    function breakLines(runs, width, { lineHeight = 1.25 } = {}) {
+    function breakLines(runs, width, { lineHeight = 1.25, direction } = {}) {
+      runs = directRuns(runs, direction)
       const tokens = tokenize(runs)
       const lines = []
       let line = newLine()
@@ -2184,7 +4368,8 @@
           last.width = w
         }
         for (const item of items) item.text = item.text.replaceAll(SOFT_HYPHEN, '')
-        lines.push(measureLine({ items: items.filter((i) => i.text), width: line.width, spaces: Math.max(0, line.spaces), hard }, lineHeight, runs[0]))
+        const base = items[0]?.run.base ?? (direction === 'rtl' ? 1 : 0)
+        lines.push(measureLine({ items: items.filter((i) => i.text), width: line.width, spaces: Math.max(0, line.spaces), hard, ...(base ? { rtl: true } : {}) }, lineHeight, runs[0]))
         line = newLine()
       }
 
@@ -2242,7 +4427,7 @@
       function placeBroken(token) {
         let chunk = ''
         let chunkWidth = 0
-        for (const ch of token.text) {
+        for (const ch of COMPLEX.test(token.text) ? letters(token.text) : token.text) {
           const w = runWidth(token.run, ch)
           if (line.width + chunkWidth + w > width + 0.01 && (chunk || line.items.length)) {
             if (chunk) add({ run: token.run, text: chunk, width: chunkWidth })
@@ -2314,21 +4499,24 @@
     }
 
     // Draw laid-out lines with the top-left corner at (x, y).
-    function drawLines(painter, lines, x, y, width, { align = 'left', decorations = true } = {}) {
+    function drawLines(painter, lines, x, y, width, { align = 'start', decorations = true } = {}) {
       let top = y
       lines.forEach((line, index) => {
         const baseline = top + line.ascent
         let offset = 0
         let extraSpace = 0
         const free = width - line.width
-        const lineAlign = align === 'justify' ? (line.hard || index === lines.length - 1 ? 'left' : 'justify') : align
+        const start = line.rtl ? 'right' : 'left'
+        let lineAlign = align === 'justify' && (line.hard || index === lines.length - 1) ? 'start' : align
+        if (lineAlign === 'start') lineAlign = start
+        else if (lineAlign === 'end') lineAlign = line.rtl ? 'left' : 'right'
         if (lineAlign === 'center') offset = free / 2
         else if (lineAlign === 'right') offset = free
         else if (lineAlign === 'justify' && line.spaces > 0 && free > 0) extraSpace = free / line.spaces
 
         let cursor = x + offset
         // One text operation per run of the same style (spaces included).
-        const segments = []
+        let segments = []
         for (const item of line.items) {
           const prev = segments[segments.length - 1]
           if (prev && prev.run === item.run) {
@@ -2337,6 +4525,7 @@
             prev.space = prev.space && item.space
           } else segments.push({ ...item })
         }
+        if (segments.some((s) => s.run.level)) segments = visualOrder(segments, (s) => s.run.level ?? 0)
         for (const item of segments) {
           const run = item.run
           const spaces = item.space ? [...item.text].length : (item.text.match(/ /g) || []).length
@@ -2358,6 +4547,7 @@
               wordSpacing: extraSpace,
               characterSpacing: run.characterSpacing,
               render: run.fauxBold ? 2 : undefined,
+              rtl: run.level % 2 === 1,
             })
             painter.restore()
           }
@@ -2447,7 +4637,7 @@
     }
 
     class TextBlock extends Block {
-      constructor(lines, { align = 'left', width, orphans = 2, widows = 2 } = {}) {
+      constructor(lines, { align = 'start', width, orphans = 2, widows = 2 } = {}) {
         super()
         this.lines = lines
         this.align = align
@@ -2840,19 +5030,46 @@
     // optional footer, zebra striping, column spans and auto widths.
 
     const { Block, StackBlock, RowBlock } = __req("pdf/src/layout/blocks.js");
-    const { resolveWidths, nodeKind } = __req("pdf/src/layout/build.js");
+    const { resolveWidths, nodeKind, mirror } = __req("pdf/src/layout/build.js");
     const { box, len, blockOnly } = __req("pdf/src/layout/style.js");
 
+    // Tables with more rows than this are built page by page.
+    const LAZY_ROWS = 200
+
     class TableBlock extends Block {
-      constructor({ header, body, footer, width, frame, options }) {
+      // rest: { next(), count, ahead } makes the rows after `body`, for a table
+      // of many pages. They are built as pages fill up, so the rows of one page
+      // are in memory and not all of them; until then the height is estimated,
+      // always beyond the page.
+      constructor({ header, body, footer, width, frame, options, rest = null }) {
         super()
         this.header = header
         this.body = body
+        this.rest = rest?.count ? rest : null
         this.footer = footer
         this.width = width
         this.frame = frame
         this.options = options
-        this.height = [...header, ...body, ...footer].reduce((s, r) => s + r.height, 0)
+        if (this.rest) this.build(this.rest.ahead)
+        this.measure()
+      }
+
+      measure() {
+        const built = this.body.reduce((s, r) => s + r.height, 0)
+        const ends = [...this.header, ...this.footer].reduce((s, r) => s + r.height, 0)
+        this.height = built + ends + (this.rest ? (built / this.body.length) * this.rest.count : 0)
+      }
+
+      // Builds rows until they fill `height` or there are none left.
+      build(height) {
+        if (!this.rest) return
+        let built = this.body.reduce((s, r) => s + r.height, 0)
+        while (this.rest && built <= height) {
+          const row = this.rest.next()
+          this.body.push(row)
+          built += row.height
+          if (!this.rest.count) this.rest = null
+        }
       }
 
       minHeight() {
@@ -2862,6 +5079,10 @@
       }
 
       draw(painter, x, y) {
+        if (this.rest) {
+          this.build(Infinity)
+          this.measure()
+        }
         if (this.id) painter.doc.addDestination(this.id, painter.page, y)
         if (this.outline) painter.doc.addOutline({ ...this.outline, page: painter.page, y })
         const radius = this.options.radius
@@ -2880,6 +5101,7 @@
       }
 
       split(available, { fresh } = {}) {
+        this.build(available)
         const headH = this.header.reduce((s, r) => s + r.height, 0)
         let used = headH
         let count = 0
@@ -2924,7 +5146,7 @@
         const head = new TableBlock({ header: this.header, body: headRows, footer: [], width: this.width, frame: this.frame, options: this.options }).copyMeta(this)
         head.marginBottom = 0
         head.keepWithNext = false
-        const tail = new TableBlock({ header: repeat, body: tailRows, footer: this.footer, width: this.width, frame: this.frame, options: this.options }).copyMeta(this)
+        const tail = new TableBlock({ header: repeat, body: tailRows, footer: this.footer, width: this.width, frame: this.frame, options: this.options, rest: this.rest }).copyMeta(this)
         tail.marginTop = 0
         tail.id = tail.outline = undefined
         return [head, tail]
@@ -3082,6 +5304,7 @@
       const footStyle = { ...tableStyle, ...builder.styles.named('tableFooter'), ...(spec.footerStyle ?? {}) }
       const bodyStyle = { ...tableStyle, ...(spec.cellStyle ?? {}) }
 
+      const rtl = (spec.direction ?? style.direction) === 'rtl'
       const buildRow = (cells, rowStyle, kind, index) => {
         let col = 0
         const rowCells = []
@@ -3095,7 +5318,7 @@
           const align =
             cell.align ??
             (kind === 'header' ? colDef.headerAlign ?? colDef.align : colDef.align) ??
-            (cell.numeric || (kind === 'header' && isNumericColumn(t, col)) ? 'right' : undefined)
+            (cell.numeric || (kind === 'header' && isNumericColumn(t, col)) ? (rtl ? 'left' : 'right') : undefined)
           const cs = { ...blockOnly(rowStyle), ...(kind === 'body' && colDef.style ? colDef.style : {}) }
           if (align) cs.align = align
           const block = builder.build(cell.content, Math.max(1, w - p[1] - p[3]), cs, vars) ?? builder.paragraph('', w - p[1] - p[3], cs)
@@ -3105,6 +5328,7 @@
           rowCells.push({ block: new StackBlock([block]), x, width: w, padding: p, background, valign: cell.valign ?? spec.valign ?? colDef.valign })
           col += span
         }
+        if (rtl) mirror(rowCells, width)
         const row = new RowBlock(rowCells, { minHeight: len(spec.rowHeight) ?? 0 })
         if (spec.dontBreakRows) row.unbreakable = true
         row.drawBorders = (painter, x, y, h) => {
@@ -3116,7 +5340,10 @@
           }
           if (kind === 'footer' && borders !== 'outer') painter.line(x, y, x + width, y).stroke(headerBorderColor ?? borderColor)
           if (borders === 'grid' || borders === 'all') {
-            for (const c of rowCells.slice(1)) painter.line(x + c.x, y, x + c.x, y + h).stroke(borderColor)
+            for (const c of rowCells.slice(1)) {
+              const edge = x + c.x + (rtl ? c.width : 0)
+              painter.line(edge, y, edge, y + h).stroke(borderColor)
+            }
           }
           painter.restore()
         }
@@ -3124,9 +5351,21 @@
       }
 
       const header = t.header.map((cells) => buildRow(cells, headStyle, 'header'))
-      let body = t.body.map((cells, i) => buildRow(cells, bodyStyle, 'body', i))
+      // Only with plain cells: a heading in a cell takes its number when built.
+      const lazy = t.body.length > LAZY_ROWS && builder.doc.bodyHeight > 0 && t.body.every((cells) => cells.every((c) => typeof c.content !== 'object'))
+      let body = lazy ? [] : t.body.map((cells, i) => buildRow(cells, bodyStyle, 'body', i))
+      let index = 0
+      const rest = lazy
+        ? {
+            ahead: builder.doc.bodyHeight * 2,
+            get count() {
+              return t.body.length - index
+            },
+            next: () => buildRow(t.body[index], bodyStyle, 'body', index++),
+          }
+        : null
       const footer = t.footer.map((cells) => buildRow(cells, footStyle, 'footer'))
-      if (!body.length && spec.emptyText !== false && spec.emptyText !== null) {
+      if (!t.body.length && spec.emptyText !== false && spec.emptyText !== null) {
         body = [buildRow([{ content: { text: spec.emptyText ?? 'No data', color: '#6b7280', align: 'center' }, colSpan: t.count }], bodyStyle, 'body', 0)]
       }
 
@@ -3147,6 +5386,7 @@
         footer,
         width,
         frame,
+        rest,
         options: { repeatHeader: spec.repeatHeader, dontBreakRows: spec.dontBreakRows, radius: frame ? radius : 0 },
       })
     }
@@ -3378,6 +5618,7 @@
   __defs["pdf/src/images/PdfImage.js"] = function (__exports) {
     Object.defineProperties(__exports, {
       "isImageData": { enumerable: true, get: () => isImageData },
+      "MAX_IMAGE_PIXELS": { enumerable: true, get: () => MAX_IMAGE_PIXELS },
       "openImage": { enumerable: true, get: () => openImage },
     })
     // JPEG and PNG images. Headers are read up front (layout needs the size);
@@ -3396,7 +5637,19 @@
       return (bytes[0] === 0xff && bytes[1] === 0xd8) || (bytes[0] === 0x89 && bytes[1] === 0x50)
     }
 
-    function openImage(bytes) {
+    // A few hundred bytes can claim to be a picture of a billion pixels, which
+    // would take gigabytes to decode, here or in the reader's viewer.
+    const MAX_IMAGE_PIXELS = 50_000_000
+
+    function openImage(bytes, { maxPixels = MAX_IMAGE_PIXELS } = {}) {
+      const img = parseImage(bytes)
+      if (!(img.width * img.height <= maxPixels)) {
+        throw new Error(`The image is ${img.width} × ${img.height} pixels, over the limit of ${maxPixels.toLocaleString('en')} pixels (maxImagePixels)`)
+      }
+      return img
+    }
+
+    function parseImage(bytes) {
       if (bytes[0] === 0xff && bytes[1] === 0xd8) return new JpegImage(bytes)
       if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return new PngImage(bytes)
       throw new Error('Unsupported image format (use JPEG or PNG; SVG goes in an { svg } node)')
@@ -3513,6 +5766,7 @@
         this.data = concat(idat)
         this.channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[this.colorType]
         if (!this.channels) throw new Error('Invalid PNG color type')
+        if (!this.width || !this.height) throw new Error('Invalid PNG: no size')
         this.hasAlpha = this.colorType === 4 || this.colorType === 6 || Boolean(this.transparency)
         this.matrix = (x, y, w, h) => [w, 0, 0, h, x, y]
       }
@@ -3550,7 +5804,9 @@
           )
           return
         }
-        const pixels = decodePng(this, await inflate(this.data))
+        // One filter byte per row (up to twice as many rows when interlaced).
+        const rowBytes = Math.ceil((this.width * this.channels * this.bitDepth) / 8)
+        const pixels = decodePng(this, await inflate(this.data, (rowBytes + 4) * this.height + 1024))
         const { color, alpha, colorChannels } = splitAlpha(this, pixels)
         let smask
         if (alpha) {
@@ -4626,7 +6882,8 @@
       if (css['font-weight']) out.bold = css['font-weight'] === 'bold' || css['font-weight'] === 'bolder' || Number(css['font-weight']) >= 600
       if (css['font-style']) out.italic = /italic|oblique/.test(css['font-style'])
       if (css['font-family']) out.font = css['font-family']
-      if (css['text-align']) out.align = css['text-align'] === 'start' ? 'left' : css['text-align'] === 'end' ? 'right' : css['text-align']
+      if (css['text-align']) out.align = css['text-align']
+      if (css.direction === 'rtl' || css.direction === 'ltr') out.direction = css.direction
       if (css['line-height']) {
         const lh = css['line-height']
         out.lineHeight = /^[\d.]+$/.test(lh) ? Number(lh) : (cssLength(lh) ?? 14) / (out.size ?? BASE_SIZE)
@@ -4717,6 +6974,8 @@
       const css = parseStyle(el.attrs.style)
       const props = styleProps(css, el.tag)
       if (el.attrs.align) props.align = el.attrs.align
+      const dir = el.attrs.dir?.toLowerCase()
+      if (dir === 'rtl' || dir === 'ltr' || dir === 'auto') props.direction = dir
       if (el.attrs.bgcolor) props.background = el.attrs.bgcolor
       if (el.attrs.color) props.color = el.attrs.color
       const style = classStyles(el, doc)
@@ -4888,7 +7147,7 @@
       if (el.attrs.cellpadding) table.padding = cssLength(el.attrs.cellpadding + 'px')
       const node = { table, margin: props.margin ?? [6, 0, 10, 0] }
       if (props.width) node.width = props.width
-      for (const k of ['size', 'color', 'font', 'align']) if (props[k] !== undefined) node[k] = props[k]
+      for (const k of ['size', 'color', 'font', 'align', 'direction']) if (props[k] !== undefined) node[k] = props[k]
       if (props.style) node.style = props.style
       return node
     }
@@ -5013,6 +7272,7 @@
     Object.defineProperties(__exports, {
       "nodeKind": { enumerable: true, get: () => nodeKind },
       "Builder": { enumerable: true, get: () => Builder },
+      "mirror": { enumerable: true, get: () => mirror },
       "resolveWidths": { enumerable: true, get: () => resolveWidths },
       "plainText": { enumerable: true, get: () => plainText },
       "listMarker": { enumerable: true, get: () => listMarker },
@@ -5282,7 +7542,7 @@
           // An empty paragraph still takes one line.
           runs.push(...this.runs(' ', style))
         }
-        const lines = breakLines(runs, width, { lineHeight: style.lineHeight })
+        const lines = breakLines(runs, width, { lineHeight: style.lineHeight, direction: style.direction })
         return new TextBlock(lines, { align: style.align, width })
       }
 
@@ -5327,6 +7587,7 @@
           x += widths[i] + gap
           return cell
         })
+        if (style.direction === 'rtl') mirror(cells, width)
         return new RowBlock(cells, { gap })
       }
 
@@ -5346,6 +7607,7 @@
           : size * 0.9
         const childVars = { ...(vars || {}), __listDepth: depth + 1 }
         const contentWidth = width - markerWidth - gap
+        const rtl = style.direction === 'rtl'
         const rows = items.map((item, i) => {
           const content = this.build(item, contentWidth, blockOnly(style), childVars) ?? this.paragraph(' ', contentWidth, style)
           content.marginTop = 0
@@ -5353,12 +7615,12 @@
           const ascent = firstLineAscent(content) ?? size
           let marker
           if (ordered) {
-            marker = this.paragraph(markers[i], markerWidth, { ...style, align: 'right', color: markerColor })
+            marker = this.paragraph(markers[i], markerWidth, { ...style, align: rtl ? 'left' : 'right', color: markerColor })
           } else if (type === 'none') marker = new Block()
           else {
             const r = size * 0.18
             marker = new DrawBlock(markerWidth, lineH, (p, x, y) => {
-              const cx = x + markerWidth - r * 2.2
+              const cx = rtl ? x + r * 2.2 : x + markerWidth - r * 2.2
               const cy = y + ascent - size * 0.32
               if (type === 'square') p.rect(cx - r, cy - r, r * 2, r * 2).fill(markerColor)
               else if (type === 'circle') p.lineWidth(size * 0.06).circle(cx, cy, r * 0.9).stroke(markerColor)
@@ -5367,10 +7629,12 @@
               else p.circle(cx, cy, r).fill(markerColor)
             })
           }
-          const row = new RowBlock([
+          const cells = [
             { block: marker, x: 0, width: markerWidth, padding: [0, 0, 0, 0] },
             { block: content, x: markerWidth + gap, width: contentWidth, padding: [0, 0, 0, 0] },
-          ])
+          ]
+          if (rtl) mirror(cells, width)
+          const row = new RowBlock(cells)
           row.marginTop = i ? spacing : 0
           return row
         })
@@ -5517,18 +7781,21 @@
         const rows = []
         if (opts.title !== false) rows.push(this.build({ h2: opts.title ?? 'Contents', outline: false }, width, style, vars))
         const size = len(style.size) ?? 10.5
+        const rtl = style.direction === 'rtl'
         for (const e of entries) {
           const indent = (e.level - 1) * size * 1.5
           const pageText = String(e.pageNumber ?? '00')
           const entryStyle = { ...style, bold: e.level === 1 && opts.boldTopLevel !== false, link: '#' + e.id }
           const numW = 36
           const titleBlock = this.paragraph(e.title, width - indent - numW - 6, entryStyle)
-          const numBlock = this.paragraph(pageText, numW, { ...style, align: 'right', link: '#' + e.id })
+          const numBlock = this.paragraph(pageText, numW, { ...style, align: rtl ? 'left' : 'right', link: '#' + e.id })
           const leaderColor = opts.leaderColor ?? '#9ca3af'
-          const row = new RowBlock([
+          const cells = [
             { block: titleBlock, x: indent, width: width - indent - numW - 6, padding: [0, 0, 0, 0] },
             { block: numBlock, x: width - numW, width: numW, padding: [0, 0, 0, 0] },
-          ])
+          ]
+          if (rtl) mirror(cells, width)
+          const row = new RowBlock(cells)
           // Dotted leader from the end of the title's last line to the number.
           const last = titleBlock.lines[titleBlock.lines.length - 1]
           const lineTop = titleBlock.height - last.height
@@ -5538,13 +7805,19 @@
             const to = x + width - numW - 2 + (numW - (numBlock.lines[0]?.width ?? 0)) - 4
             if (to <= from) return
             const ly = y + lineTop + last.ascent - 0.5
-            p.save().lineWidth(0.8).dash([0.8, 2.6]).lineCap('round').line(from, ly, to, ly).stroke(leaderColor).restore()
+            const [a, b] = rtl ? [2 * x + width - to, 2 * x + width - from] : [from, to]
+            p.save().lineWidth(0.8).dash([0.8, 2.6]).lineCap('round').line(a, ly, b, ly).stroke(leaderColor).restore()
           }
           row.marginTop = e.level === 1 ? size * 0.5 : size * 0.15
           rows.push(row)
         }
         return new StackBlock(rows)
       }
+    }
+
+    // Cells from right to left.
+    function mirror(cells, width) {
+      for (const cell of cells) cell.x = width - cell.x - cell.width
     }
 
     function offsetBlock(block, dx) {
@@ -5904,16 +8177,22 @@
     // must be preloaded (the document does that for every { image } it
     // finds, plus anything in `images`).
     class ImageStore {
-      constructor() {
+      // maxPixels: the largest image taken (PdfImage.js).
+      constructor({ maxPixels } = {}) {
+        this.maxPixels = maxPixels
         this.byKey = new Map()
         this.byBytes = new WeakMap()
         this.tracked = new Set()
       }
 
       set(key, bytes) {
-        const img = openImage(bytes)
+        const img = this.open(bytes)
         this.byKey.set(key, img)
         return img
+      }
+
+      open(bytes) {
+        return openImage(bytes, this.maxPixels === undefined ? {} : { maxPixels: this.maxPixels })
       }
 
       has(key) {
@@ -5926,7 +8205,7 @@
           const bytes = toBytes(src)
           let img = this.byBytes.get(bytes.buffer)
           if (!img || img.bytes.byteOffset !== bytes.byteOffset) {
-            img = openImage(bytes)
+            img = this.open(bytes)
             this.byBytes.set(bytes.buffer, img)
           }
           return this.track(img)
@@ -5948,6 +8227,629 @@
       all() {
         return [...this.tracked]
       }
+    }
+  }
+
+  // pdf/src/reader/PdfReader.js
+  __defs["pdf/src/reader/PdfReader.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "SourceRef": { enumerable: true, get: () => SourceRef },
+      "SourceStream": { enumerable: true, get: () => SourceStream },
+      "PdfReader": { enumerable: true, get: () => PdfReader },
+    })
+    // Reads existing PDFs far enough to copy their pages into a new document.
+    // Values come back as the writer takes them (writer/objects.js): names as
+    // '/Name', strings as HexString, references as SourceRef.
+    //
+    // The files can come from anybody: sizes, nesting and loops are bounded,
+    // and nothing that runs (JavaScript, launch actions) is copied.
+
+    const { hexString, num, raw } = __req("pdf/src/writer/objects.js");
+    const { inflate } = __req("pdf/src/util/deflate.js");
+    const { hex, latin1 } = __req("pdf/src/util/bytes.js");
+
+    const MAX_DEPTH = 100
+    const MAX_UNPACKED = 200 * 1024 * 1024
+
+    class SourceRef {
+      constructor(id, gen) {
+        this.id = id
+        this.gen = gen
+      }
+    }
+
+    class SourceStream {
+      constructor(dict, data) {
+        this.dict = dict
+        this.data = data
+      }
+    }
+
+    // null: the end of the input.
+    class Keyword {
+      constructor(text) {
+        this.text = text
+      }
+    }
+
+    const isSpace = (c) => c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0
+    const isDelimiter = (c) => c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 123 || c === 125 || c === 47 || c === 37
+
+    class Parser {
+      constructor(bytes, at = 0) {
+        this.b = bytes
+        this.at = at
+      }
+
+      skip() {
+        const { b } = this
+        while (this.at < b.length) {
+          if (isSpace(b[this.at])) this.at++
+          else if (b[this.at] === 37) while (this.at < b.length && b[this.at] !== 10 && b[this.at] !== 13) this.at++
+          else break
+        }
+      }
+
+      word() {
+        const start = this.at
+        while (this.at < this.b.length && !isSpace(this.b[this.at]) && !isDelimiter(this.b[this.at])) this.at++
+        return ascii(this.b, start, this.at)
+      }
+
+      // One object; a Keyword for anything else (obj, endobj, R...).
+      value(depth = 0) {
+        if (depth > MAX_DEPTH) throw new Error('its objects are nested too deeply')
+        this.skip()
+        const { b } = this
+        const c = b[this.at]
+        if (c === undefined) return null
+        if (c === 47) {
+          this.at++
+          return '/' + nameText(this.word())
+        }
+        if (c === 40) return this.literal()
+        if (c === 60) {
+          if (b[this.at + 1] === 60) return this.dictionary(depth)
+          const end = b.indexOf(62, this.at)
+          if (end < 0) {
+            this.at = b.length
+            throw new Error('a string has no end')
+          }
+          let text = ascii(b, this.at + 1, end).replace(/[^0-9a-f]/gi, '').toLowerCase()
+          if (text.length % 2) text += '0'
+          this.at = end + 1
+          return hexString(text)
+        }
+        if (c === 91) {
+          this.at++
+          const out = []
+          for (;;) {
+            this.skip()
+            if (this.at >= b.length) throw new Error('an array has no end')
+            if (b[this.at] === 93) {
+              this.at++
+              return out
+            }
+            this.push(out, this.value(depth + 1))
+          }
+        }
+        if (isDelimiter(c)) {
+          this.at++
+          return new Keyword(String.fromCharCode(c))
+        }
+        const word = this.word()
+        if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(word)) {
+          const n = Number(word)
+          // As it was written, when the writer would round it.
+          return Math.abs(Number(num(n)) - n) < 1e-9 ? n : raw(word)
+        }
+        if (word === 'true') return true
+        if (word === 'false') return false
+        if (word === 'null') return undefined
+        return new Keyword(word)
+      }
+
+      // "12 0 R" is a reference: three words, known at the third.
+      push(list, value) {
+        if (value instanceof Keyword) {
+          if (value.text !== 'R' || list.length < 2) return
+          const gen = list.pop()
+          const id = list.pop()
+          list.push(new SourceRef(id, gen))
+        } else list.push(value === undefined ? null : value)
+      }
+
+      dictionary(depth) {
+        this.at += 2
+        const items = []
+        for (;;) {
+          this.skip()
+          if (this.at >= this.b.length) throw new Error('a dictionary has no end')
+          if (this.b[this.at] === 62 && this.b[this.at + 1] === 62) {
+            this.at += 2
+            break
+          }
+          this.push(items, this.value(depth + 1))
+        }
+        const out = Object.create(null)
+        for (let i = 0; i + 1 < items.length; i += 2) if (typeof items[i] === 'string') out[items[i].slice(1)] = items[i + 1]
+        return out
+      }
+
+      literal() {
+        const { b } = this
+        const out = []
+        let depth = 1
+        let p = this.at + 1
+        for (; p < b.length; p++) {
+          const c = b[p]
+          if (c === 92) {
+            const n = b[++p]
+            if (n >= 48 && n <= 55) {
+              let v = n - 48
+              for (let k = 0; k < 2 && b[p + 1] >= 48 && b[p + 1] <= 55; k++) v = v * 8 + b[++p] - 48
+              out.push(v & 255)
+            } else if (n === 13) {
+              if (b[p + 1] === 10) p++
+            } else if (n !== 10) out.push({ 110: 10, 114: 13, 116: 9, 98: 8, 102: 12 }[n] ?? n)
+            continue
+          }
+          if (c === 40) depth++
+          else if (c === 41 && --depth === 0) break
+          out.push(c)
+        }
+        this.at = p + 1
+        if (depth) throw new Error('a string has no end')
+        return hexString(hex(out))
+      }
+    }
+
+    function ascii(b, from, to) {
+      let s = ''
+      for (let i = from; i < to; i += 8192) s += String.fromCharCode(...b.subarray(i, Math.min(to, i + 8192)))
+      return s
+    }
+
+    const strict = new TextDecoder('utf-8', { fatal: true })
+    function nameText(word) {
+      if (!/[#\x80-\xff]/.test(word)) return word
+      const plain = word.replace(/#([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+      try {
+        return strict.decode(latin1(plain))
+      } catch {
+        return plain
+      }
+    }
+
+    class PdfReader {
+      static async open(bytes, name = 'The PDF') {
+        const reader = new PdfReader(bytes)
+        try {
+          await reader.start()
+          reader.pages = await reader.findPages()
+        } catch (error) {
+          throw new Error(`${name} can't be read: ${error.message}`)
+        }
+        return reader
+      }
+
+      constructor(bytes) {
+        this.b = bytes
+        this.offsets = new Map() // id -> { at } | { stream, index }
+        this.objects = new Map()
+        this.trailer = Object.create(null)
+      }
+
+      async start() {
+        const head = ascii(this.b, 0, Math.min(1024, this.b.length))
+        if (!head.includes('%PDF-')) throw new Error('it is not a PDF file')
+        // Offsets count from the header, which some files have text before.
+        this.shift = head.indexOf('%PDF-')
+        try {
+          await this.readXrefs()
+          if (!(await this.get(this.trailer.Root))?.Pages) throw new Error('no pages')
+        } catch {
+          this.scan()
+        }
+        if (this.trailer.Encrypt) throw new Error('it is encrypted. Save a copy without its password first')
+        this.catalog = await this.get(this.trailer.Root)
+        if (!this.catalog?.Pages) throw new Error('it has no pages')
+      }
+
+      async readXrefs() {
+        const tail = ascii(this.b, Math.max(0, this.b.length - 2048), this.b.length)
+        const found = /startxref\s+(\d+)(?![\s\S]*startxref)/.exec(tail)
+        if (!found) throw new Error('no cross-reference table')
+        const seen = new Set()
+        const queue = [Number(found[1])]
+        while (queue.length) {
+          const at = queue.shift()
+          if (seen.has(at) || !Number.isInteger(at)) continue
+          seen.add(at)
+          const trailer = await this.readXref(at + this.shift)
+          for (const [key, value] of Object.entries(trailer)) this.trailer[key] ??= value
+          if (trailer.XRefStm !== undefined) queue.push(trailer.XRefStm)
+          if (trailer.Prev !== undefined) queue.push(trailer.Prev)
+        }
+      }
+
+      async readXref(at) {
+        const p = new Parser(this.b, at)
+        p.skip()
+        if (ascii(this.b, p.at, p.at + 4) !== 'xref') return this.readXrefStream(p.at)
+        p.at += 4
+        for (;;) {
+          const first = p.value()
+          if (first instanceof Keyword) {
+            if (first.text !== 'trailer') throw new Error('a damaged cross-reference table')
+            return p.value()
+          }
+          const count = p.value()
+          if (!Number.isInteger(first) || !Number.isInteger(count)) throw new Error('a damaged cross-reference table')
+          for (let i = 0; i < count; i++) {
+            const offset = p.value()
+            p.value()
+            const kind = p.value()
+            if (!(kind instanceof Keyword)) throw new Error('a damaged cross-reference table')
+            if (kind.text === 'n' && offset > 0 && !this.offsets.has(first + i)) this.offsets.set(first + i, { at: offset + this.shift })
+          }
+        }
+      }
+
+      async readXrefStream(at) {
+        const stream = this.objectAt(at)?.value
+        if (!(stream instanceof SourceStream)) throw new Error('no cross-reference table')
+        const data = await this.decode(stream)
+        const [w1, w2, w3] = stream.dict.W
+        const index = stream.dict.Index ?? [0, stream.dict.Size]
+        let p = 0
+        const field = (width) => {
+          let v = 0
+          for (let i = 0; i < width; i++) v = v * 256 + data[p++]
+          return v
+        }
+        for (let k = 0; k + 1 < index.length; k += 2) {
+          for (let i = 0; i < index[k + 1] && p < data.length; i++) {
+            const type = w1 ? field(w1) : 1
+            const a = field(w2)
+            const b = field(w3)
+            const id = index[k] + i
+            if (this.offsets.has(id)) continue
+            if (type === 1) this.offsets.set(id, { at: a + this.shift })
+            else if (type === 2) this.offsets.set(id, { stream: a, index: b })
+          }
+        }
+        return stream.dict
+      }
+
+      // Finds the objects by looking for "12 0 obj", in a file whose table is
+      // damaged.
+      scan() {
+        this.offsets.clear()
+        this.objects.clear()
+        const text = ascii(this.b, 0, this.b.length)
+        const trailer = Object.create(null)
+        for (const m of text.matchAll(/(?<![\d.])(\d{1,10})\s+\d{1,5}\s+obj\b/g)) this.offsets.set(Number(m[1]), { at: m.index })
+        for (const m of text.matchAll(/\btrailer\b/g)) {
+          try {
+            Object.assign(trailer, new Parser(this.b, m.index + 7).value())
+          } catch {
+            // Not a trailer after all.
+          }
+        }
+        this.streams = []
+        for (const id of [...this.offsets.keys()]) {
+          let value
+          try {
+            value = this.objectAt(this.offsets.get(id).at)?.value
+          } catch {
+            continue
+          }
+          const dict = value instanceof SourceStream ? value.dict : value
+          if (dict?.Type === '/Catalog') trailer.Root = new SourceRef(id, 0)
+          if (dict?.Type === '/XRef' && dict.Encrypt) trailer.Encrypt = dict.Encrypt
+          if (dict?.Type === '/XRef' && dict.Root) trailer.Root ??= dict.Root
+          if (dict?.Type === '/ObjStm') this.streams.push(id)
+        }
+        this.trailer = trailer
+      }
+
+      // The object written at a position: { id, value }.
+      objectAt(at) {
+        const p = new Parser(this.b, at)
+        try {
+          return this.parseObject(p)
+        } finally {
+          // Objects that overlap, in a file made to waste time, are read again
+          // and again.
+          this.work = (this.work ?? 0) + p.at - at
+          if (this.work > this.b.length * 5 + 2e6) this.exhausted = true
+        }
+      }
+
+      parseObject(p) {
+        if (this.exhausted) throw new Error('it is damaged')
+        const id = p.value()
+        p.value()
+        const word = p.value()
+        if (!Number.isInteger(id) || !(word instanceof Keyword) || word.text !== 'obj') return null
+        const value = p.value()
+        if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== null) return { id, value }
+        p.skip()
+        if (ascii(this.b, p.at, p.at + 6) !== 'stream') return { id, value }
+        let start = p.at + 6
+        if (this.b[start] === 13) start++
+        if (this.b[start] === 10) start++
+        return { id, value: new SourceStream(value, this.streamData(start, value.Length)) }
+      }
+
+      streamData(start, length) {
+        if (length instanceof SourceRef) {
+          const entry = this.offsets.get(length.id)
+          length = entry?.at === undefined ? undefined : this.objectAt(entry.at)?.value
+        }
+        const ends = (at) => /^\s*endstream/.test(ascii(this.b, at, Math.min(this.b.length, at + 20)))
+        if (Number.isInteger(length) && length >= 0 && ends(start + length)) return this.b.subarray(start, start + length)
+        // The length is wrong: up to the word itself.
+        this.streamEnds ??= [...ascii(this.b, 0, this.b.length).matchAll(/endstream/g)].map((m) => m.index)
+        let lo = 0
+        let hi = this.streamEnds.length
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1
+          if (this.streamEnds[mid] < start) lo = mid + 1
+          else hi = mid
+        }
+        let end = this.streamEnds[lo]
+        if (end === undefined) throw new Error('a stream has no end')
+        if (this.b[end - 1] === 10) end--
+        if (this.b[end - 1] === 13) end--
+        return this.b.subarray(start, Math.max(start, end))
+      }
+
+      // The object behind a reference (or the value itself).
+      async get(value, depth = 0) {
+        if (!(value instanceof SourceRef)) return value
+        if (depth > 20) return null
+        const { id } = value
+        if (!this.objects.has(id)) this.objects.set(id, await this.load(id))
+        return this.get(this.objects.get(id), depth + 1)
+      }
+
+      async load(id) {
+        const entry = this.offsets.get(id)
+        if (!entry && this.streams) {
+          for (const stream of this.streams) {
+            const list = await this.unpack(stream)
+            if (list.has(id)) return list.get(id)
+          }
+        }
+        if (!entry) return null
+        if (entry.stream !== undefined) return (await this.unpack(entry.stream)).get(id) ?? null
+        const found = this.objectAt(entry.at)
+        if (!found || found.id !== id) throw new Error(`object ${id} isn't where the file says`)
+        return found.value ?? null
+      }
+
+      // The objects packed into a stream: Map id -> value.
+      async unpack(id) {
+        this.packed ??= new Map()
+        if (this.packed.has(id)) return this.packed.get(id)
+        const out = new Map()
+        this.packed.set(id, out)
+        const entry = this.offsets.get(id)
+        const stream = entry?.at === undefined ? null : this.objectAt(entry.at)?.value
+        if (!(stream instanceof SourceStream)) return out
+        const data = await this.decode(stream)
+        const head = new Parser(data)
+        const first = await this.get(stream.dict.First)
+        const count = await this.get(stream.dict.N)
+        for (let i = 0; i < count; i++) {
+          const object = head.value()
+          const offset = head.value()
+          if (!Number.isInteger(object) || !Number.isInteger(offset)) break
+          const value = new Parser(data, first + offset).value()
+          if (!out.has(object)) out.set(object, value === undefined ? null : value)
+        }
+        return out
+      }
+
+      async decode({ dict, data }) {
+        const filter = [].concat((await this.get(dict.Filter)) ?? [])
+        const parms = [].concat((await this.get(dict.DecodeParms)) ?? [])
+        if (!filter.length) return data
+        if (filter.length > 1 || filter[0] !== '/FlateDecode') throw new Error(`it is packed with ${filter.join(', ')}, which isn't supported`)
+        const out = await inflate(data, MAX_UNPACKED)
+        const p = await this.get(parms[0])
+        return p?.Predictor > 9 ? unpredict(out, p.Columns ?? 1, ((p.Colors ?? 1) * (p.BitsPerComponent ?? 8) + 7) >> 3) : out
+      }
+
+      // The pages with what they inherit: [{ ref, dict }].
+      async findPages() {
+        const pages = []
+        const seen = new Set()
+        const walk = async (ref, inherited, depth) => {
+          if (depth > MAX_DEPTH || pages.length > 100_000) throw new Error('its page tree is too deep')
+          if (ref instanceof SourceRef) {
+            if (seen.has(ref.id)) return
+            seen.add(ref.id)
+          }
+          const node = await this.get(ref)
+          if (!node || typeof node !== 'object') return
+          const own = { ...inherited }
+          for (const key of ['Resources', 'MediaBox', 'CropBox', 'Rotate']) if (node[key] !== undefined) own[key] = node[key]
+          const kids = await this.get(node.Kids)
+          if (Array.isArray(kids)) for (const kid of kids) await walk(kid, own, depth + 1)
+          else pages.push({ id: ref instanceof SourceRef ? ref.id : null, dict: { ...node, ...own } })
+        }
+        await walk(this.catalog.Pages, {}, 0)
+        if (!pages.length) throw new Error('it has no pages')
+        return pages
+      }
+    }
+
+    function unpredict(data, columns, bpp) {
+      const rows = Math.floor(data.length / (columns * bpp + 1))
+      const stride = columns * bpp
+      const out = new Uint8Array(rows * stride)
+      for (let y = 0; y < rows; y++) {
+        const filter = data[y * (stride + 1)]
+        for (let x = 0; x < stride; x++) {
+          const v = data[y * (stride + 1) + 1 + x]
+          const a = x >= bpp ? out[y * stride + x - bpp] : 0
+          const b = y ? out[(y - 1) * stride + x] : 0
+          const c = y && x >= bpp ? out[(y - 1) * stride + x - bpp] : 0
+          const pa = Math.abs(b - c)
+          const pb = Math.abs(a - c)
+          const pc = Math.abs(a + b - 2 * c)
+          const add = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter] ?? 0
+          out[y * stride + x] = v + add
+        }
+      }
+      return out
+    }
+  }
+
+  // pdf/src/reader/copyPages.js
+  __defs["pdf/src/reader/copyPages.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "pageIndexes": { enumerable: true, get: () => pageIndexes },
+      "copyPages": { enumerable: true, get: () => copyPages },
+    })
+    // Copies pages of an existing PDF into the document being written.
+
+    const { PdfRef } = __req("pdf/src/writer/objects.js");
+    const { PdfReader, SourceRef, SourceStream } = __req("pdf/src/reader/PdfReader.js");
+
+    const PAGE_KEYS = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox', 'Rotate', 'UserUnit', 'Resources', 'Contents', 'Group']
+    // What isn't copied with an annotation: actions, and ties to the form,
+    // structure and page tree of the file it came from.
+    const NOT_IN_ANNOTATIONS = ['A', 'AA', 'P', 'Parent', 'Kids', 'Dest', 'PA', 'StructParent', 'OC']
+
+    /** pages: '1-3,5', [1, 2], a number, or all of them. Returns indexes. */
+    function pageIndexes(pages, count, name) {
+      if (pages === undefined || pages === null) return Array.from({ length: count }, (_, i) => i)
+      const out = []
+      for (const part of [].concat(pages).flatMap((p) => String(p).split(','))) {
+        const m = /^\s*(\d+)\s*(?:(-)\s*(\d+)?)?\s*$/.exec(part)
+        if (!m) throw new Error(`pages: "${part}" is not a page or a range (use '1-3,5')`)
+        const from = Number(m[1])
+        const to = m[2] ? Number(m[3] ?? count) : from
+        if (from < 1 || to > count || from > to) throw new Error(`${name} has ${count} page${count === 1 ? '' : 's'}; ${part.trim()} was asked for`)
+        for (let i = from; i <= to; i++) out.push(i - 1)
+      }
+      return out
+    }
+
+    /** Adds pages to the writer. Returns their references, in order. */
+    async function copyPages(writer, bytes, { pages, parent, name = 'The PDF' }) {
+      const source = await PdfReader.open(bytes, name)
+      const chosen = pageIndexes(pages, source.pages.length, name).map((i) => source.pages[i])
+      const copied = new Map() // source id -> PdfRef
+      const refs = chosen.map((page) => {
+        const ref = writer.alloc()
+        if (page.id !== null && !copied.has(page.id)) copied.set(page.id, ref)
+        return ref
+      })
+      const pageIds = new Set(source.pages.map((page) => page.id))
+      const queue = []
+
+      const copy = (value) => {
+        if (value === null || typeof value !== 'object') return value
+        if (value instanceof SourceRef) {
+          let ref = copied.get(value.id)
+          if (!ref) {
+            // A page that isn't copied, e.g. from a link to it.
+            if (pageIds.has(value.id)) return null
+            ref = writer.alloc()
+            copied.set(value.id, ref)
+            queue.push([value, ref])
+          }
+          return ref
+        }
+        if (Array.isArray(value)) return value.map(copy)
+        if (Object.getPrototypeOf(value) !== null && Object.getPrototypeOf(value) !== Object.prototype) return value
+        const out = {}
+        for (const [key, v] of Object.entries(value)) out[key] = copy(v)
+        return out
+      }
+
+      for (const [i, page] of chosen.entries()) {
+        const dict = { Type: '/Page', Parent: parent }
+        for (const key of PAGE_KEYS) if (page.dict[key] !== undefined) dict[key] = copy(page.dict[key])
+        dict.MediaBox ??= [0, 0, 612, 792]
+        dict.Resources ??= {}
+        const annotations = await copyAnnotations(source, page, copied, copy, refs[i], writer)
+        if (annotations.length) dict.Annots = annotations
+        writer.set(refs[i], dict)
+      }
+
+      while (queue.length) {
+        const [from, ref] = queue.pop()
+        const value = await source.get(from)
+        if (value instanceof SourceStream) {
+          const { Length: _length, ...dict } = value.dict
+          writer.setStream(ref, copy(dict), value.data, { filtered: dict.Filter !== undefined })
+        } else writer.set(ref, copy(value ?? null))
+      }
+      return refs
+    }
+
+    async function copyAnnotations(source, page, copied, copy, pageRef, writer) {
+      const out = []
+      const list = await source.get(page.dict.Annots)
+      if (!Array.isArray(list)) return out
+      for (const item of list) {
+        const annotation = await source.get(item)
+        if (!annotation || typeof annotation !== 'object' || annotation.Subtype === '/Popup') continue
+        const dict = Object.create(null)
+        for (const [key, value] of Object.entries(annotation)) if (!NOT_IN_ANNOTATIONS.includes(key) && key !== 'Popup' && key !== 'IRT') dict[key] = value
+        const result = { ...copy(dict), P: pageRef }
+        if (annotation.Subtype === '/Link') {
+          const target = await linkTarget(source, annotation, copied, copy)
+          if (!target) continue
+          Object.assign(result, target)
+        }
+        out.push(writer.add(result))
+      }
+      return out
+    }
+
+    // Where a link goes: a web address, or a page that was copied too.
+    async function linkTarget(source, annotation, copied, copy) {
+      const action = await source.get(annotation.A)
+      if (action?.S === '/URI') return { A: { S: '/URI', URI: copy(await source.get(action.URI)) } }
+      let dest = annotation.Dest ?? (action?.S === '/GoTo' ? action.D : undefined)
+      dest = await source.get(dest)
+      if (dest && !Array.isArray(dest)) dest = await namedDestination(source, dest)
+      if (!Array.isArray(dest) || !(dest[0] instanceof SourceRef) || !copied.has(dest[0].id)) return null
+      const to = copy(dest)
+      return to[0] instanceof PdfRef ? { Dest: to } : null
+    }
+
+    async function namedDestination(source, name) {
+      source.names ??= await destinations(source)
+      const found = await source.get(source.names.get(typeof name === 'string' ? name : name.hex))
+      return Array.isArray(found) ? found : source.get(found?.D)
+    }
+
+    async function destinations(source) {
+      const out = new Map()
+      const old = await source.get(source.catalog.Dests)
+      for (const [key, value] of Object.entries(old ?? {})) out.set('/' + key, value)
+      const names = await source.get(source.catalog.Names)
+      const seen = new Set()
+      const walk = async (ref) => {
+        if (ref instanceof SourceRef) {
+          if (seen.has(ref.id)) return
+          seen.add(ref.id)
+        }
+        const node = await source.get(ref)
+        const list = (await source.get(node?.Names)) ?? []
+        for (let i = 0; i + 1 < list.length; i += 2) out.set((await source.get(list[i]))?.hex, list[i + 1])
+        for (const kid of (await source.get(node?.Kids)) ?? []) await walk(kid)
+      }
+      if (names?.Dests) await walk(names.Dests)
+      return out
     }
   }
 
@@ -8399,6 +11301,7 @@
       "downloadHeaders": { enumerable: true, get: () => downloadHeaders },
       "createPdf": { enumerable: true, get: () => createPdf },
       "renderPdf": { enumerable: true, get: () => renderPdf },
+      "mergePdfs": { enumerable: true, get: () => mergePdfs },
     })
     // createPdf(definition) -> PdfDocument. Lays the content out into pages
     // and writes the PDF.
@@ -8415,6 +11318,7 @@
     const { ImageStore, loadSource, isBytes } = __req("pdf/src/assets.js");
     const { isDataUrl } = __req("pdf/src/util/bytes.js");
     const { pdfDate } = __req("pdf/src/writer/objects.js");
+    const { copyPages } = __req("pdf/src/reader/copyPages.js");
 
     const DEFAULT_MARGINS = 56 // ~2 cm
 
@@ -8427,10 +11331,11 @@
           currency: definition.currency,
           timeZone: definition.timeZone,
         }
-        this.styles = new StyleSheet(definition.styles, { ...DEFAULT_STYLE, ...(definition.defaultStyle ?? {}) })
+        this.styles = new StyleSheet(definition.styles, { ...DEFAULT_STYLE, ...(definition.direction ? { direction: definition.direction } : {}), ...(definition.defaultStyle ?? {}) })
         this.fonts = new FontRegistry()
-        this.images = new ImageStore()
+        this.images = new ImageStore({ maxPixels: definition.maxImagePixels })
         this.outlineEnabled = definition.outline !== false
+        this.others = { prepend: [], append: [] } // pages of other files
         this.rendered = null
         this.pageCount = 0
       }
@@ -8469,6 +11374,15 @@
             .filter((s) => !this.images.has(s))
             .map(async (s) => this.images.set(s, await loadSource(s, base, def.remote))),
         )
+        for (const place of ['prepend', 'append']) {
+          this.others[place] = await Promise.all(
+            [].concat(def[place] ?? []).map(async (item) => {
+              const spec = item && typeof item === 'object' && !isBytes(item) && 'pdf' in item ? item : { pdf: item }
+              const name = typeof spec.pdf === 'string' && !isDataUrl(spec.pdf) ? spec.pdf : `The PDF to ${place}`
+              return { bytes: await loadSource(spec.pdf, base, def.remote), pages: spec.pages, name }
+            }),
+          )
+        }
         if (usesCharts || def.charts) {
           if (def.charts && typeof def.charts === 'object') this.charts = def.charts
           else {
@@ -8491,6 +11405,9 @@
       }
 
       newPage(setup) {
+        // The page before is finished: one string takes a third of the memory
+        // of its thousands of drawing operations.
+        this.pages.at(-1)?.painter.pack()
         const page = {
           index: this.pages.length,
           ...setup,
@@ -8516,7 +11433,7 @@
         const style = { ...this.styles.defaults, ...this.styles.named(options.style), ...options }
         const runs = this.builder.runs(content, style)
         const width = options.width ?? Infinity
-        return new TextBlock(breakLines(runs, width, { lineHeight: style.lineHeight }), { align: style.align, width: Number.isFinite(width) ? width : 0 })
+        return new TextBlock(breakLines(runs, width, { lineHeight: style.lineHeight, direction: style.direction }), { align: style.align, width: Number.isFinite(width) ? width : 0 })
       }
 
       layoutPass(tocEntries) {
@@ -8531,7 +11448,7 @@
         this.builder = new Builder(this)
         const defaults = this.styles.defaults
 
-        for (const section of sections(this.content)) {
+        for (const section of this.definition.content === undefined ? [] : sections(this.content)) {
           const setup = this.pageSetup(section.options)
           let page = this.newPage(setup)
           const bodyWidth = setup.width - setup.margins[1] - setup.margins[3]
@@ -8567,7 +11484,9 @@
             y = top
           }
         }
-        if (!this.pages.length) this.newPage(this.pageSetup())
+        // Nothing but other files' pages: no empty page of its own.
+        const onlyOthers = this.definition.content === undefined && (this.others.prepend.length || this.others.append.length)
+        if (!this.pages.length && !onlyOthers) this.newPage(this.pageSetup())
         this.decoratePages()
       }
 
@@ -8648,7 +11567,14 @@
             ...(annots.length ? { Annots: annots } : {}),
           })
         }
-        writer.set(pagesRef, { Type: '/Pages', Kids: this.pages.map((p) => p.ref), Count: this.pages.length })
+        const kids = this.pages.map((p) => p.ref)
+        const copied = { prepend: [], append: [] }
+        for (const place of ['prepend', 'append']) {
+          for (const { bytes, pages, name } of this.others[place]) copied[place].push(...(await copyPages(writer, bytes, { pages, name, parent: pagesRef })))
+        }
+        kids.unshift(...copied.prepend)
+        kids.push(...copied.append)
+        writer.set(pagesRef, { Type: '/Pages', Kids: kids, Count: kids.length })
 
         for (const font of this.fonts.allFonts()) font.finalize(writer)
         await Promise.all(this.images.all().map((img) => img.finalize(writer)))
@@ -8669,16 +11595,17 @@
 
         const outlinesRef = this.outlines.length && this.outlineEnabled ? this.writeOutlines() : undefined
         const title = info.title ?? def.title
+        const rtl = this.styles.defaults.direction === 'rtl'
         const root = writer.add({
           Type: '/Catalog',
           Pages: pagesRef,
           Outlines: outlinesRef,
           PageMode: outlinesRef && def.showOutline !== false ? '/UseOutlines' : undefined,
-          ViewerPreferences: title ? { DisplayDocTitle: true } : undefined,
+          ViewerPreferences: title || rtl ? { ...(title ? { DisplayDocTitle: true } : {}), ...(rtl ? { Direction: '/R2L' } : {}) } : undefined,
           Lang: def.lang,
         })
-        this.pageCount = this.pages.length
-        return writer.build({ root, info: infoRef, documentId: info.id })
+        this.pageCount = kids.length
+        return writer.build({ root, info: infoRef, documentId: info.id, encrypt: def.encrypt })
       }
 
       dest(target) {
@@ -8884,6 +11811,11 @@
       return createPdf(definition).toBuffer()
     }
 
+    /** Several PDFs in one: files, URLs, bytes, or { pdf, pages: '1-3' }. */
+    async function mergePdfs(sources, options = {}) {
+      return createPdf({ ...options, content: undefined, append: sources }).toBuffer()
+    }
+
     // info.creationDate: a Date, an ISO 8601 string (a description written as
     // JSON, e.g. by a Go or Rust builder), or a PDF date ("D:2026...") kept as
     // it is. None: now.
@@ -8902,6 +11834,7 @@
     Object.defineProperties(__exports, {
       "createPdf": { enumerable: true, get: () => __reexport0.createPdf },
       "renderPdf": { enumerable: true, get: () => __reexport0.renderPdf },
+      "mergePdfs": { enumerable: true, get: () => __reexport0.mergePdfs },
       "PdfDocument": { enumerable: true, get: () => __reexport0.PdfDocument },
       "downloadHeaders": { enumerable: true, get: () => __reexport0.downloadHeaders },
       "Painter": { enumerable: true, get: () => __reexport1.Painter },
@@ -9048,6 +11981,8 @@
       "DEFAULT_HEADER_STYLE": { enumerable: true, get: () => DEFAULT_HEADER_STYLE },
       "DEFAULT_TOTAL_STYLE": { enumerable: true, get: () => DEFAULT_TOTAL_STYLE },
       "Worksheet": { enumerable: true, get: () => Worksheet },
+      "columnStyle": { enumerable: true, get: () => columnStyle },
+      "getPath": { enumerable: true, get: () => getPath },
     })
     // One sheet: cells, columns, rows and sheet-level features.
 
@@ -9067,6 +12002,8 @@
 
     const NUMERIC_FORMATS = /^(integer|number|decimal|currency|accounting|percent\d?|date|datetime|time|scientific)$/
 
+    const PROTECTABLE = ['formatCells', 'formatColumns', 'formatRows', 'insertColumns', 'insertRows', 'insertHyperlinks', 'deleteColumns', 'deleteRows', 'sort', 'autoFilter', 'pivotTables']
+
     const TOTALS = { sum: 'SUM', average: 'AVERAGE', avg: 'AVERAGE', count: 'COUNTA', min: 'MIN', max: 'MAX' }
 
     class Worksheet {
@@ -9082,6 +12019,8 @@
         this.links = []
         this.tables = []
         this.images = []
+        this.comments = new Map() // address -> { text, author, width, height }
+        this.protection = null
         this.columns = []
         this.nextRow = 0
         this.pane = null
@@ -9101,6 +12040,9 @@
         else if (this.headerRow != null && options.freeze !== false) this.freeze(this.headerRow + 1, 0)
         if (options.table) this.addTable(options.table === true ? {} : options.table)
         else if (options.autoFilter ?? this.headerRow != null) this.autoFilter(options.autoFilter === true || options.autoFilter === undefined ? undefined : options.autoFilter)
+        if (options.protect) this.protect(options.protect === true ? {} : options.protect)
+        // { B2: 'text' } or { B2: { text, author } }, for renderXlsx().
+        for (const [ref, c] of Object.entries(options.comments ?? {})) this.comment(ref, typeof c === 'object' && c ? c.text : c, typeof c === 'object' && c ? c : {})
         if (options.merge) for (const m of [].concat(options.merge)) this.merge(m)
       }
 
@@ -9313,6 +12255,32 @@
         return this
       }
 
+      // A note on a cell, shown when the pointer is over it.
+      comment(address, text, { author, width = 200, height = 80 } = {}) {
+        const { row, col } = toPosition(address)
+        if (text == null || text === '') this.comments.delete(cellRef(row, col))
+        else this.comments.set(cellRef(row, col), { text: String(text), author: author ?? this.workbook.properties?.creator ?? 'Tylix', width, height })
+        return this
+      }
+
+      // Locks the sheet against edits in Excel, except in cells whose style
+      // has locked: false. allow: what people may still do ('sort',
+      // 'autoFilter', 'formatCells', 'formatColumns', 'formatRows',
+      // 'insertColumns', 'insertRows', 'insertHyperlinks', 'deleteColumns',
+      // 'deleteRows', 'pivotTables'). It prevents mistakes, not a reader who
+      // wants the contents: the file isn't encrypted.
+      protect({ password, allow = [] } = {}) {
+        const unknown = [].concat(allow).find((a) => !PROTECTABLE.includes(a))
+        if (unknown !== undefined) throw new Error(`protect: unknown permission "${unknown}" (${PROTECTABLE.join(', ')})`)
+        this.protection = { password: password == null ? null : String(password), allow: [].concat(allow) }
+        return this
+      }
+
+      unprotect() {
+        this.protection = null
+        return this
+      }
+
       // An Excel table (filter buttons, banded rows, structured refs) over
       // the header + data rows (default: the whole column block).
       addTable({ name, range, style = 'TableStyleMedium2', stripes = true, totals = false } = {}) {
@@ -9406,8 +12374,8 @@
     }
 
     function columnStyle(col) {
-      if (!col.style && !col.format && !col.align && !col.wrap) return null
-      return { ...(col.format ? { format: col.format } : {}), ...(col.align ? { align: col.align } : {}), ...(col.wrap ? { wrap: true } : {}), ...(col.style ?? {}) }
+      if (!col.style && !col.format && !col.align && !col.wrap && col.locked === undefined) return null
+      return { ...(col.format ? { format: col.format } : {}), ...(col.align ? { align: col.align } : {}), ...(col.wrap ? { wrap: true } : {}), ...(col.locked !== undefined ? { locked: col.locked } : {}), ...(col.style ?? {}) }
     }
 
     function getPath(obj, key) {
@@ -9428,6 +12396,7 @@
   // excel/src/zip.js
   __defs["excel/src/zip.js"] = function (__exports) {
     Object.defineProperties(__exports, {
+      "crcUpdate": { enumerable: true, get: () => crcUpdate },
       "crc32": { enumerable: true, get: () => crc32 },
       "deflateRaw": { enumerable: true, get: () => deflateRaw },
       "inflateRaw": { enumerable: true, get: () => inflateRaw },
@@ -9452,11 +12421,14 @@
       return t
     })()
 
-    function crc32(bytes) {
-      let c = 0xffffffff
+    // The running value, for data that arrives in pieces: starts as
+    // 0xffffffff, and is inverted at the end.
+    function crcUpdate(c, bytes) {
       for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8)
-      return (c ^ 0xffffffff) >>> 0
+      return c
     }
+
+    const crc32 = (bytes) => (crcUpdate(0xffffffff, bytes) ^ 0xffffffff) >>> 0
 
     // maxBytes: stop (and throw) once the output passes it, so a small
     // archive can't expand into gigabytes (a zip bomb).
@@ -9501,6 +12473,26 @@
     const inflateRaw = (bytes, maxBytes) => {
       if (typeof DecompressionStream !== 'function') throw new Error('This runtime has no DecompressionStream')
       return pipe(bytes, new DecompressionStream('deflate-raw'), maxBytes)
+    }
+
+    async function* inflated(bytes) {
+      const stream = new DecompressionStream('deflate-raw')
+      const writer = stream.writable.getWriter()
+      // Their failures reach the reader too.
+      writer.write(bytes).catch(() => {})
+      writer.close().catch(() => {})
+      const reader = stream.readable.getReader()
+      try {
+        for (;;) {
+          const { done, value } = await reader.read().catch((err) => {
+            throw new Error(`The compressed data is damaged (${err?.cause?.message || err?.message || 'unreadable'})`)
+          })
+          if (done) return
+          yield value
+        }
+      } finally {
+        await reader.cancel().catch(() => {})
+      }
     }
 
     class LimitError extends Error {
@@ -9645,7 +12637,17 @@
           }
           return cached
         }
-        entries.set(name, { read, text: async () => decoder.decode(await read()) })
+        // The part in pieces as it is unzipped, for one that is too big to keep.
+        async function* stream({ maxBytes: most }) {
+          if (method !== 0 && method !== 8) throw new Error(`Unsupported ZIP compression method ${method} for ${name}`)
+          let size = 0
+          for await (const piece of method === 0 ? [data] : inflated(data)) {
+            size += piece.length
+            if (size > most) throw new Error(`This file is too large to read: ${name} unzips to more than ${mb(most)}. Raise the limit with { maxSheetBytes } if you trust it.`)
+            yield piece
+          }
+        }
+        entries.set(name, { read, stream, text: async () => decoder.decode(await read()) })
       }
       return entries
     }
@@ -9662,7 +12664,7 @@
     // Cell styles -> styles.xml. A style is a plain object:
     //   { bold, italic, underline, strike, font, size, color,
     //     fill (or background), align, valign, wrap, indent, rotate,
-    //     border, format }
+    //     border, format, locked, hidden }
     // Identical styles share one entry.
 
     const { escapeXml } = __req("excel/src/refs.js");
@@ -9754,6 +12756,7 @@
         this.xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>']
         this.dxfs = []
         this.cache = new Map()
+        this.objects = new WeakMap()
         this.index = { fonts: new Map([[this.fonts[0], 0]]), fills: new Map(), borders: new Map([[this.borders[0], 0]]), xfs: new Map([[this.xfs[0], 0]]) }
       }
 
@@ -9795,9 +12798,15 @@
       // Style object -> cellXfs index.
       id(style) {
         if (!style) return 0
+        // Most cells of a column share one style object.
+        const seen = this.objects.get(style)
+        if (seen !== undefined) return seen
         const key = JSON.stringify(style)
         const hit = this.cache.get(key)
-        if (hit !== undefined) return hit
+        if (hit !== undefined) {
+          this.objects.set(style, hit)
+          return hit
+        }
         const fontId = this.add(this.fonts, this.index.fonts, this.fontXml(style))
         const fill = style.fill ?? style.background
         let fillId = 0
@@ -9811,11 +12820,17 @@
         if (fontId) xf += ' applyFont="1"'
         if (fillId) xf += ' applyFill="1"'
         if (borderId) xf += ' applyBorder="1"'
+        // Text that looks like a formula stays text when someone edits it.
+        if (style.quotePrefix) xf += ' quotePrefix="1"'
         const align = alignmentXml(style)
-        if (align) xf += ` applyAlignment="1">${align}</xf>`
-        else xf += '/>'
+        if (align) xf += ' applyAlignment="1"'
+        const guarded = style.locked === false || style.hidden === true
+        if (guarded) xf += ' applyProtection="1"'
+        const protection = guarded ? `<protection${style.locked === false ? ' locked="0"' : ''}${style.hidden ? ' hidden="1"' : ''}/>` : ''
+        xf += align || protection ? `>${align}${protection}</xf>` : '/>'
         const id = this.add(this.xfs, this.index.xfs, xf)
         this.cache.set(key, id)
+        this.objects.set(style, id)
         return id
       }
 
@@ -10142,7 +13157,29 @@
   __defs["excel/src/writeXlsx.js"] = function (__exports) {
     Object.defineProperties(__exports, {
       "formatCode": { enumerable: true, get: () => formatCode },
+      "NS": { enumerable: true, get: () => NS },
+      "NS_R": { enumerable: true, get: () => NS_R },
+      "REL": { enumerable: true, get: () => REL },
+      "XML_HEAD": { enumerable: true, get: () => XML_HEAD },
       "writeXlsx": { enumerable: true, get: () => writeXlsx },
+      "contentTypesXml": { enumerable: true, get: () => contentTypesXml },
+      "workbookXml": { enumerable: true, get: () => workbookXml },
+      "workbookRelsXml": { enumerable: true, get: () => workbookRelsXml },
+      "corePropertiesXml": { enumerable: true, get: () => corePropertiesXml },
+      "appPropertiesXml": { enumerable: true, get: () => appPropertiesXml },
+      "rootRelsXml": { enumerable: true, get: () => rootRelsXml },
+      "sheetViewXml": { enumerable: true, get: () => sheetViewXml },
+      "colsXml": { enumerable: true, get: () => colsXml },
+      "mergesXml": { enumerable: true, get: () => mergesXml },
+      "addRel": { enumerable: true, get: () => addRel },
+      "linksXml": { enumerable: true, get: () => linksXml },
+      "protectionXml": { enumerable: true, get: () => protectionXml },
+      "workbookDate": { enumerable: true, get: () => workbookDate },
+      "relsXml": { enumerable: true, get: () => relsXml },
+      "absolute": { enumerable: true, get: () => absolute },
+      "clampWidth": { enumerable: true, get: () => clampWidth },
+      "displayWidth": { enumerable: true, get: () => displayWidth },
+      "cellXml": { enumerable: true, get: () => cellXml },
     })
     // Workbook -> .xlsx bytes (Office Open XML SpreadsheetML).
 
@@ -10176,6 +13213,7 @@
         return i
       }
 
+      const text = { shared: sharedString }
       const files = []
       const contentTypes = [
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
@@ -10190,6 +13228,7 @@
       let tableCount = 0
       let drawingCount = 0
       let imageCount = 0
+      let commentCount = 0
       const definedNames = [...(workbook.names ?? [])]
       const usedTableNames = new Set()
       const sheets = workbook.sheets
@@ -10199,11 +13238,7 @@
       for (const [si, sheet] of sheets.entries()) {
         const n = si + 1
         const rels = []
-        const relId = (type, target, external) => {
-          const id = `rId${rels.length + 1}`
-          rels.push(`<Relationship Id="${id}" Type="${REL}/${type}" Target="${escapeXml(target)}"${external ? ' TargetMode="External"' : ''}/>`)
-          return id
-        }
+        const relId = (type, target) => addRel(rels, type, target)
 
         // Table header cells must hold unique column names; settle them
         // before the cells are written.
@@ -10249,7 +13284,7 @@
           if (row) {
             for (const c of [...row.keys()].sort((a, b) => a - b)) {
               const cell = row.get(c)
-              const xml = cellXml(cell, r, c, styles, sharedString, opts, sheet)
+              const xml = cellXml(cell, r, c, { styles, strings: text, opts, sheet })
               if (!xml) continue
               rowXml += xml
               if (r < minRow) minRow = r
@@ -10268,47 +13303,10 @@
         const dimension = maxRow >= 0 ? rangeRef({ row: minRow, col: minCol }, { row: maxRow, col: maxCol }) : 'A1'
 
         let xml = XML_HEAD + `<worksheet xmlns="${NS}" xmlns:r="${NS_R}">`
-        const fitToPage = sheet.print?.fitToWidth || sheet.print?.fitToPage
-        if (sheet.tabColor || fitToPage) {
-          xml += '<sheetPr>'
-          if (sheet.tabColor) xml += `<tabColor rgb="${argb(sheet.tabColor)}"/>`
-          if (fitToPage) xml += '<pageSetUpPr fitToPage="1"/>'
-          xml += '</sheetPr>'
-        }
-        xml += `<dimension ref="${dimension}"/>`
-        xml += '<sheetViews><sheetView'
-        if (si === (workbook.activeSheet ?? 0)) xml += ' tabSelected="1"'
-        if (!sheet.showGridLines) xml += ' showGridLines="0"'
-        if (sheet.rightToLeft) xml += ' rightToLeft="1"'
-        if (sheet.zoom) xml += ` zoomScale="${sheet.zoom}"`
-        xml += ' workbookViewId="0">'
-        if (sheet.pane && (sheet.pane.row || sheet.pane.col)) {
-          const { row, col } = sheet.pane
-          const pane = row && col ? 'bottomRight' : row ? 'bottomLeft' : 'topRight'
-          xml += `<pane${col ? ` xSplit="${col}"` : ''}${row ? ` ySplit="${row}"` : ''} topLeftCell="${cellRef(row, col)}" activePane="${pane}" state="frozen"/>`
-          xml += `<selection pane="${pane}" activeCell="${cellRef(row, col)}" sqref="${cellRef(row, col)}"/>`
-        }
-        xml += '</sheetView></sheetViews>'
-        xml += `<sheetFormatPr defaultRowHeight="15"${opts.defaultColumnWidth ? ` defaultColWidth="${opts.defaultColumnWidth}"` : ''}/>`
-
-        const colIndexes = [...new Set([...sheet.colProps.keys(), ...widths.keys()])].sort((a, b) => a - b)
-        if (colIndexes.length) {
-          xml += '<cols>'
-          for (const c of colIndexes) {
-            const p = sheet.colProps.get(c) ?? {}
-            const width = p.width ?? (widths.has(c) ? clampWidth(widths.get(c)) : null)
-            if (width == null && !p.hidden && !p.style) continue
-            xml += `<col min="${c + 1}" max="${c + 1}"`
-            xml += ` width="${width ?? 9.140625}"${width != null ? ' customWidth="1"' : ''}`
-            if (p.hidden) xml += ' hidden="1"'
-            if (p.style) xml += ` style="${styles.id(p.style)}"`
-            if (p.outline) xml += ` outlineLevel="${p.outline}"`
-            xml += '/>'
-          }
-          xml += '</cols>'
-          xml = xml.replace('<cols></cols>', '')
-        }
+        xml += sheetViewXml(sheet, si === (workbook.activeSheet ?? 0), opts, dimension)
+        xml += colsXml(sheet, widths, styles)
         xml += `<sheetData>${sheetData}</sheetData>`
+        xml += await protectionXml(sheet)
 
         // Auto filter (not with tables, which have their own).
         let filterRef = null
@@ -10319,7 +13317,7 @@
             definedNames.push({ name: '_xlnm._FilterDatabase', sheet: si, ref: absolute(sheet.name, filterRef), hidden: true })
           }
         }
-        if (sheet.merges.length) xml += `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>`
+        xml += mergesXml(sheet)
 
         if (sheet.conditionals.length) {
           let priority = 1
@@ -10334,18 +13332,10 @@
         }
         const links = []
         for (const [r, row] of sheet.rows) for (const [c, cell] of row) if (cell.link || (cell.value && typeof cell.value === 'object' && cell.value.link)) links.push({ ref: cellRef(r, c), ...(cell.link ?? { target: cell.value.link, tooltip: cell.value.tooltip }) })
-        if (links.length) {
-          xml += '<hyperlinks>'
-          for (const l of links) {
-            const target = String(l.target)
-            const tip = l.tooltip ? ` tooltip="${escapeXml(l.tooltip)}"` : ''
-            if (target.startsWith('#')) xml += `<hyperlink ref="${l.ref}" location="${escapeXml(target.slice(1))}"${tip}/>`
-            else xml += `<hyperlink ref="${l.ref}" r:id="${relId('hyperlink', target, true)}"${tip}/>`
-          }
-          xml += '</hyperlinks>'
-        }
+        xml += linksXml(links, rels)
 
         const print = sheet.print
+        const fitToPage = print?.fitToWidth || print?.fitToPage
         if (print) {
           if (print.gridLines || print.center) xml += `<printOptions${print.gridLines ? ' gridLines="1"' : ''}${print.center ? ' horizontalCentered="1"' : ''}/>`
           const m = { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3, ...(print.margins ?? {}) }
@@ -10408,6 +13398,17 @@
           xml += `<drawing r:id="${relId('drawing', `../drawings/drawing${drawingCount}.xml`)}"/>`
         }
 
+        // Comments: their text, and the boxes Excel draws them in.
+        if (sheet.comments.size) {
+          commentCount++
+          const { comments, drawing } = commentParts(sheet)
+          files.push({ name: `xl/comments${commentCount}.xml`, data: comments })
+          files.push({ name: `xl/drawings/vmlDrawing${commentCount}.vml`, data: drawing })
+          contentTypes.push(`<Override PartName="/xl/comments${commentCount}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>`)
+          relId('comments', `../comments${commentCount}.xml`)
+          xml += `<legacyDrawing r:id="${relId('vmlDrawing', `../drawings/vmlDrawing${commentCount}.vml`)}"/>`
+        }
+
         if (sheet.tables.length) {
           const parts = []
           for (const [ti, t] of sheet.tables.entries()) {
@@ -10440,29 +13441,11 @@
         contentTypes.push(`<Override PartName="/xl/worksheets/sheet${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`)
       }
 
+      if (commentCount) contentTypes.unshift('<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>')
       for (const ext of imageExts) contentTypes.unshift(`<Default Extension="${ext}" ContentType="${{ png: 'image/png', jpeg: 'image/jpeg', gif: 'image/gif' }[ext]}"/>`)
 
-      // Workbook.
-      let wbXml = XML_HEAD + `<workbook xmlns="${NS}" xmlns:r="${NS_R}">`
-      wbXml += `<workbookPr${opts.date1904 ? ' date1904="1"' : ''}/>`
-      wbXml += `<bookViews><workbookView activeTab="${workbook.activeSheet ?? 0}"/></bookViews><sheets>`
-      sheets.forEach((s, i) => {
-        wbXml += `<sheet name="${escapeXml(s.name)}" sheetId="${i + 1}"${s.hidden ? ' state="hidden"' : ''} r:id="rId${i + 1}"/>`
-      })
-      wbXml += '</sheets>'
-      if (definedNames.length) {
-        wbXml += '<definedNames>'
-        for (const d of definedNames) {
-          wbXml += `<definedName name="${escapeXml(d.name)}"${d.sheet != null ? ` localSheetId="${d.sheet}"` : ''}${d.hidden ? ' hidden="1"' : ''}>${escapeXml(d.ref)}</definedName>`
-        }
-        wbXml += '</definedNames>'
-      }
-      wbXml += '<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>'
-      files.push({ name: 'xl/workbook.xml', data: wbXml })
-      const wbRels = sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`)
-      wbRels.push(`<Relationship Id="rId${sheets.length + 1}" Type="${REL}/styles" Target="styles.xml"/>`)
-      wbRels.push(`<Relationship Id="rId${sheets.length + 2}" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/>`)
-      files.push({ name: 'xl/_rels/workbook.xml.rels', data: relsXml(wbRels) })
+      files.push({ name: 'xl/workbook.xml', data: workbookXml(workbook, definedNames) })
+      files.push({ name: 'xl/_rels/workbook.xml.rels', data: workbookRelsXml(sheets.length) })
 
       files.push({ name: 'xl/styles.xml', data: styles.xml() })
       files.push({
@@ -10474,46 +13457,200 @@
           '</sst>',
       })
 
-      const p = workbook.properties
       // modified (default: now) also dates the zip entries, so a workbook with
       // created and modified set gives the same bytes every time.
-      const modified = workbookDate(p.modified, 'modified') ?? new Date()
-      const now = w3cdtf(modified)
-      files.push({
-        name: 'docProps/core.xml',
-        data:
-          XML_HEAD +
-          '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
-          (p.title ? `<dc:title>${escapeXml(p.title)}</dc:title>` : '') +
-          (p.subject ? `<dc:subject>${escapeXml(p.subject)}</dc:subject>` : '') +
-          `<dc:creator>${escapeXml(p.creator ?? 'Tylix')}</dc:creator>` +
-          (p.keywords ? `<cp:keywords>${escapeXml([].concat(p.keywords).join(', '))}</cp:keywords>` : '') +
-          (p.description ? `<dc:description>${escapeXml(p.description)}</dc:description>` : '') +
-          `<cp:lastModifiedBy>${escapeXml(p.creator ?? 'Tylix')}</cp:lastModifiedBy>` +
-          `<dcterms:created xsi:type="dcterms:W3CDTF">${p.created ? w3cdtf(workbookDate(p.created, 'created')) : now}</dcterms:created>` +
-          `<dcterms:modified xsi:type="dcterms:W3CDTF">${now}</dcterms:modified>` +
-          '</cp:coreProperties>',
-      })
-      files.push({
-        name: 'docProps/app.xml',
-        data:
-          XML_HEAD +
-          '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">' +
-          `<Application>${escapeXml(p.application ?? 'Tylix Excel')}</Application>${p.company ? `<Company>${escapeXml(p.company)}</Company>` : ''}</Properties>`,
-      })
-      files.push({
-        name: '_rels/.rels',
-        data: relsXml([
-          `<Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/>`,
-          '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>',
-          `<Relationship Id="rId3" Type="${REL}/extended-properties" Target="docProps/app.xml"/>`,
-        ]),
-      })
+      const modified = workbookDate(workbook.properties.modified, 'modified') ?? new Date()
+      files.push({ name: 'docProps/core.xml', data: corePropertiesXml(workbook.properties, modified) })
+      files.push({ name: 'docProps/app.xml', data: appPropertiesXml(workbook.properties) })
+      files.push({ name: '_rels/.rels', data: rootRelsXml() })
       files.unshift({
         name: '[Content_Types].xml',
         data: XML_HEAD + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${contentTypes.join('')}</Types>`,
       })
       return writeZip(files, { compress: opts.compress !== false, date: modified })
+    }
+
+    // ---- Parts the streaming writer (stream.js) shares ----
+
+    function contentTypesXml(sheets) {
+      const types = ['<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>', '<Default Extension="xml" ContentType="application/xml"/>']
+      const part = (name, type) => types.push(`<Override PartName="/${name}" ContentType="application/vnd.openxmlformats-${type}+xml"/>`)
+      part('xl/workbook.xml', 'officedocument.spreadsheetml.sheet.main')
+      part('xl/styles.xml', 'officedocument.spreadsheetml.styles')
+      part('docProps/core.xml', 'package.core-properties')
+      part('docProps/app.xml', 'officedocument.extended-properties')
+      for (let n = 1; n <= sheets; n++) part(`xl/worksheets/sheet${n}.xml`, 'officedocument.spreadsheetml.worksheet')
+      return XML_HEAD + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${types.join('')}</Types>`
+    }
+
+    function workbookXml(workbook, definedNames) {
+      let xml = XML_HEAD + `<workbook xmlns="${NS}" xmlns:r="${NS_R}">`
+      xml += `<workbookPr${workbook.options.date1904 ? ' date1904="1"' : ''}/>`
+      xml += `<bookViews><workbookView activeTab="${workbook.activeSheet ?? 0}"/></bookViews><sheets>`
+      workbook.sheets.forEach((s, i) => {
+        xml += `<sheet name="${escapeXml(s.name)}" sheetId="${i + 1}"${s.hidden ? ' state="hidden"' : ''} r:id="rId${i + 1}"/>`
+      })
+      xml += '</sheets>'
+      if (definedNames.length) {
+        xml += '<definedNames>'
+        for (const d of definedNames) {
+          xml += `<definedName name="${escapeXml(d.name)}"${d.sheet != null ? ` localSheetId="${d.sheet}"` : ''}${d.hidden ? ' hidden="1"' : ''}>${escapeXml(d.ref)}</definedName>`
+        }
+        xml += '</definedNames>'
+      }
+      return xml + '<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>'
+    }
+
+    function workbookRelsXml(sheets, { strings = true } = {}) {
+      const rels = Array.from({ length: sheets }, (_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`)
+      rels.push(`<Relationship Id="rId${sheets + 1}" Type="${REL}/styles" Target="styles.xml"/>`)
+      if (strings) rels.push(`<Relationship Id="rId${sheets + 2}" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/>`)
+      return relsXml(rels)
+    }
+
+    function corePropertiesXml(p, modified) {
+      const now = w3cdtf(modified)
+      return (
+        XML_HEAD +
+        '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
+        (p.title ? `<dc:title>${escapeXml(p.title)}</dc:title>` : '') +
+        (p.subject ? `<dc:subject>${escapeXml(p.subject)}</dc:subject>` : '') +
+        `<dc:creator>${escapeXml(p.creator ?? 'Tylix')}</dc:creator>` +
+        (p.keywords ? `<cp:keywords>${escapeXml([].concat(p.keywords).join(', '))}</cp:keywords>` : '') +
+        (p.description ? `<dc:description>${escapeXml(p.description)}</dc:description>` : '') +
+        `<cp:lastModifiedBy>${escapeXml(p.creator ?? 'Tylix')}</cp:lastModifiedBy>` +
+        `<dcterms:created xsi:type="dcterms:W3CDTF">${p.created ? w3cdtf(workbookDate(p.created, 'created')) : now}</dcterms:created>` +
+        `<dcterms:modified xsi:type="dcterms:W3CDTF">${now}</dcterms:modified>` +
+        '</cp:coreProperties>'
+      )
+    }
+
+    function appPropertiesXml(p) {
+      return (
+        XML_HEAD +
+        '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">' +
+        `<Application>${escapeXml(p.application ?? 'Tylix Excel')}</Application>${p.company ? `<Company>${escapeXml(p.company)}</Company>` : ''}</Properties>`
+      )
+    }
+
+    const rootRelsXml = () =>
+      relsXml([
+        `<Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/>`,
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>',
+        `<Relationship Id="rId3" Type="${REL}/extended-properties" Target="docProps/app.xml"/>`,
+      ])
+
+    function sheetViewXml(sheet, selected, opts, dimension) {
+      let xml = ''
+      const fitToPage = sheet.print?.fitToWidth || sheet.print?.fitToPage
+      if (sheet.tabColor || fitToPage) {
+        xml += '<sheetPr>'
+        if (sheet.tabColor) xml += `<tabColor rgb="${argb(sheet.tabColor)}"/>`
+        if (fitToPage) xml += '<pageSetUpPr fitToPage="1"/>'
+        xml += '</sheetPr>'
+      }
+      if (dimension) xml += `<dimension ref="${dimension}"/>`
+      xml += '<sheetViews><sheetView'
+      if (selected) xml += ' tabSelected="1"'
+      if (!sheet.showGridLines) xml += ' showGridLines="0"'
+      if (sheet.rightToLeft) xml += ' rightToLeft="1"'
+      if (sheet.zoom) xml += ` zoomScale="${sheet.zoom}"`
+      xml += ' workbookViewId="0">'
+      if (sheet.pane && (sheet.pane.row || sheet.pane.col)) {
+        const { row, col } = sheet.pane
+        const pane = row && col ? 'bottomRight' : row ? 'bottomLeft' : 'topRight'
+        xml += `<pane${col ? ` xSplit="${col}"` : ''}${row ? ` ySplit="${row}"` : ''} topLeftCell="${cellRef(row, col)}" activePane="${pane}" state="frozen"/>`
+        xml += `<selection pane="${pane}" activeCell="${cellRef(row, col)}" sqref="${cellRef(row, col)}"/>`
+      }
+      xml += '</sheetView></sheetViews>'
+      return xml + `<sheetFormatPr defaultRowHeight="15"${opts.defaultColumnWidth ? ` defaultColWidth="${opts.defaultColumnWidth}"` : ''}/>`
+    }
+
+    function colsXml(sheet, widths, styles) {
+      let xml = ''
+      for (const c of [...new Set([...sheet.colProps.keys(), ...widths.keys()])].sort((a, b) => a - b)) {
+        const p = sheet.colProps.get(c) ?? {}
+        const width = p.width ?? (widths.has(c) ? clampWidth(widths.get(c)) : null)
+        if (width == null && !p.hidden && !p.style) continue
+        xml += `<col min="${c + 1}" max="${c + 1}"`
+        xml += ` width="${width ?? 9.140625}"${width != null ? ' customWidth="1"' : ''}`
+        if (p.hidden) xml += ' hidden="1"'
+        if (p.style) xml += ` style="${styles.id(p.style)}"`
+        if (p.outline) xml += ` outlineLevel="${p.outline}"`
+        xml += '/>'
+      }
+      return xml ? `<cols>${xml}</cols>` : ''
+    }
+
+    const mergesXml = (sheet) => (sheet.merges.length ? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : '')
+
+    function addRel(rels, type, target, external) {
+      const id = `rId${rels.length + 1}`
+      rels.push(`<Relationship Id="${id}" Type="${REL}/${type}" Target="${escapeXml(target)}"${external ? ' TargetMode="External"' : ''}/>`)
+      return id
+    }
+
+    // links: [{ ref, target, tooltip }]
+    function linksXml(links, rels) {
+      if (!links.length) return ''
+      let xml = '<hyperlinks>'
+      for (const l of links) {
+        const target = String(l.target)
+        const tip = l.tooltip ? ` tooltip="${escapeXml(l.tooltip)}"` : ''
+        if (target.startsWith('#')) xml += `<hyperlink ref="${l.ref}" location="${escapeXml(target.slice(1))}"${tip}/>`
+        else xml += `<hyperlink ref="${l.ref}" r:id="${addRel(rels, 'hyperlink', target, true)}"${tip}/>`
+      }
+      return xml + '</hyperlinks>'
+    }
+
+    // Excel's hash of a protection password: SHA-512 over the salt and the
+    // UTF-16 text, then over the last hash and a counter.
+    const SPINS = 10000
+    async function passwordHash(password) {
+      const salt = crypto.getRandomValues(new Uint8Array(16))
+      const digest = async (bytes) => new Uint8Array(await crypto.subtle.digest('SHA-512', bytes))
+      const text = new Uint8Array(password.length * 2)
+      for (let i = 0; i < password.length; i++) new DataView(text.buffer).setUint16(i * 2, password.charCodeAt(i), true)
+      let hash = await digest(new Uint8Array([...salt, ...text]))
+      const round = new Uint8Array(68)
+      for (let i = 0; i < SPINS; i++) {
+        round.set(hash)
+        new DataView(round.buffer).setUint32(64, i, true)
+        hash = await digest(round)
+      }
+      const base64 = (bytes) => btoa(String.fromCharCode(...bytes))
+      return `algorithmName="SHA-512" hashValue="${base64(hash)}" saltValue="${base64(salt)}" spinCount="${SPINS}"`
+    }
+
+    async function protectionXml(sheet) {
+      const p = sheet.protection
+      if (!p) return ''
+      // Read from a file: its password stays, though nobody knows it here.
+      if (p.attributes) return `<sheetProtection ${Object.entries(p.attributes).map(([k, v]) => `${k}="${escapeXml(v)}"`).join(' ')}/>`
+      const hash = p.password ? `${await passwordHash(p.password)} ` : ''
+      return `<sheetProtection ${hash}sheet="1" objects="1" scenarios="1"${p.allow.map((a) => ` ${a}="0"`).join('')}/>`
+    }
+
+    function commentParts(sheet) {
+      const list = [...sheet.comments].map(([ref, c]) => ({ ref, ...parseRange(ref).start, ...c })).sort((a, b) => a.row - b.row || a.col - b.col)
+      const authors = [...new Set(list.map((c) => c.author))]
+      const comments =
+        XML_HEAD +
+        `<comments xmlns="${NS}"><authors>${authors.map((a) => `<author>${escapeXml(a)}</author>`).join('')}</authors><commentList>` +
+        list.map((c) => `<comment ref="${c.ref}" authorId="${authors.indexOf(c.author)}"><text><r><rPr><sz val="9"/><rFont val="Tahoma"/></rPr><t xml:space="preserve">${escapeXml(c.text)}</t></r></text></comment>`).join('') +
+        '</commentList></comments>'
+      const shapes = list.map(
+        (c, i) =>
+          `<v:shape id="_x0000_s${1025 + i}" type="#_x0000_t202" style="position:absolute;margin-left:60pt;margin-top:2pt;width:${Math.round(c.width * 0.75)}pt;height:${Math.round(c.height * 0.75)}pt;z-index:${i + 1};visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto">` +
+          '<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>' +
+          `<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:AutoFill>False</x:AutoFill><x:Row>${c.row}</x:Row><x:Column>${c.col}</x:Column></x:ClientData></v:shape>`,
+      )
+      const drawing =
+        '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">' +
+        '<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout>' +
+        '<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>' +
+        `${shapes.join('')}</xml>`
+      return { comments, drawing }
     }
 
     // created / modified: a Date or an ISO 8601 string.
@@ -10600,9 +13737,25 @@
       return max
     }
 
-    function cellXml(cell, r, c, styles, sharedString, opts, sheet) {
+    // Text that a spreadsheet would run as a formula if someone edits the cell
+    // (toCsv has the same rule).
+    const FORMULA_START = /^[=+\-@\t\r]/
+    const quoted = new WeakMap()
+    const QUOTED = { quotePrefix: true }
+    function withQuotePrefix(style) {
+      if (!style) return QUOTED
+      let copy = quoted.get(style)
+      if (!copy) quoted.set(style, (copy = { ...style, quotePrefix: true }))
+      return copy
+    }
+    const PLAIN_DATE = { format: 'date' }
+    const PLAIN_DATETIME = { format: 'datetime' }
+
+    // strings: { shared: (text) => index }, or { inline: true } to write text
+    // into the cell (a file that is written as it goes has no table of them).
+    function cellXml(cell, r, c, { styles, strings, opts, sheet }) {
       let v = cell.value
-      let style = cell.style ? { ...cell.style } : null
+      let style = cell.style ?? null
       const ref = cellRef(r, c)
       if (v && typeof v === 'object' && !(v instanceof Date) && v.link && !v.formula) {
         // { text, link }: blue underlined text unless styled otherwise.
@@ -10615,11 +13768,12 @@
         else {
           if (!style?.format) {
             const hasTime = opts.dateMode === 'local' ? v.getHours() || v.getMinutes() || v.getSeconds() : v.getUTCHours() || v.getUTCMinutes() || v.getUTCSeconds()
-            style = { ...(style ?? {}), format: hasTime ? 'datetime' : 'date' }
+            style = style ? { ...style, format: hasTime ? 'datetime' : 'date' } : hasTime ? PLAIN_DATETIME : PLAIN_DATE
           }
           v = dateToSerial(v, { date1904: opts.date1904, local: opts.dateMode === 'local' })
         }
       }
+      if (typeof v === 'string' && opts.escapeFormulas !== false && FORMULA_START.test(v) && !/^-?\d/.test(v)) style = withQuotePrefix(style)
       const s = style ? styles.id(style) : 0
       const sAttr = s ? ` s="${s}"` : ''
       if (v == null || v === '') return s ? `<c r="${ref}"${sAttr}/>` : ''
@@ -10653,7 +13807,8 @@
               return `<r>${rPr ? `<rPr>${rPr}</rPr>` : ''}<t xml:space="preserve">${escapeXml(run.text)}</t></r>`
             })
             .join('')
-          const idx = sharedString({ xml: `<si>${runs}</si>`, toString: () => runs })
+          if (strings.inline) return `<c r="${ref}"${sAttr} t="inlineStr"><is>${runs}</is></c>`
+          const idx = strings.shared({ xml: `<si>${runs}</si>`, toString: () => runs })
           return `<c r="${ref}"${sAttr} t="s"><v>${idx}</v></c>`
         }
         if (v.error) return `<c r="${ref}"${sAttr} t="e"><v>${escapeXml(v.error)}</v></c>`
@@ -10662,7 +13817,8 @@
       }
       const text = String(v)
       if (text.length > 32767) throw new Error(`Cell ${sheet.name}!${ref} has more than 32,767 characters (Excel's limit)`)
-      return `<c r="${ref}"${sAttr} t="s"><v>${sharedString(text)}</v></c>`
+      if (strings.inline) return `<c r="${ref}"${sAttr} t="inlineStr"><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`
+      return `<c r="${ref}"${sAttr} t="s"><v>${strings.shared(text)}</v></c>`
     }
 
     function cfValue(v) {
@@ -10770,139 +13926,335 @@
     }
   }
 
+  // excel/src/readStyles.js
+  __defs["excel/src/readStyles.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "parseStyles": { enumerable: true, get: () => parseStyles },
+    })
+    // styles.xml -> style objects like the ones Worksheet takes, so a workbook
+    // that is read, changed and written back keeps its look.
+
+    const { attrs } = __req("excel/src/refs.js");
+    const { isDateFormat } = __req("excel/src/styles.js");
+
+    // Formats Excel knows by number and doesn't write out.
+    const BUILTIN = {
+      1: '0', 2: '0.00', 3: '#,##0', 4: '#,##0.00', 9: '0%', 10: '0.00%', 11: '0.00E+00', 12: '# ?/?', 13: '# ??/??', 14: 'mm-dd-yy', 15: 'd-mmm-yy', 16: 'd-mmm', 17: 'mmm-yy',
+      18: 'h:mm AM/PM', 19: 'h:mm:ss AM/PM', 20: 'h:mm', 21: 'h:mm:ss', 22: 'm/d/yy h:mm', 37: '#,##0 ;(#,##0)', 38: '#,##0 ;[Red](#,##0)', 39: '#,##0.00;(#,##0.00)', 40: '#,##0.00;[Red](#,##0.00)',
+      45: 'mm:ss', 46: '[h]:mm:ss', 47: 'mmss.0', 48: '##0.0E+0', 49: '@',
+    }
+
+    const BASIC = ['000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF']
+    // prettier-ignore
+    const INDEXED = [...BASIC, ...BASIC,
+      '800000', '008000', '000080', '808000', '800080', '008080', 'C0C0C0', '808080', '9999FF', '993366', 'FFFFCC', 'CCFFFF', '660066', 'FF8080', '0066CC', 'CCCCFF',
+      '000080', 'FF00FF', 'FFFF00', '00FFFF', '800080', '800000', '008080', '0000FF', '00CCFF', 'CCFFFF', 'CCFFCC', 'FFFF99', '99CCFF', 'FF99CC', 'CC99FF', 'FFCC99',
+      '3366FF', '33CCCC', '99CC00', 'FFCC00', 'FF9900', 'FF6600', '666699', '969696', '003366', '339966', '003300', '333300', '993300', '993366', '333399', '333333']
+
+    // The theme's twelve colours, in the order cells number them.
+    function themeColors(xml) {
+      const color = (name) => {
+        const body = new RegExp(`<a:${name}>([\\s\\S]*?)</a:${name}>`).exec(xml)?.[1] ?? ''
+        return (/srgbClr val="([0-9A-Fa-f]{6})"/.exec(body) ?? /lastClr="([0-9A-Fa-f]{6})"/.exec(body))?.[1]
+      }
+      return ['lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'].map(color)
+    }
+
+    // tint: towards white (> 0) or black (< 0).
+    function tinted(hex, tint) {
+      if (!tint) return hex
+      return [0, 2, 4]
+        .map((i) => {
+          const v = parseInt(hex.slice(i, i + 2), 16)
+          const out = tint < 0 ? v * (1 + tint) : v + (255 - v) * tint
+          return Math.round(Math.min(255, Math.max(0, out))).toString(16).padStart(2, '0')
+        })
+        .join('')
+    }
+
+    function parseStyles(xml, themeXml, { values = false } = {}) {
+      const theme = values ? [] : themeColors(themeXml)
+      const color = (tag) => {
+        if (!tag) return undefined
+        const a = attrs(tag)
+        let hex
+        if (a.rgb) {
+          const rgb = a.rgb.length === 8 ? a.rgb.slice(2) : a.rgb
+          const alpha = a.rgb.length === 8 ? a.rgb.slice(0, 2).toUpperCase() : 'FF'
+          // Many programs write 00 for "no transparency".
+          hex = alpha === 'FF' || alpha === '00' ? rgb : rgb + alpha
+        } else if (a.theme != null) hex = theme[Number(a.theme)]
+        else if (a.indexed != null) hex = INDEXED[Number(a.indexed)]
+        if (!hex || !/^[0-9A-Fa-f]{6,8}$/.test(hex)) return undefined
+        return `#${tinted(hex, Number(a.tint ?? 0)).toLowerCase()}`
+      }
+      const list = (name, item) => {
+        const body = new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`).exec(xml)?.[1] ?? ''
+        return [...body.matchAll(new RegExp(`<${item}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${item}>)`, 'g'))].map((m) => ({ a: attrs(m[1]), body: m[2] ?? '' }))
+      }
+      const has = (body, tag) => new RegExp(`<${tag}(?:\\s[^>]*)?/?>`).test(body) && !new RegExp(`<${tag}\\s[^>]*val="(?:0|false|none)"`).test(body)
+      const value = (body, tag) => new RegExp(`<${tag}\\b[^>]*\\bval="([^"]*)"`).exec(body)?.[1]
+
+      const formats = new Map(Object.entries(BUILTIN).map(([id, code]) => [Number(id), code]))
+      for (const m of xml.matchAll(/<numFmts\b[^>]*>([\s\S]*?)<\/numFmts>/g)) {
+        for (const f of m[1].matchAll(/<numFmt\b[^>]*>/g)) {
+          const a = attrs(f[0])
+          formats.set(Number(a.numFmtId), a.formatCode)
+        }
+      }
+      const custom = (id) => (id in BUILTIN ? undefined : formats.get(id))
+
+      const xfs = list('cellXfs', 'xf')
+      if (values) return { cells: xfs.map(({ a }) => ({ date: isDateFormat(Number(a.numFmtId ?? 0), custom(Number(a.numFmtId ?? 0))), style: null })), defaultFont: {} }
+
+      const fonts = list('fonts', 'font').map(({ body }) => ({
+        font: value(body, 'name'),
+        size: Number(value(body, 'sz') ?? 11),
+        bold: has(body, 'b'),
+        italic: has(body, 'i'),
+        strike: has(body, 'strike'),
+        underline: has(body, 'u') ? (/<u\s[^>]*val="double/.test(body) ? 'double' : true) : false,
+        superscript: value(body, 'vertAlign') === 'superscript',
+        subscript: value(body, 'vertAlign') === 'subscript',
+        color: color(/<color\b[^>]*>/.exec(body)?.[0]),
+      }))
+      const normal = fonts[0] ?? { font: 'Calibri', size: 11 }
+      const fills = list('fills', 'fill').map(({ body }) => (/patternType="solid"/.test(body) ? color(/<fgColor\b[^>]*>/.exec(body)?.[0]) : undefined))
+      const borders = list('borders', 'border').map(({ body }) => {
+        const sides = {}
+        for (const side of ['top', 'right', 'bottom', 'left']) {
+          const m = new RegExp(`<${side}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${side}>)`).exec(body)
+          const style = m && attrs(m[1]).style
+          if (style && style !== 'none') sides[side] = { style, color: color(/<color\b[^>]*>/.exec(m[2] ?? '')?.[0]) ?? '#000000' }
+        }
+        return Object.keys(sides).length ? sides : undefined
+      })
+
+      const cells = xfs.map(({ a, body }, index) => {
+        const id = Number(a.numFmtId ?? 0)
+        const style = {}
+        const f = fonts[Number(a.fontId ?? 0)] ?? normal
+        if (f.font && f.font !== normal.font) style.font = f.font
+        if (f.size !== normal.size) style.size = f.size
+        for (const key of ['bold', 'italic', 'strike', 'underline', 'superscript', 'subscript']) if (f[key]) style[key] = f[key]
+        // The theme's text colour, which every cell has, says nothing.
+        if (f.color && f.color !== normal.color && f.color !== '#000000') style.color = f.color
+        const fill = fills[Number(a.fillId ?? 0)]
+        if (fill) style.fill = fill
+        const border = borders[Number(a.borderId ?? 0)]
+        if (border) style.border = border
+        if (id && formats.has(id)) style.format = formats.get(id)
+        const align = attrs(/<alignment\b[^>]*>/.exec(body)?.[0] ?? '')
+        if (align.horizontal && align.horizontal !== 'general') style.align = align.horizontal
+        if (align.vertical && align.vertical !== 'bottom') style.valign = align.vertical === 'center' ? 'middle' : align.vertical
+        if (align.wrapText === '1' || align.wrapText === 'true') style.wrap = true
+        if (Number(align.indent)) style.indent = Number(align.indent)
+        const turn = Number(align.textRotation ?? 0)
+        if (turn) style.rotate = turn > 90 && turn <= 180 ? 90 - turn : turn
+        if (align.shrinkToFit === '1') style.shrink = true
+        const protection = attrs(/<protection\b[^>]*>/.exec(body)?.[0] ?? '')
+        if (protection.locked === '0' || protection.locked === 'false') style.locked = false
+        if (protection.hidden === '1' || protection.hidden === 'true') style.hidden = true
+        return { date: isDateFormat(id, custom(id)), style: index > 0 && Object.keys(style).length ? style : null }
+      })
+      return { cells, defaultFont: { ...(normal.font ? { font: normal.font } : {}), fontSize: normal.size } }
+    }
+  }
+
   // excel/src/readXlsx.js
   __defs["excel/src/readXlsx.js"] = function (__exports) {
     Object.defineProperties(__exports, {
       "MAX_CELLS": { enumerable: true, get: () => MAX_CELLS },
       "readXlsx": { enumerable: true, get: () => readXlsx },
+      "readSheetRows": { enumerable: true, get: () => readSheetRows },
     })
     // .xlsx bytes -> Workbook with values: numbers, strings (shared, inline
     // and rich), booleans, dates (from date number formats), errors and
-    // formulas (with their cached results), plus merges and column widths.
+    // formulas (with their cached results), their styles, plus merges, column
+    // widths, links, comments and sheet protection.
 
     const { readZip } = __req("excel/src/zip.js");
     const { attrs, unescapeXml, parseRef, serialToDate } = __req("excel/src/refs.js");
-    const { isDateFormat } = __req("excel/src/styles.js");
+    const { parseStyles } = __req("excel/src/readStyles.js");
 
     // Excel's own limits, and how many cells a read keeps (memory).
     const MAX_ROWS = 1048576
     const MAX_COLS = 16384
     const MAX_CELLS = 5_000_000
+    // readRows(): what one sheet may unzip to, and one row's text.
+    const MAX_SHEET_BYTES = 2 * 1024 * 1024 * 1024
+    const MAX_ROW_TEXT = 64 * 1024 * 1024
 
-    async function readXlsx(bytes, Workbook, options = {}) {
+    // What every read starts with: the sheets' names and files, the shared
+    // strings and the styles.
+    async function openWorkbook(bytes, options) {
       const zip = readZip(bytes, { maxBytes: options.maxBytes, maxPartBytes: options.maxPartBytes })
-      const limit = options.maxCells ?? MAX_CELLS
-      const budget = { cells: limit, limit }
       const text = async (name) => {
         const entry = zip.get(name)
         return entry ? entry.text() : null
       }
       const wbXml = await text('xl/workbook.xml')
       if (!wbXml) throw new Error('Not an .xlsx workbook (xl/workbook.xml is missing). Old .xls files are not supported.')
-      const date1904 = /<workbookPr[^>]*date1904="(1|true)"/.test(wbXml)
-
-      const relsXml = (await text('xl/_rels/workbook.xml.rels')) ?? ''
-      const rels = new Map()
-      for (const m of relsXml.matchAll(/<Relationship\b[^>]*>/g)) {
+      const rels = await relations(text, 'xl/workbook.xml')
+      const sheets = [...wbXml.matchAll(/<sheet\b[^>]*\/?>/g)].map((m, index) => {
         const a = attrs(m[0])
-        rels.set(a.Id, a.Target)
+        return { name: a.name, state: a.state, index, file: rels.find((r) => r.id === a['r:id'])?.file ?? `xl/worksheets/sheet${index + 1}.xml` }
+      })
+      return {
+        zip,
+        text,
+        sheets,
+        date1904: /<workbookPr[^>]*date1904="(1|true)"/.test(wbXml),
+        strings: parseSharedStrings((await text('xl/sharedStrings.xml')) ?? ''),
+        styles: parseStyles((await text('xl/styles.xml')) ?? '', (await text('xl/theme/theme1.xml')) ?? '', { values: options.styles === false }),
       }
+    }
 
-      const strings = parseSharedStrings((await text('xl/sharedStrings.xml')) ?? '')
-      const dateStyles = parseDateStyles((await text('xl/styles.xml')) ?? '')
+    // A part's relations: [{ id, type, target, file }].
+    async function relations(text, part) {
+      const folder = part.slice(0, part.lastIndexOf('/'))
+      const xml = (await text(`${folder}/_rels/${part.slice(folder.length + 1)}.rels`)) ?? ''
+      return [...xml.matchAll(/<Relationship\b[^>]*>/g)].map((m) => {
+        const a = attrs(m[0])
+        const target = a.Target ?? ''
+        const names = target.startsWith('/') ? [] : folder.split('/')
+        for (const name of target.split('/')) {
+          if (name === '..') names.pop()
+          else if (name && name !== '.') names.push(name)
+        }
+        return { id: a.Id, type: String(a.Type).split('/').pop(), target, file: a.TargetMode === 'External' ? null : names.join('/') }
+      })
+    }
 
-      const workbook = new Workbook({ date1904 })
+    async function readXlsx(bytes, Workbook, options = {}) {
+      const book = await openWorkbook(bytes, options)
+      const limit = options.maxCells ?? MAX_CELLS
+      const budget = { cells: limit, limit }
+      const { date1904, strings, styles } = book
+      const workbook = new Workbook({ date1904, ...(options.styles === false ? {} : styles.defaultFont) })
       const wanted = options.sheets ? new Set([].concat(options.sheets)) : null
-      const sheetTags = [...wbXml.matchAll(/<sheet\b[^>]*\/?>/g)].map((m) => attrs(m[0]))
-      for (const [index, s] of sheetTags.entries()) {
-        if (wanted && !wanted.has(s.name) && !wanted.has(index)) continue
-        let target = rels.get(s['r:id']) ?? `worksheets/sheet${index + 1}.xml`
-        target = target.startsWith('/') ? target.slice(1) : `xl/${target.replace(/^\.\//, '')}`
-        const xml = (await text(target)) ?? ''
+      for (const s of book.sheets) {
+        if (wanted && !wanted.has(s.name) && !wanted.has(s.index)) continue
+        const xml = (await book.text(s.file)) ?? ''
         const sheet = workbook.addSheet(s.name, { autoFilter: false, freeze: false })
         sheet.hidden = s.state === 'hidden' || s.state === 'veryHidden'
-        parseSheet(xml, sheet, { strings, dateStyles, date1904, raw: options.raw, budget })
+        parseSheet(xml, sheet, { strings, styles, date1904, raw: options.raw, budget })
+        if (options.styles !== false) await parseExtras(xml, sheet, book, s.file)
       }
       return workbook
     }
 
+    // Every <tag> in a piece of XML: { tag: its attributes' text, body }. Goes
+    // through the text once whatever is in it: a pattern that looks for the
+    // closing tag from each opening one takes minutes on a file made for that.
+    function* elements(text, name) {
+      const open = `<${name}`
+      const close = `</${name}>`
+      let p = 0
+      while ((p = text.indexOf(open, p)) !== -1) {
+        const next = text.charCodeAt(p + open.length)
+        // Another tag that starts the same: <col> for <c>.
+        if (next > 32 && next !== 62 && next !== 47) {
+          p += open.length
+          continue
+        }
+        const gt = text.indexOf('>', p)
+        if (gt === -1) return
+        if (text.charCodeAt(gt - 1) === 47) {
+          yield { tag: text.slice(p + open.length, gt - 1), body: '' }
+          p = gt + 1
+          continue
+        }
+        const end = text.indexOf(close, gt)
+        if (end === -1) return
+        yield { tag: text.slice(p + open.length, gt), body: text.slice(gt + 1, end) }
+        p = end + close.length
+      }
+    }
+
+    function first(text, name) {
+      for (const e of elements(text, name)) return e.body
+      return undefined
+    }
+
+    function textOf(xml) {
+      let out = ''
+      for (const t of elements(xml, 't')) out += unescapeXml(t.body)
+      return out
+    }
+
     function parseSharedStrings(xml) {
       const out = []
-      for (const m of xml.matchAll(/<si>([\s\S]*?)<\/si>/g)) {
-        // Concatenate every <t> (plain or rich runs), skipping phonetic runs.
-        const body = m[1].replace(/<rPh\b[\s\S]*?<\/rPh>/g, '')
-        let s = ''
-        for (const t of body.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>|<t\b[^>]*\/>/g)) s += t[1] ? unescapeXml(t[1]) : ''
-        out.push(s)
+      for (const { body } of elements(xml, 'si')) {
+        let text = body
+        // <rPh>: how to pronounce it, not part of the text.
+        for (const ph of body.includes('<rPh') ? elements(body, 'rPh') : []) text = text.replace(ph.body, () => '')
+        out.push(textOf(text))
       }
       return out
     }
 
-    function parseDateStyles(xml) {
-      const custom = new Map()
-      for (const m of xml.matchAll(/<numFmt\b[^>]*>/g)) {
-        const a = attrs(m[0])
-        custom.set(Number(a.numFmtId), a.formatCode)
-      }
-      const cellXfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(xml)?.[1] ?? ''
-      const result = []
-      for (const m of cellXfs.matchAll(/<xf\b[^>]*>/g)) {
-        const id = Number(attrs(m[0]).numFmtId ?? 0)
-        result.push(isDateFormat(id, custom.get(id)) ? { date: true, code: custom.get(id) } : null)
-      }
-      return result
+    function rowIndexOf(a, previous, name) {
+      const index = a.r ? Number(a.r) - 1 : previous + 1
+      if (!(index >= 0 && index < MAX_ROWS)) throw new Error(`Damaged .xlsx: row ${index + 1} in ${name} is outside Excel's range`)
+      return index
     }
 
-    function parseSheet(xml, sheet, { strings, dateStyles, date1904, raw, budget }) {
-      const data = /<sheetData\b[^>]*>([\s\S]*?)<\/sheetData>|<sheetData\b[^>]*\/>/.exec(xml)?.[1] ?? ''
+    // The cells of one <row>: calls onCell(column, value, formula, style).
+    function parseCells(body, name, { strings, styles, date1904, raw }, onCell) {
+      let colIndex = -1
+      for (const { tag, body: inner } of elements(body, 'c')) {
+        const a = attrs(tag)
+        colIndex = a.r ? parseRef(a.r).col : colIndex + 1
+        if (!(colIndex >= 0 && colIndex < MAX_COLS)) throw new Error(`Damaged .xlsx: column ${colIndex + 1} in ${name} is outside Excel's range`)
+        const v = inner ? first(inner, 'v') : undefined
+        const f = inner.includes('<f') ? first(inner, 'f') || undefined : undefined
+        const type = a.t ?? 'n'
+        const style = styles.cells[Number(a.s ?? 0)]
+        let value = null
+        if (type === 's') value = v != null ? strings[Number(v)] ?? '' : null
+        else if (type === 'inlineStr') value = textOf(inner)
+        else if (type === 'str') value = v != null ? unescapeXml(v) : ''
+        else if (type === 'b') value = v === '1' || v === 'true'
+        else if (type === 'e') value = { error: v != null ? unescapeXml(v) : '#ERROR' }
+        else if (type === 'd') value = v != null ? new Date(unescapeXml(v)) : null
+        else if (v != null && v !== '') {
+          value = Number(v)
+          if (style?.date && !raw && Number.isFinite(value)) value = serialToDate(value, { date1904 })
+        }
+        if (value === null && f == null && !a.s) continue
+        onCell(colIndex, value, f == null ? null : unescapeXml(f), style?.style ?? null)
+      }
+    }
+
+    function parseSheet(xml, sheet, context) {
+      const { raw, budget } = context
+      const data = first(xml, 'sheetData') ?? ''
       let rowIndex = -1
-      for (const rowMatch of data.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
-        const ra = attrs(rowMatch[1])
-        rowIndex = ra.r ? Number(ra.r) - 1 : rowIndex + 1
-        if (!(rowIndex >= 0 && rowIndex < MAX_ROWS)) throw new Error(`Damaged .xlsx: row ${rowIndex + 1} in ${sheet.name} is outside Excel's range`)
+      for (const { tag, body } of elements(data, 'row')) {
+        const ra = attrs(tag)
+        rowIndex = rowIndexOf(ra, rowIndex, sheet.name)
         if (ra.ht && ra.customHeight === '1') sheet.row(rowIndex + 1).height = Number(ra.ht)
         if (ra.hidden === '1') sheet.row(rowIndex + 1).hidden = true
-        const body = rowMatch[2]
         if (!body) continue
-        let colIndex = -1
-        for (const c of body.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-          const a = attrs(c[1])
-          colIndex = a.r ? parseRef(a.r).col : colIndex + 1
-          if (!(colIndex >= 0 && colIndex < MAX_COLS)) throw new Error(`Damaged .xlsx: column ${colIndex + 1} in ${sheet.name} is outside Excel's range`)
-          const inner = c[2] ?? ''
-          const v = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1]
-          const f = /<f\b[^>]*>([\s\S]*?)<\/f>/.exec(inner)?.[1]
-          const type = a.t ?? 'n'
-          let value = null
-          if (type === 's') value = v != null ? strings[Number(v)] ?? '' : null
-          else if (type === 'inlineStr') {
-            value = ''
-            for (const t of inner.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)) value += unescapeXml(t[1])
-          } else if (type === 'str') value = v != null ? unescapeXml(v) : ''
-          else if (type === 'b') value = v === '1' || v === 'true'
-          else if (type === 'e') value = { error: v != null ? unescapeXml(v) : '#ERROR' }
-          else if (type === 'd') value = v != null ? new Date(unescapeXml(v)) : null
-          else if (v != null && v !== '') {
-            value = Number(v)
-            const style = dateStyles[Number(a.s ?? 0)]
-            if (style?.date && !raw && Number.isFinite(value)) value = serialToDate(value, { date1904 })
-          }
-          if (value === null && f == null) {
-            if (!a.s) continue
-          }
+        parseCells(body, sheet.name, context, (col, value, formula, style) => {
           if (--budget.cells < 0) throw new Error(`This workbook has more than ${budget.limit} cells. Pass { maxCells } to read more, or { sheets } to read fewer sheets.`)
-          const cell = sheet.cell(rowIndex, colIndex)
-          cell.value = f != null ? { formula: unescapeXml(f), result: value } : value
-          if (f != null && !raw) cell.formula = unescapeXml(f)
-        }
+          const cell = sheet.cell(rowIndex, col)
+          cell.value = formula != null ? { formula, result: value } : value
+          if (formula != null && !raw) cell.formula = formula
+          // A copy: changing one cell's style must not change its neighbours'.
+          if (style) cell.style = { ...style }
+        })
       }
       for (const m of xml.matchAll(/<mergeCell\b[^>]*>/g)) sheet.merges.push(attrs(m[0]).ref)
       for (const m of xml.matchAll(/<col\b[^>]*>/g)) {
         const a = attrs(m[0])
+        const style = context.styles.cells[Number(a.style ?? 0)]?.style
         for (let c = Number(a.min); c <= Number(a.max) && c - Number(a.min) < 256; c++) {
           const p = sheet.column(c - 1)
           if (a.width && a.customWidth === '1') p.width = Number(a.width)
           if (a.hidden === '1') p.hidden = true
+          if (style) p.style = { ...style }
         }
       }
       const pane = /<pane\b[^>]*state="frozen"[^>]*>/.exec(xml)
@@ -10911,6 +14263,85 @@
         sheet.freeze(Number(a.ySplit ?? 0), Number(a.xSplit ?? 0))
       }
       sheet.autoWidth = false
+    }
+
+    // Filter, links, comments and protection, so a workbook that is read,
+    // changed and written back keeps them.
+    async function parseExtras(xml, sheet, book, file) {
+      const after = xml.slice(xml.indexOf('</sheetData>') + 1)
+      const filter = /<autoFilter\b[^>]*>/.exec(after)
+      if (filter) sheet.autoFilter(attrs(filter[0]).ref)
+      const protection = /<sheetProtection\b[^>]*>/.exec(after)
+      if (protection) sheet.protection = { attributes: attrs(protection[0]) }
+      const hyperlinks = [...after.matchAll(/<hyperlink\b[^>]*>/g)].map((m) => attrs(m[0]))
+      const rels = await relations(book.text, file)
+      for (const link of hyperlinks) {
+        const target = link.location ? `#${link.location}` : rels.find((r) => r.id === link['r:id'])?.target
+        if (target && link.ref && !link.ref.includes(':')) sheet.link(link.ref, target, undefined, link.tooltip)
+      }
+      const comments = rels.find((r) => r.type === 'comments')
+      const text = comments?.file ? await book.text(comments.file) : null
+      if (!text) return
+      const authors = [...elements(text, 'author')].map((e) => unescapeXml(e.body))
+      for (const { tag, body } of elements(text, 'comment')) {
+        const a = attrs(tag)
+        sheet.comment(a.ref, textOf(body), { author: authors[Number(a.authorId)] })
+      }
+    }
+
+    /**
+     * One sheet's rows as they are unzipped: { index, values } with a value
+     * per column. Only the current piece of the sheet is in memory.
+     */
+    async function* readSheetRows(bytes, options = {}) {
+      const book = await openWorkbook(bytes, { ...options, styles: false })
+      const { sheet: wanted } = options
+      const sheet = typeof wanted === 'number' ? book.sheets[wanted] : book.sheets.find((s) => s.name.toLowerCase() === String(wanted).toLowerCase())
+      if (!sheet) throw new Error(`No sheet "${wanted}" in this workbook (${book.sheets.map((s) => s.name).join(', ')})`)
+      const entry = book.zip.get(sheet.file)
+      if (!entry) return
+      const context = { strings: book.strings, styles: book.styles, date1904: book.date1904, raw: options.raw }
+      const decoder = new TextDecoder()
+      // What isn't read yet, in pieces: joined only once a row is complete.
+      let held = []
+      let size = 0
+      let edge = ''
+      let started = false
+      let last = -1
+      for await (const piece of entry.stream({ maxBytes: options.maxSheetBytes ?? MAX_SHEET_BYTES })) {
+        const text = decoder.decode(piece, { stream: true })
+        const seam = edge + text
+        held.push(text)
+        size += text.length
+        edge = seam.slice(-12)
+        if (!seam.includes(started ? '</row>' : '<sheetData')) {
+          if (size > MAX_ROW_TEXT) throw new Error(`Damaged .xlsx: a row in ${sheet.name} doesn't end`)
+          continue
+        }
+        let buffer = held.join('')
+        if (!started) {
+          started = true
+          buffer = buffer.slice(buffer.indexOf('<sheetData'))
+        }
+        const end = buffer.lastIndexOf('</row>') + 6
+        if (end > 5) {
+          for (const { tag, body } of elements(buffer.slice(0, end), 'row')) {
+            last = rowIndexOf(attrs(tag), last, sheet.name)
+            const values = []
+            if (body) {
+              parseCells(body, sheet.name, context, (col, value) => {
+                values[col] = value && typeof value === 'object' && 'error' in value ? value.error : value
+              })
+            }
+            for (let c = 0; c < values.length; c++) values[c] ??= null
+            yield { index: last, values }
+          }
+          buffer = buffer.slice(end)
+        }
+        held = [buffer]
+        size = buffer.length
+        edge = buffer.slice(-12)
+      }
     }
   }
 
@@ -11081,6 +14512,7 @@
       "toXlsx": { enumerable: true, get: () => toXlsx },
       "renderXlsx": { enumerable: true, get: () => renderXlsx },
       "fromXlsx": { enumerable: true, get: () => fromXlsx },
+      "columnsFor": { enumerable: true, get: () => columnsFor },
     })
     // Workbook: sheets + output (buffer, file, download, HTTP response).
 
@@ -11285,7 +14717,8 @@
 
     // .xlsx / .csv -> array of objects keyed by the header row.
     async function fromXlsx(source, { sheet = 0, headerRow = 1, raw = false, ...options } = {}) {
-      const wb = await readWorkbook(source, { ...options, raw })
+      // Only values are used, so the styles aren't read.
+      const wb = await readWorkbook(source, { ...options, raw, styles: false })
       const s = wb.sheet(sheet)
       if (!s) throw new Error(`No sheet "${sheet}" in this workbook (${wb.sheets.map((x) => x.name).join(', ')})`)
       return s.toObjects({ headerRow })
@@ -11306,6 +14739,444 @@
     }
   }
 
+  // excel/src/zipStream.js
+  __defs["excel/src/zipStream.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "zipStream": { enumerable: true, get: () => zipStream },
+    })
+    // A ZIP archive written as it goes: each entry is compressed while its
+    // data arrives and followed by its sizes (a data descriptor), so nothing
+    // but the list of entries stays in memory.
+
+    const { crcUpdate } = __req("excel/src/zip.js");
+
+    const encoder = new TextEncoder()
+    const MAX = 0xffffffff
+    const CHUNK = 64 * 1024
+
+    const tooBig = () => new Error('This workbook is over 4 GB, the most an .xlsx file can hold here. Split it into several files.')
+
+    // Text or bytes in pieces of any size -> bytes in pieces of about 64 KB.
+    async function* batched(source) {
+      let text = ''
+      for await (const piece of source) {
+        if (typeof piece !== 'string') {
+          if (text) yield encoder.encode(text)
+          text = ''
+          yield piece
+          continue
+        }
+        text += piece
+        if (text.length >= CHUNK) {
+          yield encoder.encode(text)
+          text = ''
+        }
+      }
+      if (text) yield encoder.encode(text)
+    }
+
+    function header(size, write) {
+      const bytes = new Uint8Array(size)
+      write(new DataView(bytes.buffer))
+      return bytes
+    }
+
+    /** entries: (async) iterable of { name, data: iterable of text or bytes } -> zip bytes, in pieces. */
+    async function* zipStream(entries, { date = new Date(), compress = true } = {}) {
+      const time = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2)
+      const day = ((date.getFullYear() - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate()
+      const deflate = compress && typeof CompressionStream === 'function'
+      const directory = []
+      let offset = 0
+      for await (const { name, data } of entries) {
+        const file = { name: encoder.encode(name), offset, crc: 0xffffffff, size: 0, packed: 0 }
+        const local = header(30, (v) => {
+          v.setUint32(0, 0x04034b50, true)
+          v.setUint16(4, 20, true)
+          v.setUint16(6, 0x0808, true) // UTF-8 names, sizes after the data
+          v.setUint16(8, deflate ? 8 : 0, true)
+          v.setUint16(10, time, true)
+          v.setUint16(12, day, true)
+          v.setUint16(26, file.name.length, true)
+        })
+        yield local
+        yield file.name
+        const counted = (async function* () {
+          for await (const bytes of batched(data)) {
+            file.crc = crcUpdate(file.crc, bytes)
+            file.size += bytes.length
+            if (file.size > MAX) throw tooBig()
+            yield bytes
+          }
+        })()
+        for await (const bytes of deflate ? compressed(counted) : counted) {
+          file.packed += bytes.length
+          yield bytes
+        }
+        file.crc = (file.crc ^ 0xffffffff) >>> 0
+        yield header(16, (v) => {
+          v.setUint32(0, 0x08074b50, true)
+          v.setUint32(4, file.crc, true)
+          v.setUint32(8, file.packed, true)
+          v.setUint32(12, file.size, true)
+        })
+        offset += 46 + file.name.length + file.packed
+        if (offset > MAX) throw tooBig()
+        directory.push(file)
+      }
+      const start = offset
+      for (const file of directory) {
+        yield header(46, (v) => {
+          v.setUint32(0, 0x02014b50, true)
+          v.setUint16(4, 20, true)
+          v.setUint16(6, 20, true)
+          v.setUint16(8, 0x0808, true)
+          v.setUint16(10, deflate ? 8 : 0, true)
+          v.setUint16(12, time, true)
+          v.setUint16(14, day, true)
+          v.setUint32(16, file.crc, true)
+          v.setUint32(20, file.packed, true)
+          v.setUint32(24, file.size, true)
+          v.setUint16(28, file.name.length, true)
+          v.setUint32(42, file.offset, true)
+        })
+        yield file.name
+        offset += 46 + file.name.length
+      }
+      yield header(22, (v) => {
+        v.setUint32(0, 0x06054b50, true)
+        v.setUint16(8, directory.length, true)
+        v.setUint16(10, directory.length, true)
+        v.setUint32(12, offset - start, true)
+        v.setUint32(16, start, true)
+      })
+    }
+
+    // Compresses while reading: the writer waits when the reader is slow.
+    async function* compressed(source) {
+      const stream = new CompressionStream('deflate-raw')
+      const writer = stream.writable.getWriter()
+      let failure
+      const feeding = (async () => {
+        try {
+          for await (const bytes of source) {
+            await writer.ready
+            await writer.write(bytes)
+          }
+          await writer.close()
+        } catch (error) {
+          failure = error
+          await writer.abort(error).catch(() => {})
+        }
+      })()
+      const reader = stream.readable.getReader()
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          yield value
+        }
+      } catch (error) {
+        throw failure ?? error
+      } finally {
+        // The reader of the file went away: stop asking for rows.
+        await reader.cancel().catch(() => {})
+        await feeding
+      }
+      if (failure) throw failure
+    }
+  }
+
+  // excel/src/stream.js
+  __defs["excel/src/stream.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "xlsxStream": { enumerable: true, get: () => xlsxStream },
+      "saveXlsx": { enumerable: true, get: () => saveXlsx },
+      "xlsxResponse": { enumerable: true, get: () => xlsxResponse },
+      "readRows": { enumerable: true, get: () => readRows },
+    })
+    // Workbooks of any length: rows are written to the file, or read from it,
+    // one at a time.
+
+    const { XLSX_TYPE, columnsFor } = __req("excel/src/Workbook.js");
+    const { Worksheet, columnStyle, getPath } = __req("excel/src/Worksheet.js");
+    const { XML_HEAD, NS, NS_R, REL, cellXml, colsXml, contentTypesXml, corePropertiesXml, appPropertiesXml, displayWidth, linksXml, relsXml, rootRelsXml, sheetViewXml, workbookDate, workbookRelsXml, workbookXml, absolute, mergesXml, protectionXml } = __req("excel/src/writeXlsx.js");
+    const { StyleRegistry } = __req("excel/src/styles.js");
+    const { cellRef } = __req("excel/src/refs.js");
+    const { zipStream } = __req("excel/src/zipStream.js");
+    const { readSheetRows } = __req("excel/src/readXlsx.js");
+    const { loadSource } = __req("excel/src/source.js");
+    const { parseCsv } = __req("excel/src/csv.js");
+
+    const MAX_ROWS = 1048576
+    const MAX_LINKS = 65530 // Excel's limit per sheet
+    const SAMPLE = 100 // rows the column widths are measured on
+
+    /**
+     * Rows (any iterable or async iterable, such as a database cursor) -> an
+     * .xlsx file as a ReadableStream of bytes. Memory stays the same however
+     * many rows there are.
+     *
+     * options: the workbook's (title, currency, ...) and one sheet's (sheet,
+     * columns, freeze, autoFilter, headerStyle, ...). For several sheets pass
+     * sheets: [{ name, columns, rows }] and no rows.
+     */
+    function xlsxStream(rows, options = {}) {
+      const chunks = xlsxChunks(rows, options)
+      return new ReadableStream(
+        {
+          async pull(controller) {
+            try {
+              const { done, value } = await chunks.next()
+              if (done) controller.close()
+              else controller.enqueue(value)
+            } catch (error) {
+              controller.error(error)
+            }
+          },
+          cancel: () => chunks.return(),
+        },
+        { highWaterMark: 0 },
+      )
+    }
+
+    /** Writes rows to a file as they arrive; resolves the number of rows. */
+    async function saveXlsx(path, rows, options = {}) {
+      const fs = await __host.importNode("node:fs/promises")
+      const { dirname } = await __host.importNode("node:path")
+      await fs.mkdir(dirname(path), { recursive: true })
+      let count = 0
+      const counted = (list) =>
+        (async function* () {
+          for await (const row of list ?? []) {
+            count++
+            yield row
+          }
+        })()
+      const input = options.sheets ? { ...options, sheets: options.sheets.map((s) => ({ ...s, rows: counted(s.rows) })) } : options
+      // Next to the target, then renamed: a failed export leaves no half file.
+      const partial = `${path}.${process.pid}.partial`
+      const file = await fs.open(partial, 'w')
+      try {
+        for await (const chunk of xlsxChunks(options.sheets ? undefined : counted(rows), input)) await file.write(chunk)
+        await file.close()
+        await fs.rename(partial, path)
+      } catch (error) {
+        await file.close().catch(() => {})
+        await fs.rm(partial, { force: true })
+        throw error
+      }
+      return count
+    }
+
+    /** The same as a download: a web Response. */
+    function xlsxResponse(rows, filename = 'workbook.xlsx', options = {}) {
+      const name = String(filename).replace(/["\\\r\n]/g, '_')
+      return new Response(xlsxStream(rows, options), {
+        headers: {
+          'Content-Type': XLSX_TYPE,
+          'Content-Disposition': `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+          'Cache-Control': 'private, no-cache',
+        },
+      })
+    }
+
+    async function* xlsxChunks(rows, options) {
+      const { sheet: sheetName = 'Sheet1', sheets, ...rest } = options
+      const list = sheets ?? [{ ...rest, name: sheetName, rows }]
+      if (!list.length) throw new Error('A workbook needs at least one sheet')
+      const styles = new StyleRegistry({ currency: rest.currency, font: rest.font, size: rest.fontSize })
+      const modified = workbookDate(rest.modified, 'modified') ?? new Date()
+      // Only the settings: a Worksheet without rows checks and keeps them.
+      const book = { options: rest, sheets: [], names: rest.names ?? [], properties: rest, activeSheet: rest.activeSheet ?? 0 }
+      for (const { rows: _rows, totals, table, ...spec } of list) {
+        if (table || totals) throw new Error('Tables and totals need the whole sheet: use createWorkbook() for them, or leave them out of a stream.')
+        const name = spec.name ?? `Sheet${book.sheets.length + 1}`
+        if (book.sheets.some((s) => s.name.toLowerCase() === String(name).toLowerCase())) throw new Error(`A sheet named "${name}" already exists`)
+        book.sheets.push(new Worksheet(book, name, { ...spec, columns: undefined }))
+      }
+      const definedNames = [...book.names]
+      // The first row before the first byte: a query that fails does so while
+      // the caller can still answer with an error.
+      const opened = await openRows(list[0].rows)
+      const inputs = [{ ...list[0], rows: opened }, ...list.slice(1)]
+
+      async function* entries() {
+        yield { name: '[Content_Types].xml', data: [contentTypesXml(book.sheets.length)] }
+        yield { name: '_rels/.rels', data: [rootRelsXml()] }
+        yield { name: 'docProps/core.xml', data: [corePropertiesXml(book.properties, modified)] }
+        yield { name: 'docProps/app.xml', data: [appPropertiesXml(book.properties)] }
+        yield { name: 'xl/_rels/workbook.xml.rels', data: [workbookRelsXml(book.sheets.length, { strings: false })] }
+        for (const [i, spec] of inputs.entries()) {
+          const rels = []
+          yield { name: `xl/worksheets/sheet${i + 1}.xml`, data: sheetXml(book, i, spec, { styles, rels, definedNames }) }
+          if (rels.length) yield { name: `xl/worksheets/_rels/sheet${i + 1}.xml.rels`, data: [relsXml(rels)] }
+        }
+        yield { name: 'xl/styles.xml', data: [styles.xml()] }
+        yield { name: 'xl/workbook.xml', data: [workbookXml(book, definedNames)] }
+      }
+      try {
+        yield* zipStream(entries(), { date: modified, compress: rest.compress !== false })
+      } finally {
+        await opened.close()
+      }
+    }
+
+    // Rows with the first one read already. close() ends the source, also when
+    // its sheet was never reached.
+    async function openRows(rows) {
+      const source = (rows ?? [])[Symbol.asyncIterator]?.() ?? (rows ?? [])[Symbol.iterator]()
+      let first = await source.next()
+      let closed = first.done
+      const close = async () => {
+        if (closed) return
+        closed = true
+        await source.return?.()
+      }
+      return {
+        close,
+        [Symbol.asyncIterator]: () => ({
+          async next() {
+            const step = first ?? (await source.next())
+            first = null
+            if (step.done) closed = true
+            return step
+          },
+          return: async () => {
+            await close()
+            return { done: true, value: undefined }
+          },
+        }),
+      }
+    }
+
+    async function* sheetXml(book, index, spec, { styles, rels, definedNames }) {
+      const sheet = book.sheets[index]
+      const opts = book.options
+      const iterator = (spec.rows ?? [])[Symbol.asyncIterator]?.() ?? (spec.rows ?? [])[Symbol.iterator]()
+      try {
+        // The first rows tell the columns and their widths, which come before
+        // the rows in the file.
+        const sample = []
+        let more = true
+        while (sample.length < SAMPLE) {
+          const { done, value } = await iterator.next()
+          if (done) {
+            more = false
+            break
+          }
+          sample.push(value)
+        }
+        const columns = spec.columns ?? opts.columns ?? columnsFor(sample)
+        if (columns) sheet.setColumns(columns, { headerStyle: spec.headerStyle })
+        if (sheet.headerRow != null && spec.freeze === undefined) sheet.freeze(sheet.headerRow + 1, 0)
+        const columnStyles = sheet.columns.map(columnStyle)
+        // What a column's value() makes is yours; the rest is data.
+        const values = (row) => {
+          if (Array.isArray(row) || !sheet.columns.length) return Object.values(row ?? {}).map((v) => safeValue(v, opts))
+          return sheet.columns.map((c) => (c.value ? (c.value(row) ?? null) : safeValue(getPath(row, c.key), opts)))
+        }
+        const cellOf = (value, c) => ({ value, style: columnStyles[c] ?? null })
+        const first = sample.map(values)
+
+        const widths = new Map()
+        if (sheet.autoWidth) {
+          const measure = (cell, c) => {
+            const width = displayWidth(cell, opts)
+            if (width > (widths.get(c) ?? 0)) widths.set(c, width)
+          }
+          if (sheet.headerRow != null) for (const [c, cell] of sheet.rows.get(sheet.headerRow)) measure(cell, c)
+          for (const row of first) row.forEach((v, c) => measure(cellOf(v, c), c))
+        }
+
+        let head = XML_HEAD + `<worksheet xmlns="${NS}" xmlns:r="${NS_R}">` + sheetViewXml(sheet, index === book.activeSheet, opts)
+        head += colsXml(sheet, widths, styles)
+        yield head + '<sheetData>'
+
+        const links = []
+        const context = { styles, opts, sheet, strings: { inline: true } }
+        let r = 0
+        const rowXml = (cells) => {
+          if (r >= MAX_ROWS) throw new Error(`${sheet.name} has more than 1,048,576 rows, the most a sheet can hold. Split the rows over several sheets.`)
+          let xml = ''
+          cells.forEach((cell, c) => {
+            xml += cellXml(cell, r, c, context)
+            // Not cell.value?.link: every string has a link() of its own.
+            const link = cell.value !== null && typeof cell.value === 'object' ? cell.value.link : null
+            if (link && links.length < MAX_LINKS) links.push({ ref: cellRef(r, c), target: link, tooltip: cell.value.tooltip })
+          })
+          r++
+          return `<row r="${r}">${xml}</row>`
+        }
+        if (sheet.headerRow != null) yield rowXml([...sheet.rows.get(sheet.headerRow).values()])
+        for (const row of first) yield rowXml(row.map(cellOf))
+        while (more) {
+          const { done, value } = await iterator.next()
+          if (done) break
+          yield rowXml(values(value).map(cellOf))
+        }
+        more = false
+
+        let tail = '</sheetData>'
+        tail += await protectionXml(sheet)
+        if (sheet.headerRow != null && (spec.autoFilter ?? true)) {
+          const ref = typeof spec.autoFilter === 'string' ? spec.autoFilter : `${cellRef(0, 0)}:${cellRef(Math.max(r - 1, 0), Math.max(0, sheet.columns.length - 1))}`
+          tail += `<autoFilter ref="${ref}"/>`
+          definedNames.push({ name: '_xlnm._FilterDatabase', sheet: index, ref: absolute(sheet.name, ref), hidden: true })
+        }
+        tail += mergesXml(sheet)
+        tail += linksXml(links, rels)
+        yield tail + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>'
+      } finally {
+        // Closes a database cursor when the download is cancelled.
+        await iterator.return?.()
+      }
+    }
+
+    // Rows often come straight from a database, whose JSON columns can hold
+    // what a visitor sent: an object isn't taken for a formula or a link
+    // unless the caller says so (formulas: true), and is written as JSON.
+    function safeValue(value, opts) {
+      if (value === undefined) return null
+      if (opts.formulas === true || value === null || typeof value !== 'object' || value instanceof Date) return value
+      return JSON.stringify(value)
+    }
+
+    /**
+     * The rows of one sheet, one at a time: an async iterator of objects keyed
+     * by the header row (headerRow: false gives arrays). The file stays
+     * compressed in memory; its rows don't.
+     */
+    async function* readRows(source, { sheet = 0, headerRow = 1, raw = false, skipEmpty = true, ...options } = {}) {
+      const isCsv = typeof source === 'string' && /\.(csv|tsv|txt)$/i.test(source)
+      const bytes = await loadSource(source, options.basePath, options.remote)
+      if (isCsv || !(bytes[0] === 0x50 && bytes[1] === 0x4b)) {
+        if (bytes[0] === 0xd0 && bytes[1] === 0xcf) throw new Error('This is an old .xls file. Save it as .xlsx (or .csv) first.')
+        yield* parseCsv(new TextDecoder().decode(bytes), { header: headerRow !== false, types: options.types ?? true, delimiter: options.delimiter })
+        return
+      }
+      let header = null
+      for await (const { index, values } of readSheetRows(bytes, { ...options, sheet, raw })) {
+        const empty = values.every((v) => v == null || v === '')
+        if (headerRow === false) {
+          if (!(skipEmpty && empty)) yield values
+          continue
+        }
+        if (index < headerRow - 1) continue
+        if (index === headerRow - 1) {
+          header = values.map((v) => (v == null || v === '' ? null : String(v)))
+          continue
+        }
+        header ??= []
+        if (skipEmpty && empty) continue
+        const width = Math.max(header.length, values.length)
+        const row = {}
+        for (let c = 0; c < width; c++) row[header[c] ?? cellRef(0, c).slice(0, -1)] = values[c] ?? null
+        yield row
+      }
+    }
+  }
+
   // excel/src/index.js
   __defs["excel/src/index.js"] = function (__exports) {
     Object.defineProperties(__exports, {
@@ -11317,25 +15188,30 @@
       "fromXlsx": { enumerable: true, get: () => __reexport0.fromXlsx },
       "downloadHeaders": { enumerable: true, get: () => __reexport0.downloadHeaders },
       "XLSX_TYPE": { enumerable: true, get: () => __reexport0.XLSX_TYPE },
-      "Worksheet": { enumerable: true, get: () => __reexport1.Worksheet },
-      "parseCsv": { enumerable: true, get: () => __reexport2.parseCsv },
-      "toCsv": { enumerable: true, get: () => __reexport2.toCsv },
-      "columnName": { enumerable: true, get: () => __reexport3.columnName },
-      "columnIndex": { enumerable: true, get: () => __reexport3.columnIndex },
-      "parseRef": { enumerable: true, get: () => __reexport3.parseRef },
-      "cellRef": { enumerable: true, get: () => __reexport3.cellRef },
-      "parseRange": { enumerable: true, get: () => __reexport3.parseRange },
-      "dateToSerial": { enumerable: true, get: () => __reexport3.dateToSerial },
-      "serialToDate": { enumerable: true, get: () => __reexport3.serialToDate },
-      "formatCode": { enumerable: true, get: () => __reexport4.formatCode },
+      "xlsxStream": { enumerable: true, get: () => __reexport1.xlsxStream },
+      "xlsxResponse": { enumerable: true, get: () => __reexport1.xlsxResponse },
+      "saveXlsx": { enumerable: true, get: () => __reexport1.saveXlsx },
+      "readRows": { enumerable: true, get: () => __reexport1.readRows },
+      "Worksheet": { enumerable: true, get: () => __reexport2.Worksheet },
+      "parseCsv": { enumerable: true, get: () => __reexport3.parseCsv },
+      "toCsv": { enumerable: true, get: () => __reexport3.toCsv },
+      "columnName": { enumerable: true, get: () => __reexport4.columnName },
+      "columnIndex": { enumerable: true, get: () => __reexport4.columnIndex },
+      "parseRef": { enumerable: true, get: () => __reexport4.parseRef },
+      "cellRef": { enumerable: true, get: () => __reexport4.cellRef },
+      "parseRange": { enumerable: true, get: () => __reexport4.parseRange },
+      "dateToSerial": { enumerable: true, get: () => __reexport4.dateToSerial },
+      "serialToDate": { enumerable: true, get: () => __reexport4.serialToDate },
+      "formatCode": { enumerable: true, get: () => __reexport5.formatCode },
     })
     // @tylix/excel: Excel (.xlsx) and CSV for any JavaScript runtime.
 
     var __reexport0 = __req("excel/src/Workbook.js");
-    var __reexport1 = __req("excel/src/Worksheet.js");
-    var __reexport2 = __req("excel/src/csv.js");
-    var __reexport3 = __req("excel/src/refs.js");
-    var __reexport4 = __req("excel/src/styles.js");
+    var __reexport1 = __req("excel/src/stream.js");
+    var __reexport2 = __req("excel/src/Worksheet.js");
+    var __reexport3 = __req("excel/src/csv.js");
+    var __reexport4 = __req("excel/src/refs.js");
+    var __reexport5 = __req("excel/src/styles.js");
   }
 
   // cli/src/documents/renderer.js

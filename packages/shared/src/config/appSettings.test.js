@@ -2,7 +2,7 @@ import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { resolveAppSettings } from './appSettings.js'
 
-const VARS = ['APP_ENV', 'APP_NAME', 'APP_DEBUG', 'APP_URL', 'PORT', 'AUTO_PORT', 'PORT_ATTEMPTS', 'TRUST_PROXY', 'TRUSTED_ORIGINS', 'MAX_BODY_BYTES', 'CSP_MODE', 'CSP_POLICY', 'CSP_STRICT', 'CHANNELS_PORT']
+const VARS = ['APP_ENV', 'APP_NAME', 'APP_DEBUG', 'APP_URL', 'PORT', 'AUTO_PORT', 'PORT_ATTEMPTS', 'TRUST_PROXY', 'TRUSTED_ORIGINS', 'MAX_BODY_BYTES', 'CSP_MODE', 'CSP_POLICY', 'CSP_STRICT', 'CSP_TRUSTED_TYPES', 'HSTS_INCLUDE_SUBDOMAINS', 'HSTS_PRELOAD', 'CROSS_ORIGIN_RESOURCE_POLICY', 'CHANNELS_PORT']
 const savedNodeEnv = process.env.NODE_ENV
 beforeEach(() => {
   for (const name of VARS) delete process.env[name]

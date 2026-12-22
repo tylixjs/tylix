@@ -46,6 +46,7 @@ const migrateRefresh = lazy('./commands/migrate.js', 'migrateRefresh')
 const migrateReset = lazy('./commands/migrate.js', 'migrateReset')
 const migrateRollback = lazy('./commands/migrate.js', 'migrateRollback')
 const migrateStatus = lazy('./commands/migrate.js', 'migrateStatus')
+const icons = lazy('./commands/icons.js', 'icons')
 const makeIcon = lazy('./commands/makeIcon.js', 'makeIcon')
 const maintenanceOff = lazy('./commands/maintenance.js', 'maintenanceOff')
 const maintenanceOn = lazy('./commands/maintenance.js', 'maintenanceOn')
@@ -283,6 +284,11 @@ async function main() {
 
   if (command === 'make:error-page') {
     await makeErrorPage(rest.filter((a) => !a.startsWith('--')))
+    return
+  }
+
+  if (command === 'icons') {
+    await icons(rest)
     return
   }
 
@@ -584,7 +590,7 @@ async function main() {
     console.error(`Unknown command: ${command}`)
     if (pluginCommands.length) console.error(`Plugin commands: ${pluginCommands.join(', ')}`)
     console.error(
-      `Available commands: dev, build, start, check, off, on, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, make:icon, make:error-page, make:redirect, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, queue:prune, make:queue-retries, make:queue-index, channels:work, log:tail, log:clear, routes, routes:check, routes:explain, routes:graph, routes:export, routes:types, router:compat, upgrade, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, test, ${Object.keys(COMMANDS).join(', ')}`,
+      `Available commands: dev, build, start, check, off, on, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, icons, make:icon, make:error-page, make:redirect, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, queue:prune, make:queue-retries, make:queue-index, channels:work, log:tail, log:clear, routes, routes:check, routes:explain, routes:graph, routes:export, routes:types, router:compat, upgrade, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, test, ${Object.keys(COMMANDS).join(', ')}`,
     )
     process.exit(1)
   }

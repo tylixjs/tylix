@@ -1,0 +1,9 @@
+component IconVideoCameraSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M13.5 5.25h-9q-2.25 0-2.25 2.25v9q0 .93.66 1.6.66.65 1.59.65h9q2.25 0 2.25-2.25v-1.29l4.91 2.46a1 1 0 0 0 .34.08.75.75 0 0 0 .75-.75V7a1 1 0 0 0-.08-.33.75.75 0 0 0-1-.34l-4.92 2.46V7.5q0-2.25-2.25-2.25"/>
+  </svg>

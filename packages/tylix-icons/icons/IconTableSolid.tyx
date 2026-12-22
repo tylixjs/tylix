@@ -1,0 +1,9 @@
+component IconTableSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M3 4h18a1 1 0 0 1 1 1 1 1 0 0 1-1 1h-4v5h4a1 1 0 0 1 1 1 1 1 0 0 1-1 1h-4v5h4a1 1 0 0 1 1 1 1 1 0 0 1-1 1H3a1 1 0 0 1-1-1 1 1 0 0 1 1-1h4v-5H3a1 1 0 0 1-1-1 1 1 0 0 1 1-1h4V6H3a1 1 0 0 1-1-1 1 1 0 0 1 1-1m12 14v-5H9v5zm0-7V6H9v5z"/>
+  </svg>

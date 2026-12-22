@@ -26,6 +26,23 @@ the build differs from the text:
 - An option Tinker doesn't know is an error, so a mistyped `--read-only`
   never opens a session that writes.
 
+**Status (2026-12-22), P1-P3:** T7-T14 and T16-T18 are built
+(`packages/cli/src/tinker/`: `framework.js`, `show.js`, `help.js`,
+`script.js`, `exportRows.js`, `tableModels.js`; table structure in
+`packages/orm/src/schema/introspect.js`). T15 waits for an event system;
+`observers(Post)` exists. Where the build differs from the text:
+
+- T7: `reload()` on a Rust or Go app only rebuilds the backend when it is
+  running already; otherwise the next `request()` builds it.
+- T13: jobs keep no worker heartbeat of their own, so `diagnostics()` warns
+  when the oldest waiting job is over five minutes old.
+- T14: the last run isn't shown, because no process records it.
+- T17: `.xlsx` is streamed too (`saveXlsx`), so nothing is capped.
+- T18: the models of a Rust or Go app come from its tables, not from
+  `TYLIX_DESCRIBE`: no backend has to list them, and columns, soft deletes
+  and foreign keys are read from the database. Rows with `deleted_at` are
+  hidden, as in those backends.
+
 ## Principles (keep these)
 
 1. Node's REPL underneath, with implicit `await`. No custom interpreter.
@@ -54,7 +71,7 @@ the build differs from the text:
 | `reload()` only reloads models | **True** (`loadModels(modelsDir, ...)`) |
 | `transaction()` must be imported | **True:** the ORM exports `transaction(fn)` but Tinker doesn't put it in scope |
 | Nested transactions / savepoints | **Not in the ORM** (BACKENDS.md §5.4). Tinker doesn't add them on its own |
-| `Post.with("user")` eager loading | **Not in the ORM.** Tinker won't invent it (principle 6) |
+| `Post.with("user")` eager loading | **In the ORM since 2026-12-21** (`static relations`), so it works in Tinker |
 | `events()`, `listeners()`, `emit()` | **No event system exists yet** (ROADMAP Phase 5). Model observers exist |
 | Queue helpers | `dispatch()` exists. Failed / retry / flush / prune exist as CLI commands (`queueWork.js`) that Tinker can call |
 | Schedule inspection | The scheduler exists (`@tylix/core` scheduling, Rust `schedule`). No Tinker helper |
@@ -247,8 +264,8 @@ relations(Post)   // user → belongsTo User (user_id)
 relations(User)   // posts → hasMany Post (user_id)
 ```
 
-Read from what models declare. Eager loading (`with`) only when the ORM
-gets it (ROADMAP Phase 2).
+Read from what models declare (`static relations`), which `Post.with("user")`
+loads.
 
 ### T13. Queue
 

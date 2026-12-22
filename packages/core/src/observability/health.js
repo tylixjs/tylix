@@ -36,3 +36,16 @@ export async function runReadinessChecks() {
   )
   return { ok: Object.values(results).every((r) => r.ok), checks: results }
 }
+
+// Set once the process was asked to stop (SIGTERM): /ready answers 503 so
+// the load balancer sends new requests elsewhere, and every response asks
+// the client to close its connection, while open requests finish.
+let draining = false
+
+export function startDraining() {
+  draining = true
+}
+
+export function isDraining() {
+  return draining
+}

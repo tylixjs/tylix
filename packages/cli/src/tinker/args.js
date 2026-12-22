@@ -1,11 +1,13 @@
-export const TINKER_USAGE = `Usage: tylix tinker [--eval "code"] [options]
+export const TINKER_USAGE = `Usage: tylix tinker [--eval "code" | --file script.js] [options]
+  --file <path>        run a file with Tinker's names in scope
   --read-only          the database refuses every write
   --production         open the production database (read-only unless --write)
   --write              with --production: allow changes; deletes ask first
   --safe               ask before deletes and bulk updates
-  --yes                with --eval: delete without a question
+  --yes                with --eval or --file: delete without a question
   --connection <url>   use this database instead of the app's (TINKER_DATABASE_URL)
-  --verbose            with --eval: print an error's stack
+  --verbose            with --eval or --file: print an error's stack
+  --build              Rust and Go: build the backend first, not when it is needed
   --history            save the history (production sessions don't by default)
   --no-history         don't save it (TINKER_HISTORY=0)`
 
@@ -16,10 +18,11 @@ const FLAGS = {
   '--safe': ['safe', true],
   '--yes': ['yes', true],
   '--verbose': ['verbose', true],
+  '--build': ['build', true],
   '--history': ['history', true],
   '--no-history': ['history', false],
 }
-const VALUES = { '--eval': 'evalCode', '-e': 'evalCode', '--connection': 'connection' }
+const VALUES = { '--file': 'file', '--eval': 'evalCode', '-e': 'evalCode', '--connection': 'connection' }
 
 // The options of `tylix tinker`, or { problem } for one it doesn't know: a
 // mistyped --read-only must not open a session that writes.
@@ -39,5 +42,6 @@ export function parseTinkerArgs(args) {
     if (value === undefined) return { problem: `${name} needs a value.` }
     options[VALUES[name]] = value
   }
+  if (options.file !== undefined && options.evalCode !== undefined) return { problem: 'Choose one: --eval or --file.' }
   return options
 }

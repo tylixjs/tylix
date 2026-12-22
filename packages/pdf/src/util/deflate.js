@@ -6,7 +6,7 @@ import { concat } from './bytes.js'
 
 const supported = typeof CompressionStream === 'function' && typeof DecompressionStream === 'function'
 
-async function pipe(bytes, stream) {
+async function pipe(bytes, stream, max = Infinity) {
   const writer = stream.writable.getWriter()
   // Their failures reach the reader too; left unhandled they would crash
   // the process (damaged data in a PNG or an .xlsx).
@@ -14,6 +14,7 @@ async function pipe(bytes, stream) {
   writer.close().catch(() => {})
   const chunks = []
   const reader = stream.readable.getReader()
+  let size = 0
   for (;;) {
     let step
     try {
@@ -24,6 +25,11 @@ async function pipe(bytes, stream) {
     }
     const { done, value } = step
     if (done) break
+    size += value.length
+    if (size > max) {
+      reader.cancel().catch(() => {})
+      throw new Error('The compressed data is damaged (it holds more than it should)')
+    }
     chunks.push(value)
   }
   return concat(chunks)
@@ -37,7 +43,8 @@ export async function deflate(bytes) {
   return pipe(bytes, new CompressionStream('deflate'))
 }
 
-export async function inflate(bytes) {
+// max: fail rather than unpack more bytes than this.
+export async function inflate(bytes, max) {
   if (!supported) throw new Error('This runtime has no DecompressionStream, which PNG images need.')
-  return pipe(bytes, new DecompressionStream('deflate'))
+  return pipe(bytes, new DecompressionStream('deflate'), max)
 }

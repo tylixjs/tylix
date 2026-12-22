@@ -275,3 +275,77 @@ fn recovery_codes() {
         assert_eq!(verify_recovery_code(code, &str_list(&case["hashes"])), want, "{code:?}");
     }
 }
+
+#[test]
+fn passkeys() {
+    use tylix_auth::passkey::{Expected, verify_login, verify_registration};
+    let vectors = vectors();
+    let passkeys = &vectors["passkeys"];
+    for case in passkeys["registrations"].as_array().unwrap() {
+        let origins = str_list(&case["expected"]["origins"]);
+        let expected = Expected {
+            challenge: case["expected"]["challenge"].as_str().unwrap(),
+            rp_id: case["expected"]["rpId"].as_str().unwrap(),
+            origins: &origins,
+        };
+        let got = verify_registration(&case["response"], &expected);
+        match case["error"].as_str() {
+            Some(error) => assert_eq!(got, Err(error), "{}", case["name"]),
+            None => {
+                let got = got.unwrap_or_else(|e| panic!("{}: {e}", case["name"]));
+                let want = &case["credential"];
+                assert_eq!(want["id"], got.id);
+                assert_eq!(want["publicKey"], got.public_key);
+                assert_eq!(want["signCount"], got.sign_count);
+                assert_eq!(str_list(&want["transports"]), got.transports);
+                assert_eq!(want["backedUp"], got.backed_up);
+            }
+        }
+    }
+    for case in passkeys["logins"].as_array().unwrap() {
+        let origins = str_list(&case["expected"]["origins"]);
+        let expected = Expected {
+            challenge: case["expected"]["challenge"].as_str().unwrap(),
+            rp_id: case["expected"]["rpId"].as_str().unwrap(),
+            origins: &origins,
+        };
+        let stored = &case["stored"];
+        let count = stored["signCount"].as_u64().unwrap() as u32;
+        let got = verify_login(
+            &case["response"],
+            &expected,
+            stored["publicKey"].as_str().unwrap(),
+            count,
+        );
+        match case["error"].as_str() {
+            Some(error) => assert_eq!(got, Err(error), "{}", case["name"]),
+            None => assert_eq!(
+                got.map(u64::from),
+                Ok(case["signCount"].as_u64().unwrap()),
+                "{}",
+                case["name"]
+            ),
+        }
+    }
+}
+
+#[test]
+fn id_tokens() {
+    use tylix_auth::id_token::{Expected, verify};
+    let vectors = vectors();
+    let section = &vectors["idTokens"];
+    let expected = Expected {
+        issuer: section["expected"]["issuer"].as_str().unwrap(),
+        client_id: section["expected"]["clientId"].as_str().unwrap(),
+        nonce: section["expected"]["nonce"].as_str().unwrap(),
+        now: section["expected"]["now"].as_i64().unwrap(),
+    };
+    let keys = section["keys"].as_array().unwrap();
+    for case in section["cases"].as_array().unwrap() {
+        let got = verify(case["token"].as_str().unwrap(), keys, &expected);
+        match case["error"].as_str() {
+            Some(error) => assert_eq!(got, Err(error), "{}", case["name"]),
+            None => assert_eq!(got.map(Value::Object).as_ref(), Ok(&case["claims"]), "{}", case["name"]),
+        }
+    }
+}

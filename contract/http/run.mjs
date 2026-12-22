@@ -30,6 +30,7 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BACKENDS, selectBackends, wanted } from '../lib/backends.mjs'
+import { workerEnvironmentProblems } from '../lib/workers.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const fixture = path.join(root, 'contract', 'http', 'fixture')
@@ -111,6 +112,7 @@ const SECURITY = {
   'x-frame-options': 'DENY',
   'permissions-policy': 'camera=(), microphone=(), geolocation=()',
   'cross-origin-opener-policy': 'same-origin-allow-popups',
+  'cross-origin-resource-policy': 'same-origin',
 }
 // A page's ETag, from its bytes before compression.
 const pageTag = (body) => `W/"${crypto.createHash('sha256').update(body).digest('hex').slice(0, 16)}"`
@@ -1164,10 +1166,10 @@ async function waitUntilUp(base, child, label) {
   throw new Error(`${label} did not answer /health within 60 s:\n${child.output}`)
 }
 
-function startServer(label, cmd, cmdArgs, { cwd, port }) {
+function startServer(label, cmd, cmdArgs, { cwd, port, env = {} }) {
   const child = spawn(cmd, cmdArgs, {
     cwd,
-    env: { ...process.env, ...ENV, NODE_ENV: 'production', PORT: String(port) },
+    env: { ...process.env, ...ENV, ...env, NODE_ENV: 'production', PORT: String(port) },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   child.output = ''
@@ -1787,6 +1789,124 @@ async function runCases(target, cases = CASES) {
   return { results, failed }
 }
 
+// ---- Limits and shutdown ---------------------------------------------------
+// On servers of their own: one request at a time (MAX_IN_FLIGHT=1), and
+// SHUTDOWN_DELAY_MS so /ready can be asked while they drain, and a short
+// KEEP_ALIVE_TIMEOUT_MS so idle connections close within the run. The
+// optional header settings are on too, behind a trusted proxy. The steps
+// depend on each other, so they run in order and the last one stops the
+// server.
+const LOAD_ENV = { MAX_IN_FLIGHT: '1', SHUTDOWN_DELAY_MS: '800', KEEP_ALIVE_TIMEOUT_MS: '1000', TRUST_PROXY: 'true', HSTS_PRELOAD: 'true', CSP_TRUSTED_TYPES: 'true' }
+const pause = (ms) => new Promise((r) => setTimeout(r, ms))
+
+const LOAD_STEPS = [
+  [
+    'http.headers.hsts-and-trusted-types',
+    async (t) => {
+      const over = (proto) => send(t.base, { path: '/api/conformance/small', headers: { 'x-forwarded-proto': proto } })
+      const https = await over('https')
+      eq(https.headers['strict-transport-security'], 'max-age=31536000; includeSubDomains; preload', 'HSTS over HTTPS')
+      const plain = await over('http')
+      secured(plain) // no HSTS
+      check(
+        plain.headers['content-security-policy'].endsWith(
+          "; object-src 'none'; require-trusted-types-for 'script'; trusted-types tylix default dompurify vue svelte-trusted-html angular angular#bundler goog#html",
+        ),
+        `Trusted Types missing from ${plain.headers['content-security-policy']}`,
+      )
+    },
+  ],
+  [
+    'http.limits.header-size',
+    async (t) => {
+      const big = (bytes) => send(t.base, { path: '/api/conformance/small', headers: { 'x-big': 'a'.repeat(bytes) } })
+      json(await big(12 * 1024), 200, { ok: true })
+      eq((await big(20 * 1024)).status, 431, 'status above 16 KB')
+    },
+  ],
+  [
+    'http.limits.idle-connection',
+    async (t) => {
+      const { hostname, port } = new URL(t.base)
+      const socket = net.connect(Number(port), hostname)
+      let received = ''
+      socket.on('data', (chunk) => (received += chunk))
+      socket.on('error', () => {})
+      const closed = new Promise((resolve) => socket.once('close', () => resolve('closed')))
+      const ask = async (count) => {
+        socket.write(`GET /api/conformance/small HTTP/1.1\r\nHost: ${hostname}:${port}\r\n\r\n`)
+        for (let i = 0; i < 100 && received.split('HTTP/1.1 200').length - 1 < count; i++) await pause(20)
+        eq(received.split('HTTP/1.1 200').length - 1, count, 'answers on one connection')
+      }
+      try {
+        await ask(1)
+        await pause(300)
+        await ask(2) // still open inside the timeout
+        // Node adds a second of its own to the timeout.
+        eq(await Promise.race([closed, pause(5000).then(() => 'open')]), 'closed', 'an idle connection')
+      } finally {
+        socket.destroy()
+      }
+    },
+  ],
+  [
+    'http.overload.sheds',
+    async (t) => {
+      const running = send(t.base, { path: '/api/conformance/stuck' })
+      await pause(200)
+      const shed = await send(t.base, { path: '/api/conformance/small' })
+      json(shed, 503, { error: 'The server is busy. Try again shortly.' })
+      eq(shed.headers['retry-after'], '2', 'retry-after')
+      eq(shed.headers['cache-control'], 'no-store', 'cache-control')
+      secured(shed)
+      const shedPage = await send(t.base, { path: '/', headers: NAV })
+      page(shedPage, { status: 503, contentType: 'text/html; charset=utf-8', contains: ['Service unavailable'], noStore: true })
+      eq(shedPage.headers['retry-after'], '2', 'retry-after')
+      eq((await send(t.base, { path: '/health' })).status, 200, '/health while overloaded')
+      eq((await send(t.base, { path: '/ready' })).status, 200, '/ready while overloaded')
+      json(await running, 200, { ok: true })
+      await pause(50)
+      json(await send(t.base, { path: '/api/conformance/small' }), 200, { ok: true })
+      return shedPage
+    },
+  ],
+  [
+    'http.shutdown.drains',
+    async (t) => {
+      const running = send(t.base, { path: '/api/conformance/stuck' })
+      await pause(200)
+      const exited = new Promise((resolve) => t.child.once('exit', resolve))
+      t.child.kill('SIGTERM')
+      await pause(200)
+      const ready = await send(t.base, { path: '/ready' })
+      json(ready, 503, { status: 'draining', checks: {} })
+      eq(ready.headers['cache-control'], 'no-store', 'cache-control')
+      eq(ready.headers.connection, 'close', 'connection')
+      // Accepting has stopped, the open request hasn't.
+      await pause(700)
+      const refused = await send(t.base, { path: '/health' }).then(() => null, (err) => err.code)
+      eq(refused, 'ECONNREFUSED', 'a new connection after the delay')
+      json(await running, 200, { ok: true })
+      eq(await Promise.race([exited, pause(3000).then(() => 'still running')]), 0, 'exit code')
+    },
+  ],
+]
+
+async function runLoadSteps(target) {
+  let failed = 0
+  const documents = []
+  for (const [id, step] of LOAD_STEPS) {
+    try {
+      documents.push(await step(target))
+    } catch (err) {
+      failed++
+      console.log(`  ✘ ${id}: ${err instanceof Failed ? err.message : err.stack}`)
+    }
+  }
+  console.log(`${failed === 0 ? '✔' : '✘'} ${target.label}: ${LOAD_STEPS.length - failed}/${LOAD_STEPS.length} limit and shutdown cases`)
+  return { failed, page: documents.find(Boolean) }
+}
+
 const base = option('--base')
 if (base) {
   const { failed } = await runCases({ label: base, base })
@@ -1861,6 +1981,25 @@ try {
     }
   }
 
+  if (part !== 'ssr') {
+    console.log('Limits and shutdown')
+    const limited = [startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: dir, port: await freePort(), env: LOAD_ENV })]
+    for (const backend of backends) {
+      if (wanted(only, backend.name)) limited.push(startServer(backend.name, backend.fixture('http'), ['--app', dir], { cwd: dir, port: await freePort(), env: LOAD_ENV }))
+    }
+    targets.push(...limited)
+    for (const t of limited) await waitUntilUp(t.base, t.child, t.label)
+    const [node, ...others] = await Promise.all(limited.map(runLoadSteps))
+    if (node.failed > 0) exitCode = 1
+    others.forEach((other, i) => {
+      if (other.failed > 0) exitCode = 1
+      if (node.page && other.page && !node.page.body.equals(other.page.body)) {
+        console.log(`  ✘ http.overload.sheds: ${limited[i + 1].label}'s 503 page is not node's`)
+        exitCode = 1
+      }
+    })
+  }
+
   // Server rendering, on its own build of the fixture.
   if (part !== 'app') {
     for (const t of targets) t.child.kill('SIGTERM')
@@ -1887,6 +2026,12 @@ try {
       // The workers start with the server: the first render may still wait.
       await new Promise((r) => setTimeout(r, t.label === 'node' ? 0 : 1500))
       ssrRuns.push({ target: t, ...(await runCases(t, SSR_CASES)) })
+    }
+    // ssr.worker-environment: no secrets in the page render workers.
+    for (const t of targets.slice(1)) {
+      const problems = workerEnvironmentProblems(t.child.pid, [ENV.AUTH_SECRET])
+      console.log(`${problems.length === 0 ? '✔' : '✘'} ${t.label}'s render workers have no secrets${problems.map((p) => `\n      ${p}`).join('')}`)
+      if (problems.length > 0) exitCode = 1
     }
     const ssrNode = ssrRuns.find((r) => r.target.label === 'node')
     for (const r of ssrRuns) {

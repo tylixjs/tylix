@@ -10,9 +10,19 @@ export interface AuthGeneratorResults {
   resetPasswordMail?: string
   verifyEmailView: string
   resetPasswordView: string
+  magicLinkView: string
+  securityNoticeView: string
   userMigration: string
   sessionMigration: string
   passwordResetMigration: string
+  oauthAccountMigration: string
+  passkeyMigration: string
+  authEventMigration: string
+  oauthAccountModel?: string
+  passkeyModel?: string
+  authEventModel?: string
+  magicLinkMail?: string
+  securityNoticeMail?: string
   userObserver?: string
   welcomeJob?: string
 }

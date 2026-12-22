@@ -96,10 +96,49 @@ func openPostgres(s Settings) (*DB, error) {
 	if err != nil {
 		return nil, newError("%v", err)
 	}
-	return &DB{conn: &pgPool{pool: pool}, dialect: s.Dialect, readOnly: s.ReadOnly}, nil
+	ctx, cancel := context.WithCancel(context.Background())
+	return &DB{conn: &pgPool{pool: pool, open: ctx, cancel: cancel}, dialect: s.Dialect, readOnly: s.ReadOnly}, nil
 }
 
-type pgPool struct{ pool *pgxpool.Pool }
+type pgPool struct {
+	pool *pgxpool.Pool
+	// open is done once the database is closed: listeners stop.
+	open   context.Context
+	cancel context.CancelFunc
+}
+
+// listen runs LISTEN on a connection of its own, outside the pool.
+func (p *pgPool) listen(ctx context.Context, channel string, onListen func(), onMessage func(payload string)) error {
+	if p.open.Err() != nil {
+		return ErrClosed
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(p.open, cancel)()
+	conn, err := pgx.ConnectConfig(ctx, p.pool.Config().ConnConfig)
+	if err != nil {
+		return pgError(err, "LISTEN")
+	}
+	defer func() {
+		closing, done := context.WithTimeout(context.Background(), time.Second)
+		defer done()
+		_ = conn.Close(closing)
+	}()
+	if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{channel}.Sanitize()); err != nil {
+		return pgError(err, "LISTEN")
+	}
+	onListen()
+	for {
+		n, err := conn.WaitForNotification(ctx)
+		if err != nil {
+			if p.open.Err() != nil {
+				return ErrClosed
+			}
+			return pgError(err, "LISTEN")
+		}
+		onMessage(n.Payload)
+	}
+}
 
 func (p *pgPool) acquire(ctx context.Context, query string) (*pgxpool.Conn, error) {
 	c, err := p.pool.Acquire(ctx)
@@ -140,6 +179,7 @@ func (p *pgPool) begin(ctx context.Context) (tx, error) {
 }
 
 func (p *pgPool) close() error {
+	p.cancel()
 	p.pool.Close()
 	return nil
 }

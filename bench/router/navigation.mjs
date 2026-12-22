@@ -12,6 +12,13 @@
 // within one run. Heap: the page's JS heap after a forced collection,
 // before and after the navigations (a leak shows as growth).
 //
+//   node bench/router/navigation.mjs --latency 60    what prefetching saves
+//
+// With --latency every page answers that many ms late, as over a network,
+// and the reader stays on a page for --stay ms (400) before clicking. It
+// compares links prefetched when they are in view (the default), on hover
+// only (these clicks come without a hover, as on a phone), and documents.
+//
 // Uses playwright-core (a root devDependency) and a Chromium already on
 // the machine (CHROMIUM_PATH otherwise), like bench/client.
 
@@ -20,7 +27,7 @@ import http from 'node:http'
 import zlib from 'node:zlib'
 import { performance } from 'node:perf_hooks'
 import { chromium } from 'playwright-core'
-import { renderPageDocument, renderSharedAssets, ASSETS_PATH } from '../../packages/compiler/src/renderPageDocument.js'
+import { renderPageDocumentParts, renderSharedAssets, ASSETS_PATH } from '../../packages/compiler/src/renderPageDocument.js'
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(name)
@@ -29,6 +36,8 @@ const arg = (name, fallback) => {
 const PAGES = Number(arg('--pages', '20'))
 const NAVS = Number(arg('--navs', '100'))
 const RUNS = Number(arg('--runs', '5'))
+const LATENCY = Number(arg('--latency', '0'))
+const STAY = Number(arg('--stay', '400'))
 const json = process.argv.includes('--json')
 
 const executablePath = [process.env.CHROMIUM_PATH, '/usr/bin/chromium-browser', '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
@@ -79,20 +88,24 @@ template
 `
 
 async function build(mode) {
-  const engine = mode === 'router' ? 'router' : 'classic'
+  const engine = mode === 'classic' ? 'classic' : 'router'
   const assets = await renderSharedAssets({ capabilitiesDir: missing, navigationEngine: engine })
-  const options = { ...base, assets, navigation: mode !== 'documents', layout: Layout }
+  const options = { ...base, assets, navigation: mode !== 'documents', prefetch: mode === 'in view' ? 'viewport' : 'hover', layout: Layout }
   const pages = new Map()
-  for (let i = 0; i < PAGES; i++) pages.set(`/p${i}`, await renderPageDocument(page(i), {}, options))
   const files = new Map([
     [ASSETS_PATH + assets.runtime.file, assets.runtime.code],
     [ASSETS_PATH + assets.app.file, assets.app.code],
   ])
+  for (let i = 0; i < PAGES; i++) {
+    const parts = await renderPageDocumentParts(page(i), {}, options)
+    pages.set(`/p${i}`, parts.html)
+    files.set(ASSETS_PATH + parts.page.file, parts.page.code) // the page's own code
+  }
   return { pages, files, runtimeGzip: zlib.gzipSync(assets.runtime.code).length }
 }
 
 function serve(site) {
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const pathname = new URL(req.url, 'http://x').pathname
     const code = site.files.get(pathname)
     if (code !== undefined) {
@@ -101,6 +114,7 @@ function serve(site) {
     }
     const html = site.pages.get(pathname)
     if (html !== undefined) {
+      if (LATENCY) await new Promise((r) => setTimeout(r, LATENCY))
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' })
       return res.end(html)
     }
@@ -134,6 +148,7 @@ async function measure(browser, origin) {
   const times = []
   for (let n = 1; n <= NAVS; n++) {
     const next = `#p${n % PAGES} li`
+    if (LATENCY) await new Promise((r) => setTimeout(r, STAY))
     const start = performance.now()
     await tab.evaluate(() => document.getElementById('next').click())
     await tab.waitForSelector(next)
@@ -151,7 +166,7 @@ try {
   // Every mode's site is served at once, and each run measures the modes
   // in turn, so a slow patch of the machine (thermal, other work) hits all
   // of them rather than one.
-  const modes = ['classic', 'router', 'documents']
+  const modes = LATENCY ? ['in view', 'hover', 'documents'] : ['classic', 'router', 'documents']
   const sites = {}
   for (const mode of modes) {
     const site = await build(mode)

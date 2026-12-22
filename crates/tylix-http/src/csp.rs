@@ -73,6 +73,11 @@ pub fn strict_csp(policy: &str, hashes: &[String]) -> String {
     directives.join("; ")
 }
 
+/// `CSP_TRUSTED_TYPES=true`: added to the strict policy. The browser then
+/// refuses plain strings as markup and script URLs; only values from these
+/// policies pass (`tylix` is the page runtime's).
+pub const TRUSTED_TYPES: &str = "require-trusted-types-for 'script'; trusted-types tylix default dompurify vue svelte-trusted-html angular angular#bundler goog#html";
+
 /// Logged once when the pages predate the strict policy.
 pub const NOT_READY_WARNING: &str = "The pages were built by Tylix 3.1 or earlier, so the strict Content-Security-Policy (CSP_STRICT=enforce) is only reported, not enforced. Run `tylix build` again to enforce it.";
 
@@ -114,7 +119,10 @@ pub fn csp_headers(config: &ServerConfig, hashes: &[String], ready: bool) -> Vec
     }
     let mut all = built_in_script_hashes();
     all.extend(hashes.iter().cloned());
-    let strict = strict_csp(&config.csp, &all);
+    let mut strict = strict_csp(&config.csp, &all);
+    if config.csp_trusted_types {
+        strict = format!("{strict}; {TRUSTED_TYPES}");
+    }
     match (mode, strict_setting) {
         (CspMode::ReportOnly, _) => vec![("content-security-policy-report-only", strict)],
         (_, CspStrict::Enforce) => vec![("content-security-policy", strict)],

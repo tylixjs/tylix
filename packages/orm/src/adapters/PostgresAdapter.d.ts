@@ -13,6 +13,8 @@ export interface PostgresAdapterOptions {
 
 export declare class PostgresAdapter extends DatabaseAdapter {
     constructor(options?: PostgresAdapterOptions);
+    /** LISTEN on a connection of its own; onEnd() when it is lost. PostgreSQL only, not CockroachDB. */
+    listen(channel: string, onMessage: (payload: string) => void, onEnd?: () => void): Promise<{ close(): Promise<void> }>;
 }
 
 export declare function toPositionalPlaceholders(sql: string): string;

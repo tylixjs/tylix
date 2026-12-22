@@ -1626,6 +1626,22 @@ export let __tylixIslandOrders = null
 let islandCount = 0
 let islandDepth = 0
 
+// The `tylix` Trusted Types policy (CSP_TRUSTED_TYPES): what the framework
+// itself writes as markup or loads as a script, and {{@html}} with
+// sanitizeHtml() or trusted(). One per window; the dev overlay shares it.
+export const __tylixTypes = (() => {
+  if (typeof window === 'undefined' || !window.trustedTypes) return null
+  const same = (value) => value
+  try {
+    return (window.__tylixPolicy ||= window.trustedTypes.createPolicy('tylix', { createHTML: same, createScript: same, createScriptURL: same }))
+  } catch (err) {
+    return null // a policy of the app's own that doesn't list it
+  }
+})()
+export function __tylixMarkup(html) {
+  return __tylixTypes ? __tylixTypes.createHTML(html) : html
+}
+
 // Template cloning (codegen/staticMarkup.js): the static markup of an
 // element and what's below it, parsed once per document and cloned on
 // every render. `size` is how many nodes the markup makes and `picks` the
@@ -1649,7 +1665,7 @@ function __tylixTemplateOf(document, html, size) {
     // The document's own createElement: while hydrating, document's create
     // methods hand out the server's nodes.
     const t = Object.getPrototypeOf(document).createElement.call(document, 'template')
-    t.innerHTML = html
+    t.innerHTML = __tylixMarkup(html)
     root = t.content.firstChild
     if (!root || root.nextSibling || __tylixCountNodes(root) !== size) {
       throw new Error('Tylix: the browser parsed this template differently from the compiler: ' + html)

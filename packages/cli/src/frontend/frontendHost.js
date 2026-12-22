@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import { hostedPageSizes } from './budget.js'
 import net from 'node:net'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -622,7 +623,7 @@ export async function buildFrontend(baseDir, { driver, config, extraHead = '' })
     userVite: config?.frontend?.vite,
   })
   const outDir = path.join(baseDir, BUILD_DIR)
-  await vite.build(
+  const client = await vite.build(
     vite.mergeConfig(viteConfig, {
       mode: 'production',
       build: { outDir, emptyOutDir: true },
@@ -658,5 +659,6 @@ export async function buildFrontend(baseDir, { driver, config, extraHead = '' })
     serverDir: serverOutDir,
     settings: { ...frontendSettings(baseDir, config, adapter, { extraHead }), ...routing },
   })
-  return { outDir, serverOutDir, manifest, label: adapter.label ?? driver }
+  const pageSizes = hostedPageSizes([client].flat().flatMap((built) => built.output ?? []), baseDir)
+  return { outDir, serverOutDir, manifest, pageSizes, label: adapter.label ?? driver }
 }

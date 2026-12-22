@@ -1,0 +1,9 @@
+component IconAcademicCapSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M11.72 4.3a.8.8 0 0 1 .56 0l10 4a.8.8 0 0 1 .42.42.75.75 0 0 1-.42.98l-3.53 1.4V16q0 2.75-6.75 2.75T5.25 16v-4.9L1.72 9.7a.8.8 0 0 1-.42-.42.75.75 0 0 1 .42-.98zm-4.97 7.4V16q0 1.25 5.25 1.25T17.25 16v-4.3l-4.97 2a.8.8 0 0 1-.56 0z"/>
+  </svg>

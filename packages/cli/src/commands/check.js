@@ -87,7 +87,7 @@ export async function runCheck({
   let checked = 0
   for (const file of files) {
     const source = await fs.readFile(file, 'utf-8')
-    const { kind, diagnostics } = diagnoseTyx(source, {
+    const { kind, diagnostics, warnings = [] } = diagnoseTyx(source, {
       language: settings.compiler,
       typecheck: doTypecheck,
       apiHelpersSource,
@@ -111,7 +111,7 @@ export async function runCheck({
     }
     checked++
     errorCount += diagnostics.length
-    results.push({ file, source, kind, diagnostics })
+    results.push({ file, source, kind, diagnostics, warnings })
   }
 
   // The page route table (contract/router): a route ID used twice or a bad
@@ -260,7 +260,7 @@ export async function check(args = []) {
 
   if (format === 'json') {
     const out = result.files.flatMap((f) =>
-      f.diagnostics.map(({ offset, ...d }) => ({ file: rel(f.file), ...d, offset })),
+      [...f.diagnostics, ...(f.warnings ?? [])].map(({ offset, ...d }) => ({ file: rel(f.file), ...d, offset })),
     )
     for (const { file, line, column, endLine, endColumn, message, origin } of lint?.diagnostics ?? []) {
       out.push({ file: rel(file), line, column, endLine, endColumn, message, origin })
@@ -276,6 +276,9 @@ export async function check(args = []) {
         console.log(
           `::error file=${rel(f.file)},line=${d.line},col=${d.column},endLine=${d.endLine},endColumn=${d.endColumn},title=tylix ${d.origin}::${escapeGithub(d.message)}`,
         )
+      }
+      for (const w of f.warnings ?? []) {
+        console.log(`::warning file=${rel(f.file)},line=${w.line},col=${w.column},title=tylix ${w.origin}::${escapeGithub(w.message)}`)
       }
     }
     for (const d of lint?.diagnostics ?? []) {
@@ -300,6 +303,13 @@ export async function check(args = []) {
             .map((l) => `  ${l}`)
             .join('\n'),
         )
+      }
+    }
+    for (const f of result.files) {
+      if (!f.warnings?.length) continue
+      console.log(`\n⚠ ${rel(f.file)}`)
+      for (const w of f.warnings) {
+        console.log(formatDiagnostic(f.source, w, rel(f.file)).split('\n').map((l) => `  ${l}`).join('\n'))
       }
     }
     if (result.i18n.error) console.log(`\n✘ ${LANG_DIR}\n  ${result.i18n.error}`)

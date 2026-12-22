@@ -13,14 +13,18 @@ import { ServerContext } from './index.js'
 //   3. repeat until nothing new is asked for (or maxPasses)
 //
 // Each pass is a full renderToString, so a page that loads data in a chain
-// (a list, then details for the first item) costs one pass per link.
+// (a list, then details for the first item) costs one pass per link. That is
+// still faster than one renderToPipeableStream with Suspense for chains up to
+// about four requests: React's streaming renderer takes about three times as
+// long per pass. What a chain longer than maxPasses asks for is left to the
+// browser, as `loading`.
 // Resolves { html, status, redirect, data } for the Tylix host: `data` is
 // embedded in the page so the browser's first render reuses it.
 //
 // A component can change the response through useServerContext():
 //   server.status = 404           e.g. a not-found page
 //   server.redirect = '/login'    sent as a 302, nothing rendered
-export async function renderWithData(render, { session = null, load, maxPasses = 4, error = null } = {}) {
+export async function renderWithData(render, { session = null, load, maxPasses = 10, error = null } = {}) {
   const context = {
     authState: session?.user
       ? { status: 'authenticated', user: session.user }

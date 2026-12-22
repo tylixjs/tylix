@@ -313,6 +313,98 @@
       "source": "go"
     },
     {
+      "method": "POST",
+      "path": "/api/auth/oauth/:provider/callback",
+      "params": [
+        "provider"
+      ],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/activity",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/magic-link",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/magic-link",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/magic-link/confirm",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/passkeys",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/passkeys/options",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/passkeys",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/auth/passkeys/:id",
+      "params": [
+        "id"
+      ],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/passkey/options",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/passkey/login",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
       "method": "GET",
       "path": "/api/hello",
       "params": [],

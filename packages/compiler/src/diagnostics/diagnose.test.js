@@ -20,6 +20,7 @@ test('only page, component and capability files are Tylix', () => {
     kind: 'other',
     name: null,
     diagnostics: [],
+    warnings: [],
     symbols: [],
     imports: [],
   })
@@ -206,4 +207,34 @@ test('formatDiagnostic prints a code frame with a caret', () => {
   assert.match(text, /^A\.tyx:4:22 {2}Unexpected "b"/)
   assert.match(text, /> 4 \|   <input value="\{\{ a b \}\}" \/>/)
   assert.match(text, /\n {4}\| {22}\^/)
+})
+
+test('{{@html}} with a value that is not wrapped is a warning, not an error', () => {
+  const page = (expr) => `page P
+
+state
+  body: "x"
+
+template
+  <main>
+    {{#if body}}<article>{{@html ${expr}}}</article>{{/if}}
+  </main>
+`
+  const { diagnostics, warnings } = diagnoseTyx(page('body'))
+  assert.deepEqual(diagnostics, [])
+  assert.equal(warnings.length, 1)
+  const [w] = warnings
+  assert.equal(at(w), '8:26')
+  assert.equal(w.severity, 'warning')
+  assert.equal(w.origin, 'html')
+  assert.equal(page('body').slice(w.offset, w.offset + w.length), '{{@html body}}')
+  assert.match(w.message, /sanitizeHtml\(value\).*trusted\(value\)/)
+  const warned = (expr) => diagnoseTyx(page(expr)).warnings.length
+  for (const expr of [
+    'sanitizeHtml(body)', 'trusted(body)', '"<b>x</b>"', 'body ? trusted(body) : ""', 'body && sanitizeHtml(body)',
+    'sanitizeHtml(body) || ""', '`<b>${sanitizeHtml(body)}</b>`', '"<b>" + trusted(body)',
+  ]) assert.equal(warned(expr), 0, expr)
+  for (const expr of ['body ? body : ""', 'body.sanitizeHtml(1)', '`<b>${body}</b>`', '"<b>" + body', 'render(sanitizeHtml(body))']) {
+    assert.equal(warned(expr), 1, expr)
+  }
 })

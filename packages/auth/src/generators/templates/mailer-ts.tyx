@@ -12,6 +12,8 @@
 import type { MailConfig } from "@tylix/mail";
 import { VerifyEmailMail } from "./VerifyEmailMail.js";
 import { ResetPasswordMail } from "./ResetPasswordMail.js";
+import { MagicLinkMail } from "./MagicLinkMail.js";
+import { SecurityNoticeMail } from "./SecurityNoticeMail.js";
 
 const APP_URL = process.env.APP_URL ?? "http://localhost:3000";
 
@@ -28,4 +30,26 @@ export async function sendVerificationEmail(user: MailableUser, token: string, m
 export async function sendPasswordResetEmail(user: MailableUser, token: string, mailConfig: unknown) {
     const resetUrl = `${APP_URL}/reset-password?token=${token}&email=${encodeURIComponent(user.email)}`;
     await new ResetPasswordMail(resetUrl).send(user.email, mailConfig as MailConfig);
+}
+
+export async function sendMagicLinkEmail(user: MailableUser, token: string, mailConfig: unknown) {
+    const signInUrl = `${APP_URL}/api/auth/magic-link?token=${token}`;
+    await new MagicLinkMail(signInUrl).send(user.email, mailConfig as MailConfig);
+}
+
+// "New sign-in", "password changed", "passkey added": event is what
+// createActivity (@tylix/auth) recorded.
+export async function sendSecurityNotice(
+    user: MailableUser,
+    { title, message, event }: { title: string; message: string; event: { ip: string | null; userAgent: string | null } },
+    mailConfig: unknown,
+) {
+    await new SecurityNoticeMail({
+        title,
+        message,
+        time: `${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`,
+        ip: event.ip ?? "unknown",
+        device: event.userAgent ?? "unknown",
+        secureUrl: `${APP_URL}/forgot-password`,
+    }).send(user.email, mailConfig as MailConfig);
 }

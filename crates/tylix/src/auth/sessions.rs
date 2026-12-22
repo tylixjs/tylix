@@ -58,7 +58,7 @@ pub struct Session {
     pub user_agent: Option<String>,
 }
 
-fn text(row: &Row, key: &str) -> Option<String> {
+pub(crate) fn text(row: &Row, key: &str) -> Option<String> {
     match row.get(key) {
         Some(Value::String(s)) => Some(s.clone()),
         Some(Value::Number(n)) => Some(n.to_string()),
@@ -66,7 +66,7 @@ fn text(row: &Row, key: &str) -> Option<String> {
     }
 }
 
-fn time(row: &Row, key: &str) -> Option<i64> {
+pub(crate) fn time(row: &Row, key: &str) -> Option<i64> {
     match row.get(key) {
         Some(Value::String(s)) if !s.is_empty() => ms_from_iso(s),
         Some(Value::Number(n)) => n.as_i64(),

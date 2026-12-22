@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -21,6 +22,15 @@ const MIN_NODE_MAJOR = 22
 // Folders the make:* commands write into. Missing ones aren't errors: the
 // commands create them. They're reported so an unusual layout is visible.
 const APP_FOLDERS = ['controllers', 'models', 'routes', 'services', 'middleware', 'validators', 'jobs', 'observers', 'traits', 'mail', 'seeders']
+
+// Channels on the database store: PostgreSQL tells each process about new
+// messages, other databases are asked by every process four times a second.
+// A warning's text, or null when there is nothing to say.
+export function pollingChannels(config, channels, cpus = os.availableParallelism()) {
+  const workers = config.server.workers === 'auto' ? cpus : Number(config.server.workers)
+  if (channels === 0 || workers <= 4 || config.store.driver !== 'database' || config.database.driver === 'postgres') return null
+  return `${workers} workers each poll the database for channel messages 4 times a second: STORE_DRIVER=redis sends them instead`
+}
 
 // The app/server/channels settings as [key, "value  (from …)"] rows.
 function settingRows(config) {
@@ -50,7 +60,7 @@ class Warning {
     this.message = message
   }
 }
-const warn = (message) => new Warning(message)
+export const warn = (message) => new Warning(message)
 
 
 async function walk(dir, keep) {
@@ -64,7 +74,7 @@ async function walk(dir, keep) {
   return files
 }
 
-function createReporter() {
+export function createReporter() {
   const counts = { ok: 0, warn: 0, fail: 0 }
   async function check(label, fn) {
     // Always at least two spaces between a long label and its detail.
@@ -231,6 +241,17 @@ export async function historyIgnored(baseDir) {
   return text.split(/\r?\n/).some((line) => /^\/?(\*\*\/)?\.tylix(_tinker_history|_\*|\*)$/.test(line.trim()))
 }
 
+// Which migration files haven't run. Also a check of Tinker's diagnostics().
+export async function checkMigrations(adapter, files) {
+  const ran = await adapter.all('SELECT * FROM migrations').catch(() => null)
+  if (ran === null) return warn('no migrations table yet: run "tylix migrate"')
+  const done = new Set(ran.map((r) => r.filename))
+  const pending = files.filter((f) => !done.has(f))
+  if (pending.length === 0) return `none (${files.length} applied)`
+  const shown = pending.slice(0, 3).join(', ') + (pending.length > 3 ? ', …' : '')
+  return warn(`${pending.length} pending (${shown}): run "tylix migrate"`)
+}
+
 export async function doctor() {
   const baseDir = process.cwd()
   const startedAt = performance.now()
@@ -386,6 +407,9 @@ export async function doctor() {
     for (const [key, value] of settingRows(config)) {
       await check(key, async () => value)
     }
+    const channelFiles = await walk(path.join(baseDir, 'app', 'channels'), (name) => /\.(js|ts)$/.test(name))
+    const polling = pollingChannels(config, channelFiles.length)
+    if (polling) await check('channel messages', async () => warn(polling))
     console.log()
   }
 
@@ -416,15 +440,7 @@ export async function doctor() {
   })
 
   if (adapter) {
-    await check('pending migrations', async () => {
-      const ran = await adapter.all('SELECT * FROM migrations').catch(() => null)
-      if (ran === null) return warn('no migrations table yet: run "tylix migrate"')
-      const done = new Set(ran.map((r) => r.filename))
-      const pending = migrationFiles.filter((f) => !done.has(f))
-      if (pending.length === 0) return `none (${migrationFiles.length} applied)`
-      const shown = pending.slice(0, 3).join(', ') + (pending.length > 3 ? ', …' : '')
-      return warn(`${pending.length} pending (${shown}): run "tylix migrate"`)
-    })
+    await check('pending migrations', () => checkMigrations(adapter, migrationFiles))
   }
 
   // A compiled backend's models are in its own language (server/); app/models is Node's.

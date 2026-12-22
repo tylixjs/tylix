@@ -263,7 +263,7 @@ export class Builder {
       // An empty paragraph still takes one line.
       runs.push(...this.runs(' ', style))
     }
-    const lines = breakLines(runs, width, { lineHeight: style.lineHeight })
+    const lines = breakLines(runs, width, { lineHeight: style.lineHeight, direction: style.direction })
     return new TextBlock(lines, { align: style.align, width })
   }
 
@@ -308,6 +308,7 @@ export class Builder {
       x += widths[i] + gap
       return cell
     })
+    if (style.direction === 'rtl') mirror(cells, width)
     return new RowBlock(cells, { gap })
   }
 
@@ -327,6 +328,7 @@ export class Builder {
       : size * 0.9
     const childVars = { ...(vars || {}), __listDepth: depth + 1 }
     const contentWidth = width - markerWidth - gap
+    const rtl = style.direction === 'rtl'
     const rows = items.map((item, i) => {
       const content = this.build(item, contentWidth, blockOnly(style), childVars) ?? this.paragraph(' ', contentWidth, style)
       content.marginTop = 0
@@ -334,12 +336,12 @@ export class Builder {
       const ascent = firstLineAscent(content) ?? size
       let marker
       if (ordered) {
-        marker = this.paragraph(markers[i], markerWidth, { ...style, align: 'right', color: markerColor })
+        marker = this.paragraph(markers[i], markerWidth, { ...style, align: rtl ? 'left' : 'right', color: markerColor })
       } else if (type === 'none') marker = new Block()
       else {
         const r = size * 0.18
         marker = new DrawBlock(markerWidth, lineH, (p, x, y) => {
-          const cx = x + markerWidth - r * 2.2
+          const cx = rtl ? x + r * 2.2 : x + markerWidth - r * 2.2
           const cy = y + ascent - size * 0.32
           if (type === 'square') p.rect(cx - r, cy - r, r * 2, r * 2).fill(markerColor)
           else if (type === 'circle') p.lineWidth(size * 0.06).circle(cx, cy, r * 0.9).stroke(markerColor)
@@ -348,10 +350,12 @@ export class Builder {
           else p.circle(cx, cy, r).fill(markerColor)
         })
       }
-      const row = new RowBlock([
+      const cells = [
         { block: marker, x: 0, width: markerWidth, padding: [0, 0, 0, 0] },
         { block: content, x: markerWidth + gap, width: contentWidth, padding: [0, 0, 0, 0] },
-      ])
+      ]
+      if (rtl) mirror(cells, width)
+      const row = new RowBlock(cells)
       row.marginTop = i ? spacing : 0
       return row
     })
@@ -498,18 +502,21 @@ export class Builder {
     const rows = []
     if (opts.title !== false) rows.push(this.build({ h2: opts.title ?? 'Contents', outline: false }, width, style, vars))
     const size = len(style.size) ?? 10.5
+    const rtl = style.direction === 'rtl'
     for (const e of entries) {
       const indent = (e.level - 1) * size * 1.5
       const pageText = String(e.pageNumber ?? '00')
       const entryStyle = { ...style, bold: e.level === 1 && opts.boldTopLevel !== false, link: '#' + e.id }
       const numW = 36
       const titleBlock = this.paragraph(e.title, width - indent - numW - 6, entryStyle)
-      const numBlock = this.paragraph(pageText, numW, { ...style, align: 'right', link: '#' + e.id })
+      const numBlock = this.paragraph(pageText, numW, { ...style, align: rtl ? 'left' : 'right', link: '#' + e.id })
       const leaderColor = opts.leaderColor ?? '#9ca3af'
-      const row = new RowBlock([
+      const cells = [
         { block: titleBlock, x: indent, width: width - indent - numW - 6, padding: [0, 0, 0, 0] },
         { block: numBlock, x: width - numW, width: numW, padding: [0, 0, 0, 0] },
-      ])
+      ]
+      if (rtl) mirror(cells, width)
+      const row = new RowBlock(cells)
       // Dotted leader from the end of the title's last line to the number.
       const last = titleBlock.lines[titleBlock.lines.length - 1]
       const lineTop = titleBlock.height - last.height
@@ -519,13 +526,19 @@ export class Builder {
         const to = x + width - numW - 2 + (numW - (numBlock.lines[0]?.width ?? 0)) - 4
         if (to <= from) return
         const ly = y + lineTop + last.ascent - 0.5
-        p.save().lineWidth(0.8).dash([0.8, 2.6]).lineCap('round').line(from, ly, to, ly).stroke(leaderColor).restore()
+        const [a, b] = rtl ? [2 * x + width - to, 2 * x + width - from] : [from, to]
+        p.save().lineWidth(0.8).dash([0.8, 2.6]).lineCap('round').line(a, ly, b, ly).stroke(leaderColor).restore()
       }
       row.marginTop = e.level === 1 ? size * 0.5 : size * 0.15
       rows.push(row)
     }
     return new StackBlock(rows)
   }
+}
+
+// Cells from right to left.
+export function mirror(cells, width) {
+  for (const cell of cells) cell.x = width - cell.x - cell.width
 }
 
 function offsetBlock(block, dx) {

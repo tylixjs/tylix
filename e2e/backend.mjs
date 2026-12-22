@@ -48,7 +48,7 @@ const PROFILES = {
     rename: (src) => src.replace('"Hello from Rust"', '"Hello again from Rust"'),
     breakIt: (src) => src.replace('"Hello from Rust".into()', 'not_a_function()'),
     errorFile: /routes[\\/]mod\.rs/,
-    generators: 'server/src/routes/products.rs',
+    generators: 'server/src/routes/product.rs',
     // The starter's server/src/tests.rs (tylix::testing).
     tests: 'server/src/tests.rs',
     // tylix check runs cargo check on server/.
@@ -307,6 +307,36 @@ try {
       check(code === 0, `tylix test failed (see ${LOG})`)
     })
   }
+
+  // Tinker on a backend that isn't Node (docs/roadmap/TINKER.md, T18): its
+  // API, models made from its tables, and a session that can't write.
+  await report.step(`tylix tinker: request(), routes(), models and read-only on ${P.label}`, async () => {
+    const from = fs.statSync(LOG).size
+    const script = path.join(APP, 'tinker-check.js')
+    fs.writeFileSync(
+      script,
+      `const user = await User.create({ name: 'Tinker', email: 'tinker.' + Date.now() + '@example.com', password: 'x' })
+const post = await Post.create({ title: 'From Tinker', body: 'Hi', user_id: user.id })
+const found = await Post.with('user').where('id', post.id).first()
+const { status, data } = await request('GET', '/api/posts', { as: user })
+console.log('CHECK ' + JSON.stringify([found.title, found.user.name, status, data.some((p) => p.id === post.id)]))
+await routes()
+await User.destroy(user.id)
+`,
+    )
+    try {
+      check((await run(process.execPath, [CLI, 'migrate'])) === 0, `tylix migrate failed (see ${LOG})`)
+      check((await run(process.execPath, [CLI, 'tinker', '--file', 'tinker-check.js'])) === 0, `tinker --file failed (see ${LOG})`)
+      const output = fs.readFileSync(LOG).subarray(from).toString()
+      check(output.includes('CHECK ["From Tinker","Tinker",200,true]'), `tinker printed something else (see ${LOG})`)
+      check(/GET +\/api\/hello/.test(output), 'routes() lacks GET /api/hello')
+      for (const code of ["Post.create({ title: 'no' })", "request('POST', '/api/posts', { body: {} })"]) {
+        check((await run(process.execPath, [CLI, 'tinker', '--read-only', '--eval', code])) !== 0, `--read-only allowed ${code}`)
+      }
+    } finally {
+      fs.rmSync(script, { force: true })
+    }
+  })
 
   // Production: one binary with the pages inside.
   await report.step('tylix build: pages, then the release binary', async () => {

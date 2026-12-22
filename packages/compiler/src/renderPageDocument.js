@@ -87,6 +87,17 @@ const SEARCH_SOURCE = (() => {
   return `var __tylixSearch = typeof __tylixSearch !== "undefined" ? __tylixSearch : (function () {\n${body}\nreturn { normalizeSearchRules: normalizeSearchRules, parseSearch: parseSearch, serializeSearch: serializeSearch };\n})();`
 })()
 
+// sanitizeHtml() and trusted(), for pages that call them: in the page's own
+// script too. An app/useApi helper of the same name is the one that counts.
+const HTML_SOURCE = (() => {
+  const source = fs.readFileSync(fileURLToPath(import.meta.resolve('@tylix/shared/html')), 'utf-8')
+  const body = source.replace(/^\s*\/\/.*\n/gm, '').replace(/^export\s+/gm, '')
+  return `var __tylixHtml = typeof __tylixHtml !== "undefined" ? __tylixHtml : (function () {\n${body}\nreturn { sanitizeHtml: sanitizeHtml, trusted: trusted };\n})();
+if (typeof sanitizeHtml === "undefined") window.sanitizeHtml = __tylixHtml.sanitizeHtml;
+if (typeof trusted === "undefined") window.trusted = __tylixHtml.trusted;`
+})()
+const USES_HTML = /\b(?:sanitizeHtml|trusted)\s*\(/
+
 // Mounting and swapping pages (runtime/page.js), without its comment
 // lines, as routes.js: every page loads it (the router's size budget).
 const PAGE_SOURCE = fs
@@ -145,6 +156,11 @@ function __tylixExpose(instance, cls, meta) {
   // href() (runtime/routes.js), unless the class has its own href.
   if (typeof __tylixHref !== "undefined" && !("href" in instance)) {
     instance.href = __tylixHref;
+  }
+  // sanitizeHtml() and trusted(), in the script of a page that calls them.
+  if (typeof __tylixHtml !== "undefined") {
+    if (!("sanitizeHtml" in instance)) instance.sanitizeHtml = sanitizeHtml;
+    if (!("trusted" in instance)) instance.trusted = trusted;
   }
   var hook = __tylixHook();
   if (hook && hook.register) {
@@ -700,6 +716,9 @@ async function renderDocument(
     // true: that swap runs in a View Transition (where the browser has
     // them, and not with reduced motion).
     viewTransitions = false,
+    // Client navigation fetches pages before the click: 'viewport' (links
+    // in view, and on hover) or 'hover'.
+    prefetch = 'viewport',
     // Dev only: `/*@Unit:line*/` comments in the generated code, so the
     // dev server can turn a browser stack frame into a .tyx line
     // (codegen/sourceMarkers.js).
@@ -915,7 +934,7 @@ ${compiled.code}
   const requiredLoads = (pageNode.load ?? []).some((l) => l.required)
   const pageBefore = `${requiredLoads ? HOLD_HEAD : ''}
 ${loadingClassSource || !loadingBar ? 'window.__TYLIX_CUSTOM_LOADING__ = true;' : ''}
-${(pageNode.search ?? []).length ? SEARCH_SOURCE : ''}
+${(pageNode.search ?? []).length ? SEARCH_SOURCE : ''}${[code, classSource, childClassSources, layoutClassSource, loadingClassSource, childRegistrations, layoutDef, loadingDef].some((s) => USES_HTML.test(s)) ? `\n${HTML_SOURCE}` : ''}
 (function () {
 ${classSource}
 
@@ -929,7 +948,7 @@ __tylixPage({
   name: ${JSON.stringify(pageName)},
   route: ${route ? JSON.stringify({ id: route.id, path: route.path, layouts: route.layouts ?? [] }) : 'null'},
   navigation: ${assets !== null && navigation === true},
-  viewTransitions: ${viewTransitions === true},
+  viewTransitions: ${viewTransitions === true},${prefetch === 'hover' ? "\n  prefetch: 'hover'," : ''}
   permissions: ${JSON.stringify(requiredPermissions)},
   enforced: ${permissionsEnforced === true},
   layout: ${layoutDef},

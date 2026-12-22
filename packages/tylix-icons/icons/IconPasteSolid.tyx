@@ -1,0 +1,9 @@
+component IconPasteSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M9 4.5h6q2.25 0 2.25 2.25T15 9H9Q6.75 9 6.75 6.75T9 4.5m-2.49.16q-2.58.1-2.76 2.79v11.3q0 3 3 3h10.5q3 0 3-3V7.45q-.17-2.56-2.52-2.78.52.78.52 2.08Q18.25 10 15 10H9q-1.35 0-2.3-.95t-.95-2.3q0-1.2.76-2.1"/>
+  </svg>

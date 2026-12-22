@@ -3,6 +3,8 @@ import { serializeCookie, expireCookie } from '../http/cookies.js'
 import { getCookie, getSearchParam, isSecureRequest } from '../http/request.js'
 import { safeRedirectPath } from '../http/origin.js'
 import { isProduction } from '../core/keys.js'
+import { verifyIdToken } from './idToken.js'
+import { keysFor } from './oidc.js'
 
 // "Sign in with GitHub / Google / ..." (OAuth 2.0 authorization code flow)
 // done safely:
@@ -10,7 +12,8 @@ import { isProduction } from '../core/keys.js'
 //   - a random `state`, kept in an encrypted, short-lived, httpOnly cookie
 //     and compared in constant time on the way back (stops login CSRF)
 //   - a random `nonce` for OpenID providers
-//   - the profile comes from the provider's API over TLS, server to server
+//   - the profile comes from the provider's API over TLS, server to server,
+//     or from an ID token checked against the provider's keys (oidc.js)
 //   - an email is only marked verified when the provider says so: link
 //     accounts by email ONLY when profile.emailVerified is true
 //   - returnTo is restricted to same-site paths (no open redirects)
@@ -33,8 +36,19 @@ export function createOAuth({ sealer, trustProxy = false, cookieName = STATE_COO
     return { name: secure ? `__Host-${cookieName}` : cookieName, secure }
   }
 
+  // An oidc() provider learns its endpoints from its discovery document.
+  async function ready(provider) {
+    if (!provider.discover) return provider
+    try {
+      return { ...(await provider.discover(fetchImpl)), ...provider }
+    } catch (cause) {
+      throw new OAuthError('discovery_failed', `Could not read the sign-in provider's settings (${cause.message}).`)
+    }
+  }
+
   /** Begins a flow. Redirect to `url` and send `cookies` with that redirect. */
-  async function start(provider, request, { returnTo = '/', scopes, params = {} } = {}) {
+  async function start(definition, request, { returnTo = '/', scopes, params = {} } = {}) {
+    const provider = await ready(definition)
     const state = randomToken(32)
     const verifier = randomToken(48)
     const nonce = provider.oidc ? randomToken(24) : null
@@ -64,7 +78,8 @@ export function createOAuth({ sealer, trustProxy = false, cookieName = STATE_COO
    * Finishes a flow on the redirect_uri route. Resolves
    * { profile, tokens, returnTo, cookies } or throws OAuthError.
    */
-  async function callback(provider, request) {
+  async function callback(definition, request) {
+    let provider = definition
     const { name, secure } = cookieFor(request)
     const clear = [expireCookie(name, { secure, httpOnly: true, sameSite: 'lax', path: '/' })]
     const fail = (code, message) => {
@@ -85,6 +100,18 @@ export function createOAuth({ sealer, trustProxy = false, cookieName = STATE_COO
       fail('state_mismatch', 'This sign-in link is invalid or has expired. Please try again.')
     }
 
+    try {
+      provider = await ready(definition)
+    } catch (error) {
+      fail(error.code, error.message)
+    }
+    let clientSecret
+    try {
+      clientSecret = typeof provider.clientSecret === 'function' ? await provider.clientSecret() : provider.clientSecret
+    } catch {
+      fail('bad_private_key', 'The private key could not be read.')
+    }
+
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
@@ -94,9 +121,9 @@ export function createOAuth({ sealer, trustProxy = false, cookieName = STATE_COO
     })
     const headers = { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }
     if (provider.clientAuth === 'basic') {
-      headers.Authorization = `Basic ${btoa(`${encodeURIComponent(provider.clientId)}:${encodeURIComponent(provider.clientSecret)}`)}`
-    } else if (provider.clientSecret) {
-      body.set('client_secret', provider.clientSecret)
+      headers.Authorization = `Basic ${btoa(`${encodeURIComponent(provider.clientId)}:${encodeURIComponent(clientSecret)}`)}`
+    } else if (clientSecret) {
+      body.set('client_secret', clientSecret)
     }
 
     let tokens
@@ -121,9 +148,22 @@ export function createOAuth({ sealer, trustProxy = false, cookieName = STATE_COO
       return response.json()
     }
 
+    let claims = null
+    if (provider.jwksUrl) {
+      let keys
+      try {
+        keys = await keysFor(provider, tokens.id_token, fetchImpl)
+      } catch {
+        fail('keys_failed', "Could not load the sign-in provider's keys.")
+      }
+      const checked = await verifyIdToken(tokens.id_token, { keys, issuer: provider.issuer, clientId: provider.clientId, nonce: stored.n })
+      if (!checked.ok) fail('invalid_id_token', `The provider's ID token was refused (${checked.error}).`)
+      claims = checked.claims
+    }
+
     let profile
     try {
-      profile = await provider.profile({ get, tokens })
+      profile = await provider.profile({ get, tokens, claims, provider })
     } catch (error) {
       if (error instanceof OAuthError) throw error
       fail('profile_failed', 'Could not load your profile from the provider.')

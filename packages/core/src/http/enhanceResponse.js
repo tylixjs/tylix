@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import http from 'node:http'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
 
@@ -182,6 +184,16 @@ const DOWNLOAD_TYPES = {
   ics: 'text/calendar; charset=utf-8',
 }
 
+// The pieces of a download from its first one on. Leaving early (the
+// visitor went away) ends the source, e.g. a database cursor.
+async function* piecesFrom(first, pieces) {
+  try {
+    for (let step = first; !step.done; step = await pieces.next()) yield typeof step.value === 'string' ? Buffer.from(step.value) : step.value
+  } finally {
+    await pieces.return?.()
+  }
+}
+
 const helpers = {
   status(code) {
     this.statusCode = code
@@ -244,30 +256,52 @@ const helpers = {
     return this
   },
 
-  // Sends a file to download: bytes, a string, or anything with an
-  // async toBuffer() (a @tylix/pdf document, a @tylix/excel workbook).
+  // Sends a file to download: bytes, a string, anything with an async
+  // toBuffer() (a @tylix/pdf document, a @tylix/excel workbook), or a
+  // stream or async iterable of bytes (xlsxStream()), sent as it comes.
   // The content type comes from the filename unless given.
   //   await res.download(createPdf(def), 'invoice.pdf')
   //   await res.download(workbook, 'orders.xlsx')
   //   await res.download(pdf, 'invoice.pdf', { inline: true })  // view in the browser
+  //   await res.download(xlsxStream(rows), 'orders.xlsx')       // any number of rows
   async download(data, filename = 'download', options = {}) {
     let body = data
     if (body && typeof body.toBuffer === 'function') body = await body.toBuffer()
     if (typeof body === 'string') body = Buffer.from(body)
     else if (body instanceof ArrayBuffer) body = Buffer.from(body)
     else if (ArrayBuffer.isView(body) && !Buffer.isBuffer(body)) body = Buffer.from(body.buffer, body.byteOffset, body.byteLength)
-    if (!Buffer.isBuffer(body)) throw new TypeError('res.download() needs bytes, a string or an object with toBuffer()')
+    const pieces = !Buffer.isBuffer(body) && typeof body?.[Symbol.asyncIterator] === 'function' ? body[Symbol.asyncIterator]() : null
+    if (!Buffer.isBuffer(body) && !pieces) throw new TypeError('res.download() needs bytes, a string, a stream or an object with toBuffer()')
+    // The first piece before any header, so a stream that fails at once
+    // gets the app's error page and not a broken file.
+    const first = pieces && this.req?.method !== 'HEAD' ? await pieces.next() : null
     const name = String(filename).replace(/["\\\r\n]/g, '_')
     const ascii = name.replace(/[^\x20-\x7e]/g, '_')
     const type = options.type ?? DOWNLOAD_TYPES[name.split('.').pop().toLowerCase()] ?? 'application/octet-stream'
     this.setHeader('Content-Type', type)
-    this.setHeader('Content-Length', body.length)
+    if (!pieces) this.setHeader('Content-Length', body.length)
     this.setHeader(
       'Content-Disposition',
       `${options.inline ? 'inline' : 'attachment'}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`,
     )
     this.setHeader('X-Content-Type-Options', 'nosniff')
-    this.end(this.req?.method === 'HEAD' ? undefined : body)
+    if (!pieces) {
+      this.end(this.req?.method === 'HEAD' ? undefined : body)
+      return this
+    }
+    if (this.req?.method === 'HEAD') {
+      await pieces.return?.()
+      this.end()
+      return this
+    }
+    try {
+      await pipeline(Readable.from(piecesFrom(first, pieces), { objectMode: false }), this)
+    } catch (error) {
+      // The visitor cancelled the download: nothing to report. Any other
+      // failure closed the connection, so the browser shows the download as
+      // failed and doesn't keep half a file.
+      if (error?.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error
+    }
     return this
   },
 

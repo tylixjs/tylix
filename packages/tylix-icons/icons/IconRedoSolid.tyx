@@ -1,0 +1,9 @@
+component IconRedoSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M22 13V7a1 1 0 0 0-1-1 1 1 0 0 0-1 1v3.76l-1.33-1.2Q15.82 7 12 7 7.86 7 4.93 9.93T2 17a1 1 0 0 0 1 1 1 1 0 0 0 1-1q0-3.31 2.34-5.66Q8.7 9 12 9q3.06 0 5.33 2.04l1.06.96H15a1 1 0 0 0-1 1 1 1 0 0 0 1 1h6a1 1 0 0 0 .74-.33l.04-.04A1 1 0 0 0 22 13"/>
+  </svg>

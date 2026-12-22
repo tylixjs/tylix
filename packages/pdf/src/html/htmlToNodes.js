@@ -45,7 +45,8 @@ function styleProps(css, tag) {
   if (css['font-weight']) out.bold = css['font-weight'] === 'bold' || css['font-weight'] === 'bolder' || Number(css['font-weight']) >= 600
   if (css['font-style']) out.italic = /italic|oblique/.test(css['font-style'])
   if (css['font-family']) out.font = css['font-family']
-  if (css['text-align']) out.align = css['text-align'] === 'start' ? 'left' : css['text-align'] === 'end' ? 'right' : css['text-align']
+  if (css['text-align']) out.align = css['text-align']
+  if (css.direction === 'rtl' || css.direction === 'ltr') out.direction = css.direction
   if (css['line-height']) {
     const lh = css['line-height']
     out.lineHeight = /^[\d.]+$/.test(lh) ? Number(lh) : (cssLength(lh) ?? 14) / (out.size ?? BASE_SIZE)
@@ -136,6 +137,8 @@ function elementProps(el, doc) {
   const css = parseStyle(el.attrs.style)
   const props = styleProps(css, el.tag)
   if (el.attrs.align) props.align = el.attrs.align
+  const dir = el.attrs.dir?.toLowerCase()
+  if (dir === 'rtl' || dir === 'ltr' || dir === 'auto') props.direction = dir
   if (el.attrs.bgcolor) props.background = el.attrs.bgcolor
   if (el.attrs.color) props.color = el.attrs.color
   const style = classStyles(el, doc)
@@ -307,7 +310,7 @@ function tableNode(el, props, doc) {
   if (el.attrs.cellpadding) table.padding = cssLength(el.attrs.cellpadding + 'px')
   const node = { table, margin: props.margin ?? [6, 0, 10, 0] }
   if (props.width) node.width = props.width
-  for (const k of ['size', 'color', 'font', 'align']) if (props[k] !== undefined) node[k] = props[k]
+  for (const k of ['size', 'color', 'font', 'align', 'direction']) if (props[k] !== undefined) node[k] = props[k]
   if (props.style) node.style = props.style
   return node
 }

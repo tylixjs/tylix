@@ -5,12 +5,15 @@
 // hyphens, around CJK characters and at zero-width spaces; a word wider
 // than the line is broken between characters.
 
+import { COMPLEX } from '../fonts/shape.js'
+import { directRuns, letters, visualOrder } from './bidi.js'
+
 const CJK = /[⺀-鿿가-힯豈-﫿＀-￯\u{20000}-\u{2fa1f}]/u
 const SOFT_HYPHEN = '­'
 
 export function runWidth(run, text = run.text) {
-  const chars = [...text].length
-  return (run.font.measure(text) * run.size) / 1000 + (run.characterSpacing || 0) * chars
+  const width = (run.font.measure(text, run.level % 2 === 1) * run.size) / 1000
+  return run.characterSpacing && !COMPLEX.test(text) ? width + run.characterSpacing * [...text].length : width
 }
 
 // Split runs into tokens: { type: 'word' | 'space' | 'newline', run,
@@ -37,9 +40,15 @@ function tokenize(runs) {
   return tokens
 }
 
+// Thai, Lao, Myanmar and Khmer are written without spaces: the platform's
+// dictionary tells the words.
+const UNSPACED = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]/
+const words = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }) : null
+
 // Pieces of a word, split where a line may break: after hyphens, slashes
 // and soft hyphens, and around CJK characters.
 function splitWord(word) {
+  if (UNSPACED.test(word) && words) return [...words.segment(word)].map((s) => ({ text: s.segment, glue: false }))
   const pieces = []
   let current = ''
   for (const ch of word) {
@@ -64,7 +73,8 @@ const isBreakEnd = (t) => /[-‐/­]$/.test(t) || CJK.test(t)
 // Lay runs into lines no wider than `width`.
 // Returns [{ items: [{ run, text, width }], width, spaces, height,
 // ascent, descent, hard }].
-export function breakLines(runs, width, { lineHeight = 1.25 } = {}) {
+export function breakLines(runs, width, { lineHeight = 1.25, direction } = {}) {
+  runs = directRuns(runs, direction)
   const tokens = tokenize(runs)
   const lines = []
   let line = newLine()
@@ -89,7 +99,8 @@ export function breakLines(runs, width, { lineHeight = 1.25 } = {}) {
       last.width = w
     }
     for (const item of items) item.text = item.text.replaceAll(SOFT_HYPHEN, '')
-    lines.push(measureLine({ items: items.filter((i) => i.text), width: line.width, spaces: Math.max(0, line.spaces), hard }, lineHeight, runs[0]))
+    const base = items[0]?.run.base ?? (direction === 'rtl' ? 1 : 0)
+    lines.push(measureLine({ items: items.filter((i) => i.text), width: line.width, spaces: Math.max(0, line.spaces), hard, ...(base ? { rtl: true } : {}) }, lineHeight, runs[0]))
     line = newLine()
   }
 
@@ -147,7 +158,7 @@ export function breakLines(runs, width, { lineHeight = 1.25 } = {}) {
   function placeBroken(token) {
     let chunk = ''
     let chunkWidth = 0
-    for (const ch of token.text) {
+    for (const ch of COMPLEX.test(token.text) ? letters(token.text) : token.text) {
       const w = runWidth(token.run, ch)
       if (line.width + chunkWidth + w > width + 0.01 && (chunk || line.items.length)) {
         if (chunk) add({ run: token.run, text: chunk, width: chunkWidth })
@@ -219,21 +230,24 @@ export function naturalWidths(runs) {
 }
 
 // Draw laid-out lines with the top-left corner at (x, y).
-export function drawLines(painter, lines, x, y, width, { align = 'left', decorations = true } = {}) {
+export function drawLines(painter, lines, x, y, width, { align = 'start', decorations = true } = {}) {
   let top = y
   lines.forEach((line, index) => {
     const baseline = top + line.ascent
     let offset = 0
     let extraSpace = 0
     const free = width - line.width
-    const lineAlign = align === 'justify' ? (line.hard || index === lines.length - 1 ? 'left' : 'justify') : align
+    const start = line.rtl ? 'right' : 'left'
+    let lineAlign = align === 'justify' && (line.hard || index === lines.length - 1) ? 'start' : align
+    if (lineAlign === 'start') lineAlign = start
+    else if (lineAlign === 'end') lineAlign = line.rtl ? 'left' : 'right'
     if (lineAlign === 'center') offset = free / 2
     else if (lineAlign === 'right') offset = free
     else if (lineAlign === 'justify' && line.spaces > 0 && free > 0) extraSpace = free / line.spaces
 
     let cursor = x + offset
     // One text operation per run of the same style (spaces included).
-    const segments = []
+    let segments = []
     for (const item of line.items) {
       const prev = segments[segments.length - 1]
       if (prev && prev.run === item.run) {
@@ -242,6 +256,7 @@ export function drawLines(painter, lines, x, y, width, { align = 'left', decorat
         prev.space = prev.space && item.space
       } else segments.push({ ...item })
     }
+    if (segments.some((s) => s.run.level)) segments = visualOrder(segments, (s) => s.run.level ?? 0)
     for (const item of segments) {
       const run = item.run
       const spaces = item.space ? [...item.text].length : (item.text.match(/ /g) || []).length
@@ -263,6 +278,7 @@ export function drawLines(painter, lines, x, y, width, { align = 'left', decorat
           wordSpacing: extraSpace,
           characterSpacing: run.characterSpacing,
           render: run.fauxBold ? 2 : undefined,
+          rtl: run.level % 2 === 1,
         })
         painter.restore()
       }

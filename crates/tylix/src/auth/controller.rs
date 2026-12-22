@@ -13,29 +13,31 @@ use tylix_auth::{SignOptions, VerifyOptions};
 use tylix_core::time::iso_from_ms;
 use tylix_http::{Error, JsonBody, RequestInfo, StatusPage, Tone};
 
-use super::oauth::{self, PROVIDERS, Provider};
-use super::password_resets;
+use super::activity::{self, Visit};
+use super::magic::{claim, first_cookie};
+use super::oauth::{self, Provider};
 use super::rules::{
     self, validate_change_password, validate_email_only, validate_login, validate_register, validate_reset_password,
 };
 use super::sessions::{RequestMeta, js_string};
 use super::users::{self, normalize_email};
 use super::{AuthState, AuthUser};
+use super::{oidc, password_resets};
 use crate::shared::Shared;
 use tylix_mail::Message;
 
 const EMAIL_VERIFY_TTL_SECONDS: u64 = 24 * 3600;
 
-type Reply = Result<Response, Error>;
+pub(super) type Reply = Result<Response, Error>;
 
-fn auth(shared: &Shared) -> Result<&AuthState, Error> {
+pub(super) fn auth(shared: &Shared) -> Result<&AuthState, Error> {
     shared
         .auth
         .as_deref()
         .ok_or_else(|| Error::internal("auth routes without App::auth()"))
 }
 
-fn reply(status: StatusCode, body: Option<Value>, cookies: Vec<String>) -> Response {
+pub(super) fn reply(status: StatusCode, body: Option<Value>, cookies: Vec<String>) -> Response {
     let mut res = match body {
         Some(body) => (status, axum::Json(body)).into_response(),
         None => status.into_response(),
@@ -48,11 +50,11 @@ fn reply(status: StatusCode, body: Option<Value>, cookies: Vec<String>) -> Respo
     res
 }
 
-fn ok(body: Value) -> Reply {
+pub(super) fn ok(body: Value) -> Reply {
     Ok(reply(StatusCode::OK, Some(body), Vec::new()))
 }
 
-fn invalid(errors: Map<String, Value>) -> Reply {
+pub(super) fn invalid(errors: Map<String, Value>) -> Reply {
     Ok(reply(
         StatusCode::UNPROCESSABLE_ENTITY,
         Some(json!({ "errors": errors })),
@@ -60,11 +62,11 @@ fn invalid(errors: Map<String, Value>) -> Reply {
     ))
 }
 
-fn error(status: StatusCode, message: &str) -> Reply {
+pub(super) fn error(status: StatusCode, message: &str) -> Reply {
     Ok(reply(status, Some(json!({ "error": message })), Vec::new()))
 }
 
-fn too_many(retry_after: u64, message: &str) -> Reply {
+pub(super) fn too_many(retry_after: u64, message: &str) -> Reply {
     let mut res = reply(
         StatusCode::TOO_MANY_REQUESTS,
         Some(json!({ "error": format!("{message} Try again in {retry_after} seconds.") })),
@@ -83,11 +85,11 @@ fn meta<'a>(info: &'a RequestInfo, headers: &'a HeaderMap) -> RequestMeta<'a> {
     }
 }
 
-fn field<'a>(body: &'a Value, name: &str) -> &'a Value {
+pub(super) fn field<'a>(body: &'a Value, name: &str) -> &'a Value {
     body.get(name).unwrap_or(&Value::Null)
 }
 
-fn text(body: &Value, name: &str) -> String {
+pub(super) fn text(body: &Value, name: &str) -> String {
     field(body, name).as_str().unwrap_or_default().to_string()
 }
 
@@ -178,6 +180,7 @@ async fn password_problems(state: &AuthState, password: &str, inputs: &[&str]) -
 pub(super) async fn register(
     Extension(shared): Extension<Arc<Shared>>,
     info: RequestInfo,
+    headers: HeaderMap,
     JsonBody(body): JsonBody,
 ) -> Reply {
     let state = auth(&shared)?;
@@ -203,6 +206,13 @@ pub(super) async fn register(
     }
     let user = users::create(&state.db, name, &email, password).await?;
     send_verification(state, &user).await?;
+    let visit = Visit {
+        shared: &shared,
+        state,
+        info: &info,
+        headers: &headers,
+    };
+    visit.record("account.registered", users::id_of(&user), None).await;
     Ok(reply(
         StatusCode::CREATED,
         Some(json!({
@@ -238,8 +248,16 @@ pub(super) async fn login(
         .map(str::to_string);
     let password = text(&body, "password");
     let matches = users::verify_password(password.clone(), stored.clone()).await?;
+    let visit = Visit {
+        shared: &shared,
+        state,
+        info: &info,
+        headers: &headers,
+    };
+    let account = user.as_ref().map_or(Value::Null, users::id_of);
     let Some(user) = user.filter(|_| matches) else {
         state.throttle.fail(&state.store, &email, &info.ip).await?;
+        visit.record("login.failed", account, Some("password")).await;
         return error(StatusCode::UNAUTHORIZED, "Invalid email or password.");
     };
     if !users::is_verified(&user) {
@@ -260,7 +278,7 @@ pub(super) async fn login(
     }
     // "Remember me" unticked: the cookies end with the browser session.
     let persistent = field(&body, "remember") != &Value::Bool(false);
-    let cookies = state.sessions.sign_in(&meta(&info, &headers), id, persistent).await?;
+    let cookies = visit.start_session(&user, "password", persistent).await?;
     Ok(reply(
         StatusCode::OK,
         Some(json!({ "user": users::safe(&user) })),
@@ -295,6 +313,13 @@ pub(super) async fn logout_all(
 ) -> Reply {
     let state = auth(&shared)?;
     state.sessions.revoke_all(&user.user_id, None).await?;
+    let visit = Visit {
+        shared: &shared,
+        state,
+        info: &info,
+        headers: &headers,
+    };
+    visit.record("sessions.revoked", user.user_id.clone(), None).await;
     Ok(reply(
         StatusCode::NO_CONTENT,
         None,
@@ -324,6 +349,10 @@ pub(super) async fn sessions(Extension(shared): Extension<Arc<Shared>>, user: Au
     ok(json!({ "sessions": list }))
 }
 
+pub(super) async fn recent_activity(Extension(shared): Extension<Arc<Shared>>, user: AuthUser) -> Reply {
+    ok(activity::list(auth(&shared)?, &user.user_id).await)
+}
+
 pub(super) async fn revoke_session(
     Extension(shared): Extension<Arc<Shared>>,
     user: AuthUser,
@@ -338,6 +367,13 @@ pub(super) async fn revoke_session(
         return error(StatusCode::NOT_FOUND, "Session not found.");
     }
     state.sessions.revoke(&id).await?;
+    let visit = Visit {
+        shared: &shared,
+        state,
+        info: &info,
+        headers: &headers,
+    };
+    visit.record("session.revoked", user.user_id.clone(), None).await;
     let cookies = if user.session_id.as_deref() == Some(id.as_str()) {
         state.sessions.clear_cookies(&meta(&info, &headers))
     } else {
@@ -481,6 +517,30 @@ pub(super) async fn reset_password(
     }
     // Every session ends, in case the reset is because of a compromise.
     state.sessions.revoke_all(&id, None).await?;
+    // For the same reason, passkeys go too: someone else may have added
+    // one. People add theirs again after signing in.
+    if let Err(err) = state
+        .db
+        .table("passkeys")
+        .where_eq("user_id", id.clone())
+        .delete()
+        .await
+    {
+        tracing::warn!("[auth] Couldn't remove the passkeys: {}", err.message());
+    }
+    let visit = Visit {
+        shared: &shared,
+        state,
+        info: &info,
+        headers: &headers,
+    };
+    let event = visit.record("password.reset", id, None).await;
+    visit.notify(
+        &user,
+        "Your password was changed",
+        "The password of your account was reset with a link sent to this address. Every device was signed out.",
+        &event,
+    );
     Ok(reply(
         StatusCode::OK,
         Some(json!({ "ok": true, "message": "Password updated. Please log in again." })),
@@ -490,7 +550,7 @@ pub(super) async fn reset_password(
 
 // ---- Social sign-in --------------------------------------------------------
 
-fn redirect(location: &str, cookies: Vec<String>) -> Reply {
+pub(super) fn redirect(location: &str, cookies: Vec<String>) -> Reply {
     let mut res = reply(StatusCode::FOUND, None, cookies);
     if let Ok(value) = HeaderValue::from_str(location) {
         res.headers_mut().insert(header::LOCATION, value);
@@ -501,7 +561,7 @@ fn redirect(location: &str, cookies: Vec<String>) -> Reply {
 }
 
 // Problems go back to the login page as a short code (never free text).
-fn back_to_login(code: &str, cookies: Vec<String>) -> Reply {
+pub(super) fn back_to_login(code: &str, cookies: Vec<String>) -> Reply {
     redirect(
         &format!("/login?error={}", tylix_mail::mime::encode_uri_component(code)),
         cookies,
@@ -509,11 +569,12 @@ fn back_to_login(code: &str, cookies: Vec<String>) -> Reply {
 }
 
 fn provider_for(state: &AuthState, headers: &HeaderMap, id: &str) -> Result<Provider, &'static str> {
-    let Some((_, name, env)) = PROVIDERS.iter().find(|(p, _, _)| *p == id) else {
+    let Some(oauth::Listed { name, env, secret, .. }) = oauth::listed(&state.env).into_iter().find(|p| p.id == id)
+    else {
         return Err("oauth_unknown");
     };
     let client_id = state.env.get_non_empty(&format!("{env}_CLIENT_ID"));
-    let client_secret = state.env.get_non_empty(&format!("{env}_CLIENT_SECRET"));
+    let client_secret = state.env.get_non_empty(&format!("{env}_{secret}"));
     let base = if state.app_url_set {
         state.app_url.clone()
     } else {
@@ -526,11 +587,20 @@ fn provider_for(state: &AuthState, headers: &HeaderMap, id: &str) -> Result<Prov
     let redirect_uri = format!("{}/api/auth/oauth/{id}/callback", base.trim_end_matches('/'));
     let (Some(client_id), Some(client_secret)) = (client_id, client_secret) else {
         tracing::warn!(
-            "[auth] {name} sign-in isn't configured. Set {env}_CLIENT_ID and {env}_CLIENT_SECRET in .env, and register {redirect_uri} as the callback URL with {name}."
+            "[auth] {name} sign-in isn't configured. Set {env}_CLIENT_ID and {env}_{secret} in .env, and register {redirect_uri} as the callback URL with {name}."
         );
         return Err("oauth_unavailable");
     };
-    Provider::preset(id, client_id, client_secret, redirect_uri).ok_or("oauth_unknown")
+    Provider::preset(id, &state.env, client_id, client_secret, redirect_uri).ok_or("oauth_unknown")
+}
+
+fn log_failure(provider: &Provider, err: &oauth::OAuthError) {
+    tracing::warn!(
+        "[auth] {} sign-in failed ({}): {}",
+        provider.name,
+        err.code,
+        err.message
+    );
 }
 
 fn state_cookie_secure(state: &AuthState, info: &RequestInfo) -> bool {
@@ -539,11 +609,11 @@ fn state_cookie_secure(state: &AuthState, info: &RequestInfo) -> bool {
 
 pub(super) async fn oauth_providers(Extension(shared): Extension<Arc<Shared>>) -> Reply {
     let state = auth(&shared)?;
-    let providers: Vec<Value> = PROVIDERS
+    let providers: Vec<Value> = oauth::listed(&state.env)
         .iter()
-        .map(|(id, name, env)| {
-            let set = |k: &str| state.env.get_non_empty(&format!("{env}_{k}")).is_some();
-            json!({ "id": id, "name": name, "enabled": set("CLIENT_ID") && set("CLIENT_SECRET") })
+        .map(|p| {
+            let set = |k: &str| state.env.get_non_empty(&format!("{}_{k}", p.env)).is_some();
+            json!({ "id": p.id, "name": p.name, "enabled": set("CLIENT_ID") && set(p.secret) })
         })
         .collect();
     ok(json!({ "providers": providers }))
@@ -557,10 +627,14 @@ pub(super) async fn oauth_start(
     Query(query): Query<HashMap<String, String>>,
 ) -> Reply {
     let state = auth(&shared)?;
-    let provider = match provider_for(state, &headers, &provider) {
+    let mut provider = match provider_for(state, &headers, &provider) {
         Ok(p) => p,
         Err(code) => return back_to_login(code, Vec::new()),
     };
+    if let Err(err) = oidc::ready(&mut provider).await {
+        log_failure(&provider, &err);
+        return back_to_login("oauth_failed", Vec::new());
+    }
     let return_to = query.get("returnTo").map_or("/dashboard", String::as_str);
     let (url, cookie) = oauth::start(&state.sealer, &provider, state_cookie_secure(state, &info), return_to);
     redirect(&url, vec![cookie])
@@ -578,25 +652,25 @@ pub(super) async fn oauth_callback(
     if !limit.allowed {
         return back_to_login("oauth_rate_limited", Vec::new());
     }
-    let provider = match provider_for(state, &headers, &provider) {
+    let mut provider = match provider_for(state, &headers, &provider) {
         Ok(p) => p,
         Err(code) => return back_to_login(code, Vec::new()),
     };
     let secure = state_cookie_secure(state, &info);
     let clear = vec![oauth::clear_state(secure)];
-    let cookie = super::cookies::all_values(&headers, &oauth::state_cookie(secure))
-        .into_iter()
-        .next();
+    let cookie = first_cookie(&headers, &oauth::state_cookie(secure));
+    let ready = oidc::ready(&mut provider).await;
+    if let Err(err) = ready.as_ref()
+        && query.get("error").is_none_or(String::is_empty)
+    {
+        log_failure(&provider, err);
+        return back_to_login("oauth_failed", clear);
+    }
     let result = match oauth::callback(&state.sealer, &provider, &query, cookie.as_deref()).await {
         Ok(result) => result,
         Err(err) if err.code == "provider_error" => return back_to_login("oauth_cancelled", clear),
         Err(err) => {
-            tracing::warn!(
-                "[auth] {} sign-in failed ({}): {}",
-                provider.name,
-                err.code,
-                err.message
-            );
+            log_failure(&provider, &err);
             return back_to_login("oauth_failed", clear);
         }
     };
@@ -605,12 +679,13 @@ pub(super) async fn oauth_callback(
         Err(code) => return back_to_login(code, clear),
     };
     let mut cookies = clear;
-    cookies.extend(
-        state
-            .sessions
-            .sign_in(&meta(&info, &headers), users::id_of(&user), true)
-            .await?,
-    );
+    let visit = Visit {
+        shared: &shared,
+        state,
+        info: &info,
+        headers: &headers,
+    };
+    cookies.extend(visit.start_session(&user, provider.id, true).await?);
     redirect(&result.return_to, cookies)
 }
 
@@ -650,18 +725,9 @@ async fn user_for_profile(
     if !profile.email_verified {
         return Ok(Err("oauth_email_unverified"));
     }
-    let unusable = || tylix_auth::random_token(32);
     let mut user = users::find_by_email(&state.db, &email).await?;
-    if let Some(existing) = &user
-        && !users::is_verified(existing)
-    {
-        // An unverified account with this address may have been opened by
-        // someone else: the proven owner takes it over, and that password
-        // and every session of the account stop working.
-        let id = users::id_of(existing);
-        users::update_password(&state.db, &id, unusable()).await?;
-        state.sessions.revoke_all(&id, None).await?;
-        users::mark_verified(&state.db, &id).await?;
+    if let Some(existing) = &user {
+        claim(state, existing).await?;
     }
     if user.is_none() {
         let name = profile
@@ -669,7 +735,7 @@ async fn user_for_profile(
             .clone()
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| email.split('@').next().unwrap_or_default().to_string());
-        let created = users::create(&state.db, &json!(name), &email, unusable()).await?;
+        let created = users::create(&state.db, &json!(name), &email, tylix_auth::random_token(32)).await?;
         users::mark_verified(&state.db, &users::id_of(&created)).await?;
         user = Some(created);
     }
@@ -775,6 +841,8 @@ pub(super) async fn verify_email(
 pub(super) async fn change_password(
     Extension(shared): Extension<Arc<Shared>>,
     user: AuthUser,
+    info: RequestInfo,
+    headers: HeaderMap,
     JsonBody(body): JsonBody,
 ) -> Reply {
     let state = auth(&shared)?;
@@ -817,5 +885,18 @@ pub(super) async fn change_password(
     let id = users::id_of(&row);
     users::update_password(&state.db, &id, password).await?;
     state.sessions.revoke_all(&id, user.session_id.as_deref()).await?;
+    let visit = Visit {
+        shared: &shared,
+        state,
+        info: &info,
+        headers: &headers,
+    };
+    let event = visit.record("password.changed", id, None).await;
+    visit.notify(
+        &row,
+        "Your password was changed",
+        "The password of your account was changed. Other devices were signed out.",
+        &event,
+    );
     ok(json!({ "ok": true, "message": "Password changed. You have been signed out on other devices." }))
 }

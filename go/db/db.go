@@ -126,6 +126,25 @@ type DB struct {
 	onQuery []func(QueryEvent)
 }
 
+// ErrClosed is Listen's answer once the database is closed.
+var ErrClosed = errors.New("db: the database is closed")
+
+// CanListen is whether the database has LISTEN/NOTIFY: PostgreSQL does.
+// CockroachDB speaks its protocol, but doesn't.
+func (d *DB) CanListen() bool { return d.dialect == Postgres }
+
+// Listen runs LISTEN on a connection of its own and calls onMessage with
+// the payload of each NOTIFY on channel, until ctx is done, the connection
+// is lost or the database is closed (ErrClosed). onListen is called once
+// it listens. PostgreSQL only.
+func (d *DB) Listen(ctx context.Context, channel string, onListen func(), onMessage func(payload string)) error {
+	pool, ok := d.conn.(*pgPool)
+	if !ok || !d.CanListen() {
+		return newError("LISTEN needs PostgreSQL.")
+	}
+	return pool.listen(ctx, channel, onListen, onMessage)
+}
+
 // runner runs statements: the pool, or one transaction's connection.
 type runner interface {
 	query(ctx context.Context, query string, params []any, limit int) ([]Row, error)

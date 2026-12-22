@@ -3,9 +3,10 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { inspect } from 'node:util'
 import { createInterface } from 'node:readline/promises'
+import os from 'node:os'
 import { bootstrapDatabase, closeDatabase } from '../bootstrap.js'
 import { loadConfig, detectLanguage, exists as pathExists, resolveViewsDir } from '@tylix/shared'
-import { cache, discoverFeatures, dispatch } from '@tylix/core'
+import { cache, dispatch, logger } from '@tylix/core'
 import { ConnectionManager, transaction } from '@tylix/orm'
 import { migrate } from './migrate.js'
 import { createApp } from '../server/createApp.js'
@@ -14,9 +15,15 @@ import { signToken } from '@tylix/auth'
 import { routeFile } from '../frontend/generateFiles.js'
 import { createConfirm } from '../tinker/confirm.js'
 import { resolveSession } from '../tinker/environment.js'
+import { createExportRows } from '../tinker/exportRows.js'
+import { appHelpers, databaseHelpers, modelHelpers, queueHelpers, relationLines, scheduleHelper } from '../tinker/framework.js'
+import { helpText, helpTopics } from '../tinker/help.js'
 import { HISTORY_FILE, createHistory } from '../tinker/history.js'
 import { maskConfig, maskValue } from '../tinker/mask.js'
 import { appModuleUrl, errorPlace, refreshAppModules } from '../tinker/modules.js'
+import { readScript, runScript } from '../tinker/script.js'
+import { createShow } from '../tinker/show.js'
+import { tableModels } from '../tinker/tableModels.js'
 
 // Special files under app/pages. createApp never serves these as routes.
 const LAYOUT_FILE = '_layout.tyx'
@@ -66,7 +73,7 @@ function pageRoute(file) {
 // by its export named like the file (User.ts -> User). `wrap` may replace
 // what is put in scope. A file that fails is reported, with the place; the
 // others still load and its name keeps what it had (nothing, at first).
-async function loadModels(modelsDir, ext, target, { baseDir, wrap = (value) => value }) {
+async function loadModels(modelsDir, ext, target, { baseDir, wrap = (value) => value, failed = new Set() }) {
   const loaded = []
   if (!(await pathExists(modelsDir))) return loaded
 
@@ -80,8 +87,10 @@ async function loadModels(modelsDir, ext, target, { baseDir, wrap = (value) => v
         target[exportName] = wrap(mod[exportName])
         loaded.push(exportName)
       }
+      failed.delete(path.relative(baseDir, full))
     } catch (err) {
       const relative = path.relative(baseDir, full)
+      failed.add(relative)
       const place = errorPlace(err, full, baseDir)
       const at = place && !err.message.includes(place) ? ` (${place})` : ''
       console.error(`Could not load ${relative}: ${err.message}${at}. ${exportName} is not available; fix the file and run reload().`)
@@ -149,7 +158,18 @@ async function describeModel(model) {
   } catch (err) {
     console.log(`  rows:       could not count (${err.message})`)
   }
+  relationLines(model).forEach(([name, text], i) => console.log(`  ${i ? '           ' : 'relations: '} ${name}: ${text}`))
   console.log('')
+}
+
+// Who runs this session: the person behind sudo, when there is one.
+function operatorName() {
+  if (process.env.SUDO_USER) return process.env.SUDO_USER
+  try {
+    return os.userInfo().username
+  } catch {
+    return `uid ${process.getuid?.() ?? '?'}`
+  }
 }
 
 const isTerminal = () => Boolean(process.stdin.isTTY && process.stdout.isTTY)
@@ -166,15 +186,18 @@ async function askTerminal(question) {
 
 // tylix tinker               interactive REPL
 // tylix tinker --eval "code"  run code (await is implicit), print, exit
+// tylix tinker --file x.js    run a file with the same names in scope
 //
 // Options (tinker/environment.js, confirm.js, history.js):
 //   production, write, readOnly, connection   which database, and what
 //                                             may be done to it
 //   safe, yes                                 confirm deletes
 //   verbose                                   --eval errors with the stack
+//   build                                     build a Rust or Go backend first
 //   history                                   true / false: save it or not
-export async function tinker({ evalCode = null, ...options } = {}) {
+export async function tinker({ evalCode = null, file = null, ...options } = {}) {
   const baseDir = process.cwd()
+  if (file !== null) evalCode = await readScript(file, { baseDir })
   const language = await detectLanguage(baseDir)
   const ext = language === 'typescript' ? 'ts' : 'js'
 
@@ -182,7 +205,7 @@ export async function tinker({ evalCode = null, ...options } = {}) {
   const session = await resolveSession(options, { baseDir, language })
   const { readOnly } = session
   if (session.production && options.production && evalCode === null) {
-    if (!isTerminal()) throw new Error('An interactive production session needs a terminal. Use --eval to run code from a script.')
+    if (!isTerminal()) throw new Error('An interactive production session needs a terminal. Use --eval or --file to run code from a script.')
     const { name } = session.config.app
     console.log(`This is the production database (${session.database}).`)
     const typed = await askTerminal(`Type the app's name (${name}) to continue: `)
@@ -194,6 +217,7 @@ export async function tinker({ evalCode = null, ...options } = {}) {
   // can't be built (say, a broken routes file), connect directly so tinker
   // still opens and can help find the problem.
   let app = null
+  let appError = null
   let requestAs = null
   const buildApp = async () => {
     try {
@@ -201,6 +225,7 @@ export async function tinker({ evalCode = null, ...options } = {}) {
       requestAs = createRequester(app)
     } catch (err) {
       app = null
+      appError = err.message
       requestAs = null
       // What createApp opened before it failed.
       await closeDatabase()
@@ -242,6 +267,17 @@ export async function tinker({ evalCode = null, ...options } = {}) {
     }
     if (backendServer.state.status !== 'ready') throw new Error(backendServer.state.error ?? `The ${compiled.label} backend is not running.`)
     return backendServer
+  }
+  // Each request made as a user on production goes to the app's log, with
+  // who ran it.
+  const audit = (method, url, as) => {
+    if (!session.production || as == null) return
+    logger.notice('Tinker request as a user', {
+      userId: typeof as === 'object' ? as.id : as,
+      method: String(method).toUpperCase(),
+      path: String(url).split('?')[0],
+      operator: operatorName(),
+    })
   }
   const requestBackend = async (method, url, { body = null, as = null, headers = {} } = {}) => {
     if (typeof url !== 'string' || !url.startsWith('/')) {
@@ -316,8 +352,24 @@ export async function tinker({ evalCode = null, ...options } = {}) {
   const wrap = (value) => (session.safe && isModel(value) ? confirm.model(value) : value)
   const openDatabase = () => (session.safe ? confirm.database(ConnectionManager.getAdapter()) : ConnectionManager.getAdapter())
 
-  await loadModels(modelsDir, ext, context, { baseDir, wrap })
-  const serviceNames = await loadModels(servicesDir, ext, context, { baseDir, wrap })
+  const failed = new Set()
+  // A Rust or Go app's models are in its language: here they are made from
+  // its tables. A Node model of the same name (app/models) wins.
+  const loadTableModels = async (target) => {
+    if (!compiled) return []
+    try {
+      const found = await tableModels(ConnectionManager.getAdapter())
+      for (const [name, model] of Object.entries(found)) target[name] = wrap(model)
+      return Object.keys(found)
+    } catch (err) {
+      console.warn(`⚠ Could not read the tables: ${err.message}`)
+      return []
+    }
+  }
+  const loadAllModels = async (target) => [...new Set([...(await loadTableModels(target)), ...(await loadModels(modelsDir, ext, target, { baseDir, wrap, failed }))])]
+  const loadServices = (target) => loadModels(servicesDir, ext, target, { baseDir, wrap, failed })
+  await loadAllModels(context)
+  let serviceNames = await loadServices(context)
 
   // Reads values through descriptors: the REPL context also holds Node
   // globals whose getters throw when read off it (crypto, for one).
@@ -351,6 +403,7 @@ export async function tinker({ evalCode = null, ...options } = {}) {
   //   request('GET', '/api/public/posts')                    as a guest
   context.request = async (method, url, options) => {
     if (!/^(GET|HEAD|OPTIONS)$/i.test(method)) refuseReadOnly(`request("${String(method).toUpperCase()}", ...)`)
+    audit(method, url, options?.as)
     if (compiled) return requestBackend(method, url, options)
     if (!requestAs) throw new Error('The app could not be built; see the warning above. After fixing it, run reload.routes().')
     return requestAs(method, url, options)
@@ -365,15 +418,26 @@ export async function tinker({ evalCode = null, ...options } = {}) {
   context.db = openDatabase()
 
   // Print rows as a table: show(Customer.all())
-  context.show = async (value) => {
-    const rows = await value
-    if (Array.isArray(rows) && rows.length > 0) console.table(rows)
-    else if (Array.isArray(rows)) console.log('(no rows)')
-    else if (rows && rows.data && Array.isArray(rows.data)) {
-      console.table(rows.data)
-      console.log(rows.meta)
-    } else console.log(rows)
-  }
+  const show = createShow({ ask: () => (replServer && isTerminal() ? askRepl : null) })
+  context.show = show
+  // exportRows(Post.where("status", "live"), "live.csv")
+  context.exportRows = createExportRows({ baseDir })
+  Object.assign(
+    context,
+    databaseHelpers({ show }),
+    modelHelpers,
+    queueHelpers({ baseDir, compiled, show, writes, wrap }),
+    { schedule: scheduleHelper({ baseDir, ext, compiled, show, describe: async () => (await startBackend()).description }) },
+    appHelpers({
+      baseDir,
+      config,
+      session,
+      ext,
+      compiled,
+      state: () => ({ app, error: appError }),
+      loaded: () => ({ names: [...modelNames(), ...serviceNames], failed: [...failed] }),
+    }),
+  )
 
   context.seed = writes('seed()', async () => {
     // A compiled backend's seeders are in server/: "tylix db:seed" runs them.
@@ -405,13 +469,16 @@ export async function tinker({ evalCode = null, ...options } = {}) {
     }
   }
 
-  const reloadModels = async () => {
-    refreshAppModules(baseDir)
-    const loaded = await loadModels(modelsDir, ext, scope(), { baseDir, wrap })
-    console.log(`Reloaded: ${loaded.join(', ') || '(no models found)'}`)
+  // Reads the edited files again. What was in a variable before stays the
+  // old class or row, which is worth saying.
+  const announce = (what, names) => console.log(`Reloaded ${what}: ${names.join(', ') || '(none)'}`)
+  const readModels = async () => announce('models', await loadAllModels(scope()))
+  const readServices = async () => {
+    serviceNames = await loadServices(scope())
+    announce('services', serviceNames)
   }
   // Builds the app's API again from the files as they are now.
-  const reloadRoutes = async () => {
+  const readRoutes = async () => {
     if (compiled) {
       await backendServer?.close()
       backendServer = null
@@ -419,13 +486,22 @@ export async function tinker({ evalCode = null, ...options } = {}) {
       console.log(`Rebuilt the ${compiled.label} backend.`)
       return
     }
-    refreshAppModules(baseDir)
     await closeDatabase()
     await buildApp()
     scope().db = openDatabase()
     if (app) console.log(`Rebuilt the app: ${app.routes.length} API routes.`)
   }
-  context.reload = Object.assign(() => reloadModels(), { models: reloadModels, routes: reloadRoutes })
+  const reloading = (...steps) => async () => {
+    // Once, so models and the routes that use them share their classes.
+    refreshAppModules(baseDir)
+    for (const step of steps) await step()
+    if (steps.includes(readModels)) console.log('Rows and classes you kept in a variable are still the old ones.')
+  }
+  context.reload = Object.assign(
+    // A backend that isn't running yet is built when it is first needed.
+    async () => reloading(readModels, readServices, ...(compiled && !backendServer ? [] : [readRoutes]))(),
+    { models: reloading(readModels), services: reloading(readServices), routes: reloading(readRoutes) },
+  )
 
   // The resolved config (defaults, tylix.config and .env combined), with
   // passwords, secrets and URL credentials masked.
@@ -548,121 +624,52 @@ export async function tinker({ evalCode = null, ...options } = {}) {
     }
   }
 
-  context.help = () => {
-    console.log(`
-CRUD (no "await" needed)
-  Customer.all()                          every row
-  Customer.find(1)                        one row by id
-  Customer.findOrFail(1)                  one row, throws if missing
-  Customer.create({ name: "Ann" })        insert (fillable fields only)
-  Customer.update(1, { name: "Bob" })     update by id, returns the row
-  Customer.delete(1)                      delete by id (always returns true)
-  Customer.destroy(1, 2, 3)               delete several, returns how many existed
-  Customer.first()                        first row
-  Customer.count()                        number of rows
-  Customer.exists()                       true if the table has any row
-  Customer.paginate({ page: 2, limit: 10, where: { status: "active" } })
-
-Find or create
-  Customer.firstOrCreate({ email: "a@b.com" }, { name: "Ann" })
-  Customer.updateOrCreate({ email: "a@b.com" }, { name: "Anna" })
-
-Queries
-  Customer.where("status", "active").get()
-  Customer.where("age", ">", 18).latest().limit(5).get()
-  Customer.where("name", "LIKE", "A%").get()
-  Customer.where("status", "<>", "banned").get()
-  Customer.where("email", "a@b.com").first()
-  Customer.where("deleted_at", null).get()      same as whereNull
-  Customer.whereNull("deleted_at").get()
-  Customer.whereNotNull("email_verified_at").get()
-  Customer.whereIn("id", [1, 2, 3]).get()
-  Customer.whereNotIn("status", ["banned", "spam"]).get()
-  Customer.latest().first()                     newest row (also: oldest())
-  Customer.pluck("email")                       one column as an array
-  Customer.pluck("email", "id")                 { id: email, ... }
-  Customer.query().where(...).orderBy("name", "ASC").get()
-
-  Conditions can be chained: Customer.whereNull("deleted_at").where("age", ">", 18).get()
-  Operators: =  !=  <>  >  <  >=  <=  LIKE (any case)  IN  NOT IN
-  Column names must be plain identifiers (letters, digits, underscore).
-  IN lists take at most 1000 values and can't contain null.
-
-Relations
-  Post.belongsTo(post, "customer_id", Customer)
-  Customer.hasMany(customer, Post, "customer_id")
-
-Your API (same middleware and auth as a real request${compiled ? `; the ${compiled.label} binary is built and started on first use` : ''})
-  request("GET", "/api/posts", { as: 1 })               as user 1
-  request("POST", "/api/posts", { as: 1, body: { title: "Hi", body: "…" } })
-  request("GET", "/api/public/posts")                   as a guest
-  routes()              every API route; 🔒 marks login-required ones
-
-Jobs and services
-  dispatch("SendWelcomeEmail", { userId: 1 })   queue a job (run: tylix queue:work)
-  Services in app/services are loaded by name, like models.
-
-Inspect
-  models()              list loaded models and their tables
-  info(Model)           table, fillable fields, timestamps, row count
-  methods(Model)        list the methods a model has
-  show(Customer.all())  print rows as a table
-  reload()              re-import models after editing them
-  reload.routes()       build the app's API again after editing it
-
-Database
-  db.all(sql, params)   raw SELECT returning many rows
-  db.get(sql, params)   raw SELECT returning one row
-  db.run(sql, params)   raw INSERT/UPDATE/DELETE
-  transaction(async () => { ... })   commit when it ends, roll back if it throws
-  tables()              list tables/collections in the connected database
-  migrate()             run pending migrations
-  seed()                ${compiled ? `run the seeders the ${compiled.label} backend registers (tylix db:seed)` : `run app/seeders/DatabaseSeeder.${ext}`}
-
-Project
-  features()            print each feature's feature.json
-  pages()               list page files (app/pages or app/views/pages)
-  config()              print the resolved config (secrets masked)
-  env()                 print environment variables (secrets masked)
-  mail()                show the mail driver and load mailer functions
-  cacheEntries()        list current cache table rows
-  cache                 cache.get/set/has/forget/clear
-
-Safety
-  tylix tinker --read-only             the database refuses every write
-  tylix tinker --production            open the production database, read-only
-  tylix tinker --production --write    ... and change data; deletes ask first
-  tylix tinker --safe                  ask before deletes and bulk updates
-  --connection <url> (TINKER_DATABASE_URL)   use another database or user
-  history.clear()                      forget the lines typed so far
-                                       (--no-history or TINKER_HISTORY=0: never save them)
-
-Scripting
-  tylix tinker --eval 'User.count()'           prints the value, then exits
-  tylix tinker --eval 'const u = await User.first(); return u.email'
-                        several statements: return what should be printed
-  --yes                 delete without a question    --verbose   errors with the stack
-
-REPL
-  .exit / exit()        leave Tinker
-  .clear                reset the current multi-line input
-`)
+  const about = { compiled, ext }
+  // help(), help("request"), help(Post) or help("Post")
+  context.help = async (topic) => {
+    const target = typeof topic === 'string' ? Object.getOwnPropertyDescriptor(scope(), topic)?.value : topic
+    if (isModel(target)) return describeModel(target)
+    const name = typeof topic === 'function' ? helperNames.find((helper) => context[helper] === topic) : topic
+    const text = helpText(name, about)
+    if (text !== null) return console.log(text)
+    console.log(`No help for ${JSON.stringify(String(name ?? topic))}. Topics: ${helpTopics(about).join(', ')}, or a model's name.`)
   }
+  context.globals = () => {
+    const list = (title, names) => names.length && console.log(`${title}:\n  ${names.join(', ')}`)
+    list('Models', modelNames())
+    list('Services', serviceNames)
+    list('Helpers', helperNames)
+  }
+  const helperNames = Object.keys(context).filter((name) => !isModel(context[name]) && !serviceNames.includes(name)).sort()
 
   const loadedNames = Object.keys(context).filter((k) => context[k]?.getTable)
 
+  // --build, or a script that needs the backend: build it now, so a compile
+  // error comes before anything ran.
+  if (compiled && (options.build || (evalCode !== null && /\b(request|routes|schedule)\(/.test(evalCode)))) {
+    try {
+      await startBackend()
+    } catch (err) {
+      await backendServer?.close()
+      if (evalCode !== null) {
+        await closeDatabase()
+        throw err
+      }
+      backendServer = null
+      console.warn(`⚠ ${err.message}\n  Fix it and run reload.routes().`)
+    }
+  } else if (options.build && !compiled) console.warn('--build does nothing here: this app has no Rust or Go backend.')
+
   if (evalCode !== null) {
-    await runEval(evalCode, context, { verbose: options.verbose })
+    await runScript(evalCode, context, { verbose: options.verbose, file })
     await backendServer?.close()
     await ConnectionManager.getAdapter()?.close?.()
     return
   }
 
-  // A compiled backend's models are in its language; its data is reachable
-  // through db and request().
   const modelsLine = compiled && loadedNames.length === 0
-    ? `API: ${compiled.label} (${compiled.dir(baseDir)}/). routes() and request() use it; db.all(sql) reads the tables directly.`
-    : `Models loaded: ${loadedNames.join(', ') || '(none found in app/models)'}`
+    ? `API: ${compiled.label} (${compiled.dir(baseDir)}/). routes() and request() use it. No tables to make models of yet: run "tylix migrate".`
+    : `Models loaded: ${loadedNames.join(', ') || '(none found in app/models)'}${compiled ? ` (from the tables; the API is ${compiled.label})` : ''}`
   const paint = (code, text) => (process.stdout.isTTY ? `\x1b[${code}m${text}\x1b[0m` : text)
   const mode = readOnly ? ' [read-only]' : session.safe ? ' [asks before deletes]' : ''
   const environmentLine = [
@@ -712,31 +719,4 @@ REPL
     await backendServer?.close()
     process.exit(0)
   })
-}
-const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
-
-// tylix tinker --eval: runs `code` with tinker's helpers in scope. An
-// expression's value is printed; statements just run. await is implicit.
-// Names are looked up in `context` as the code runs (a `with` block; code
-// built by AsyncFunction is sloppy mode), so names a helper adds, such as
-// the mailer functions mail() loads, are callable on the following lines.
-// An error prints its message only, so CI logs stay readable; the stack
-// with --verbose.
-async function runEval(code, context, { verbose = false } = {}) {
-  try {
-    let fn
-    try {
-      fn = new AsyncFunction('__tinker', `with (__tinker) { return (${code}\n) }`)
-    } catch {
-      fn = new AsyncFunction('__tinker', `with (__tinker) {\n${code}\n}`)
-    }
-    const result = await fn(context)
-    if (result !== undefined) {
-      console.log(inspect(result, { colors: process.stdout.isTTY, depth: 6, maxArrayLength: 100, breakLength: 100 }))
-    }
-  } catch (err) {
-    if (verbose || !(err instanceof Error || err?.message)) console.error(err)
-    else console.error(err.name && err.name !== 'Error' ? `${err.name}: ${err.message}` : err.message)
-    process.exitCode = 1
-  }
 }

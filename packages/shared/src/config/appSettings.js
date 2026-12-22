@@ -11,6 +11,8 @@ import { envSource } from './loadEnv.js'
 export const CSP_MODES = ['off', 'report-only', 'enforce']
 // CSP_STRICT: how the policy without 'unsafe-inline' scripts is sent.
 export const CSP_STRICT_MODES = ['enforce', 'report', 'off']
+// CROSS_ORIGIN_RESOURCE_POLICY: which sites may load the app's files.
+export const RESOURCE_POLICIES = ['same-origin', 'same-site', 'cross-origin', 'off']
 export const LOG_LEVELS = ['debug', 'info', 'notice', 'warn', 'warning', 'error', 'critical', 'alert', 'emergency', 'silent']
 
 function raw(name) {
@@ -101,6 +103,11 @@ const parsers = {
     if (!CSP_STRICT_MODES.includes(mode)) throw invalid(label, CSP_STRICT_MODES.join(', '), value)
     return mode
   },
+  resourcePolicy(value, label) {
+    const policy = String(value).trim().toLowerCase()
+    if (!RESOURCE_POLICIES.includes(policy)) throw invalid(label, RESOURCE_POLICIES.join(', '), value)
+    return policy
+  },
 }
 
 // One setting: the env variable wins, then the config file, then the
@@ -124,6 +131,7 @@ export function resolveAppSettings(userConfig = {}, sources = {}) {
   const app = userConfig.app ?? {}
   const server = userConfig.server ?? {}
   const csp = server.csp ?? {}
+  const hsts = server.hsts ?? {}
   const channels = userConfig.channels ?? {}
 
   // NODE_ENV=production is what "tylix start" sets; APP_ENV can name any
@@ -193,6 +201,44 @@ export function resolveAppSettings(userConfig = {}, sources = {}) {
       fallback: 65_000,
       type: 'positiveInteger',
     }),
+    // Request line and headers together; bigger gets a 431.
+    maxHeaderBytes: setting(sources, 'server.maxHeaderBytes', {
+      env: 'MAX_HEADER_BYTES',
+      fileValue: server.maxHeaderBytes,
+      fallback: 16 * 1024,
+      type: 'positiveInteger',
+    }),
+    // Load shedding: requests answered at the same time per process (0: no
+    // limit), and how late the event loop may run (0: not watched). Above
+    // either, requests get a 503 with Retry-After.
+    maxInFlight: setting(sources, 'server.maxInFlight', {
+      env: 'MAX_IN_FLIGHT',
+      fileValue: server.maxInFlight,
+      fallback: 0,
+      type: 'nonNegativeInteger',
+    }),
+    shedLoopDelayMs: setting(sources, 'server.shedLoopDelayMs', {
+      env: 'SHED_LOOP_DELAY_MS',
+      fileValue: server.shedLoopDelayMs,
+      // Compiling pages in development blocks the loop: not an overload.
+      fallback: production ? 1000 : 0,
+      type: 'nonNegativeInteger',
+    }),
+    // On SIGTERM: how long to keep accepting connections while /ready says
+    // 503 (time for the load balancer to notice), then how long open
+    // requests may take to finish.
+    shutdownDelayMs: setting(sources, 'server.shutdownDelayMs', {
+      env: 'SHUTDOWN_DELAY_MS',
+      fileValue: server.shutdownDelayMs,
+      fallback: 0,
+      type: 'nonNegativeInteger',
+    }),
+    shutdownTimeoutMs: setting(sources, 'server.shutdownTimeoutMs', {
+      env: 'SHUTDOWN_TIMEOUT_MS',
+      fileValue: server.shutdownTimeoutMs,
+      fallback: 10_000,
+      type: 'positiveInteger',
+    }),
     csp: {
       mode: setting(sources, 'server.csp.mode', {
         env: 'CSP_MODE',
@@ -216,7 +262,37 @@ export function resolveAppSettings(userConfig = {}, sources = {}) {
         fallback: 'enforce',
         type: 'cspStrict',
       }),
+      // Trusted Types in the strict policy: the browser refuses plain
+      // strings as markup (innerHTML) and script URLs.
+      trustedTypes: setting(sources, 'server.csp.trustedTypes', {
+        env: 'CSP_TRUSTED_TYPES',
+        fileValue: csp.trustedTypes,
+        fallback: false,
+        type: 'boolean',
+      }),
     },
+    // Strict-Transport-Security, sent over HTTPS only.
+    hsts: {
+      includeSubDomains: setting(sources, 'server.hsts.includeSubDomains', {
+        env: 'HSTS_INCLUDE_SUBDOMAINS',
+        fileValue: hsts.includeSubDomains,
+        fallback: false,
+        type: 'boolean',
+      }),
+      preload: setting(sources, 'server.hsts.preload', {
+        env: 'HSTS_PRELOAD',
+        fileValue: hsts.preload,
+        fallback: false,
+        type: 'boolean',
+      }),
+    },
+    // Cross-Origin-Resource-Policy: which sites may load the app's files.
+    resourcePolicy: setting(sources, 'server.resourcePolicy', {
+      env: 'CROSS_ORIGIN_RESOURCE_POLICY',
+      fileValue: server.resourcePolicy,
+      fallback: 'same-origin',
+      type: 'resourcePolicy',
+    }),
   }
 
   const observability = userConfig.observability ?? {}

@@ -104,7 +104,7 @@ func Memory(prefix string) *Store {
 // Database is a store in the app's database (tables created on first
 // use).
 func Database(d *db.DB, prefix string) *Store {
-	s := &databaseStore{db: d, sweepEvery: time.Minute, hub: newHub()}
+	s := &databaseStore{db: d, sweepEvery: time.Minute, hub: newHub(), pollEvery: eventPoll, backupPollEvery: backupPoll, retryUnit: time.Second}
 	if d.ReadOnly() {
 		s.local = &memoryStore{values: map[string]memoryValue{}, hub: newHub()}
 	}
@@ -297,6 +297,9 @@ type databaseStore struct {
 	published atomic.Int64
 	pollerMu  sync.Mutex
 	polling   bool
+	// How often the messages are read: normally, and while PostgreSQL's
+	// notifications arrive. Tests change them.
+	pollEvery, backupPollEvery, retryUnit time.Duration
 }
 
 func (s *databaseStore) name() string { return "database" }

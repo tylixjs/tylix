@@ -1,0 +1,9 @@
+component IconUploadSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="m16.7 7.3-4-4a1 1 0 0 0-.65-.3H12a1 1 0 0 0-.7.3l-4 4a1 1 0 0 0 0 1.4 1 1 0 0 0 1.4 0L11 6.42V15a1 1 0 0 0 1 1 1 1 0 0 0 1-1V6.41l2.3 2.3a1 1 0 0 0 1.4 0A1 1 0 0 0 17 8a1 1 0 0 0-.3-.7M20 19a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1 1 1 0 0 0 1 1h14a1 1 0 0 0 1-1"/>
+  </svg>

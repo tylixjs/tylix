@@ -17,7 +17,13 @@ export interface TextStyle {
   color?: Color
   /** A multiplier (1.4) or, above 4, an absolute line height in points. */
   lineHeight?: number
-  align?: 'left' | 'center' | 'right' | 'justify'
+  /** Default 'start': left, or right in a paragraph that runs right to left. */
+  align?: 'start' | 'end' | 'left' | 'center' | 'right' | 'justify'
+  /**
+   * Which way paragraphs run. 'auto' (default): as their first letter does.
+   * 'rtl' also puts table columns, columns and list markers from right to left.
+   */
+  direction?: 'auto' | 'ltr' | 'rtl'
   characterSpacing?: number
   underline?: boolean
   strike?: boolean
@@ -169,8 +175,27 @@ export interface FontFiles {
   bolditalic?: Source
 }
 
+export type PdfPermission = 'print' | 'printLowRes' | 'modify' | 'copy' | 'annotate' | 'fillForms' | 'assemble'
+
+export interface EncryptOptions {
+  /** Asked for when the file is opened. Without one, anybody can open it, within `allow`. */
+  password?: string
+  /** Lifts the permissions. Default: nobody has it. */
+  ownerPassword?: string
+  /**
+   * What readers may do (default everything; [] nothing but read). Viewers
+   * enforce it, so it keeps honest people honest; the password is what
+   * protects the contents.
+   */
+  allow?: PdfPermission | PdfPermission[]
+}
+
+/** An existing PDF, whole or some of its pages: { pdf: 'terms.pdf', pages: '1-3,5' }. */
+export type PdfSource = Source | { pdf: Source; pages?: string | number | Array<string | number> }
+
 export interface PdfDefinition {
-  content: Content
+  /** Can be left out with `append` or `prepend`. */
+  content?: Content
   size?: PageSize
   orientation?: 'portrait' | 'landscape'
   /** Default 56pt (about 2 cm). */
@@ -180,6 +205,8 @@ export interface PdfDefinition {
   subject?: string
   keywords?: string | string[]
   lang?: string
+  /** The document's direction: `defaultStyle: { direction }` for short. */
+  direction?: 'auto' | 'ltr' | 'rtl'
   info?: {
     title?: string
     author?: string
@@ -226,6 +253,14 @@ export interface PdfDefinition {
    * `false` turns URLs off; `hosts` limits them to those hosts (`*.example.com`).
    */
   remote?: boolean | RemoteOptions
+  /** Pages of existing PDFs before the content (a cover). */
+  prepend?: PdfSource | PdfSource[]
+  /** Pages of existing PDFs after the content (terms and conditions, a scan). Not counted in {pages}. */
+  append?: PdfSource | PdfSource[]
+  /** Refuse images with more pixels than this (default 50,000,000). */
+  maxImagePixels?: number
+  /** Encrypt the file with AES-256 (PDF 2.0), which current viewers open. */
+  encrypt?: EncryptOptions
   /** Let `<img src>` in `html` read files on the server (off: HTML often comes from users). */
   htmlFiles?: boolean
   /** Pass the @tylix/charts module directly (bundlers, browsers). */
@@ -322,6 +357,8 @@ export declare class PdfDocument {
 }
 
 export declare function createPdf(definition: PdfDefinition | Content): PdfDocument
+/** Several PDFs in one file: mergePdfs(['a.pdf', { pdf: bytes, pages: '1-2' }]). */
+export declare function mergePdfs(sources: PdfSource[], options?: Omit<PdfDefinition, 'content' | 'append'>): Promise<Uint8Array>
 export declare function renderPdf(definition: PdfDefinition | Content): Promise<Uint8Array>
 export declare function downloadHeaders(filename: string, length: number, inline?: boolean, type?: string): Record<string, string>
 export declare function qrMatrix(text: string, options?: { level?: 'L' | 'M' | 'Q' | 'H'; minVersion?: number }): boolean[][]

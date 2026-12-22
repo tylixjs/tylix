@@ -135,7 +135,7 @@ function site(assets) {
   }
 }
 
-async function open(html, { assets, pages }) {
+async function open(html, { assets, pages, before }) {
   const virtualConsole = new VirtualConsole()
   const errors = []
   const reloads = []
@@ -172,6 +172,7 @@ async function open(html, { assets, pages }) {
         },
       }
       window.HTMLElement.prototype.scrollIntoView = () => {}
+      before?.(window)
       window.fetch = async (href, init) => {
         const url = new URL(href, 'http://localhost')
         window.__fetches = (window.__fetches || 0) + 1
@@ -934,4 +935,83 @@ test('the router engine announces a page with the same title as the last one aga
   await until(() => dom.window.location.pathname === '/b2' && heard.includes('Page B'))
   assert.deepEqual(heard, ['', 'Page B'])
   assert.deepEqual(errors, [])
+})
+
+// Every observed link is in view until the test says otherwise.
+function linksInView(window) {
+  window.__observed = 0
+  window.IntersectionObserver = class {
+    constructor(callback) {
+      this.callback = callback
+      window.__scrollAway = () => this.links?.forEach((target) => callback([{ target, isIntersecting: false }]))
+    }
+    observe(target) {
+      window.__observed++
+      ;(this.links ??= new Set()).add(target)
+      window.setTimeout(() => this.callback([{ target, isIntersecting: true }]), 0)
+    }
+    unobserve(target) {
+      this.links?.delete(target)
+    }
+    disconnect() {
+      this.links?.clear()
+    }
+  }
+}
+const inView = (window) => window.__hookEvents.filter((e) => e.type === 'prefetch' && e.inView).map((e) => new URL(e.url).pathname)
+
+test('router engine: pages whose links stay in view are fetched once, before the click', async () => {
+  const { assets, pages } = await app({ engine: 'router' })
+  const { dom } = await open(pages['/a'], { assets, pages, before: linksInView })
+  const { window } = dom
+  await until(() => inView(window).includes('/b'))
+  const fetched = inView(window)
+  assert.equal(new Set(fetched).size, fetched.length, 'each page once')
+  assert.ok(!fetched.includes('/a'), 'not the page on screen')
+  const before = window.__fetches
+  click(dom, '#to-b')
+  await until(() => window.document.querySelector('#b'))
+  await until(() => window.__hookEvents.some((e) => e.type === 'navigate'))
+  assert.equal(window.__hookEvents.find((e) => e.type === 'navigate').prefetched, true)
+  assert.equal(window.__fetches, before, 'the click used it')
+})
+
+test('router engine: links that scroll past, Save-Data and prefetch: "hover" fetch nothing ahead', async () => {
+  const { assets, pages, options } = await app({ engine: 'router' })
+  const past = await open(pages['/a'], { assets, pages, before: linksInView })
+  await until(() => past.dom.window.__observed > 0)
+  await settle(20)
+  past.dom.window.__scrollAway()
+  await settle(300)
+  assert.deepEqual(inView(past.dom.window), [])
+
+  const saving = await open(pages['/a'], {
+    assets,
+    pages,
+    before(window) {
+      linksInView(window)
+      Object.defineProperty(window.navigator, 'connection', { value: { saveData: true } })
+    },
+  })
+  const hoverOnly = await open(await renderPageDocument(PageA, { Badge }, { ...options, prefetch: 'hover' }), { assets, pages, before: linksInView })
+  await settle(450)
+  assert.deepEqual([inView(saving.dom.window), inView(hoverOnly.dom.window)], [[], []])
+  assert.equal(hoverOnly.dom.window.__observed, 0)
+})
+
+test('router engine: at most 10 pages per page are fetched for links in view', async () => {
+  const { assets, pages } = await app({ engine: 'router' })
+  const { dom } = await open(pages['/a'], {
+    assets,
+    pages,
+    before(window) {
+      linksInView(window)
+      window.addEventListener('DOMContentLoaded', () => {
+        for (let i = 0; i < 30; i++) window.document.body.insertAdjacentHTML('beforeend', `<a href="/many/${i}">x</a>`)
+      })
+    },
+  })
+  await until(() => inView(dom.window).length >= 10)
+  await settle(100)
+  assert.equal(inView(dom.window).length, 10)
 })

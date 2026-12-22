@@ -20,10 +20,12 @@ use sha2::{Digest, Sha256};
 use tylix_auth::cookies::{expire_cookie, set_cookie};
 use tylix_auth::random_token;
 
+use super::oidc;
+
 const STATE_COOKIE: &str = "auth.oauth";
 const STATE_TTL: i64 = 600;
 
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+pub(crate) static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -36,13 +38,18 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 pub(crate) enum ProfileKind {
     Google,
     GitHub,
+    /// Any issuer; whether an address it doesn't vouch for is trusted.
+    Oidc {
+        trust_email: bool,
+    },
+    Apple,
 }
 
 /// One provider and its endpoints.
 #[derive(Debug, Clone)]
 pub(crate) struct Provider {
     pub id: &'static str,
-    pub name: &'static str,
+    pub name: String,
     pub oidc: bool,
     pub authorization_url: String,
     pub token_url: String,
@@ -53,41 +60,124 @@ pub(crate) struct Provider {
     pub client_id: String,
     pub client_secret: String,
     pub redirect_uri: String,
+    /// oidc and apple: the profile is in a checked ID token.
+    pub discover: bool,
+    pub issuer: String,
+    pub jwks_url: String,
+    pub userinfo_url: Option<String>,
+    pub basic_auth: bool,
+    /// Apple's team and key, which sign the client secret.
+    pub signing: Option<(String, String)>,
 }
 
-/// The providers the generated AuthController lists, in its order.
-pub(crate) const PROVIDERS: &[(&str, &str, &str)] = &[("google", "Google", "GOOGLE"), ("github", "GitHub", "GITHUB")];
+/// A provider the app may offer: its name and its settings' names.
+#[derive(Debug, Clone)]
+pub(crate) struct Listed {
+    pub id: &'static str,
+    pub name: String,
+    pub env: &'static str,
+    pub secret: &'static str,
+}
+
+/// The providers the generated AuthController lists, in its order: Google
+/// and GitHub always, OIDC and Apple once they are configured.
+pub(crate) fn listed(env: &tylix_core::Env) -> Vec<Listed> {
+    let entry = |id, name: &str, env, secret| Listed {
+        id,
+        name: name.to_string(),
+        env,
+        secret,
+    };
+    let mut list = vec![
+        entry("google", "Google", "GOOGLE", "CLIENT_SECRET"),
+        entry("github", "GitHub", "GITHUB", "CLIENT_SECRET"),
+    ];
+    if env.get_non_empty("OIDC_ISSUER").is_some() {
+        let name = env
+            .get_non_empty("OIDC_NAME")
+            .unwrap_or_else(|| "Single sign-on".into());
+        list.push(entry("oidc", &name, "OIDC", "CLIENT_SECRET"));
+    }
+    if env.get_non_empty("APPLE_CLIENT_ID").is_some() {
+        list.push(entry("apple", "Apple", "APPLE", "PRIVATE_KEY"));
+    }
+    list
+}
 
 impl Provider {
-    pub(crate) fn preset(id: &str, client_id: String, client_secret: String, redirect_uri: String) -> Option<Self> {
+    pub(crate) fn preset(
+        id: &str,
+        env: &tylix_core::Env,
+        client_id: String,
+        client_secret: String,
+        redirect_uri: String,
+    ) -> Option<Self> {
+        let get = |key: &str| env.get_non_empty(key).unwrap_or_default();
+        let base = Self {
+            id: "",
+            name: String::new(),
+            oidc: true,
+            authorization_url: String::new(),
+            token_url: String::new(),
+            api_base: String::new(),
+            scopes: &["openid", "email", "profile"],
+            authorization_params: &[],
+            kind: ProfileKind::Google,
+            client_id,
+            client_secret,
+            redirect_uri,
+            discover: false,
+            issuer: String::new(),
+            jwks_url: String::new(),
+            userinfo_url: None,
+            basic_auth: false,
+            signing: None,
+        };
         Some(match id {
             "google" => Self {
                 id: "google",
-                name: "Google",
-                oidc: true,
+                name: "Google".into(),
                 authorization_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
                 token_url: "https://oauth2.googleapis.com/token".into(),
                 api_base: "https://openidconnect.googleapis.com".into(),
-                scopes: &["openid", "email", "profile"],
                 authorization_params: &[("prompt", "select_account")],
-                kind: ProfileKind::Google,
-                client_id,
-                client_secret,
-                redirect_uri,
+                ..base
             },
             "github" => Self {
                 id: "github",
-                name: "GitHub",
+                name: "GitHub".into(),
                 oidc: false,
                 authorization_url: "https://github.com/login/oauth/authorize".into(),
                 token_url: "https://github.com/login/oauth/access_token".into(),
                 api_base: "https://api.github.com".into(),
                 scopes: &["read:user", "user:email"],
-                authorization_params: &[],
                 kind: ProfileKind::GitHub,
-                client_id,
-                client_secret,
-                redirect_uri,
+                ..base
+            },
+            "oidc" => Self {
+                id: "oidc",
+                name: env
+                    .get_non_empty("OIDC_NAME")
+                    .unwrap_or_else(|| "Single sign-on".into()),
+                kind: ProfileKind::Oidc {
+                    trust_email: get("OIDC_TRUST_EMAIL") == "true",
+                },
+                discover: true,
+                issuer: get("OIDC_ISSUER"),
+                ..base
+            },
+            "apple" => Self {
+                id: "apple",
+                name: "Apple".into(),
+                authorization_url: format!("{}/auth/authorize", oidc::APPLE_ISSUER),
+                token_url: format!("{}/auth/token", oidc::APPLE_ISSUER),
+                jwks_url: format!("{}/auth/keys", oidc::APPLE_ISSUER),
+                issuer: oidc::APPLE_ISSUER.into(),
+                scopes: &["name", "email"],
+                authorization_params: &[("response_mode", "form_post")],
+                kind: ProfileKind::Apple,
+                signing: Some((get("APPLE_TEAM_ID"), get("APPLE_KEY_ID"))),
+                ..base
             },
             _ => return None,
         })
@@ -111,7 +201,7 @@ pub(crate) struct OAuthError {
     pub message: String,
 }
 
-fn fail(code: &'static str, message: impl Into<String>) -> OAuthError {
+pub(crate) fn fail(code: &'static str, message: impl Into<String>) -> OAuthError {
     OAuthError {
         code,
         message: message.into(),
@@ -251,13 +341,19 @@ pub(crate) async fn callback(
         ("code_verifier", verifier),
         ("client_id", provider.client_id.as_str()),
     ];
-    if !provider.client_secret.is_empty() {
-        form.push(("client_secret", provider.client_secret.as_str()));
+    let secret = match &provider.signing {
+        Some((team_id, key_id)) => oidc::apple_secret(provider, team_id, key_id)?,
+        None => provider.client_secret.clone(),
+    };
+    let mut request = HTTP.post(&provider.token_url).header("Accept", "application/json");
+    if provider.basic_auth {
+        let encode = tylix_mail::mime::encode_uri_component;
+        request = request.basic_auth(encode(&provider.client_id), Some(encode(&secret)));
+    } else if !secret.is_empty() {
+        form.push(("client_secret", secret.as_str()));
     }
     let exchange_failed = |detail: String| fail("token_exchange_failed", detail);
-    let res = HTTP
-        .post(&provider.token_url)
-        .header("Accept", "application/json")
+    let res = request
         .form(&form)
         .send()
         .await
@@ -300,7 +396,15 @@ pub(crate) async fn callback(
         Some(Value::Number(n)) => Some(n.to_string()),
         _ => None,
     };
+    let claims = if provider.jwks_url.is_empty() {
+        serde_json::Map::new()
+    } else {
+        let text = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
+        oidc::id_token_claims(provider, &text(tokens.get("id_token")), &text(stored.get("n"))).await?
+    };
     let profile = match provider.kind {
+        ProfileKind::Oidc { trust_email } => oidc::oidc_profile(provider, &claims, token, trust_email).await?,
+        ProfileKind::Apple => oidc::apple_profile(provider, &claims),
         ProfileKind::Google => {
             let u = read(get("/v1/userinfo").await.map_err(|_| profile_failed())?).await?;
             Profile {
@@ -366,6 +470,8 @@ mod tests {
             tylix_auth::Sealer::new(tylix_auth::Keyring::new(["a-secret-for-the-oauth-test-0123456789"]).unwrap());
         let p = Provider::preset(
             "google",
+            &tylix_core::Env::load_with_shell(std::path::Path::new("/nonexistent"), "test", Default::default())
+                .unwrap(),
             "cid".into(),
             "cs".into(),
             "http://app.test/api/auth/oauth/google/callback".into(),

@@ -1,0 +1,9 @@
+component IconStrikethroughSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M12 5Q7.25 5 7.25 8.25a1 1 0 0 0 1 1 1 1 0 0 0 1-1Q9.25 7 12 7t2.75 1.25a1 1 0 0 0 1 1 1 1 0 0 0 1-1Q16.75 5 12 5m8.25 6a1 1 0 0 1 1 1 1 1 0 0 1-1 1H3.75a1 1 0 0 1-1-1 1 1 0 0 1 1-1zm-11 4.75Q9.25 17 12 17t2.75-1.25a1 1 0 0 1 1-1 1 1 0 0 1 1 1Q16.75 19 12 19t-4.75-3.25a1 1 0 0 1 1-1 1 1 0 0 1 1 1"/>
+  </svg>

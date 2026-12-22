@@ -388,10 +388,73 @@ framework gets one module with every icon, which bundlers can tree-shake
 | 2 | N9 + R5 + G5 + F3 (CSP) | Largest security gain, on all backends together. Ships report-only first. **Done** |
 | 3 | N1-N3, R1, G1, F2 (page cache, ETags, prerender) | Largest speed gain for pages, on all backends together. **Done** (`bench/pages.mjs`: a kept page is answered 50 to 100 times as fast as a rendered one) |
 | 4 | Tinker P0 (T1-T6) | Production safety. **Done** |
-| 5 | N4-N8, R2-R4, G2-G4, F1, F4 | Remaining speed and scale work |
-| 6 | A1-A5 | Auth |
-| 7 | X1-X5, P1-P5, I1-I5 | Documents and icons |
-| 8 | Tinker P1-P3, N10-N12 | Developer experience and hardening |
+| 5 | N4-N8, R2-R4, G2-G4, F1, F4 | Remaining speed and scale work. **Done** (notes below) |
+| 6 | A1-A5 | Auth. **Done** (notes below) |
+| 7 | X1-X5, P1-P5, I1-I5 | Documents and icons. **Done** (notes below) |
+| 8 | Tinker P1-P3, N10-N12 | Developer experience and hardening. **Done** (notes below) |
+
+### Step 5, done 2026-12-22 (uncommitted): where it differs from the plan
+
+- **N4:** 0.589 → 0.646, 0.532 → 0.619 and 0.549 → 0.642 of plain
+  `node:http` (the committed version and this one, side by side).
+- **N5:** no Speculation Rules: they prefetch documents, and client
+  navigation fetches the page's code instead. Links in view for 200 ms are
+  prefetched, two at a time, ten per page. At 60 ms latency a click takes
+  about 21 ms, against 88 with hover and 125 for a document
+  (`bench/router/navigation.mjs --latency 60`).
+- **N6, R3, G3:** `MAX_IN_FLIGHT` is off by default on all three (the right
+  number depends on the app); Node's event-loop limit is on in production.
+- **R2:** `bench/pages.mjs` (step 3) measures server-rendered `.tyx` pages on
+  all three servers, so `bench/frameworks` didn't get another scenario.
+- **F1:** streaming with Suspense was built, measured slower than passes and
+  taken out. Pages render up to 10 passes instead of 4.
+
+### Step 6, done 2026-12-22 (uncommitted): where it differs from the plan
+
+- **A1:** passkeys are a login of their own (user verification is required,
+  so they are two factors already), not a second step after a password. No
+  buttons in the starter pages yet; `createAuthClient()` has the calls.
+- **A2:** 2FA changes aren't events, because the generated controller has no
+  2FA routes. Impersonation stays with step 8 (Tinker).
+- **A3:** checked against a provider in the contract
+  (`contract/auth/provider.mjs`). Apple's token exchange is checked by parts,
+  not against Apple.
+- `contract/auth` has `auth.signin` and more of `auth.mixed`, run on SQLite,
+  PostgreSQL and MySQL.
+
+### Step 7, done 2026-12-22 (uncommitted): where it differs from the plan
+
+- **X1:** Go and Rust still build workbooks in memory: they are written by a
+  Node process that takes one description. Streaming is for Node.
+- **P3:** pages aren't written out as the document goes, because a header can
+  say "page 3 of 40". Finished pages are compressed and packed instead:
+  about 0.2 MB per page of a long table.
+- **P4:** compared with HarfBuzz on 13 fonts. Sinhala, Khmer, Myanmar and
+  Tibetan aren't shaped.
+- **I1:** the filled forms are computed from the outlines
+  (`scripts/solid.mjs`, with Skia's path operations, a development tool only)
+  and checked by eye.
+- **I2:** measured, and not served by the framework. On a table with 500
+  icons a sprite makes the HTML 17% smaller, but the same size compressed
+  (2.7 KB), and costs one more request (22 KB for the outline set).
+  `tylix icons --sprite` writes one with the icons you name.
+
+### Step 8, done 2026-12-22 (uncommitted): where it differs from the plan
+
+- **Tinker P1-P3:** in `TINKER.md`. T15 waits for an event system.
+- **N10:** the warning is a list of its own (`warnings`) next to
+  `diagnostics`, so tools that count diagnostics as errors don't fail on it.
+  Trusted Types are for native pages; hosted frontends' own policies are
+  listed, but only native pages are tested (`e2e/trusted-types.mjs`, in
+  Chromium).
+- **N11:** `Cross-Origin-Resource-Policy` has no report-only form, so it got
+  a setting (`CROSS_ORIGIN_RESOURCE_POLICY`) and a line in the changelog for
+  apps whose images other sites show.
+- **N12:** npm makes provenance statements only in CI, so publishing with
+  them needs the new workflow (`release.yml`, started by hand) and an
+  `NPM_TOKEN` secret or trusted publishing. `scripts/release.mjs` from a
+  laptop works as before, without them. The audit found `parse5` (through
+  jsdom), fixed in the lockfile.
 
 Each step ends the way this round's items did:
 

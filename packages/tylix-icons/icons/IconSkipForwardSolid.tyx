@@ -1,0 +1,9 @@
+component IconSkipForwardSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="m5.47 3.41 10 8a.75.75 0 0 1 .12 1.06l-.12.12-10 8a.75.75 0 0 1-1.06-.12 1 1 0 0 1-.16-.47V4A.75.75 0 0 1 5 3.25a1 1 0 0 1 .47.16M19.75 19V5a.75.75 0 0 0-.75-.75.75.75 0 0 0-.75.75v14a.75.75 0 0 0 .75.75.75.75 0 0 0 .75-.75"/>
+  </svg>

@@ -164,6 +164,20 @@ const XLSX_CASES = [
       },
     ],
   }),
+  xlsx('xlsx.protected', {
+    sheets: [
+      {
+        name: 'Prices',
+        columns: [
+          { header: 'Item', key: 'name' },
+          { header: 'Price', key: 'price', locked: false },
+        ],
+        rows: [{ name: 'Oak table', price: 1200 }],
+        comments: { A1: 'Set by the warehouse', B2: 'Yours to change' },
+        protect: { allow: ['sort', 'formatCells'] },
+      },
+    ],
+  }),
 ]
 
 const CSV_ROWS = [

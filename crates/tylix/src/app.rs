@@ -29,6 +29,7 @@ pub struct App {
     base_dir: PathBuf,
     router: Router,
     auth: Option<Option<SessionSettings>>,
+    event_hooks: auth::EventHooks,
     permission_rules: Vec<(String, crate::permissions::Rule)>,
     jobs: crate::queue::Jobs,
     channels: crate::channels::Channels,
@@ -62,6 +63,7 @@ impl App {
             base_dir,
             router: Router::new(),
             auth: None,
+            event_hooks: auth::EventHooks::default(),
             permission_rules: Vec::new(),
             jobs: Default::default(),
             channels: Default::default(),
@@ -81,6 +83,7 @@ impl App {
             base_dir,
             router: Router::new(),
             auth: None,
+            event_hooks: auth::EventHooks::default(),
             permission_rules: Vec::new(),
             jobs: Default::default(),
             channels: Default::default(),
@@ -142,6 +145,26 @@ impl App {
     /// [`App::auth`] with other session lifetimes.
     pub fn auth_with(mut self, settings: SessionSettings) -> Self {
         self.auth = Some(Some(settings));
+        self
+    }
+
+    /// Runs for each event the auth routes record in `auth_events` (see
+    /// [`AuthEvent`](crate::auth::AuthEvent)): send your own alerts from it.
+    /// It runs before the answer, so work that takes long belongs in a job.
+    ///
+    /// ```ignore
+    /// .on_auth_event(|ctx, event| async move {
+    ///     if event.kind == "login.failed" { tracing::warn!("failed sign-in from {}", event.ip); }
+    /// })
+    /// ```
+    pub fn on_auth_event<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(crate::Ctx, auth::AuthEvent) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.event_hooks
+            .0
+            .push(std::sync::Arc::new(move |ctx, event| Box::pin(hook(ctx, event))));
         self
     }
 
@@ -261,6 +284,7 @@ impl App {
                             env: env.clone(),
                             permissions: permissions.clone(),
                             production,
+                            event_hooks: self.event_hooks,
                         },
                     )));
                     auth::routes(&mut router);

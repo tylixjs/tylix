@@ -28,8 +28,190 @@ All Tylix packages share one version number and are released together.
 - `bench/pages.mjs` measures the three. On a 2-core laptop, a page with 100
   rows: Node 56 req/s rendered, 3,684 kept, 6,687 prerendered; Rust 101,
   10,152 and 12,348; Go 83, 4,138 and 10,798.
+- **Links are fetched before they are clicked.** In a page with client
+  navigation, links that stay in view for 200 ms are prefetched, two at a
+  time and ten per page at most, so the click opens without waiting for
+  the network. It is off for visitors with Save-Data or a 2G connection.
+  `navigation.prefetch: 'hover'` goes back to prefetching on hover only.
+- **Tylix's Node server does less work per request:** 10 to 17% more
+  requests per second than before on a JSON route.
+- **Channel broadcasts between processes no longer wait for a poll on
+  PostgreSQL.** With the database store, processes hear of new messages
+  through `LISTEN/NOTIFY`, on Node, Rust and Go, and one slow poll (5 s)
+  catches what a lost connection missed. Behind PgBouncer in transaction
+  mode, where `LISTEN` doesn't work, they notice and poll as before. Other
+  databases poll as before; `tylix doctor` suggests Redis when an app with
+  channels runs more than four workers on a polled store.
+- **React and Svelte: pages that load data in a longer chain finish on the
+  server.** A page whose requests each wait for the one before is now
+  rendered up to 10 times (it was 4) before the rest is left to the
+  browser.
+- **`tylix build` says how much JavaScript a page loads** in a hosted
+  frontend, and warns above `build.budgetKb` (200 KB compressed; 0 turns
+  it off), with the largest modules.
+
+### Scalability
+- **An overloaded server says so instead of getting slower for everybody.**
+  Requests over the limit get `503` with `Retry-After: 2`, before routing;
+  `/health`, `/ready` and `/metrics` are always answered. The number is in
+  `/metrics` as `http_requests_shed`.
+  - `MAX_IN_FLIGHT` limits the requests answered at once, per process, on
+    Node, Rust and Go. No limit by default.
+  - On Node in production, requests are also refused while the event loop
+    is more than 1 second behind (`SHED_LOOP_DELAY_MS`; 0 turns it off).
+- **Restarts without failed requests.** On SIGTERM, `/ready` answers `503`
+  with `"status": "draining"`, open requests finish, and connections are
+  closed. `SHUTDOWN_DELAY_MS` keeps accepting requests for a moment, for
+  load balancers that need time to notice. `SHUTDOWN_TIMEOUT_MS` is the
+  most the server waits for open requests.
+
+### Signing in
+All of this works the same on Node, Rust and Go, and across them: a link
+or a passkey challenge from one server is accepted by another. It needs two
+new tables. **In an app that has authentication, run `tylix make:auth` and
+`tylix migrate`** (`make:auth` writes the controller again: keep your own
+changes to it in version control). Apps that don't are unaffected on Node;
+on Rust and Go signing in works as before and one warning is logged until
+the tables exist.
+
+- **Passkeys.** People sign in with a fingerprint, face or device PIN.
+  `createAuthClient()` has `signInWithPasskey()`, `addPasskey(name)`,
+  `passkeys()` and `removePasskey(id)`; the starter pages don't have the
+  buttons yet. A passkey belongs to the host name in `APP_URL`;
+  `PASSKEY_RP_ID` shares it between subdomains. Outside Tylix apps:
+  `createPasskeys()` in `@tylix/auth`, without dependencies.
+- **Sign-in links by email.** `sendSignInLink(email, { returnTo })` mails a
+  link that works once, for 15 minutes. Opening it shows a button, because
+  mail programs open links to check them. The first use also verifies the
+  address.
+- **Any OpenID Connect provider** (Okta, Auth0, Keycloak, Entra ID, ...):
+  set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`, and
+  `OIDC_NAME` for the button. `OIDC_TRUST_EMAIL=true` is for a provider that
+  doesn't say whether an address is verified and where people can't choose
+  their own.
+- **Sign in with Apple:** `APPLE_CLIENT_ID` (the Services ID),
+  `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY` (the `.p8` file's
+  text). Apple's answer hasn't been tried against Apple's own servers yet,
+  only its parts.
+- **Recent activity.** Sign-ins (failed ones too), password changes, passkeys
+  and ended sessions are kept for 180 days in `auth_events`, with the IP
+  address and browser. `GET /api/auth/activity` lists the user's own. For
+  your own alerts: `onEvent` in `createActivity()` on Node,
+  `App.OnAuthEvent` on Go, `App::on_auth_event` on Rust.
+- **Mails about the account:** a sign-in from a browser the account hasn't
+  seen, a changed password, a new passkey. The text is in
+  `resources/mail/security-notice.html`.
+- **A password reset now removes the account's passkeys**, as it already
+  ended its sessions: someone who got in may have added one.
+- **New apps refuse passwords from known data breaches**
+  (`auth.checkBreachedPasswords` in `tylix.config`). If the service can't be
+  reached, the password is accepted. Existing apps keep their setting.
+- **Go: `OnLogin` hooks also run for passkeys, sign-in links and
+  providers**, so a rule such as "suspended accounts can't sign in" holds
+  for all of them. An error from one during a provider's sign-in goes back
+  to `/login?error=signin_refused`. Before, `OnLogin` ran for passwords only.
+- Signing in sets one more cookie, `auth.device`: a random value that tells
+  the account's browsers apart.
+
+### Documents and icons
+
+**`@tylix/excel`**
+- **Exports of any size.** `xlsxStream()` writes rows to the file as they
+  come, so memory stays flat. `xlsxResponse()` answers a route with it, and
+  `saveXlsx()` writes a file. Rows can be an array or anything you can loop
+  over, such as `Order.query().each()`. `tylix make:export` generates an
+  export that works this way.
+- **`readRows(file)`** goes through an uploaded workbook row by row.
+- **Text that looks like a formula stays text.** A name such as
+  `=HYPERLINK(...)` typed by a user was already defused in CSV; in `.xlsx`
+  such text is now written so that Excel asks nothing and runs nothing.
+  Formulas you write with `{ formula }` work as before.
+- **Comments and protection:** `comments: { B2: 'Checked' }` and
+  `protect: { password, allow: ['sort'] }`, with `locked: false` on the
+  columns people may edit. Go: `.Comment()`, `.Protect()`; Rust:
+  `.comment()`, `.protect()`. Protection prevents mistakes, it doesn't
+  encrypt.
+- `readWorkbook(file)` reads the formatting, links and comments too, so a
+  workbook can be changed and written back without losing them.
+
+**`@tylix/pdf`**
+- **Right-to-left text and complex scripts.** Arabic and Hebrew run from
+  right to left, mixed with other text as in a browser, and Arabic, Thai,
+  Lao and nine Indian scripts are shaped with the font's own rules. Tables,
+  lists and columns are mirrored with `direction: 'rtl'`; the default,
+  `'auto'`, looks at the text. You need a font that has the script. Sinhala,
+  Khmer, Myanmar and Tibetan aren't shaped yet.
+- **Passwords and permissions:** `encrypt: { password, ownerPassword,
+  allow: ['print'] }`, with AES-256.
+- **Other PDFs in yours:** `append: [terms, { pdf, pages: '1-3' }]`,
+  `prepend`, and `mergePdfs([a, b])`. Scripts and form actions in them are
+  left out; encrypted files are refused.
+- **Long tables take less than half the memory:** 1,200 pages went from
+  703 to 277 MB, and from 4.8 to 3.2 seconds.
+- Images over 50 million pixels are refused before they are unpacked
+  (`maxImagePixels`), so a small crafted file can't exhaust memory.
+- **Text is aligned to the `start` of its direction by default**, which is
+  the left for everything that isn't right-to-left.
+
+**`tylix-icons`**
+- **A filled form of all 571 icons:** `IconBellSolid`, in `.tyx`, React,
+  Vue, Svelte and Angular.
+- **`tylix icons delete`** finds icons by name or meaning and prints the
+  import. In code: `searchIcons()` from `tylix-icons/data/search`.
+- Each icon has its own entry point (`tylix-icons/react/IconBell`), for
+  tools that load a whole module to use one icon.
+- `tylix icons --sprite Bell,Trash` writes an SVG sprite with those icons to
+  `public/icons.svg`.
+
+**Elsewhere**
+- `Model.query().each(size)` goes through a table row by row, reading a page
+  at a time (`@tylix/orm`).
+- `res.download()` accepts a stream or an async iterable (`@tylix/core`).
+
+### Tinker
+- **Rows as tables:** `show(Post)`, or a query, a row, a page or
+  `db.all(...)`. More rows than fit are shown a screen at a time.
+- **`--file scripts/fix-orders.js`** runs a script with everything Tinker
+  knows: models, services, helpers, `await`, and the safety flags.
+- **`exportRows(query, 'paid.csv')`** writes `.csv`, `.json` or `.xlsx`, a
+  page at a time, so a table of any size works. It doesn't overwrite a file
+  unless you pass `{ overwrite: true }`.
+- **Rust and Go apps get models too.** They are made from the database's
+  tables, so `User.where(...)`, soft deletes and `relations(Post)` work with
+  no model files. `--build` builds the backend when Tinker opens, not at the
+  first `request()`.
+- **See what the app is doing:** `jobs()`, `failedJobs()`, `retryJob(id)`,
+  `forgetJob(id)`, `schedule()`, `app()`, `diagnostics()`, `relations(Post)`,
+  `observers(Post)`, and `describe`, `indexes` and `foreignKeys` for a table.
+- **`reload()` also reads services and routes again.** Services in
+  `app/services` are loaded by name, like models.
+- `help('request')` explains one helper, `help(Post)` one model.
+- In production, `request(..., { as: user })` is written to the app's log
+  with who ran it.
+- `@tylix/orm` exports what these use: `tableColumns`, `tableIndexes` and
+  `tableForeignKeys`, on every SQL database.
 
 ### Security
+- **`sanitizeHtml()` for HTML somebody else wrote**, in every `.tyx`
+  template and in `@tylix/shared/html`: `{{@html sanitizeHtml(post.body)}}`.
+  It keeps text markup (headings, lists, links, images, tables, code) and
+  drops scripts, event attributes, styles, embeds and links such as
+  `javascript:`. It gives the same result on the server and in the browser.
+  `{ tags, attributes }` allows more.
+- **`tylix check`, `tylix dev` and the editor warn about `{{@html value}}`**
+  when the value is neither in `sanitizeHtml()` nor in `trusted()`, which
+  says the markup is your own. It is a warning: nothing fails.
+- **Trusted Types, off by default:** with `CSP_TRUSTED_TYPES=true` (or
+  `server.csp.trustedTypes`) the browser refuses plain strings as markup and
+  script URLs, `{{@html}}` without a wrapper included. Code of your own that
+  sets `innerHTML` stops working, so try it with `CSP_STRICT=report` first.
+- **Other sites can't embed your files by default:** responses carry
+  `Cross-Origin-Resource-Policy: same-origin`. **If other sites or your
+  subdomains show images or load scripts from your app, set
+  `CROSS_ORIGIN_RESOURCE_POLICY`** to `cross-origin` or `same-site`, or set
+  the header in that route. Requests allowed by CORS aren't affected.
+- `HSTS_INCLUDE_SUBDOMAINS=true` and `HSTS_PRELOAD=true` extend the HTTPS-only
+  header to your subdomains and to browsers' built-in list.
 - **`tylix tinker` is safe to open on production.** Until now it gave full
   write access to whatever database `.env` names, without a word.
   - **With `APP_ENV=production` (or `NODE_ENV=production`) it now needs
@@ -92,6 +274,12 @@ All Tylix packages share one version number and are released together.
   `window.__TYLIX_CHANNELS_PORT__` should read
   `<meta name="tylix-channels-port">` instead (`channel()` and
   `useChannel` already do).
+- **Slow and silent connections are closed on Rust and Go**, as on Node: a
+  client gets 10 seconds to send its headers, and an idle connection is
+  closed after `KEEP_ALIVE_TIMEOUT_MS` (65 seconds), which Rust and Go now
+  read too.
+- **Request headers over 16 KB are answered `431`** on all three.
+  `MAX_HEADER_BYTES` changes the limit.
 - **Rust: a small request body could stop the server.** About 40 KB of
   specially nested JSON overflowed the stack in `serde_json`, which ends
   the process (RUSTSEC-2026-0650). Tylix now needs `serde_json` 1.0.157,
@@ -145,7 +333,11 @@ All Tylix packages share one version number and are released together.
   fetched once. `@tylix/router/native` hosts get an optional
   `reuse(prefetched, href, { signal })` for this.
 - **Security advisories:** `@tylix/orm` now depends on mongodb 7.10 (from
-  6.x; critical advisories) and `@tylix/core` on ws 8.23.4 (high).
+  6.x; critical advisories) and `@tylix/core` on ws 8.23.4 (high). CI now
+  runs `npm audit` for what the packages install.
+- **Releases can be published from GitHub Actions with npm provenance**
+  (`.github/workflows/release.yml`), which shows on npm which commit a
+  package was built from.
 
 ### Added
 - **Tinker:** `transaction(async () => { ... })`; `reload.routes()`, which
@@ -221,6 +413,10 @@ All Tylix packages share one version number and are released together.
   was fixed at 10.
 
 ### Changed
+- **Go waits 10 seconds for open requests when it stops, not 30, and Rust
+  now has the same limit instead of waiting forever.** Set
+  `SHUTDOWN_TIMEOUT_MS` if you have requests that take longer. A second
+  Ctrl+C stops the Rust server at once.
 - **Route rules' rate limits count across workers and servers** when the
   store is shared (`STORE_DRIVER` database, the default, or redis), on
   Node, Rust and Go: fixed windows under the same store keys, so

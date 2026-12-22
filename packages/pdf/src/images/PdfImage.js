@@ -14,7 +14,19 @@ export function isImageData(bytes) {
   return (bytes[0] === 0xff && bytes[1] === 0xd8) || (bytes[0] === 0x89 && bytes[1] === 0x50)
 }
 
-export function openImage(bytes) {
+// A few hundred bytes can claim to be a picture of a billion pixels, which
+// would take gigabytes to decode, here or in the reader's viewer.
+export const MAX_IMAGE_PIXELS = 50_000_000
+
+export function openImage(bytes, { maxPixels = MAX_IMAGE_PIXELS } = {}) {
+  const img = parseImage(bytes)
+  if (!(img.width * img.height <= maxPixels)) {
+    throw new Error(`The image is ${img.width} × ${img.height} pixels, over the limit of ${maxPixels.toLocaleString('en')} pixels (maxImagePixels)`)
+  }
+  return img
+}
+
+function parseImage(bytes) {
   if (bytes[0] === 0xff && bytes[1] === 0xd8) return new JpegImage(bytes)
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return new PngImage(bytes)
   throw new Error('Unsupported image format (use JPEG or PNG; SVG goes in an { svg } node)')
@@ -131,6 +143,7 @@ class PngImage {
     this.data = concat(idat)
     this.channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[this.colorType]
     if (!this.channels) throw new Error('Invalid PNG color type')
+    if (!this.width || !this.height) throw new Error('Invalid PNG: no size')
     this.hasAlpha = this.colorType === 4 || this.colorType === 6 || Boolean(this.transparency)
     this.matrix = (x, y, w, h) => [w, 0, 0, h, x, y]
   }
@@ -168,7 +181,9 @@ class PngImage {
       )
       return
     }
-    const pixels = decodePng(this, await inflate(this.data))
+    // One filter byte per row (up to twice as many rows when interlaced).
+    const rowBytes = Math.ceil((this.width * this.channels * this.bitDepth) / 8)
+    const pixels = decodePng(this, await inflate(this.data, (rowBytes + 4) * this.height + 1024))
     const { color, alpha, colorChannels } = splitAlpha(this, pixels)
     let smask
     if (alpha) {

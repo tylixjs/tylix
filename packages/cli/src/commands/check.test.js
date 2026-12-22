@@ -3,7 +3,11 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { runCheck } from './check.js'
+
+const CLI = fileURLToPath(new URL('../index.js', import.meta.url))
 
 async function project(files) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-check-'))
@@ -177,6 +181,26 @@ test('runCheck: route IDs in .tyx pages are checked, and app/types/router.d.ts t
       typed.files[0].diagnostics.map((d) => `${d.origin}:${d.line}`),
       ['typecheck:5', 'typecheck:10'],
     )
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('{{@html}} with an unwrapped value is a warning: shown, and check passes', async () => {
+  const dir = await project({
+    'app/pages/Index.tyx': 'page Home\n\nstate\n  body: "x"\n\ntemplate\n  <p>{{@html body}}</p>\n',
+    'app/pages/Fine.tyx': 'page Fine\n\nstate\n  body: "x"\n\ntemplate\n  <p>{{@html sanitizeHtml(body)}}</p>\n',
+  })
+  try {
+    const result = await runCheck({ baseDir: dir })
+    assert.equal(result.errorCount, 0)
+    assert.deepEqual(result.files.flatMap((f) => f.warnings.map((w) => `${path.relative(dir, f.file)}:${w.line}:${w.column}`)), ['app/pages/Index.tyx:7:6'])
+    const cli = (format) => spawnSync(process.execPath, [CLI, 'check', ...format], { cwd: dir, encoding: 'utf8' })
+    const pretty = cli([])
+    assert.equal(pretty.status, 0, pretty.stdout + pretty.stderr)
+    assert.match(pretty.stdout, /⚠ app\/pages\/Index\.tyx[\s\S]*sanitizeHtml\(value\)[\s\S]*no problems/)
+    assert.match(cli(['--format=github']).stdout, /^::warning file=app\/pages\/Index\.tyx,line=7,col=6/m)
+    assert.equal(JSON.parse(cli(['--format=json']).stdout)[0].severity, 'warning')
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }

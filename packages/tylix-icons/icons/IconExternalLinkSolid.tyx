@@ -1,0 +1,9 @@
+component IconExternalLinkSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M9 6H6Q5 6 5 7v11q0 1 1 1h11q1 0 1-1v-3a1 1 0 0 1 1-1 1 1 0 0 1 1 1v3q0 3-3 3H6q-3 0-3-3V7q0-3 3-3h3a1 1 0 0 1 1 1 1 1 0 0 1-1 1m2.7 7.7L18 7.42V10a1 1 0 0 0 1 1 1 1 0 0 0 1-1V5a1 1 0 0 0-.3-.7A1 1 0 0 0 19 4h-5a1 1 0 0 0-1 1 1 1 0 0 0 1 1h2.59l-6.3 6.3a1 1 0 0 0 0 1.4 1 1 0 0 0 1.42 0"/>
+  </svg>

@@ -1,0 +1,9 @@
+component IconHighlighterSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="m22.53 12.53-4.6 4.6q-1.39 1.36-2.77.77l-2.63 2.63a.8.8 0 0 1-.53.22H3a.75.75 0 0 1-.75-.75v-3a.8.8 0 0 1 .22-.53l5.63-5.63q-.59-1.38.76-2.77l4.61-4.6a.8.8 0 0 1 .53-.22.8.8 0 0 1 .53.22.75.75 0 0 1 0 1.06l6.94 6.94a.75.75 0 0 1 1.06 0 .8.8 0 0 1 .22.53.8.8 0 0 1-.22.53"/>
+  </svg>

@@ -22,7 +22,7 @@ class Raw {
   }
 }
 
-class HexString {
+export class HexString {
   constructor(hex) {
     this.hex = hex
   }

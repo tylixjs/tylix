@@ -39,6 +39,11 @@ func effectiveCSPStrict(strict CSPStrict, ready bool) CSPStrict {
 	return strict
 }
 
+// trustedTypes is added to the strict policy with CSP_TRUSTED_TYPES=true.
+// The browser then refuses plain strings as markup and script URLs; only
+// values from these policies pass (tylix is the page runtime's).
+const trustedTypes = "require-trusted-types-for 'script'; trusted-types tylix default dompurify vue svelte-trusted-html angular angular#bundler goog#html"
+
 // ScriptHash is a script-src source for one inline script:
 // 'sha256-<base64>'.
 func ScriptHash(code string) string {
@@ -146,6 +151,9 @@ func cspHeaders(c ServerConfig, hashes []string, ready bool) [][2]string {
 		return [][2]string{{name, c.CSP}}
 	}
 	strict := StrictCSP(c.CSP, append(builtInScriptHashes(), hashes...))
+	if c.CSPTrustedTypes {
+		strict += "; " + trustedTypes
+	}
 	switch {
 	case c.CSPMode == CSPReportOnly:
 		return [][2]string{{"Content-Security-Policy-Report-Only", strict}}

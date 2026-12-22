@@ -152,7 +152,7 @@ async function __tylixShowPage(def, nav) {
   else commit()
 
   if (stack) await __tylixLayoutsMounted(stack.layers.slice(kept))
-  if (def.navigation) __tylixInstallNavigation()
+  if (def.navigation) __tylixInstallNavigation(def)
   if (typeof instance.__onMount === 'function') {
     try {
       keepMountCleanup(instance, await instance.__onMount())
@@ -465,7 +465,7 @@ async function __tylixShowServerPage(def, ssr) {
     }
   }
   await __tylixLayoutsMounted(layers)
-  if (def.navigation) __tylixInstallNavigation()
+  if (def.navigation) __tylixInstallNavigation(def)
   if (typeof instance.__onMount === 'function') {
     try {
       keepMountCleanup(instance, await instance.__onMount())
@@ -547,7 +547,7 @@ function __tylixReadPage(fetched) {
   if (fetched.html === null) {
     return { reason: `the answer is not a page (HTTP ${fetched.status}, ${fetched.type || 'no content type'})` }
   }
-  const next = new DOMParser().parseFromString(fetched.html, 'text/html')
+  const next = new DOMParser().parseFromString(__tylixMarkup(fetched.html), 'text/html')
   const asset = (doc, name) => {
     const el = doc.querySelector(`script[data-tylix-asset="${name}"]`)
     return el ? el.getAttribute('src') : null
@@ -596,7 +596,7 @@ function __tylixRunPageScript(page) {
     }
     try {
       const script = document.createElement('script')
-      script.textContent = page.script
+      script.textContent = __tylixTypes ? __tylixTypes.createScript(page.script) : page.script
       document.body.appendChild(script)
       script.remove()
     } finally {
@@ -617,7 +617,7 @@ function __tylixRunPageScript(page) {
     }
     script.onload = done
     script.onerror = done
-    script.src = page.src
+    script.src = __tylixTypes ? __tylixTypes.createScriptURL(page.src) : page.src
     document.body.appendChild(script)
   })
 }

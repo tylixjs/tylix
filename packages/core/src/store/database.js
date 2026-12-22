@@ -1,10 +1,12 @@
 import { ConnectionManager, MongoAdapter, MysqlAdapter, PostgresAdapter } from '@tylix/orm'
+import { NOTIFY_CHANNEL, createListener } from './listen.js'
 import { createMemoryStore } from './memory.js'
 
 // Keeps values in the app's own database (table tylix_store), so every
 // process and server using that database shares them, with nothing new to
-// run. Messages go through table tylix_events, which subscribers poll
-// (every 250ms by default). For heavy traffic use Redis.
+// run. Messages go through table tylix_events. On PostgreSQL its subscribers
+// are told about new rows (listen.js); on other databases they poll the
+// table, every 250ms by default. For heavy traffic use Redis.
 //
 // Tables are created on first use. On MongoDB values work, messages don't
 // (use Redis).
@@ -16,6 +18,10 @@ import { createMemoryStore } from './memory.js'
 const STORE = 'tylix_store'
 const EVENTS = 'tylix_events'
 const EVENT_TTL_MS = 60_000
+// How often the table is read while notifications arrive: for messages of a
+// server that sends none (an older version, during a deploy).
+const BACKUP_POLL_MS = 5000
+const POLL_ROWS = 500
 // Expired values are deleted at most this often per process, after a
 // write, in the background. Without it, keys nobody reads again (a rate
 // limit's window for one IP, an expired session) would stay forever.
@@ -57,7 +63,7 @@ async function ensureIndex(db, dialect, q, { table, name, column }) {
 }
 
 function dialectOf(adapter) {
-  if (adapter instanceof PostgresAdapter) return 'postgres'
+  if (adapter instanceof PostgresAdapter) return 'postgres' // CockroachDB too
   if (adapter instanceof MysqlAdapter) return 'mysql'
   if (adapter instanceof MongoAdapter) return 'mongo'
   return 'sqlite'
@@ -65,7 +71,10 @@ function dialectOf(adapter) {
 
 const rowExpired = (row) => row.expires_at !== null && row.expires_at !== undefined && Number(row.expires_at) <= Date.now()
 
-export function createDatabaseStore({ adapter: given, pollMs = 250, sweepMs = SWEEP_EVERY_MS } = {}) {
+// CockroachDB speaks PostgreSQL's protocol but has no LISTEN/NOTIFY.
+const canNotify = (adapter) => adapter instanceof PostgresAdapter && adapter.dialect === 'postgres'
+
+export function createDatabaseStore({ adapter: given, pollMs = 250, backupPollMs = BACKUP_POLL_MS, sweepMs = SWEEP_EVERY_MS, listener: listenerOptions } = {}) {
   const adapter = () => given ?? ConnectionManager.getAdapter()
   let ready = null
   const q = (name) => adapter().quoteIdentifier(name)
@@ -162,7 +171,24 @@ export function createDatabaseStore({ adapter: given, pollMs = 250, sweepMs = SW
 
   const subscriptions = new Map() // channel -> Set(listener)
   let poller = null
+  let listener = null
   let lastId = null
+  // Ids of the newest messages delivered. Two messages can commit in the
+  // other order than their ids, so one below lastId may still be new.
+  const delivered = new Set()
+
+  function deliver(row) {
+    const id = Number(row.id)
+    if (delivered.has(id)) return
+    delivered.add(id)
+    if (delivered.size > 2 * POLL_ROWS) delivered.delete(delivered.values().next().value)
+    const listeners = subscriptions.get(row.channel)
+    if (!listeners) return
+    const message = JSON.parse(row.message)
+    for (const listener of listeners) listener(message)
+  }
+
+  const eventColumns = () => `SELECT ${q('id')}, ${q('channel')}, ${q('message')} FROM ${q(EVENTS)}`
 
   async function poll() {
     const db = adapter()
@@ -171,14 +197,73 @@ export function createDatabaseStore({ adapter: given, pollMs = 250, sweepMs = SW
       lastId = Number(row?.last ?? 0)
       return
     }
-    const rows = await db.all(`SELECT ${q('id')}, ${q('channel')}, ${q('message')} FROM ${q(EVENTS)} WHERE ${q('id')} > ? ORDER BY ${q('id')} LIMIT 500`, [lastId])
-    for (const row of rows) {
-      lastId = Number(row.id)
-      const listeners = subscriptions.get(row.channel)
-      if (!listeners) continue
-      const message = JSON.parse(row.message)
-      for (const listener of listeners) listener(message)
+    let rows
+    do {
+      rows = await db.all(`${eventColumns()} WHERE ${q('id')} > ? ORDER BY ${q('id')} LIMIT ${POLL_ROWS}`, [lastId])
+      for (const row of rows) {
+        lastId = Number(row.id)
+        deliver(row)
+      }
+    } while (rows.length === POLL_ROWS)
+  }
+
+  // One read at a time; a message announced during one gets another.
+  const late = new Set()
+  let reading = false
+  let readAgain = false
+  async function read() {
+    if (reading) {
+      readAgain = true
+      return
     }
+    reading = true
+    try {
+      do {
+        readAgain = false
+        await poll()
+        for (const id of late) {
+          late.delete(id)
+          const row = await adapter().get(`${eventColumns()} WHERE ${q('id')} = ?`, [id])
+          if (row) deliver(row)
+        }
+      } while (readAgain)
+    } catch {
+      // the database is briefly unavailable: try again next tick
+    } finally {
+      reading = false
+    }
+  }
+
+  function pollEvery(ms) {
+    clearInterval(poller)
+    poller = setInterval(read, ms)
+    poller.unref()
+  }
+
+  // The first subscribe() of the process: from the newest message on.
+  let starting = null
+  async function startReading() {
+    await poll()
+    pollEvery(pollMs)
+    if (!canNotify(adapter())) return
+    listener = createListener({
+      ...listenerOptions,
+      adapter,
+      wake,
+      up(arriving) {
+        pollEvery(arriving ? backupPollMs : pollMs)
+        void read() // whatever came in between
+      },
+    })
+    void listener.start()
+  }
+
+  function wake(id) {
+    if (id <= lastId) {
+      if (delivered.has(id)) return
+      late.add(id)
+    }
+    void read()
   }
 
   const store = {
@@ -258,38 +343,38 @@ export function createDatabaseStore({ adapter: given, pollMs = 250, sweepMs = SW
       await setup()
       const db = adapter()
       if (dialectOf(db) === 'mongo') throw new Error('The database store cannot send messages on MongoDB. Use STORE_DRIVER=redis.')
-      await db.run(`INSERT INTO ${q(EVENTS)} (${q('channel')}, ${q('message')}, ${q('created_at')}) VALUES (?, ?, ?)`, [channel, JSON.stringify(message), Date.now()])
+      const insert = `INSERT INTO ${q(EVENTS)} (${q('channel')}, ${q('message')}, ${q('created_at')}) VALUES (?, ?, ?)`
+      const params = [channel, JSON.stringify(message), Date.now()]
+      // Sent when the row is committed, with it or not at all.
+      if (canNotify(db)) await db.get(`WITH added AS (${insert} RETURNING ${q('id')}) SELECT pg_notify('${NOTIFY_CHANNEL}', CAST(${q('id')} AS TEXT)) AS sent FROM added`, params)
+      else await db.run(insert, params)
       if (++published % 100 === 0) await prune()
     },
-    async subscribe(channel, listener) {
+    async subscribe(channel, onMessage) {
       await setup()
       if (dialectOf(adapter()) === 'mongo') throw new Error('The database store cannot receive messages on MongoDB. Use STORE_DRIVER=redis.')
       if (!subscriptions.has(channel)) subscriptions.set(channel, new Set())
-      subscriptions.get(channel).add(listener)
-      if (!poller) {
-        await poll() // start from the newest message: only new ones arrive
-        let polling = false
-        poller = setInterval(async () => {
-          if (polling) return
-          polling = true
-          try {
-            await poll()
-          } catch {
-            // the database is briefly unavailable: try again next tick
-          } finally {
-            polling = false
-          }
-        }, pollMs)
-        poller.unref()
+      subscriptions.get(channel).add(onMessage)
+      starting ??= startReading()
+      try {
+        await starting
+      } catch (err) {
+        starting = null // the next subscribe() tries again
+        subscriptions.get(channel).delete(onMessage)
+        throw err
       }
       return async () => {
-        subscriptions.get(channel)?.delete(listener)
+        subscriptions.get(channel)?.delete(onMessage)
       }
     },
     async close() {
       await sweeping
       clearInterval(poller)
       poller = null
+      starting = null
+      lastId = null
+      await listener?.close()
+      listener = null
       subscriptions.clear()
     },
   }

@@ -11,7 +11,7 @@ export interface RenderOptions {
   props?: Record<string, unknown>
   /** The error status the server chose for this request; read it with the error hook. */
   error?: HttpErrorInfo | null
-  /** Render passes at most; each pass can load more data. Default 4. */
+  /** Render passes at most; each pass can load more data. Default 10. */
   maxPasses?: number
 }
 

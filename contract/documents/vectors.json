@@ -496,6 +496,48 @@
       },
       "size": 7778,
       "sha256": "68c36f348434dcb22c7ac00f349e209e290d16e567cf4e3b545efc93b8cc5f49"
+    },
+    {
+      "id": "xlsx.protected",
+      "doc": {
+        "compress": false,
+        "created": "2026-01-02T03:04:05Z",
+        "modified": "2026-01-02T03:04:05Z",
+        "sheets": [
+          {
+            "name": "Prices",
+            "columns": [
+              {
+                "header": "Item",
+                "key": "name"
+              },
+              {
+                "header": "Price",
+                "key": "price",
+                "locked": false
+              }
+            ],
+            "rows": [
+              {
+                "name": "Oak table",
+                "price": 1200
+              }
+            ],
+            "comments": {
+              "A1": "Set by the warehouse",
+              "B2": "Yours to change"
+            },
+            "protect": {
+              "allow": [
+                "sort",
+                "formatCells"
+              ]
+            }
+          }
+        ]
+      },
+      "size": 10306,
+      "sha256": "e33b6743a773d1b7a6860f2d870cf788baa71dd2587f72e36b241054e3277246"
     }
   ],
   "csv": {

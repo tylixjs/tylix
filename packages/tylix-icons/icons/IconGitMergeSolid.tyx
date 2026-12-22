@@ -1,0 +1,9 @@
+component IconGitMergeSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M5.25 9.7q-3-.35-3-3.7 0-3.75 3.75-3.75T9.75 6q0 3.34-2.97 3.7.22 2.97 2.39 5.13 2.16 2.17 5.13 2.4.36-2.98 3.7-2.98 3.75 0 3.75 3.75T18 21.75q-3.37 0-3.71-3.02-3.58-.23-6.18-2.84-.79-.78-1.36-1.66V21a.75.75 0 0 1-.75.75.75.75 0 0 1-.75-.75z"/>
+  </svg>

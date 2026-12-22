@@ -1,0 +1,9 @@
+component IconMailSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M19 4.75H5Q2.75 4.75 2.75 7v10q0 2.25 2.25 2.25h14q2.25 0 2.25-2.25V7q0-2.25-2.25-2.25m-7 7.28L4.47 5.92a.75.75 0 0 0-1.05.1.8.8 0 0 0-.17.56.8.8 0 0 0 .28.5l8 6.5a.75.75 0 0 0 .94 0l8-6.5a.75.75 0 0 0 .11-1.05.8.8 0 0 0-.5-.28.8.8 0 0 0-.55.17z"/>
+  </svg>

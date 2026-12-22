@@ -1,0 +1,9 @@
+component IconRewindSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="m21.54 19.6-9-7a.75.75 0 0 1-.13-1.06l.13-.13 9-7a.8.8 0 0 1 .55-.15.8.8 0 0 1 .5.28 1 1 0 0 1 .16.46v14a.75.75 0 0 1-.75.75 1 1 0 0 1-.46-.16m-11 0-9-7a.75.75 0 0 1-.13-1.06l.13-.13 9-7a.75.75 0 0 1 1.05.13 1 1 0 0 1 .16.46v14a.75.75 0 0 1-.75.75 1 1 0 0 1-.46-.16"/>
+  </svg>

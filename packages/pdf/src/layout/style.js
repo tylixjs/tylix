@@ -61,7 +61,7 @@ export function pageSize(size = 'A4', orientation) {
 // Text properties that children inherit.
 export const TEXT_PROPS = [
   'font', 'size', 'bold', 'italic', 'color', 'lineHeight', 'align', 'characterSpacing', 'underline', 'strike',
-  'decorationColor', 'background', 'link', 'opacity', 'baseline',
+  'decorationColor', 'background', 'link', 'opacity', 'baseline', 'direction',
 ]
 
 export const DEFAULT_STYLE = {
@@ -69,7 +69,7 @@ export const DEFAULT_STYLE = {
   size: 10.5,
   color: '#111827',
   lineHeight: 1.4,
-  align: 'left',
+  align: 'start',
 }
 
 // Built-in named styles; documents can override or add to them.

@@ -532,7 +532,7 @@ class TemplateParser {
       throw markAt(new Error('{{@html}} needs an expression: {{@html content}}'), start, end + 2 - start)
     }
     this.pos = end + 2
-    return { ...RawHtmlNode(this.parseExpr(raw, exprStart)), line }
+    return { ...RawHtmlNode(this.parseExpr(raw, exprStart)), line, start, end: end + 2 }
   }
 
   // {{#try}}…{{#catch error, retry}}…{{/try}}; the {{#catch}} part and its

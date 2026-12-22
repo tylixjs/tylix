@@ -256,6 +256,114 @@ describe('tylix tinker', { concurrency: 3 }, () => {
     assert.match(result.out, /\[ 3, 0 \]/, result.all)
   })
 
+  test('describe(), indexes(), relations(), observers() and help(Model)', async () => {
+    const app = await makeApp({
+      'app/models/User.js': "import { Model, hasMany } from '@tylix/orm'\nimport { Post } from './Post.js'\nexport class User extends Model { static table = 'users'; static relations = { posts: hasMany(() => Post, 'user_id') }; static observers = [class Welcome { created() {} }] }\n",
+    })
+    const result = await run(app, "await describe('posts'); await indexes(Post); relations(User); observers(User); relations(Post); await help('Post'); await help('request'); await help('nope'); globals()")
+    assert.equal(result.code, 0, result.all)
+    assert.match(result.out, /column +type +nullable +default +key/)
+    assert.match(result.out, /title +varchar\(100\) +yes/)
+    assert.match(result.out, /primary key +id +primary/)
+    assert.match(result.out, /posts +hasMany Post \(user_id\)/)
+    assert.match(result.out, /Welcome +created/)
+    assert.match(result.out, /Post declares no relations/)
+    assert.match(result.out, /table: +posts/)
+    assert.match(result.out, /request\(method, path/)
+    assert.match(result.out, /No help for "nope"\. Topics: request, db/)
+    assert.match(result.out, /Models:\n {2}Post, User/)
+    assert.match((await run(app, "describe('nope')")).err, /There is no table "nope"\. Tables: .*posts/)
+  })
+
+  test('show() and exportRows()', async () => {
+    const app = await makeApp()
+    const shown = await run(app, 'await show(Post); await show(Post.find(1)); await show(Post.paginate({ limit: 2 })); await show([])')
+    assert.match(shown.out, /^id +title +status\n─+ +─+ +─+\n 1 +One +draft\n/)
+    assert.match(shown.out, /\ntitle +One\n/)
+    assert.match(shown.out, /Page 1 of 2, 3 rows in all\n\(no rows\)$/)
+
+    await run(app, `Post.create({ title: '=HYPERLINK(1)', status: 'a, "b"' })`)
+    // Reading only: allowed in a read-only session.
+    const saved = await run(app, "await exportRows(Post, 'out/posts.csv'); await exportRows(Post.where('status', 'draft'), 'out/drafts.json'); await exportRows(Post, 'out/posts.xlsx')", ['--read-only'])
+    assert.equal(saved.code, 0, saved.all)
+    assert.match(saved.out, /✔ out\/posts\.csv: 4 rows\n✔ out\/drafts\.json: 2 rows\n✔ out\/posts\.xlsx: 4 rows/)
+    const read = (file) => fs.readFileSync(path.join(app.dir, file))
+    assert.equal(read('out/posts.csv').toString(), `id,title,status\r\n1,One,draft\r\n2,Two,draft\r\n3,Three,live\r\n4,'=HYPERLINK(1),"a, ""b"""\r\n`)
+    assert.deepEqual(JSON.parse(read('out/drafts.json')).map((r) => r.title), ['One', 'Two'])
+    assert.equal(read('out/posts.xlsx').subarray(0, 2).toString(), 'PK')
+    assert.deepEqual(fs.readdirSync(path.join(app.dir, 'out')).sort(), ['drafts.json', 'posts.csv', 'posts.xlsx'])
+
+    assert.match((await run(app, "exportRows(Post, 'out/posts.csv')")).err, /exists already/)
+    assert.equal((await run(app, "exportRows(Post, 'out/posts.csv', { overwrite: true })")).code, 0)
+    fs.symlinkSync(root, path.join(app.dir, 'linked'))
+    for (const file of ['../posts.csv', '/tmp/posts.csv', 'linked/posts.csv']) assert.match((await run(app, `exportRows(Post, ${JSON.stringify(file)})`)).err, /only writes inside the app's folder/, file)
+    assert.match((await run(app, "exportRows(Post, 'posts.txt')")).err, /writes \.csv, \.json and \.xlsx/)
+  })
+
+  test('jobs(), retryJob(), forgetJob(), schedule(), app() and diagnostics()', async () => {
+    const app = await makeApp({
+      'app/jobs/SendMail.js': 'export const SendMail = { async handle() {} }\n',
+      'app/schedule.js': "export async function schedule(s) { s.every('5m', async function cleanUp() {}); s.daily('03:05', () => {}) }\n",
+    })
+    const state = await run(app, 'await diagnostics(); await app()')
+    assert.match(state.out, /⚠ pending migrations/, state.all)
+    assert.match(state.out, /✔ API +\d+ routes/)
+    assert.match(state.out, /name: 'Shop'[\s\S]*backend: 'Node'/)
+    const made = await run(
+      app,
+      `await db.run('CREATE TABLE jobs (id INTEGER PRIMARY KEY, job TEXT, payload TEXT, status TEXT, attempts INTEGER, error TEXT, available_at TEXT, created_at TEXT, updated_at TEXT)')
+       for (const status of ['failed', 'failed', 'pending']) {
+         const job = await dispatch('SendMail', { to: 1 })
+         if (status === 'failed') await db.run('UPDATE jobs SET status = ?, error = ? WHERE id = ?', [status, 'refused\\nstack', job.id])
+       }
+       await jobs(); await failedJobs(); await retryJob(1, 3); await forgetJob(2); await forgetJob(1); await schedule()
+       return db.all('SELECT id, status FROM jobs')`,
+    )
+    assert.match(made.out, / 3 +SendMail +pending +0 +Node \(app\/jobs\)/, made.all)
+    assert.match(made.out, / 2 +SendMail +failed .* refused\n/)
+    assert.match(made.out, /✔ Job #1 is back on the queue\.\nJob #3 is not a failed job\.\n✔ Job #2 is deleted\.\nJob #1 is not a failed job\./)
+    assert.match(made.out, /cleanUp +every 5m +Node\ntask 2 +daily 03:05 +\d{4}-\d\d-\d\d 03:05 +Node/)
+    assert.match(made.out, /status: 'pending'[\s\S]*status: 'pending'/)
+    for (const code of ['retryJob(1)', 'forgetJob(1)']) assert.match((await run(app, code, ['--read-only'])).err, /refused: this session is read-only/)
+  })
+
+  test('--file runs a script with the same names in scope', async () => {
+    const app = await makeApp({
+      'scripts/titles.js': "#!/usr/bin/env node\nconst { join } = await import('./join.js')\nconst rows = await Post.all()\nreturn join(rows.map((r) => r.title))\n",
+      'scripts/join.js': "export const join = (list) => list.join('+')\n",
+      'scripts/typed.ts': 'const count: number = await Post.count()\nreturn count as number\n',
+      'scripts/fails.js': "await Post.count()\n\nthrow new Error('line three')\n",
+      'scripts/imports.js': "const a = 1\nimport fs from 'node:fs'\n",
+      'scripts/deletes.js': 'await Post.delete(1)\n',
+    })
+    const file = (name, args = [], env) => tinker(app, ['--file', `scripts/${name}`, ...args], env)
+    assert.equal((await file('titles.js')).out, "'One+Two+Three'")
+    assert.equal((await file('typed.ts')).out, '3')
+    const fails = await file('fails.js')
+    assert.deepEqual([fails.code, fails.err], [1, 'scripts/fails.js:3: line three'])
+    assert.match((await file('imports.js')).err, /scripts\/imports\.js:2: a Tinker script has no import or export lines/)
+    assert.match((await file('missing.js')).err, /There is no file scripts\/missing\.js/)
+    // The same rules as --eval.
+    assert.match((await file('deletes.js', [], PRODUCTION)).err, /This is the production database/)
+    assert.match((await file('deletes.js', ['--production'], PRODUCTION)).err, /readonly|read-only/)
+    assert.match((await file('deletes.js', ['--production', '--write'], PRODUCTION)).err, /About to DELETE 1 row/)
+    assert.deepEqual(await app.titles(), ALL)
+    assert.equal((await file('deletes.js', ['--production', '--write', '--yes'], PRODUCTION)).code, 0)
+    assert.deepEqual(await app.titles(), ['Two', 'Three'])
+    assert.match((await tinker(app, ['--file', 'a.js', '--eval', '1'])).err, /Choose one: --eval or --file/)
+  })
+
+  test('production: a request made as a user is logged with who ran it', async () => {
+    const app = await makeApp()
+    const result = await run(app, "return [(await request('GET', '/api/posts?q=secret', { as: 7 })).status, (await request('GET', '/api/posts')).status]", ['--production'], PRODUCTION)
+    const lines = result.all.split('\n').filter((line) => line.includes('Tinker request as a user'))
+    assert.equal(lines.length, 1, result.all)
+    assert.match(lines[0], /operator/)
+    assert.match(lines[0], /\/api\/posts/)
+    assert.doesNotMatch(lines[0], /secret/)
+    assert.doesNotMatch((await run(app, "await request('GET', '/api/posts', { as: 7 })")).all, /Tinker request as a user/)
+  })
+
   test('doctor knows whether the history file is ignored', async () => {
     const dir = fs.mkdtempSync(path.join(root, 'ignore-'))
     assert.equal(await historyIgnored(dir), null)

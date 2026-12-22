@@ -1,6 +1,6 @@
 // @tylix/pdf: PDF documents for any JavaScript runtime.
 
-export { createPdf, renderPdf, PdfDocument, downloadHeaders } from './PdfDocument.js'
+export { createPdf, renderPdf, mergePdfs, PdfDocument, downloadHeaders } from './PdfDocument.js'
 export { Painter } from './graphics/Painter.js'
 export { PAGE_SIZES } from './layout/style.js'
 export { qrMatrix } from './barcode/qr.js'

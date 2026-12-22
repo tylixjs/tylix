@@ -11,7 +11,7 @@ import {
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { Server } from '@tylix/core'
+import { Server, startDraining } from '@tylix/core'
 import { createApp } from '../server/createApp.js'
 import { backendDriver } from '../server/backends/index.js'
 
@@ -24,7 +24,6 @@ const DRIVER_LABELS = {
   mongodb: 'MongoDB',
 }
 
-const SHUTDOWN_TIMEOUT_MS = 10_000
 const RESTART_WINDOW_MS = 60_000
 
 // How many processes to run: --workers, else WORKERS (config.server.workers).
@@ -76,7 +75,7 @@ function runPrimary(count, config) {
     setTimeout(() => {
       console.error('Shutdown timed out, exiting.')
       process.exit(1)
-    }, SHUTDOWN_TIMEOUT_MS + 5_000).unref()
+    }, config.server.shutdownDelayMs + config.server.shutdownTimeoutMs + 5_000).unref()
   }
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => shutdown(signal))
 }
@@ -144,6 +143,9 @@ export async function start({ port, workers } = {}) {
     debug: app.config.app.debug,
     maxBodyBytes: settings.maxBodyBytes,
     keepAliveTimeoutMs: settings.keepAliveTimeoutMs,
+    maxHeaderBytes: settings.maxHeaderBytes,
+    maxInFlight: settings.maxInFlight,
+    shedLoopDelayMs: settings.shedLoopDelayMs,
     // Workers must all use the shared port, never move to another.
     autoPort: cluster.isPrimary ? settings.autoPort : false,
     maxPortAttempts: settings.portAttempts,
@@ -152,6 +154,9 @@ export async function start({ port, workers } = {}) {
     cspMode: settings.csp.mode,
     csp: settings.csp.policy,
     cspStrict: settings.csp.strict,
+    cspTrustedTypes: settings.csp.trustedTypes,
+    hsts: settings.hsts,
+    resourcePolicy: settings.resourcePolicy,
     // "tylix off" / "tylix on": storage/framework/maintenance.json.
     maintenance: baseDir,
     ...app.serverOptions,
@@ -175,22 +180,30 @@ export async function start({ port, workers } = {}) {
     console.log()
   })
 
-  // Stop accepting connections, let running requests finish, then exit.
-  // A second signal, or the timeout, exits immediately.
+  // /ready answers 503 from now on. After SHUTDOWN_DELAY_MS (the time a load
+  // balancer needs to notice): stop accepting connections, let running
+  // requests finish, then exit. A second signal, or the timeout
+  // (SHUTDOWN_TIMEOUT_MS), exits immediately.
   let closing = false
   const shutdown = (signal) => {
     if (closing) process.exit(1)
     closing = true
     if (cluster.isPrimary) console.log(`\nReceived ${signal}, finishing open requests...`)
 
-    httpServer.close(() => process.exit(0))
-    // Keep-alive connections with no request in flight would hold close() open.
-    httpServer.closeIdleConnections?.()
+    startDraining()
 
-    setTimeout(() => {
-      console.error('Shutdown timed out, exiting.')
-      process.exit(1)
-    }, SHUTDOWN_TIMEOUT_MS).unref()
+    const stop = () => {
+      httpServer.close(() => process.exit(0))
+      // Keep-alive connections with no request in flight would hold close() open.
+      httpServer.closeIdleConnections?.()
+
+      setTimeout(() => {
+        console.error('Shutdown timed out, exiting.')
+        process.exit(1)
+      }, settings.shutdownTimeoutMs).unref()
+    }
+    if (settings.shutdownDelayMs > 0) setTimeout(stop, settings.shutdownDelayMs)
+    else stop()
   }
 
   for (const signal of ['SIGINT', 'SIGTERM']) {

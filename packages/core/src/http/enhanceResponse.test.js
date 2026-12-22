@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import { enhanceResponse } from "./enhanceResponse.js";
 
 function createMockResponse() {
@@ -63,4 +64,69 @@ test("download() renders documents with toBuffer() and can show inline", async (
   assert.equal(res.headers["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   assert.match(res.headers["Content-Disposition"], /^inline; filename="orders.xlsx"/);
   assert.deepEqual([...res.body], [1, 2, 3]);
+});
+
+test("download() streams an async iterable without a length", async () => {
+  let closed = false;
+  async function* pieces() {
+    try {
+      yield "one,";
+      yield new TextEncoder().encode("two");
+    } finally {
+      closed = true;
+    }
+  }
+  const server = http.createServer(async (req, res) => {
+    enhanceResponse(res);
+    if (req.url === "/fails") {
+      const failing = (async function* () {
+        throw new Error("no such table");
+      })();
+      await res.download(failing, "x.csv").catch((error) => res.status(500).json({ error: error.message }));
+      return;
+    }
+    if (req.url === "/web") return void (await res.download(new Blob(["web"]).stream(), "x.txt"));
+    await res.download(pieces(), "rows.csv");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const ok = await fetch(`${base}/`);
+    assert.equal(ok.headers.get("content-length"), null);
+    assert.equal(ok.headers.get("content-type"), "text/csv; charset=utf-8");
+    assert.equal(await ok.text(), "one,two");
+    assert.equal(closed, true);
+
+    const head = await fetch(`${base}/`, { method: "HEAD" });
+    assert.match(head.headers.get("content-disposition"), /rows\.csv/);
+    assert.equal(await (await fetch(`${base}/web`)).text(), "web");
+
+    // A stream that fails at once can still be answered with an error.
+    const failed = await fetch(`${base}/fails`);
+    assert.equal(failed.status, 500);
+    assert.equal(failed.headers.get("content-disposition"), null);
+    assert.deepEqual(await failed.json(), { error: "no such table" });
+  } finally {
+    server.close();
+  }
+});
+
+test("download() ends its source when the visitor leaves", async () => {
+  let ended;
+  const over = new Promise((resolve) => (ended = resolve));
+  async function* endless() {
+    try {
+      for (;;) yield Buffer.alloc(64 * 1024);
+    } finally {
+      ended(true);
+    }
+  }
+  const server = http.createServer((req, res) => void enhanceResponse(res).download(endless(), "big.bin"));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const controller = new AbortController();
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/`, { signal: controller.signal });
+  await res.body.getReader().read();
+  controller.abort();
+  assert.equal(await over, true);
+  server.close();
 });

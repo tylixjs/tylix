@@ -5,6 +5,7 @@
 // backend's own unit tests.
 //
 //   node scripts/auth-vectors.mjs          rewrite the file
+//   node scripts/auth-vectors.mjs --add    make only the sections it lacks
 //   node scripts/auth-vectors.mjs --check  fail if the JS code no longer
 //                                          accepts the committed vectors
 //   cargo run -q --example emit_vectors --manifest-path crates/Cargo.toml \
@@ -21,7 +22,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createHmac as nodeHmac, scrypt as scryptCb } from 'node:crypto'
+import nodeCrypto, { createHmac as nodeHmac, scrypt as scryptCb } from 'node:crypto'
 import { promisify } from 'node:util'
 import { hashPassword, verifyPassword } from '../packages/auth/src/password/hashPassword.js'
 import { createTokenSigner } from '../packages/auth/src/token/jwt.js'
@@ -31,6 +32,9 @@ import { createSealer } from '../packages/auth/src/core/seal.js'
 import { signToken } from '../packages/auth/src/token/signToken.js'
 import { verifyAccessToken } from '../packages/auth/src/tylix/accessTokens.js'
 import { base32Decode, base32Encode, generateTotp, totpUri, verifyTotp, verifyRecoveryCode } from '../packages/auth/src/mfa/totp.js'
+import { verifyPasskeyLogin, verifyPasskeyRegistration } from '../packages/auth/src/mfa/passkeys.js'
+import { verifyIdToken } from '../packages/auth/src/oauth/idToken.js'
+import { Authenticator } from '../contract/auth/authenticator.mjs'
 
 const scrypt = promisify(scryptCb)
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -40,6 +44,123 @@ const hex = (bytes) => Buffer.from(bytes).toString('hex')
 // Fixed, obviously fake secrets (48 characters, like `openssl rand -base64 36`).
 const SECRET_A = 'tylix-contract-secret-A-0123456789abcdefghijklmn'
 const SECRET_B = 'tylix-contract-secret-B-0123456789abcdefghijklmn'
+
+// Passkeys: what a device answers, and what the server must make of it.
+function passkeyVectors() {
+  const rpId = 'example.test'
+  const origin = 'https://example.test'
+  const expected = { challenge: base64urlEncode(nodeCrypto.randomBytes(32)), rpId, origins: [origin] }
+  const create = { rp: { id: rpId }, user: { id: 'NDI' }, challenge: expected.challenge }
+  const get = { rpId, challenge: expected.challenge }
+  const registrations = []
+  const logins = []
+  const edit = (response, change) => {
+    const copy = structuredClone(response)
+    change(copy.response, copy)
+    return copy
+  }
+  const flip = (text) => {
+    const bytes = Buffer.from(text, 'base64url')
+    bytes[bytes.length - 1] ^= 1
+    return bytes.toString('base64url')
+  }
+  for (const alg of ['ES256', 'RS256']) {
+    const device = new Authenticator({ origin, alg, counts: true })
+    const made = device.create(create)
+    const data = Buffer.from(made.response.attestationObject, 'base64url')
+    const at = data.indexOf(Buffer.from(made.id, 'base64url')) + 32
+    const credential = { id: made.id, publicKey: base64urlEncode(data.subarray(at)), signCount: 1, transports: ['hybrid', 'internal'], backedUp: true }
+    registrations.push({ name: `${alg}`, response: made, expected, credential })
+    const got = device.get(get)
+    const stored = { publicKey: credential.publicKey, signCount: 1 }
+    logins.push({ name: `${alg}`, response: got, expected, stored, signCount: 2 })
+    logins.push({ name: `${alg}, signature changed`, response: edit(got, (r) => (r.signature = flip(r.signature))), expected, stored, error: 'bad_signature' })
+    logins.push({ name: `${alg}, data changed`, response: edit(got, (r) => (r.authenticatorData = flip(r.authenticatorData))), expected, stored, error: 'bad_signature' })
+    logins.push({ name: `${alg}, counter not higher`, response: got, expected, stored: { ...stored, signCount: 2 }, error: 'counter' })
+    if (alg === 'RS256') continue
+    const otherSite = { ...expected, origins: ['https://evil.test'] }
+    registrations.push(
+      { name: 'another challenge', response: made, expected: { ...expected, challenge: 'x'.repeat(43) }, error: 'challenge_mismatch' },
+      { name: 'another origin', response: made, expected: otherSite, error: 'origin_mismatch' },
+      { name: 'another rpId', response: made, expected: { ...expected, rpId: 'evil.test' }, error: 'rp_mismatch' },
+      { name: 'a login answer', response: edit(made, (r) => (r.clientDataJSON = got.response.clientDataJSON)), expected, error: 'wrong_type' },
+      { name: 'an id that is not the signed one', response: edit(made, (r, c) => (c.id = 'AAAA')), expected, error: 'malformed' },
+      { name: 'cut short', response: edit(made, (r) => (r.attestationObject = r.attestationObject.slice(0, 200))), expected, error: 'malformed' },
+      { name: 'more after it', response: edit(made, (r) => (r.attestationObject = base64urlEncode(Buffer.concat([data, Buffer.from([0])])))), expected, error: 'malformed' },
+      { name: 'not base64url', response: edit(made, (r) => (r.attestationObject = 'a+b=')), expected, error: 'malformed' },
+      { name: 'a key type nobody asked for', response: edit(made, (r) => (r.attestationObject = base64urlEncode(Buffer.concat([data.subarray(0, at + 4), Buffer.from([0x27]), data.subarray(at + 5)])))), expected, error: 'unsupported_key' },
+      { name: 'nothing', response: {}, expected, error: 'malformed' },
+    )
+    logins.push(
+      { name: 'another challenge', response: got, expected: { ...expected, challenge: 'x'.repeat(43) }, stored, error: 'challenge_mismatch' },
+      { name: 'another origin', response: got, expected: otherSite, stored, error: 'origin_mismatch' },
+      { name: 'another rpId', response: got, expected: { ...expected, rpId: 'evil.test' }, stored, error: 'rp_mismatch' },
+      { name: 'a registration answer', response: edit(got, (r) => (r.clientDataJSON = made.response.clientDataJSON)), expected, stored, error: 'wrong_type' },
+      { name: 'not a DER signature', response: edit(got, (r) => (r.signature = base64urlEncode(new Uint8Array(64)))), expected, stored, error: 'bad_signature' },
+    )
+    // The person wasn't checked (no fingerprint, face or PIN).
+    const careless = new Authenticator({ origin, verified: false })
+    registrations.push({ name: 'user not verified', response: careless.create(create), expected, error: 'user_not_verified' })
+    logins.push({ name: 'user not verified', response: careless.get(get), expected, stored, error: 'user_not_verified' })
+    // In another site's frame.
+    const framed = JSON.parse(Buffer.from(got.response.clientDataJSON, 'base64url').toString())
+    logins.push({ name: 'in a frame', response: edit(got, (r) => (r.clientDataJSON = base64urlEncode(JSON.stringify({ ...framed, crossOrigin: true })))), expected, stored, error: 'origin_mismatch' })
+    // Synced passkeys never count.
+    const synced = new Authenticator({ origin })
+    const s = synced.create(create)
+    const sData = Buffer.from(s.response.attestationObject, 'base64url')
+    logins.push({ name: 'no counter', response: synced.get(get), expected, stored: { publicKey: base64urlEncode(sData.subarray(sData.indexOf(Buffer.from(s.id, 'base64url')) + 32)), signCount: 0 }, signCount: 0 })
+  }
+  return { registrations, logins }
+}
+
+// ID tokens: `now` is fixed, so they never expire.
+function idTokenVectors() {
+  const rsa = nodeCrypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const ec = nodeCrypto.generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const stranger = nodeCrypto.generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const keys = [
+    { ...rsa.publicKey.export({ format: 'jwk' }), kid: 'rsa-1', use: 'sig', alg: 'RS256' },
+    { ...ec.publicKey.export({ format: 'jwk' }), kid: 'ec-1', use: 'sig' },
+  ]
+  const now = 1_800_000_000
+  const expected = { issuer: 'https://id.example.test', clientId: 'client-1', nonce: 'nonce-1', now }
+  const claims = { iss: expected.issuer, aud: expected.clientId, sub: 'user-1', nonce: expected.nonce, iat: now - 5, exp: now + 300, email: 'ada@example.test', email_verified: true, name: 'Ada' }
+  const sign = (header, body, key) => {
+    const input = `${base64urlEncode(JSON.stringify(header))}.${base64urlEncode(JSON.stringify(body))}`
+    return `${input}.${nodeCrypto.sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`
+  }
+  const es = (more = {}, header = {}) => sign({ alg: 'ES256', kid: 'ec-1', typ: 'JWT', ...header }, { ...claims, ...more }, ec.privateKey)
+  const good = es()
+  const [h, p, s] = good.split('.')
+  const hs = `${base64urlEncode(JSON.stringify({ alg: 'HS256', kid: 'ec-1' }))}.${p}`
+  const cases = [
+    { name: 'ES256', token: good, claims },
+    { name: 'RS256', token: sign({ alg: 'RS256', kid: 'rsa-1' }, claims, rsa.privateKey), claims },
+    { name: 'no kid, one key of its kind', token: es({}, { kid: undefined }), claims },
+    { name: 'aud as a list with azp', token: es({ aud: ['client-1', 'client-2'], azp: 'client-1' }), claims: { ...claims, aud: ['client-1', 'client-2'], azp: 'client-1' } },
+    { name: 'within the clock skew', token: es({ exp: now - 30 }), claims: { ...claims, exp: now - 30 } },
+    { name: 'expired', token: es({ exp: now - 60 }), error: 'expired' },
+    { name: 'no exp', token: es({ exp: undefined }), error: 'expired' },
+    { name: 'from the future', token: es({ iat: now + 120 }), error: 'not_yet_valid' },
+    { name: 'another issuer', token: es({ iss: 'https://evil.test' }), error: 'wrong_issuer' },
+    { name: 'for another app', token: es({ aud: 'client-2' }), error: 'wrong_audience' },
+    { name: 'a list without azp', token: es({ aud: ['client-1', 'client-2'] }), error: 'wrong_audience' },
+    { name: 'azp is another app', token: es({ azp: 'client-2' }), error: 'wrong_audience' },
+    { name: 'another nonce', token: es({ nonce: 'nonce-2' }), error: 'wrong_nonce' },
+    { name: 'no nonce', token: es({ nonce: undefined }), error: 'wrong_nonce' },
+    { name: 'no sub', token: es({ sub: undefined }), error: 'malformed' },
+    { name: 'an unknown key', token: es({}, { kid: 'ec-2' }), error: 'unknown_key' },
+    { name: "a stranger's signature", token: sign({ alg: 'ES256', kid: 'ec-1' }, claims, stranger.privateKey), error: 'bad_signature' },
+    { name: 'changed claims', token: `${h}.${base64urlEncode(JSON.stringify({ ...claims, sub: 'user-2' }))}.${s}`, error: 'bad_signature' },
+    { name: 'the key of another algorithm', token: sign({ alg: 'RS256', kid: 'ec-1' }, claims, rsa.privateKey), error: 'unknown_key' },
+    { name: 'alg none', token: `${base64urlEncode(JSON.stringify({ alg: 'none' }))}.${p}.`, error: 'unsupported_algorithm' },
+    { name: 'HS256 with the public key', token: `${hs}.${nodeHmac('sha256', JSON.stringify(keys[1])).update(hs).digest('base64url')}`, error: 'unsupported_algorithm' },
+    { name: 'critical headers', token: es({}, { crit: ['b64'] }), error: 'unsupported_algorithm' },
+    { name: 'not a token', token: 'abc', error: 'malformed' },
+  ]
+  return { keys, expected, cases }
+}
 
 async function generate() {
   const hkdf = []
@@ -262,6 +383,8 @@ async function generate() {
     base32Decoding,
     totpUris,
     recovery,
+    passkeys: passkeyVectors(),
+    idTokens: idTokenVectors(),
   }
 }
 
@@ -334,6 +457,18 @@ async function check() {
   const rfc = { '59': '94287082', '1111111109': '07081804', '1111111111': '14050471', '1234567890': '89005924', '2000000000': '69279037', '20000000000': '65353130' }
   for (const c of (v.totp ?? []).filter((t) => t.algorithm === 'SHA1' && t.digits === 8)) {
     expect(rfc[c.time / 1000] === c.code, `RFC 6238 SHA1 at ${c.time / 1000}`)
+  }
+  for (const c of v.passkeys?.registrations ?? []) {
+    const got = await verifyPasskeyRegistration(c.response, c.expected)
+    expect(same(got, c.error ? { ok: false, error: c.error } : { ok: true, credential: c.credential }), `passkey registration (${c.name}): ${JSON.stringify(got)}`)
+  }
+  for (const c of v.passkeys?.logins ?? []) {
+    const got = await verifyPasskeyLogin(c.response, { ...c.expected, ...c.stored })
+    expect(c.error ? got.error === c.error : got.ok && got.signCount === c.signCount, `passkey login (${c.name}): ${JSON.stringify(got)}`)
+  }
+  for (const c of v.idTokens?.cases ?? []) {
+    const got = await verifyIdToken(c.token, { ...v.idTokens.expected, keys: v.idTokens.keys })
+    expect(same(got, c.error ? { ok: false, error: c.error } : { ok: true, claims: c.claims }), `ID token (${c.name}): ${JSON.stringify(got)}`)
   }
   if (problems.length) {
     console.error(`✘ The JS auth code no longer matches contract/auth/vectors.json:\n  ${problems.join('\n  ')}`)
@@ -416,7 +551,9 @@ if (process.argv.includes('--verify-rust')) {
   await check()
 } else {
   await fs.mkdir(path.dirname(out), { recursive: true })
-  await fs.writeFile(out, JSON.stringify(await generate(), null, 2) + '\n')
+  // --add: keep the vectors there and only make the sections that are missing.
+  const kept = process.argv.includes('--add') ? JSON.parse(await fs.readFile(out, 'utf8')) : {}
+  await fs.writeFile(out, JSON.stringify({ ...(await generate()), ...kept }, null, 2) + '\n')
   console.log(`✔ Wrote ${path.relative(root, out)}`)
   await check()
 }

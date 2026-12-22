@@ -86,6 +86,18 @@ export class AuthGenerator {
         { overwrite: true },
       )
 
+      results.passkeyModel = await writeFile(
+        path.join(baseDir, 'app', 'models', `Passkey.${ext}`),
+        await read('passkey-model'),
+        { overwrite: true },
+      )
+
+      results.authEventModel = await writeFile(
+        path.join(baseDir, 'app', 'models', `AuthEvent.${ext}`),
+        await read('auth-event-model'),
+        { overwrite: true },
+      )
+
       results.validator = await writeFile(
         path.join(baseDir, 'app', 'validators', `AuthValidator.${ext}`),
         await read('auth-validator'),
@@ -115,27 +127,32 @@ export class AuthGenerator {
         await read('reset-password-mail'),
         { overwrite: true },
       )
+
+      results.magicLinkMail = await writeFile(
+        path.join(baseDir, 'app', 'mail', `MagicLinkMail.${ext}`),
+        await read('magic-link-mail'),
+        { overwrite: true },
+      )
+
+      results.securityNoticeMail = await writeFile(
+        path.join(baseDir, 'app', 'mail', `SecurityNoticeMail.${ext}`),
+        await read('security-notice-mail'),
+        { overwrite: true },
+      )
     }
 
     await fs.mkdir(path.join(baseDir, 'resources', 'mail'), { recursive: true })
 
-    results.verifyEmailView = await writeFile(
-      path.join(baseDir, 'resources', 'mail', 'verify-email.html'),
-      await fs.readFile(
-        path.join(TEMPLATES_DIR, 'verify-email-view.html'),
-        'utf-8',
-      ),
-      { overwrite: true },
-    )
-
-    results.resetPasswordView = await writeFile(
-      path.join(baseDir, 'resources', 'mail', 'reset-password.html'),
-      await fs.readFile(
-        path.join(TEMPLATES_DIR, 'reset-password-view.html'),
-        'utf-8',
-      ),
-      { overwrite: true },
-    )
+    const writeView = async (name) =>
+      writeFile(
+        path.join(baseDir, 'resources', 'mail', `${name}.html`),
+        await fs.readFile(path.join(TEMPLATES_DIR, `${name}-view.html`), 'utf-8'),
+        { overwrite: true },
+      )
+    results.verifyEmailView = await writeView('verify-email')
+    results.resetPasswordView = await writeView('reset-password')
+    results.magicLinkView = await writeView('magic-link')
+    results.securityNoticeView = await writeView('security-notice')
 
     // An existing migration is kept as it is: it may already have run
     // against a database, so rewriting it would be wrong too.
@@ -157,6 +174,10 @@ export class AuthGenerator {
     results.passwordResetMigration = await writeMigration('create_password_resets_table', 2000, 'password-reset-migration')
 
     results.oauthAccountMigration = await writeMigration('create_oauth_accounts_table', 3000, 'oauth-account-migration')
+
+    results.passkeyMigration = await writeMigration('create_passkeys_table', 4000, 'passkey-migration')
+
+    results.authEventMigration = await writeMigration('create_auth_events_table', 5000, 'auth-event-migration')
 
     return results
   }

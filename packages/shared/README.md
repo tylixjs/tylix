@@ -31,6 +31,20 @@ Rules: `required`, `nullable`, `isString`, `isNumber`, `isInteger`,
 same rules; the starters' login and register forms use the app's
 `AuthValidator`.
 
+## HTML from somebody else
+
+```js
+import { sanitizeHtml } from '@tylix/shared/html'
+
+sanitizeHtml('<p onclick="x()">Hi <script>…</script><b>there</b></p>')
+// <p>Hi <b>there</b></p>
+sanitizeHtml(html, { tags: ['video'], attributes: { video: ['src', 'controls'] } })
+```
+
+It parses the text and writes it again from lists of allowed tags,
+attributes and URL schemes. No DOM and no dependencies, so it also runs in
+the browser; `.tyx` templates have it (and `trusted()`) without an import.
+
 ## Settings
 
 ```js

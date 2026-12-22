@@ -43,7 +43,7 @@ function toDiagnostic(d) {
       start: { line: d.line - 1, character: d.column - 1 },
       end: { line: d.endLine - 1, character: d.endColumn - 1 },
     },
-    severity: DiagnosticSeverity.Error,
+    severity: d.severity === 'warning' ? DiagnosticSeverity.Warning : DiagnosticSeverity.Error,
     source: 'tylix',
     code: d.origin,
     message: d.message,
@@ -131,7 +131,8 @@ export function startServer(connection = createConnection(ProposedFeatures.all))
     connection.sendDiagnostics({
       uri: doc.uri,
       version,
-      diagnostics: result.diagnostics.map(toDiagnostic),
+      // (A project's own, older compiler has no `warnings`.)
+      diagnostics: [...result.diagnostics, ...(result.warnings ?? [])].map(toDiagnostic),
     })
 
     if (!typecheck && wantTypes && result.kind !== 'other' && result.kind !== 'capability' && result.diagnostics.length === 0) {

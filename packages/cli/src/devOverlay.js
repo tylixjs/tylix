@@ -349,6 +349,18 @@ export function overlayClient() {
     return lines.join('\n')
   }
 
+  // Trusted Types (CSP_TRUSTED_TYPES): the page runtime's policy, made here
+  // when the overlay shows before the runtime has run.
+  function markup(html) {
+    if (!window.trustedTypes) return html
+    try {
+      window.__tylixPolicy = window.__tylixPolicy || window.trustedTypes.createPolicy('tylix', { createHTML: String, createScript: String, createScriptURL: String })
+      return window.__tylixPolicy.createHTML(html)
+    } catch (err) {
+      return html
+    }
+  }
+
   function render() {
     if (!document.body) {
       document.addEventListener('DOMContentLoaded', render, { once: true })
@@ -367,10 +379,10 @@ export function overlayClient() {
     var e = entries[Math.min(index, entries.length - 1)]
     var cls = 'root' + (theme() ? ' dark' : '')
     if (state === 'minimized') {
-      root.innerHTML = '<style>' + CSS + '</style><div class="' + cls + '"><button class="pill" data-act="open" title="Show (Tylix dev)"><span class="dot"></span>' +
-        entries.length + (entries.length === 1 ? ' error' : ' errors') + '</button></div>'
+      root.innerHTML = markup('<style>' + CSS + '</style><div class="' + cls + '"><button class="pill" data-act="open" title="Show (Tylix dev)"><span class="dot"></span>' +
+        entries.length + (entries.length === 1 ? ' error' : ' errors') + '</button></div>')
     } else {
-      root.innerHTML = '<style>' + CSS + '</style><div class="' + cls + '"><div class="backdrop" data-act="backdrop">' +
+      root.innerHTML = markup('<style>' + CSS + '</style><div class="' + cls + '"><div class="backdrop" data-act="backdrop">' +
         '<div class="panel" role="dialog" aria-modal="true" aria-label="Error">' +
         '<div class="bar"><span class="brand"><span class="logo">' + ICON_BOLT + '</span>Tylix</span><span class="chip">Dev</span><span class="grow"></span>' +
         (entries.length > 1
@@ -381,7 +393,7 @@ export function overlayClient() {
         '<button class="icon" data-act="clear" title="Dismiss all">✕</button></div>' +
         '<div class="body">' + (e.kind === 'server' ? serverBody(e) : browserBody(e)) + '</div>' +
         '<div class="foot"><span><kbd>Esc</kbd> minimize · <kbd>←</kbd> <kbd>→</kbd> other errors</span><span>Only in development: <code>tylix dev</code>.</span></div>' +
-        '</div></div></div>'
+        '</div></div></div>')
     }
     var act = function (name, fn) {
       var nodes = root.querySelectorAll('[data-act="' + name + '"]')

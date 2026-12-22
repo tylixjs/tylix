@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import { budgetBytes, budgetReport, nativePageSizes } from '../frontend/budget.js'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -157,12 +158,14 @@ async function bundlePages(baseDir, config) {
     const plugins = await preparePlugins(baseDir, config)
     await plugins.close()
     const pwa = await createPwa(baseDir, config, { production: true })
+    const budget = budgetBytes(config)
     const settings = await pageRenderSettings(baseDir, config, { extraHead: pwa?.head ?? '' })
     const { manifest } = await buildPageBundle(baseDir, { settings, pwa })
     const count = Object.keys(manifest.files).length
     console.log(`✔ ${count} page file(s) compiled to ${BUNDLE_DIR}.`)
     const prerendered = manifest.pages.filter((page) => page.prerendered).length
     if (prerendered) console.log(`✔ ${prerendered} of ${manifest.pages.length} page route(s) prerendered: they are the same for every visitor.`)
+    for (const line of budgetReport(await nativePageSizes(path.join(baseDir, BUNDLE_DIR), manifest), budget)) console.log(line)
     return true
   } catch (err) {
     if (!(err instanceof PageBundleError)) {
@@ -275,8 +278,10 @@ async function bundleFrontend(baseDir, driver, config) {
     const plugins = await preparePlugins(baseDir, config)
     await plugins.close()
     const pwa = await createPwa(baseDir, config, { production: true })
-    const { outDir, label } = await buildFrontend(baseDir, { driver, config, extraHead: pwa?.head ?? '' })
+    const budget = budgetBytes(config)
+    const { outDir, label, pageSizes } = await buildFrontend(baseDir, { driver, config, extraHead: pwa?.head ?? '' })
     console.log(`✔ ${label} app built to ${path.relative(baseDir, outDir)}.`)
+    for (const line of budgetReport(pageSizes, budget)) console.log(line)
     return true
   } catch (err) {
     console.log(`✘ Frontend build failed: ${err.message}`)

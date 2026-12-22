@@ -1,0 +1,9 @@
+component IconToggleLeftSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M3 12q0-2.18 1.54-3.71 1.54-1.54 3.71-1.54h7.5q2.18 0 3.71 1.54Q21 9.83 21 12q0 2.18-1.54 3.71-1.53 1.54-3.71 1.54h-7.5q-2.17 0-3.71-1.54Q3 14.18 3 12m2.25 0q0 3 3 3t3-3-3-3-3 3m4.5 0q0 1.5-1.5 1.5T6.75 12t1.5-1.5 1.5 1.5"/>
+  </svg>

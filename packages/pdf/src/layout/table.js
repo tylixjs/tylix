@@ -3,19 +3,46 @@
 // optional footer, zebra striping, column spans and auto widths.
 
 import { Block, StackBlock, RowBlock } from './blocks.js'
-import { resolveWidths, nodeKind } from './build.js'
+import { resolveWidths, nodeKind, mirror } from './build.js'
 import { box, len, blockOnly } from './style.js'
 
+// Tables with more rows than this are built page by page.
+const LAZY_ROWS = 200
+
 class TableBlock extends Block {
-  constructor({ header, body, footer, width, frame, options }) {
+  // rest: { next(), count, ahead } makes the rows after `body`, for a table
+  // of many pages. They are built as pages fill up, so the rows of one page
+  // are in memory and not all of them; until then the height is estimated,
+  // always beyond the page.
+  constructor({ header, body, footer, width, frame, options, rest = null }) {
     super()
     this.header = header
     this.body = body
+    this.rest = rest?.count ? rest : null
     this.footer = footer
     this.width = width
     this.frame = frame
     this.options = options
-    this.height = [...header, ...body, ...footer].reduce((s, r) => s + r.height, 0)
+    if (this.rest) this.build(this.rest.ahead)
+    this.measure()
+  }
+
+  measure() {
+    const built = this.body.reduce((s, r) => s + r.height, 0)
+    const ends = [...this.header, ...this.footer].reduce((s, r) => s + r.height, 0)
+    this.height = built + ends + (this.rest ? (built / this.body.length) * this.rest.count : 0)
+  }
+
+  // Builds rows until they fill `height` or there are none left.
+  build(height) {
+    if (!this.rest) return
+    let built = this.body.reduce((s, r) => s + r.height, 0)
+    while (this.rest && built <= height) {
+      const row = this.rest.next()
+      this.body.push(row)
+      built += row.height
+      if (!this.rest.count) this.rest = null
+    }
   }
 
   minHeight() {
@@ -25,6 +52,10 @@ class TableBlock extends Block {
   }
 
   draw(painter, x, y) {
+    if (this.rest) {
+      this.build(Infinity)
+      this.measure()
+    }
     if (this.id) painter.doc.addDestination(this.id, painter.page, y)
     if (this.outline) painter.doc.addOutline({ ...this.outline, page: painter.page, y })
     const radius = this.options.radius
@@ -43,6 +74,7 @@ class TableBlock extends Block {
   }
 
   split(available, { fresh } = {}) {
+    this.build(available)
     const headH = this.header.reduce((s, r) => s + r.height, 0)
     let used = headH
     let count = 0
@@ -87,7 +119,7 @@ class TableBlock extends Block {
     const head = new TableBlock({ header: this.header, body: headRows, footer: [], width: this.width, frame: this.frame, options: this.options }).copyMeta(this)
     head.marginBottom = 0
     head.keepWithNext = false
-    const tail = new TableBlock({ header: repeat, body: tailRows, footer: this.footer, width: this.width, frame: this.frame, options: this.options }).copyMeta(this)
+    const tail = new TableBlock({ header: repeat, body: tailRows, footer: this.footer, width: this.width, frame: this.frame, options: this.options, rest: this.rest }).copyMeta(this)
     tail.marginTop = 0
     tail.id = tail.outline = undefined
     return [head, tail]
@@ -245,6 +277,7 @@ export function buildTable(builder, spec, width, style, vars) {
   const footStyle = { ...tableStyle, ...builder.styles.named('tableFooter'), ...(spec.footerStyle ?? {}) }
   const bodyStyle = { ...tableStyle, ...(spec.cellStyle ?? {}) }
 
+  const rtl = (spec.direction ?? style.direction) === 'rtl'
   const buildRow = (cells, rowStyle, kind, index) => {
     let col = 0
     const rowCells = []
@@ -258,7 +291,7 @@ export function buildTable(builder, spec, width, style, vars) {
       const align =
         cell.align ??
         (kind === 'header' ? colDef.headerAlign ?? colDef.align : colDef.align) ??
-        (cell.numeric || (kind === 'header' && isNumericColumn(t, col)) ? 'right' : undefined)
+        (cell.numeric || (kind === 'header' && isNumericColumn(t, col)) ? (rtl ? 'left' : 'right') : undefined)
       const cs = { ...blockOnly(rowStyle), ...(kind === 'body' && colDef.style ? colDef.style : {}) }
       if (align) cs.align = align
       const block = builder.build(cell.content, Math.max(1, w - p[1] - p[3]), cs, vars) ?? builder.paragraph('', w - p[1] - p[3], cs)
@@ -268,6 +301,7 @@ export function buildTable(builder, spec, width, style, vars) {
       rowCells.push({ block: new StackBlock([block]), x, width: w, padding: p, background, valign: cell.valign ?? spec.valign ?? colDef.valign })
       col += span
     }
+    if (rtl) mirror(rowCells, width)
     const row = new RowBlock(rowCells, { minHeight: len(spec.rowHeight) ?? 0 })
     if (spec.dontBreakRows) row.unbreakable = true
     row.drawBorders = (painter, x, y, h) => {
@@ -279,7 +313,10 @@ export function buildTable(builder, spec, width, style, vars) {
       }
       if (kind === 'footer' && borders !== 'outer') painter.line(x, y, x + width, y).stroke(headerBorderColor ?? borderColor)
       if (borders === 'grid' || borders === 'all') {
-        for (const c of rowCells.slice(1)) painter.line(x + c.x, y, x + c.x, y + h).stroke(borderColor)
+        for (const c of rowCells.slice(1)) {
+          const edge = x + c.x + (rtl ? c.width : 0)
+          painter.line(edge, y, edge, y + h).stroke(borderColor)
+        }
       }
       painter.restore()
     }
@@ -287,9 +324,21 @@ export function buildTable(builder, spec, width, style, vars) {
   }
 
   const header = t.header.map((cells) => buildRow(cells, headStyle, 'header'))
-  let body = t.body.map((cells, i) => buildRow(cells, bodyStyle, 'body', i))
+  // Only with plain cells: a heading in a cell takes its number when built.
+  const lazy = t.body.length > LAZY_ROWS && builder.doc.bodyHeight > 0 && t.body.every((cells) => cells.every((c) => typeof c.content !== 'object'))
+  let body = lazy ? [] : t.body.map((cells, i) => buildRow(cells, bodyStyle, 'body', i))
+  let index = 0
+  const rest = lazy
+    ? {
+        ahead: builder.doc.bodyHeight * 2,
+        get count() {
+          return t.body.length - index
+        },
+        next: () => buildRow(t.body[index], bodyStyle, 'body', index++),
+      }
+    : null
   const footer = t.footer.map((cells) => buildRow(cells, footStyle, 'footer'))
-  if (!body.length && spec.emptyText !== false && spec.emptyText !== null) {
+  if (!t.body.length && spec.emptyText !== false && spec.emptyText !== null) {
     body = [buildRow([{ content: { text: spec.emptyText ?? 'No data', color: '#6b7280', align: 'center' }, colSpan: t.count }], bodyStyle, 'body', 0)]
   }
 
@@ -310,6 +359,7 @@ export function buildTable(builder, spec, width, style, vars) {
     footer,
     width,
     frame,
+    rest,
     options: { repeatHeader: spec.repeatHeader, dontBreakRows: spec.dontBreakRows, radius: frame ? radius : 0 },
   })
 }

@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { checkCompiledPageSsr, checkCompiledSsr } from './doctor.js'
+import { checkCompiledPageSsr, checkCompiledSsr, pollingChannels } from './doctor.js'
 import { serverBuildHash } from '../frontend/serverRender.js'
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'frontend', 'renderWorker.js')
@@ -157,3 +157,13 @@ test('doctor checks the page render worker of a .tyx app with ssr', { skip: !pos
     assert.match(results['SSR page bundle'].fail, /missing: run "tylix build"/)
   }),
 )
+
+test('doctor suggests Redis when many workers poll the database for channel messages', () => {
+  const config = (over = {}) => ({ server: { workers: 8 }, store: { driver: 'database' }, database: { driver: 'mysql' }, ...over })
+  assert.match(pollingChannels(config(), 1), /8 workers .*STORE_DRIVER=redis/)
+  assert.match(pollingChannels(config({ server: { workers: 'auto' } }), 1, 16), /^16 workers/)
+  assert.equal(pollingChannels(config(), 0), null)
+  assert.equal(pollingChannels(config({ server: { workers: 4 } }), 1), null)
+  assert.equal(pollingChannels(config({ database: { driver: 'postgres' } }), 1), null)
+  assert.equal(pollingChannels(config({ store: { driver: 'redis' } }), 1), null)
+})

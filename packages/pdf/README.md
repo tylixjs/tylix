@@ -53,6 +53,9 @@ await pdf.save('invoice.pdf')
 - **Unicode.** Embed any TrueType font (subset to the characters you use)
   and add fallback fonts for scripts the main font lacks (CJK, Greek,
   Cyrillic…). The text stays searchable and copyable.
+- **Right to left, and complex scripts.** Arabic and Hebrew run right to
+  left with their letters joined and marks placed; Hindi, Bengali, Tamil
+  and the other scripts of India are shaped, and Thai wraps between words.
 - **Vector graphics.** SVG, `@tylix/charts`, QR codes and barcodes stay
   sharp at any zoom.
 - **HTML too.** Render the HTML from an email template or a CMS as a PDF.
@@ -303,6 +306,26 @@ createPdf({
 - **Faux bold:** a family without a bold file gets a synthesized bold.
 - **Not supported:** WOFF, and variable CFF2 fonts. Use the `.ttf`.
 
+## Arabic, Hebrew, Indic and Thai text
+
+Give the document a font that has the script. Paragraphs run as their first
+letter does, so an Arabic one starts at the right without any option:
+
+```js
+createPdf({
+  fonts: { Naskh: './fonts/NotoNaskhArabic-Regular.ttf' },
+  fallbackFonts: ['Naskh'],
+  direction: 'rtl',        // tables, columns and lists from right to left too
+  content: ['فاتورة رقم 1024', { table: { … } }],
+})
+```
+
+- `direction` is `'auto'` (the default), `'rtl'` or `'ltr'`, for the
+  document or any block. In `html`, `dir="rtl"` does the same.
+- Text aligns to `'start'` by default: left, or right in a paragraph that
+  runs right to left. `'end'` is the opposite.
+- Numbers and Latin words inside keep their own direction.
+
 ## Styles
 
 ```js
@@ -318,6 +341,36 @@ createPdf({
 
 Built-in styles: `h1`–`h6`, `small`, `muted`, `lead`, `code`, `link`,
 `caption`, `tableHeader` and `tableFooter`.
+
+## Existing PDFs
+
+Pages of other files can go before or after the content, or files can be
+joined:
+
+```js
+createPdf({ content, append: 'terms.pdf' })                               // all of its pages
+createPdf({ content, prepend: 'cover.pdf', append: { pdf: scan, pages: '1-3,5' } })
+
+const bytes = await mergePdfs(['a.pdf', { pdf: b, pages: 2 }], { title: 'All' })
+```
+
+A source is a path, a URL or bytes. The pages keep their look and their web
+links; links between them work when both pages are copied. Bookmarks, form
+filling, scripts and other actions aren't copied. Encrypted files are
+refused, and `{pages}` counts the document's own pages only.
+
+## Passwords and permissions
+
+```js
+createPdf({ content, encrypt: { password: 'secret' } })                  // asked for when it opens
+createPdf({ content, encrypt: { allow: ['print'] } })                    // opens for anybody; no copying or editing
+createPdf({ content, encrypt: { password: 'a', ownerPassword: 'b', allow: [] } })
+```
+
+The file is encrypted with AES-256 (PDF 2.0). `allow` takes `print`,
+`printLowRes`, `modify`, `copy`, `annotate`, `fillForms` and `assemble`, and
+is everything by default. Viewers are what enforces the permissions, so
+rely on a password, not on `allow`, to keep contents private.
 
 ## Loading from URLs
 
@@ -338,6 +391,9 @@ createPdf({ remote: false, content })                                         //
 createPdf({ remote: { allowPrivate: true }, content })                        // an internal network you trust
 ```
 
+Images over 50 megapixels are refused before they are decoded, since a tiny
+file can claim to be enormous. `maxImagePixels` changes the limit.
+
 ## Document info
 
 `title`, `author`, `subject`, `keywords` and `lang` set the PDF
@@ -356,12 +412,13 @@ await renderPdf({ info: { id: 'invoice-1042', creationDate: '2026-01-02T03:04:05
 
 ## Limits
 
-- **Complex scripts:** Arabic, Hebrew and Indic text needs shaping and
-  right-to-left layout, which this package doesn't do yet. Latin, Greek,
-  Cyrillic and CJK work.
+- **Complex scripts:** Khmer, Myanmar, Tibetan and Sinhala aren't shaped:
+  their marks are placed, but syllables aren't reordered.
 - **Kerning:** the built-in fonts and TrueType fonts with a classic kern
-  table are kerned. Ligatures are not applied.
+  table are kerned. Latin ligatures are not applied.
 - **CFF fonts:** OpenType fonts with CFF outlines (.otf) are embedded
   whole, not subset.
-- **Generation only:** this package writes PDFs. It doesn't read, merge,
-  fill forms in, or encrypt existing ones.
+- **Existing PDFs:** their pages can be copied, not edited. Forms aren't
+  filled in, and text isn't extracted.
+- **Long documents:** about 0.2 MB of memory per page (a 1,200-page table
+  takes some 280 MB and 3 s).

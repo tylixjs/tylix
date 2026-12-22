@@ -5,6 +5,9 @@
 // searchable and copyable.
 
 import { readU16, readI16, readU32, concat } from '../util/bytes.js'
+import { OpenTypeLayout } from './opentype.js'
+import { COMPLEX, shape } from './shape.js'
+import { textString } from '../writer/objects.js'
 
 let subsetCounter = 0
 
@@ -69,6 +72,16 @@ export class TrueTypeFont {
     return (v * 1000) / this.unitsPerEm
   }
 
+  unitsAdvance(gid) {
+    return readU16(this.bytes, this.tables.hmtx.offset + Math.min(gid, this.numberOfHMetrics - 1) * 4)
+  }
+
+  // The font's OpenType tables, read when a text first needs shaping.
+  get layout() {
+    this.openType ??= new OpenTypeLayout(this.bytes, this.tables)
+    return this.openType
+  }
+
   gid(cp) {
     return this.cmap.get(cp) ?? 0
   }
@@ -88,7 +101,24 @@ export class TrueTypeFont {
     return this.cmap.has(ch.codePointAt(0))
   }
 
-  measure(text) {
+  // The glyphs of a text that needs shaping (shape.js), or null.
+  shaped(text, rtl) {
+    if (!rtl && !COMPLEX.test(text)) return null
+    this.shapes ??= new Map()
+    const key = (rtl ? 'r' : 'l') + text
+    let glyphs = this.shapes.get(key)
+    if (!glyphs) {
+      glyphs = shape(this, text, { rtl })
+      if (this.shapes.size > 5000) this.shapes.clear()
+      this.shapes.set(key, glyphs)
+    }
+    return glyphs
+  }
+
+  // rtl: whether the text runs right to left (only matters to be exact).
+  measure(text, rtl = false) {
+    const glyphs = this.shaped(text, rtl)
+    if (glyphs) return glyphs.reduce((w, glyph) => w + this.scale(glyph.adv), 0)
     let w = 0
     let prev = -1
     for (const ch of text) {
@@ -100,7 +130,9 @@ export class TrueTypeFont {
     return w
   }
 
-  show(text, wordSpacing = 0) {
+  show(text, wordSpacing = 0, { rtl = false, size = 12 } = {}) {
+    const glyphs = this.shaped(text, rtl)
+    if (glyphs) return this.showShaped(glyphs, rtl ? null : text.split(' '), wordSpacing, size)
     const parts = []
     let run = ''
     let prev = -1
@@ -123,6 +155,75 @@ export class TrueTypeFont {
     if (run) parts.push('<' + run + '>')
     if (parts.length === 1) return parts[0] + ' Tj'
     return '[' + parts.join(' ') + '] TJ'
+  }
+
+  // Shaped glyphs, each at its own place. For search and copying, the text
+  // goes along (ActualText) where the glyphs don't tell it: around whole
+  // words when given, whose glyphs may have changed places; else around
+  // single glyphs that stand for something else here (a mirrored bracket).
+  // Right-to-left words aren't given: viewers turn those around themselves.
+  showShaped(glyphs, words, wordSpacing, size) {
+    const ops = []
+    let parts = []
+    let run = ''
+    let pen = 0 // where the next glyph should go, before its own offset
+    let at = 0 // where the viewer is
+    let rise = 0
+    const flush = () => {
+      if (run) parts.push('<' + run + '>')
+      run = ''
+    }
+    const show = () => {
+      flush()
+      if (parts.length) ops.push(parts.length === 1 ? parts[0] + ' Tj' : '[' + parts.join(' ') + '] TJ')
+      parts = []
+    }
+    let word = 0
+    let open = false
+    const begin = (text) => {
+      show()
+      ops.push(`/Span <</ActualText ${textString(text)}>> BDC`)
+      open = true
+    }
+    const end = () => {
+      if (!open) return
+      show()
+      ops.push('EMC')
+      open = false
+    }
+    for (const glyph of glyphs) {
+      const isSpace = glyph.cp === 32
+      if (!this.used.has(glyph.g)) this.used.set(glyph.g, glyph.ligated || glyph.multiplied ? glyph.chars : String.fromCodePoint(glyph.cp))
+      if (words) {
+        if (isSpace) {
+          end()
+          word++
+        } else if (!open) begin(words[word] ?? '')
+      } else {
+        end()
+        if (this.used.get(glyph.g) !== glyph.chars) begin(glyph.chars)
+      }
+      const y = Math.round(this.scale(glyph.dy) * size) / 1000
+      if (y !== rise) {
+        show()
+        ops.push(`${y} Ts`)
+        rise = y
+      }
+      const x = pen + this.scale(glyph.dx)
+      const move = Math.round((at - x) * 100) / 100
+      if (move) {
+        flush()
+        parts.push(String(move))
+        at -= move
+      }
+      run += glyph.g.toString(16).padStart(4, '0')
+      at += Math.round(this.advance(glyph.g))
+      pen += this.scale(glyph.adv) + (isSpace ? wordSpacing : 0)
+    }
+    end()
+    show()
+    if (rise) ops.push('0 Ts')
+    return ops.join('\n')
   }
 
   embed(writer) {

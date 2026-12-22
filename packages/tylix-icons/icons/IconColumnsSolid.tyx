@@ -1,0 +1,9 @@
+component IconColumnsSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M3 4.5v15a.75.75 0 0 0 .75.75h16.5a.75.75 0 0 0 .75-.75v-15a.75.75 0 0 0-.75-.75H3.75A.75.75 0 0 0 3 4.5m8.25 0a.75.75 0 0 1 .75-.75.75.75 0 0 1 .75.75v15a.75.75 0 0 1-.75.75.75.75 0 0 1-.75-.75z"/>
+  </svg>

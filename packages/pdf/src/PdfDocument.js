@@ -13,6 +13,7 @@ import { htmlToNodes } from './html/htmlToNodes.js'
 import { ImageStore, loadSource, isBytes } from './assets.js'
 import { isDataUrl } from './util/bytes.js'
 import { pdfDate } from './writer/objects.js'
+import { copyPages } from './reader/copyPages.js'
 
 const DEFAULT_MARGINS = 56 // ~2 cm
 
@@ -25,10 +26,11 @@ export class PdfDocument {
       currency: definition.currency,
       timeZone: definition.timeZone,
     }
-    this.styles = new StyleSheet(definition.styles, { ...DEFAULT_STYLE, ...(definition.defaultStyle ?? {}) })
+    this.styles = new StyleSheet(definition.styles, { ...DEFAULT_STYLE, ...(definition.direction ? { direction: definition.direction } : {}), ...(definition.defaultStyle ?? {}) })
     this.fonts = new FontRegistry()
-    this.images = new ImageStore()
+    this.images = new ImageStore({ maxPixels: definition.maxImagePixels })
     this.outlineEnabled = definition.outline !== false
+    this.others = { prepend: [], append: [] } // pages of other files
     this.rendered = null
     this.pageCount = 0
   }
@@ -67,6 +69,15 @@ export class PdfDocument {
         .filter((s) => !this.images.has(s))
         .map(async (s) => this.images.set(s, await loadSource(s, base, def.remote))),
     )
+    for (const place of ['prepend', 'append']) {
+      this.others[place] = await Promise.all(
+        [].concat(def[place] ?? []).map(async (item) => {
+          const spec = item && typeof item === 'object' && !isBytes(item) && 'pdf' in item ? item : { pdf: item }
+          const name = typeof spec.pdf === 'string' && !isDataUrl(spec.pdf) ? spec.pdf : `The PDF to ${place}`
+          return { bytes: await loadSource(spec.pdf, base, def.remote), pages: spec.pages, name }
+        }),
+      )
+    }
     if (usesCharts || def.charts) {
       if (def.charts && typeof def.charts === 'object') this.charts = def.charts
       else {
@@ -89,6 +100,9 @@ export class PdfDocument {
   }
 
   newPage(setup) {
+    // The page before is finished: one string takes a third of the memory
+    // of its thousands of drawing operations.
+    this.pages.at(-1)?.painter.pack()
     const page = {
       index: this.pages.length,
       ...setup,
@@ -114,7 +128,7 @@ export class PdfDocument {
     const style = { ...this.styles.defaults, ...this.styles.named(options.style), ...options }
     const runs = this.builder.runs(content, style)
     const width = options.width ?? Infinity
-    return new TextBlock(breakLines(runs, width, { lineHeight: style.lineHeight }), { align: style.align, width: Number.isFinite(width) ? width : 0 })
+    return new TextBlock(breakLines(runs, width, { lineHeight: style.lineHeight, direction: style.direction }), { align: style.align, width: Number.isFinite(width) ? width : 0 })
   }
 
   layoutPass(tocEntries) {
@@ -129,7 +143,7 @@ export class PdfDocument {
     this.builder = new Builder(this)
     const defaults = this.styles.defaults
 
-    for (const section of sections(this.content)) {
+    for (const section of this.definition.content === undefined ? [] : sections(this.content)) {
       const setup = this.pageSetup(section.options)
       let page = this.newPage(setup)
       const bodyWidth = setup.width - setup.margins[1] - setup.margins[3]
@@ -165,7 +179,9 @@ export class PdfDocument {
         y = top
       }
     }
-    if (!this.pages.length) this.newPage(this.pageSetup())
+    // Nothing but other files' pages: no empty page of its own.
+    const onlyOthers = this.definition.content === undefined && (this.others.prepend.length || this.others.append.length)
+    if (!this.pages.length && !onlyOthers) this.newPage(this.pageSetup())
     this.decoratePages()
   }
 
@@ -246,7 +262,14 @@ export class PdfDocument {
         ...(annots.length ? { Annots: annots } : {}),
       })
     }
-    writer.set(pagesRef, { Type: '/Pages', Kids: this.pages.map((p) => p.ref), Count: this.pages.length })
+    const kids = this.pages.map((p) => p.ref)
+    const copied = { prepend: [], append: [] }
+    for (const place of ['prepend', 'append']) {
+      for (const { bytes, pages, name } of this.others[place]) copied[place].push(...(await copyPages(writer, bytes, { pages, name, parent: pagesRef })))
+    }
+    kids.unshift(...copied.prepend)
+    kids.push(...copied.append)
+    writer.set(pagesRef, { Type: '/Pages', Kids: kids, Count: kids.length })
 
     for (const font of this.fonts.allFonts()) font.finalize(writer)
     await Promise.all(this.images.all().map((img) => img.finalize(writer)))
@@ -267,16 +290,17 @@ export class PdfDocument {
 
     const outlinesRef = this.outlines.length && this.outlineEnabled ? this.writeOutlines() : undefined
     const title = info.title ?? def.title
+    const rtl = this.styles.defaults.direction === 'rtl'
     const root = writer.add({
       Type: '/Catalog',
       Pages: pagesRef,
       Outlines: outlinesRef,
       PageMode: outlinesRef && def.showOutline !== false ? '/UseOutlines' : undefined,
-      ViewerPreferences: title ? { DisplayDocTitle: true } : undefined,
+      ViewerPreferences: title || rtl ? { ...(title ? { DisplayDocTitle: true } : {}), ...(rtl ? { Direction: '/R2L' } : {}) } : undefined,
       Lang: def.lang,
     })
-    this.pageCount = this.pages.length
-    return writer.build({ root, info: infoRef, documentId: info.id })
+    this.pageCount = kids.length
+    return writer.build({ root, info: infoRef, documentId: info.id, encrypt: def.encrypt })
   }
 
   dest(target) {
@@ -480,6 +504,11 @@ export function createPdf(definition) {
 
 export async function renderPdf(definition) {
   return createPdf(definition).toBuffer()
+}
+
+/** Several PDFs in one: files, URLs, bytes, or { pdf, pages: '1-3' }. */
+export async function mergePdfs(sources, options = {}) {
+  return createPdf({ ...options, content: undefined, append: sources }).toBuffer()
 }
 
 // info.creationDate: a Date, an ISO 8601 string (a description written as

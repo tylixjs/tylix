@@ -29,6 +29,8 @@ zstd = "0.13"
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "json", "query", "ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs"] }
 http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["server-auto", "service", "tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4"] }
 flate2 = "1"
@@ -45,6 +47,8 @@ lettre = { version = "0.11.26", default-features = false, features = ["builder",
 aes-gcm = "0.10"
 regex = "1"
 sha1 = "0.10"
+# Passkey and ID token signatures. Already there through rustls.
+ring = "0.17"
 tylix-core = { path = "tylix-core" }
 tylix-router = { path = "tylix-router" }
 tylix-pages = { path = "tylix-pages" }

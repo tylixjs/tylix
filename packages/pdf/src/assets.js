@@ -40,16 +40,22 @@ export async function loadSource(src, basePath, remote) {
 // must be preloaded (the document does that for every { image } it
 // finds, plus anything in `images`).
 export class ImageStore {
-  constructor() {
+  // maxPixels: the largest image taken (PdfImage.js).
+  constructor({ maxPixels } = {}) {
+    this.maxPixels = maxPixels
     this.byKey = new Map()
     this.byBytes = new WeakMap()
     this.tracked = new Set()
   }
 
   set(key, bytes) {
-    const img = openImage(bytes)
+    const img = this.open(bytes)
     this.byKey.set(key, img)
     return img
+  }
+
+  open(bytes) {
+    return openImage(bytes, this.maxPixels === undefined ? {} : { maxPixels: this.maxPixels })
   }
 
   has(key) {
@@ -62,7 +68,7 @@ export class ImageStore {
       const bytes = toBytes(src)
       let img = this.byBytes.get(bytes.buffer)
       if (!img || img.bytes.byteOffset !== bytes.byteOffset) {
-        img = openImage(bytes)
+        img = this.open(bytes)
         this.byBytes.set(bytes.buffer, img)
       }
       return this.track(img)

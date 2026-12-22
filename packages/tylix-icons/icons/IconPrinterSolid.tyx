@@ -1,0 +1,9 @@
+component IconPrinterSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M6.25 8.25V4A.75.75 0 0 1 7 3.25h10a.75.75 0 0 1 .75.75v4.25H18q2.75 0 2.75 2.75v6a.75.75 0 0 1-.75.75h-3.25V20a.75.75 0 0 1-.75.75H8a.75.75 0 0 1-.75-.75v-2.25H4a.75.75 0 0 1-.75-.75v-6q0-2.75 2.75-2.75z"/>
+  </svg>

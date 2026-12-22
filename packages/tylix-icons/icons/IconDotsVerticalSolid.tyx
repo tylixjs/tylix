@@ -1,0 +1,9 @@
+component IconDotsVerticalSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M10.05 5q0-.8.57-1.38T12 3.05t1.38.57.57 1.38q0 1.95-1.95 1.95T10.05 5m.57 5.62q-.57.57-.57 1.38 0 1.95 1.95 1.95T13.95 12q0-.8-.57-1.38T12 10.05t-1.38.57M10.05 19q0-1.95 1.95-1.95.8 0 1.38.57t.57 1.38q0 1.95-1.95 1.95-.8 0-1.38-.57T10.05 19"/>
+  </svg>

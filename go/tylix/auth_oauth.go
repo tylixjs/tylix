@@ -66,6 +66,13 @@ type OAuthProvider struct {
 	Profile func(get OAuthGet) (OAuthProfile, error)
 
 	profile func(get OAuthGet) (*oauthProfile, error) // the presets
+
+	// oidc and apple (auth_oidc.go): the profile is a checked ID token's.
+	discover        bool
+	issuer, jwksURL string
+	claims          func(p *oauthProvider, claims *ordered.Object, get OAuthGet) (*oauthProfile, error)
+	secret          string // the setting's name, when not CLIENT_SECRET
+	clientSecret    func(clientID, key string) (string, error)
 }
 
 // OAuthGet fetches a provider URL with the user's access token and
@@ -83,7 +90,11 @@ type OAuthProfile struct {
 type oauthProvider struct {
 	OAuthProvider
 	clientID, clientSecret, redirectURI string
+	userinfoURL                         string
+	basicAuth                           bool
 }
+
+func (p OAuthProvider) secretEnv() string { return p.Env + "_" + cmpOr(p.secret, "CLIENT_SECRET") }
 
 // OAuth adds sign-in providers after Google and GitHub (one with the same
 // ID replaces it). A provider without an ID, URLs or Profile panics.
@@ -216,9 +227,10 @@ func Microsoft(tenant string) OAuthProvider {
 		profile:          oidcProfile("https://graph.microsoft.com/oidc/userinfo", false, "name")}
 }
 
-// providers are Google, GitHub and the app's own.
+// providers are Google, GitHub, OIDC and Apple once configured, and the
+// app's own.
 func (st *authState) providers() []OAuthProvider {
-	return append(slices.Clip(oauthPresets), st.extraProviders...)
+	return slices.Concat(oauthPresets, envProviders(st.env), st.extraProviders)
 }
 
 type oauthProfile struct {
@@ -358,10 +370,10 @@ func (st *authState) providerFor(c *Ctx, id string) (*oauthProvider, string) {
 	p := oauthProvider{OAuthProvider: *preset}
 	p.redirectURI = strings.TrimRight(base, "/") + "/api/auth/oauth/" + id + "/callback"
 	clientID, okID := st.envSet(p.Env + "_CLIENT_ID")
-	clientSecret, okSecret := st.envSet(p.Env + "_CLIENT_SECRET")
+	clientSecret, okSecret := st.envSet(p.secretEnv())
 	if !okID || !okSecret {
-		st.log.Warn("[auth] " + p.Name + " sign-in isn't configured. Set " + p.Env + "_CLIENT_ID and " + p.Env +
-			"_CLIENT_SECRET in .env, and register " + p.redirectURI + " as the callback URL with " + p.Name + ".")
+		st.log.Warn("[auth] " + p.Name + " sign-in isn't configured. Set " + p.Env + "_CLIENT_ID and " + p.secretEnv() +
+			" in .env, and register " + p.redirectURI + " as the callback URL with " + p.Name + ".")
 		return nil, "oauth_unavailable"
 	}
 	p.clientID, p.clientSecret = clientID, clientSecret
@@ -376,7 +388,7 @@ func authProviders(c *Ctx) (any, error) {
 	list := make([]any, 0, len(providers))
 	for _, p := range providers {
 		_, okID := st.envSet(p.Env + "_CLIENT_ID")
-		_, okSecret := st.envSet(p.Env + "_CLIENT_SECRET")
+		_, okSecret := st.envSet(p.secretEnv())
 		list = append(list, ordered.New("id", p.ID, "name", p.Name, "enabled", okID && okSecret))
 	}
 	return ordered.New("providers", list), nil
@@ -387,6 +399,10 @@ func authOAuthStart(c *Ctx) (any, error) {
 	p, code := st.providerFor(c, c.Param("provider"))
 	if p == nil {
 		return backToLogin(c, code, nil)
+	}
+	if oerr := p.ready(c.Context()); oerr != nil {
+		st.log.Warn("[auth] " + p.Name + " sign-in failed (" + oerr.code + "): " + oerr.message)
+		return backToLogin(c, "oauth_failed", nil)
 	}
 	returnTo := "/dashboard"
 	if v, ok := c.QueryValues().Get("returnTo"); ok {
@@ -415,7 +431,11 @@ func authOAuthStart(c *Ctx) (any, error) {
 		return nil, err
 	}
 	cookie := auth.SetCookie(oauthStateCookieName(secure), sealed, "/", int64(oauthStateTTL/time.Second), secure)
-	return oauthRedirect(c, p.AuthorizationURL+"?"+formQuery(pairs), []string{cookie})
+	separator := "?"
+	if strings.Contains(p.AuthorizationURL, "?") {
+		separator = "&"
+	}
+	return oauthRedirect(c, p.AuthorizationURL+separator+formQuery(pairs), []string{cookie})
 }
 
 func formQuery(pairs [][2]string) string {
@@ -460,7 +480,11 @@ func authOAuthCallback(c *Ctx) (any, error) {
 	if user == nil {
 		return backToLogin(c, failure, clear)
 	}
-	cookies, err := st.sessions.signIn(ctx, metaOf(c), userID(user), true)
+	if err := st.runLoginHooks(c, user); err != nil {
+		st.log.Warn("[auth] " + p.Name + " sign-in refused by OnLogin: " + err.Error())
+		return backToLogin(c, "signin_refused", clear)
+	}
+	cookies, err := st.startSession(c, user, p.ID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -492,16 +516,29 @@ func (st *authState) oauthCallback(ctx context.Context, p *oauthProvider, c *Ctx
 	if ss, ok := stored.String("s"); !ok || !auth.TimingSafeEqual(ss, state) {
 		return nil, "", stateMismatch()
 	}
+	if oerr := p.ready(ctx); oerr != nil {
+		return nil, "", oerr
+	}
+	clientSecret := p.clientSecret
+	if p.OAuthProvider.clientSecret != nil {
+		var err error
+		if clientSecret, err = p.OAuthProvider.clientSecret(p.clientID, p.clientSecret); err != nil {
+			return nil, "", &oauthError{"bad_private_key", "The private key could not be read."}
+		}
+	}
 	verifier, _ := stored.String("v")
 	form := [][2]string{{"grant_type", "authorization_code"}, {"code", code}, {"redirect_uri", p.redirectURI},
 		{"code_verifier", verifier}, {"client_id", p.clientID}}
-	if p.clientSecret != "" {
-		form = append(form, [2]string{"client_secret", p.clientSecret})
+	if clientSecret != "" && !p.basicAuth {
+		form = append(form, [2]string{"client_secret", clientSecret})
 	}
 	unreachable := &oauthError{"token_exchange_failed", "Could not reach the sign-in provider."}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.TokenURL, strings.NewReader(formQuery(form)))
 	if err != nil {
 		return nil, "", unreachable
+	}
+	if p.basicAuth {
+		req.SetBasicAuth(jsstr.EncodeURIComponent(p.clientID), jsstr.EncodeURIComponent(clientSecret))
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -556,8 +593,19 @@ func (st *authState) oauthCallback(ctx context.Context, p *oauthProvider, c *Ctx
 		}
 		return readJSON(res)
 	}
+	var claims *ordered.Object
+	if p.jwksURL != "" {
+		nonce, _ := stored.String("n")
+		idToken, _ := obj.String("id_token")
+		var oerr *oauthError
+		if claims, oerr = p.idTokenClaims(ctx, idToken, nonce); oerr != nil {
+			return nil, "", oerr
+		}
+	}
 	var profile *oauthProfile
-	if p.profile != nil {
+	if p.claims != nil {
+		profile, err = p.claims(p, claims, get)
+	} else if p.profile != nil {
 		profile, err = p.profile(get)
 	} else {
 		var custom OAuthProfile
@@ -659,18 +707,8 @@ func (st *authState) userForProfile(ctx context.Context, profile *oauthProfile) 
 	if err != nil {
 		return nil, "", err
 	}
-	if user != nil && !isVerified(user) {
-		// An unverified account with this address may have been opened by
-		// someone else: the proven owner takes it over, and that password
-		// and every session of the account stop working.
-		id := userID(user)
-		if err := updatePassword(ctx, d, id, auth.RandomToken(32)); err != nil {
-			return nil, "", err
-		}
-		if err := st.sessions.revokeAll(ctx, id, ""); err != nil {
-			return nil, "", err
-		}
-		if err := markVerified(ctx, d, id); err != nil {
+	if user != nil {
+		if err := st.claim(ctx, user); err != nil {
 			return nil, "", err
 		}
 	}

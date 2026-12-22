@@ -1,0 +1,9 @@
+component IconThumbDownSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M3.25 4v9a.75.75 0 0 0 .75.75h2.57l3.78 6.62a.8.8 0 0 0 .65.38q1.14 0 1.95-.8.8-.81.8-1.95v-2.25H18q1.26.01 2.1-.95.83-.95.64-2.21v-.05l-1.26-5.8q.34-1.16-.32-2.21-.73-1.16-2.1-1.28H4a.75.75 0 0 0-.75.75"/>
+  </svg>

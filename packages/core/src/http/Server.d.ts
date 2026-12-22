@@ -61,6 +61,14 @@ export interface ServerOptions {
   cspMode?: 'off' | 'report-only' | 'enforce'
   /** The Content-Security-Policy. Defaults to CSP_POLICY, then a built-in policy. */
   csp?: string
+  /** How the policy without inline scripts is sent. Defaults to CSP_STRICT, then enforce. */
+  cspStrict?: 'enforce' | 'report' | 'off'
+  /** Trusted Types in the strict policy. Defaults to CSP_TRUSTED_TYPES. */
+  cspTrustedTypes?: boolean
+  /** Strict-Transport-Security. Defaults to HSTS_INCLUDE_SUBDOMAINS and HSTS_PRELOAD. */
+  hsts?: { includeSubDomains?: boolean; preload?: boolean }
+  /** Cross-Origin-Resource-Policy. Defaults to CROSS_ORIGIN_RESOURCE_POLICY, then same-origin. */
+  resourcePolicy?: 'same-origin' | 'same-site' | 'cross-origin' | 'off'
 
   /**
    * Show real error details (debug page, SQL, stack) instead of a generic
@@ -99,6 +107,23 @@ export interface ServerOptions {
    */
   keepAliveTimeoutMs?: number
 
+  /** Request line and headers together, in bytes; bigger gets a 431. Default MAX_HEADER_BYTES, then 16384. */
+  maxHeaderBytes?: number
+
+  /**
+   * Load shedding: with this many requests being answered in this process,
+   * the next ones get a 503 with Retry-After (/health, /ready and /metrics
+   * don't count). Default MAX_IN_FLIGHT, then 0: no limit.
+   */
+  maxInFlight?: number
+
+  /**
+   * Requests get the same 503 while the event loop stays more than this
+   * many ms late. Default SHED_LOOP_DELAY_MS, then 1000 in production and
+   * 0 (not watched) otherwise.
+   */
+  shedLoopDelayMs?: number
+
   /**
    * When the port is already in use, try the next one instead of failing.
    * Defaults to the AUTO_PORT env var, otherwise on outside production
@@ -121,6 +146,7 @@ export declare class Server {
   debug: boolean
   maxBodyBytes: number
   keepAliveTimeoutMs: number
+  maxHeaderBytes: number
   /** When the port is in use, try the next one instead of failing. */
   autoPort: boolean
   /** How many following ports to try. */

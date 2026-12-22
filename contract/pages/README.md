@@ -340,6 +340,32 @@ streamed pieces are JSON blocks (`render.md`). Node, which can render a
 page per request (development, or production without a bundle), adds that
 page's own inline scripts to its response.
 
+`CSP_TRUSTED_TYPES=true` puts `; require-trusted-types-for 'script';
+trusted-types tylix default dompurify vue svelte-trusted-html angular
+angular#bundler goog#html` at the end of the strict policy, wherever that goes
+(with `CSP_STRICT=report` it is only reported; with a custom `CSP_POLICY` or
+`CSP_STRICT=off` it does nothing). The page runtime makes the `tylix`
+policy: its own markup and script files pass through it, and so does
+`{{@html}}` with `sanitizeHtml()` or `trusted()`. Off by default: a script
+of the app's own that sets `innerHTML` from a string stops working.
+
+## Other security headers
+
+Every response carries `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`,
+`Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`
+and `Cross-Origin-Resource-Policy: same-origin`, unless the route set its own.
+
+| Setting | Header |
+|---|---|
+| `CROSS_ORIGIN_RESOURCE_POLICY` | `same-origin` (default), `same-site`, `cross-origin`; `off` sends none |
+| `HSTS_INCLUDE_SUBDOMAINS=true` | `Strict-Transport-Security: max-age=31536000; includeSubDomains` |
+| `HSTS_PRELOAD=true` | `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload` |
+
+`Strict-Transport-Security` is sent over HTTPS only (or
+`X-Forwarded-Proto: https` with `TRUST_PROXY=true`); by default it is
+`max-age=31536000`.
+
 ## Client navigation
 
 With `navigation: 'client'` in `tylix.config`, the page runtime installs a

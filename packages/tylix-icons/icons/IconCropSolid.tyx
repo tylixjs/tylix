@@ -1,0 +1,9 @@
+component IconCropSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M7 5V2.25a1 1 0 0 0-1-1 1 1 0 0 0-1 1V5H2.25a1 1 0 0 0-1 1 1 1 0 0 0 1 1H5v8q0 3.25 3.25 3.25h8V21a1 1 0 0 0 1 1 1 1 0 0 0 1-1v-2.75H21a1 1 0 0 0 1-1 1 1 0 0 0-1-1h-2.75v-8Q18.25 5 15 5zm0 2v8q0 1.25 1.25 1.25h8v-8Q16.25 7 15 7z"/>
+  </svg>

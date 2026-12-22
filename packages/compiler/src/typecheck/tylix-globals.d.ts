@@ -160,6 +160,13 @@ declare function href<Id extends TylixPageId>(
 declare function href<T extends string>(to: T & TylixStringTarget<T, TylixPath>, params?: Record<string, string | number> | null, search?: Record<string, unknown> | string): string
 declare function href(target: TylixTarget): string
 
+// HTML for {{@html}}. sanitizeHtml(html) keeps ordinary text markup and
+// removes everything that can run code: for HTML somebody else wrote.
+// `options` adds tags and attributes: { tags: ['video'], attributes: { video: ['src'] } }.
+declare function sanitizeHtml(html: unknown, options?: { tags?: string[]; attributes?: Record<string, string[]> }): string
+// trusted(html) says the markup is the app's own; it changes nothing in it.
+declare function trusted(html: unknown): string
+
 // How a navigation ended (the router engine).
 interface TylixNavigationResult {
   status: 'completed' | 'redirected' | 'cancelled' | 'blocked' | 'superseded' | 'failed' | 'reloaded'

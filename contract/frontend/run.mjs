@@ -27,6 +27,8 @@
 //   frontend.ssr-fallback  SSR builds, on each backend that renders through
 //                       a render worker (render.md), started with no Node:
 //                       client-rendered documents at SSR-off statuses
+//   frontend.worker-environment  the render workers of the other backends
+//                       are started without the app's secrets
 //
 // Every case states what Node must do; every other backend's response must
 // match Node's (status, headers, body) once request ids are replaced.
@@ -53,6 +55,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BACKENDS, wanted } from '../lib/backends.mjs'
+import { workerEnvironmentProblems } from '../lib/workers.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const args = process.argv.slice(2)
@@ -877,6 +880,12 @@ for (const framework of frameworks) {
         if (!good) ok = false
         console.log(`  ${good ? '✔' : '✘'} ${label} on ${t.label}: ${r.passed}/${r.passed + r.failed}`)
         summary.push([label, t.label, good])
+      }
+      // frontend.worker-environment: no secrets in the render workers.
+      for (const t of ssr ? targets.slice(1) : []) {
+        const problems = workerEnvironmentProblems(t.child.pid, [ENV.AUTH_SECRET])
+        console.log(`  ${problems.length === 0 ? '✔' : '✘'} ${label}: ${t.label}'s render workers have no secrets${problems.map((p) => `\n      ${p}`).join('')}`)
+        if (problems.length) ok = false
       }
       for (let i = 1; i < targets.length; i++) {
         const differ = compare(results[0].transcript, results[i].transcript, targets[i].label)

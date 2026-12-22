@@ -85,7 +85,7 @@ const RECLAIM_EVERY_MS = 60_000
 const PRUNE_EVERY_MS = 60 * 60_000
 
 // The job names app/jobs has handlers for.
-async function localJobNames(baseDir) {
+export async function localJobNames(baseDir) {
   const ext = (await detectLanguage(baseDir)) === 'typescript' ? 'ts' : 'js'
   const files = await fs.readdir(path.join(baseDir, 'app', 'jobs')).catch(() => [])
   return files.filter((f) => f.endsWith(`.${ext}`) && !f.startsWith('_') && !f.includes('.test.')).map((f) => f.slice(0, -ext.length - 1))
@@ -297,24 +297,27 @@ export async function queueRetry(ids = []) {
   }
 }
 
+// Puts failed jobs back on the queue and returns the ids it did that for;
+// ids that aren't failed jobs are left out. `ids` null: every failed job.
+// The database is open already (also used by `tylix tinker`).
+export async function retryFailedJobs(ids = null) {
+  const reset = { status: 'pending', attempts: 0, error: null, ...((await supportsDelays()) ? { available_at: null } : {}) }
+  const wanted = ids ?? (await JobRecord.query().where('status', 'failed').get()).map((job) => job.id)
+  const retried = []
+  for (const raw of wanted) {
+    const id = /^\d+$/.test(String(raw)) ? Number(raw) : raw
+    if (await JobRecord.updateWhere({ id, status: 'failed' }, reset)) retried.push(raw)
+  }
+  return retried
+}
+
 async function queueRetryInner(ids = []) {
   if (ids.length === 0) throw new Error('Usage: tylix queue:retry <id ...|all>')
   await bootstrapDatabase()
-  const delays = await supportsDelays()
-  const reset = { status: 'pending', attempts: 0, error: null, ...(delays ? { available_at: null } : {}) }
-  let count = 0
-  if (ids.includes('all')) {
-    const failed = await JobRecord.query().where('status', 'failed').get()
-    for (const job of failed) count += await JobRecord.updateWhere({ id: job.id, status: 'failed' }, reset)
-  } else {
-    for (const raw of ids) {
-      const id = /^\d+$/.test(raw) ? Number(raw) : raw
-      const changed = await JobRecord.updateWhere({ id, status: 'failed' }, reset)
-      if (!changed) console.log(`⚠ Job #${raw} is not a failed job.`)
-      count += changed
-    }
-  }
-  console.log(count ? `✔ ${count} job(s) back on the queue.` : 'No jobs retried.')
+  const all = ids.includes('all')
+  const retried = await retryFailedJobs(all ? null : ids)
+  if (!all) for (const id of ids) if (!retried.includes(id)) console.log(`⚠ Job #${id} is not a failed job.`)
+  console.log(retried.length ? `✔ ${retried.length} job(s) back on the queue.` : 'No jobs retried.')
 }
 
 // tylix queue:flush: deletes failed jobs.

@@ -4,9 +4,11 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { TylixResponse, enhanceResponse } from './enhanceResponse.js'
 import { createMaintenanceGate } from './maintenance.js'
 import { DEFAULT_CSP, NOT_READY_WARNING, cspHeaders, effectiveStrict } from './csp.js'
+import { OVERLOADED_MESSAGE, RETRY_AFTER_SECONDS, createOverloadGuard } from './overload.js'
 import { requestContext } from '../observability/context.js'
 import { logger as defaultLogger } from '../observability/logger.js'
 import { metrics as defaultMetrics } from '../observability/metrics.js'
+import { isDraining } from '../observability/health.js'
 import { readBody } from './parseBody.js'
 import { parseQuery } from './parseQuery.js'
 import { parseCookies } from './parseCookies.js'
@@ -37,13 +39,44 @@ import { matchRouteRules } from '@tylix/router/rules'
 import { createRateLimiter } from './rateLimit.js'
 import { getStore } from '../store/index.js'
 
+const OAUTH_FORM_CALLBACK = /^\/api\/auth\/oauth\/[^/?]+\/callback(?:\?|$)/
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024 // 1 MB
 const DEFAULT_PORT_ATTEMPTS = 10
 // Above the 60 s idle timeout of common load balancers (AWS ALB, GCP):
 // Node's own default, 5 s, makes them reuse connections it just closed.
 const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 65_000
+// Request line and headers together; bigger gets a 431. The same limit on
+// the Rust and Go servers, and Node's own default.
+const DEFAULT_MAX_HEADER_BYTES = 16 * 1024
+const DEFAULT_SHED_LOOP_DELAY_MS = 1000
 
+// The headers every response gets, whatever the request.
+const SECURITY_HEADERS = [
+  ['X-Content-Type-Options', 'nosniff'],
+  ['Referrer-Policy', 'strict-origin-when-cross-origin'],
+  ['X-Frame-Options', 'DENY'],
+  ['Permissions-Policy', 'camera=(), microphone=(), geolocation=()'],
+  // allow-popups keeps OAuth and payment popups working.
+  ['Cross-Origin-Opener-Policy', 'same-origin-allow-popups'],
+]
+
+// Cross-Origin-Resource-Policy (CROSS_ORIGIN_RESOURCE_POLICY): which sites
+// may load the app's responses as images, scripts or media. Requests that
+// CORS allows are not affected. 'off' sends no header.
+export const RESOURCE_POLICIES = ['same-origin', 'same-site', 'cross-origin', 'off']
+
+// Strict-Transport-Security, sent over HTTPS only. The preload list takes
+// only sites that include their subdomains, so preload implies that.
+export function hstsHeader({ includeSubDomains = false, preload = false } = {}) {
+  return `max-age=31536000${includeSubDomains || preload ? '; includeSubDomains' : ''}${preload ? '; preload' : ''}`
+}
+
+// A setting from an environment variable: a whole number, 0 allowed.
+function numberFrom(value, fallback) {
+  const number = Number(value)
+  return value === undefined || value === '' || !Number.isInteger(number) || number < 0 ? fallback : number
+}
 
 function parseList(value) {
   return String(value || '')
@@ -184,6 +217,18 @@ function applyRuleCache(res, value) {
   }
 }
 
+// Handles one request and never throws. A handler that answers at once
+// costs no promise: each one is paid for on every request.
+function run(server, req, res) {
+  enhanceResponse(res)
+  try {
+    const pending = server.handle(req, res)
+    if (typeof pending?.then === 'function') return pending.then(undefined, (err) => server.fail(req, res, err))
+  } catch (err) {
+    return server.fail(req, res, err)
+  }
+}
+
 export class Server {
   constructor(
     router,
@@ -193,6 +238,9 @@ export class Server {
       debug,
       maxBodyBytes,
       keepAliveTimeoutMs,
+      maxHeaderBytes,
+      maxInFlight,
+      shedLoopDelayMs,
       autoPort,
       maxPortAttempts,
       trustedOrigins,
@@ -202,6 +250,9 @@ export class Server {
       cspStrict,
       cspScriptHashes,
       cspReady = true,
+      cspTrustedTypes,
+      hsts,
+      resourcePolicy,
       logger,
       accessLog,
       slowRequestMs,
@@ -257,6 +308,9 @@ export class Server {
       keepAliveTimeoutMs ??
       (Number(process.env.KEEP_ALIVE_TIMEOUT_MS) || DEFAULT_KEEP_ALIVE_TIMEOUT_MS)
 
+    // Request line and headers together, in bytes (MAX_HEADER_BYTES).
+    this.maxHeaderBytes = maxHeaderBytes ?? (numberFrom(process.env.MAX_HEADER_BYTES, 0) || DEFAULT_MAX_HEADER_BYTES)
+
     // When the port is already taken, try the next one instead of
     // crashing. On by default outside production (a proxy or process
     // manager expects a fixed port there). Override with AUTO_PORT=true
@@ -294,6 +348,7 @@ export class Server {
       strict: effectiveStrict(strict, cspReady),
       policy: this.csp,
       custom: this.csp !== DEFAULT_CSP,
+      trustedTypes: cspTrustedTypes ?? process.env.CSP_TRUSTED_TYPES === 'true',
     }
     // In development only Vite's dev server isn't ready: nothing to rebuild.
     const reportedOnly = strict === 'enforce' && !cspReady && this.cspMode === 'enforce' && !this.cspSettings.custom
@@ -302,18 +357,41 @@ export class Server {
     // manifest.csp.scriptHashes): allowed by the strict policy.
     this.cspScriptHashes = Array.isArray(cspScriptHashes) ? cspScriptHashes : []
     this.cspDefaultHeaders = cspHeaders(this.cspSettings, this.cspScriptHashes)
+    const crossOrigin = String(resourcePolicy ?? (process.env.CROSS_ORIGIN_RESOURCE_POLICY || 'same-origin')).toLowerCase()
+    if (!RESOURCE_POLICIES.includes(crossOrigin)) {
+      throw new Error(`CROSS_ORIGIN_RESOURCE_POLICY must be ${RESOURCE_POLICIES.join(', ')} (got "${crossOrigin}")`)
+    }
+    this.hsts = hstsHeader(
+      hsts ?? {
+        includeSubDomains: process.env.HSTS_INCLUDE_SUBDOMAINS === 'true',
+        preload: process.env.HSTS_PRELOAD === 'true',
+      },
+    )
+    this.defaultHeaders = [
+      ...SECURITY_HEADERS,
+      ...(crossOrigin === 'off' ? [] : [['Cross-Origin-Resource-Policy', crossOrigin]]),
+      ...this.cspDefaultHeaders,
+    ]
 
     this.logger = logger ?? defaultLogger
     if (this.cspWarning) this.logger.warn(this.cspWarning)
     // One line per request: true, false, or "api" (only /api/ requests,
     // the development default, so asset and page requests stay quiet).
     this.accessLog = accessLog ?? (this.production ? true : 'api')
+    // Load shedding (overload.js): MAX_IN_FLIGHT (0, no limit, by default)
+    // and SHED_LOOP_DELAY_MS (1000 in production by default, 0 turns it off).
+    this.overload = createOverloadGuard({
+      maxInFlight: maxInFlight ?? numberFrom(process.env.MAX_IN_FLIGHT, 0),
+      loopDelayMs: shedLoopDelayMs ?? numberFrom(process.env.SHED_LOOP_DELAY_MS, this.production ? DEFAULT_SHED_LOOP_DELAY_MS : 0),
+      logger: this.logger,
+    })
     // Requests slower than this are logged as warnings (0 turns it off).
     this.slowRequestMs = slowRequestMs ?? 1000
     // A metrics registry (or true for the shared one) to record HTTP
     // metrics in; off by default.
     this.metrics = metrics === true ? defaultMetrics : metrics || null
     this.httpMetrics = this.metrics ? httpMetrics(this.metrics) : null
+    this.metrics?.gauge('http_requests_shed', 'Requests answered 503 because the server was overloaded', () => this.overload.shed)
     // Compress JSON and HTML responses of at least this many bytes, and
     // streamed pages whatever their size (false: never).
     this.compressMinBytes = compression === false ? 0 : (compression?.minBytes ?? 1024)
@@ -327,23 +405,21 @@ export class Server {
   }
 
   createHandler() {
+    const server = this
+    // One listener for every response, not a closure each.
+    function onFinish() {
+      server.finishRequest(this.req, this, this.startedAt)
+    }
     return (req, res) => {
-      const startedAt = performance.now()
+      res.startedAt = performance.now()
       const requestId = requestIdOf(req)
       req.id = requestId
       res.setHeader('X-Request-Id', requestId)
-      res.once('finish', () => this.finishRequest(req, res, startedAt))
+      res.on('finish', onFinish)
+      res.compressMinBytes = this.compressMinBytes
       // Everything the request awaits runs inside its context, so logs
       // anywhere below carry its id.
-      res.compressMinBytes = this.compressMinBytes
-      return requestContext.run({ requestId, method: req.method, path: pathOf(req.url) }, async () => {
-        enhanceResponse(res)
-        try {
-          await this.handle(req, res)
-        } catch (err) {
-          await this.fail(req, res, err)
-        }
-      })
+      return requestContext.run({ requestId, method: req.method, path: pathOf(req.url) }, run, this, req, res)
     }
   }
 
@@ -374,18 +450,8 @@ export class Server {
   }
 
   applySecurityHeaders(req, res) {
-    res.setHeader('X-Content-Type-Options', 'nosniff')
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
-    res.setHeader('X-Frame-Options', 'DENY')
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
-    // allow-popups keeps OAuth and payment popups working.
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups')
-
-    if (req.secure) {
-      res.setHeader('Strict-Transport-Security', 'max-age=31536000')
-    }
-
-    for (const [name, value] of this.cspDefaultHeaders) res.setHeader(name, value)
+    for (const [name, value] of this.defaultHeaders) res.setHeader(name, value)
+    if (req.secure) res.setHeader('Strict-Transport-Security', this.hsts)
     // A page rendered per request (development, or production without a
     // page bundle) allows its own inline scripts, before it is sent.
     if (this.cspDefaultHeaders.length > 0) {
@@ -400,6 +466,32 @@ export class Server {
     if (String(req.url).startsWith('/api/')) {
       res.setHeader('Cache-Control', 'no-store')
     }
+    // Shutting down: the client's next request opens a connection to a
+    // server that stays up.
+    if (isDraining()) res.setHeader('Connection', 'close')
+  }
+
+  // 503 before routing (see overload.js). Health checks and metrics still
+  // answer, or the load balancer would drop the server for being busy.
+  sheds(req, res) {
+    if (QUIET_PATHS.has(pathOf(req.url))) return false
+    if (!this.overload.overloaded) {
+      this.overload.track(res)
+      return false
+    }
+    this.overload.refused()
+    res.setHeader('Retry-After', String(RETRY_AFTER_SECONDS))
+    res.setHeader('Cache-Control', 'no-store')
+    if (wantsHtml(req)) {
+      // The built-in page: the app's own would be rendered, which is work.
+      const { title, message } = describeStatus(503)
+      res.statusCode = 503
+      res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      res.end(renderStatusPage({ code: '503', title, message }))
+    } else {
+      res.status(503).json({ error: OVERLOADED_MESSAGE })
+    }
+    return true
   }
 
   // Browsers always label cross-origin requests (Sec-Fetch-Site / Origin), so
@@ -412,6 +504,9 @@ export class Server {
     const origin = req.headers.origin
     if (!site && !origin) return false
     if (site === 'same-origin' || site === 'none') return false
+    // "Sign in with Apple" posts its answer. That route only sends the
+    // browser on to the GET callback, which checks the state cookie.
+    if (req.method === 'POST' && OAUTH_FORM_CALLBACK.test(req.url)) return false
 
     if (!origin) return true
 
@@ -421,17 +516,30 @@ export class Server {
     return new URL(parsed).host !== requestHost(req, this.trustProxy)
   }
 
-  async handle(req, res) {
+  // Answers a request. Returns a promise only when something has to be
+  // waited for: checks that need the file system or the store
+  // (handleAfterChecks), a body, or the route's own handler.
+  handle(req, res) {
     req.ip = clientIp(req, this.trustProxy)
     req.secure = isSecure(req, this.trustProxy)
 
     this.applySecurityHeaders(req, res)
 
+    if (this.overload.active && this.sheds(req, res)) return undefined
+
     if (this.isCrossSiteWrite(req)) {
       res.status(403).json({ error: 'Cross-site request blocked.' })
-      return
+      return undefined
     }
 
+    if ((this.maintenance && !this.maintenance.online()) || this.routeRules || this.resolveTarget) {
+      return this.handleAfterChecks(req, res)
+    }
+    return this.dispatch(req, res, req.url)
+  }
+
+  // Maintenance mode, router.rules and locale prefixes, then the route.
+  async handleAfterChecks(req, res) {
     if (this.maintenance && (await this.maintenance.intercept(req, res, { wantsHtml: wantsHtml(req) }))) return
 
     const rules = this.routeRules ? matchRouteRules(this.routeRules, req.method, String(req.url)) : null
@@ -456,30 +564,17 @@ export class Server {
         req.locale = resolved.locale ?? null
       }
     }
+    await this.dispatch(req, res, target, rules?.bodyLimit)
+  }
 
+  // Runs the route `target` matches.
+  dispatch(req, res, target, bodyLimit) {
     let match = this.router.match(req.method, target)
     // HEAD is GET without a body; Node drops the body for us.
     if (!match && req.method === 'HEAD') {
       match = this.router.match('GET', target)
     }
-
-    if (!match) {
-      if (this.notFoundHandler) {
-        const handled = await this.notFoundHandler(req, res)
-        if (handled) return
-      }
-      if (wantsHtml(req)) {
-        await this.sendStatusPage(req, res, 404, {
-          tone: 'notfound',
-          code: '404',
-          title: 'Page not found',
-          message: "The page you're looking for doesn't exist or has been moved.",
-        })
-        return
-      }
-      res.status(404).json({ error: 'Not found' })
-      return
-    }
+    if (!match) return this.notFound(req, res)
 
     req.params = match.params
     req.route = match.route
@@ -494,12 +589,14 @@ export class Server {
     if (!hasBody(req)) {
       req.rawBody = ''
       req.body = {}
-      await match.handler(req, res)
-      return
+      return match.handler(req, res)
     }
+    return this.dispatchWithBody(req, res, match, bodyLimit ?? this.maxBodyBytes)
+  }
 
+  async dispatchWithBody(req, res, match, maxBytes) {
     try {
-      const { raw, body } = await readBody(req, { maxBytes: rules?.bodyLimit ?? this.maxBodyBytes })
+      const { raw, body } = await readBody(req, { maxBytes })
       // The exact text the client sent. Webhook signatures are computed
       // over these bytes, so they must not be re-serialised from req.body.
       req.rawBody = raw
@@ -512,8 +609,24 @@ export class Server {
       res.status(status).json({ error: err.message })
       return
     }
-
     await match.handler(req, res)
+  }
+
+  async notFound(req, res) {
+    if (this.notFoundHandler) {
+      const handled = await this.notFoundHandler(req, res)
+      if (handled) return
+    }
+    if (wantsHtml(req)) {
+      await this.sendStatusPage(req, res, 404, {
+        tone: 'notfound',
+        code: '404',
+        title: 'Page not found',
+        message: "The page you're looking for doesn't exist or has been moved.",
+      })
+      return
+    }
+    res.status(404).json({ error: 'Not found' })
   }
 
   // A rule's rate limit: false (after answering 429) when this client has
@@ -697,7 +810,12 @@ export class Server {
   // the one requested, so print THAT in your "running at" message.
   // Port 0 (let the OS pick) never retries.
   listen(port, callback) {
-    const server = http.createServer({ IncomingMessage: TylixRequest, ServerResponse: TylixResponse }, this.createHandler())
+    const server = http.createServer(
+      { IncomingMessage: TylixRequest, ServerResponse: TylixResponse, maxHeaderSize: this.maxHeaderBytes },
+      this.createHandler(),
+    )
+    this.overload.start()
+    server.once('close', () => this.overload.stop())
     server.keepAliveTimeout = this.keepAliveTimeoutMs
     // Headers of a request on a reused connection must be allowed to
     // arrive after the keep-alive wait, or Node resets the connection.

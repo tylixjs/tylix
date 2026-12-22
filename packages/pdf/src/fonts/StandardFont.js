@@ -2,6 +2,7 @@
 // Every viewer has them, so nothing is embedded. They cover WinAnsi
 // (Western European) text; embed a TrueType font for anything else.
 
+import { reversed } from '../layout/bidi.js'
 import { STANDARD_METRICS } from './standardMetrics.js'
 
 // Unicode -> WinAnsi for the 0x80-0x9f block (the rest matches Latin-1).
@@ -94,7 +95,8 @@ export class StandardFont {
   // Content-stream operator that shows text, with kerning and optional
   // extra space after each space character (for justified lines; in
   // text-space units, i.e. 1/1000 em).
-  show(text, wordSpacing = 0) {
+  show(text, wordSpacing = 0, { rtl = false } = {}) {
+    if (rtl) text = reversed(text)
     const codes = this.codes(text)
     const parts = []
     let run = ''

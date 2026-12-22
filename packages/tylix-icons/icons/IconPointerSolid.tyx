@@ -1,0 +1,9 @@
+component IconPointerSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M2.3 3.29a.8.8 0 0 1 0-.58.75.75 0 0 1 .99-.4l16.97 7.07a.8.8 0 0 1 .42.45.75.75 0 0 1-.47.95l-6.25 2.12 5.57 5.57a.75.75 0 0 1 0 1.06.75.75 0 0 1-1.06 0l-5.57-5.57-2.12 6.25a.8.8 0 0 1-.42.45.8.8 0 0 1-.58 0 .8.8 0 0 1-.4-.4z"/>
+  </svg>

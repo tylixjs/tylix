@@ -1,6 +1,7 @@
 //! STORE_DRIVER=database (`createDatabaseStore`): values in `tylix_store`,
-//! messages in `tylix_events`, which subscribers poll every 250 ms. Same
-//! tables, indexes, statements and value encoding (JSON text) as Node;
+//! messages in `tylix_events`. On PostgreSQL subscribers are told about new
+//! ones (`listen.rs`); on other databases they poll the table every 250 ms.
+//! Same tables, indexes, statements and value encoding (JSON text) as Node;
 //! expired values are swept at most once a minute, after a write.
 //!
 //! On a read-only database (`TYLIX_DB_READ_ONLY=1`) nothing is written to
@@ -9,20 +10,19 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell};
 use tylix_core::time::now_ms;
 use tylix_db::{Db, DbError, Dialect, as_i64};
 
+use super::listen::{NOTIFY_CHANNEL, Polling, Reader};
 use super::memory::MemoryStore;
 use super::{Hub, StoreError, Subscription};
 
 const STORE: &str = "tylix_store";
 const EVENTS: &str = "tylix_events";
 const EVENT_TTL_MS: i64 = 60_000;
-const POLL: Duration = Duration::from_millis(250);
 /// Expired values are deleted at most this often per process, after a
 /// write, in the background (as in Node). Without it, keys nobody reads
 /// again (a rate limit's window for one IP) would stay forever.
@@ -58,6 +58,7 @@ pub(crate) struct DatabaseStore {
     published: std::sync::atomic::AtomicU64,
     last_sweep: AtomicI64,
     sweep_every_ms: i64,
+    polling: Polling,
     /// Set when the database is read-only.
     local: Option<MemoryStore>,
 }
@@ -73,12 +74,19 @@ impl DatabaseStore {
             published: Default::default(),
             last_sweep: AtomicI64::new(now_ms()),
             sweep_every_ms: SWEEP_EVERY_MS,
+            polling: Polling::default(),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn with_sweep_every(mut self, ms: i64) -> Self {
         self.sweep_every_ms = ms;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_polling(mut self, polling: Polling) -> Self {
+        self.polling = polling;
         self
     }
 
@@ -413,22 +421,28 @@ impl DatabaseStore {
         }
         self.setup().await?;
         let q = |n: &str| self.q(n);
-        self.db
-            .run(
-                &format!(
-                    "INSERT INTO {} ({}, {}, {}) VALUES (?, ?, ?)",
-                    q(EVENTS),
-                    q("channel"),
-                    q("message"),
-                    q("created_at")
-                ),
-                &[
-                    Value::from(channel),
-                    Value::from(message.to_string()),
-                    Value::from(now_ms()),
-                ],
-            )
-            .await?;
+        let insert = format!(
+            "INSERT INTO {} ({}, {}, {}) VALUES (?, ?, ?)",
+            q(EVENTS),
+            q("channel"),
+            q("message"),
+            q("created_at")
+        );
+        let params = [
+            Value::from(channel),
+            Value::from(message.to_string()),
+            Value::from(now_ms()),
+        ];
+        if self.db.can_listen() {
+            // Sent when the row is committed, with it or not at all.
+            let sql = format!(
+                "WITH added AS ({insert} RETURNING {id}) SELECT CAST(pg_notify('{NOTIFY_CHANNEL}', CAST({id} AS TEXT)) AS TEXT) AS sent FROM added",
+                id = q("id")
+            );
+            self.db.get(&sql, &params).await?;
+        } else {
+            self.db.run(&insert, &params).await?;
+        }
         let count = self.published.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if count.is_multiple_of(100) {
             self.db
@@ -466,49 +480,10 @@ impl DatabaseStore {
         let mut started = self.poller.lock().await;
         if !*started {
             // Start from the newest message: only new ones arrive.
-            let mut last = self.last_id().await?;
+            let last = self.last_id().await?;
             *started = true;
-            let db = self.db.clone();
-            let hub = self.hub.clone();
-            let sql = format!(
-                "SELECT {i}, {c}, {m} FROM {t} WHERE {i} > ? ORDER BY {i} LIMIT 500",
-                i = db.quote("id"),
-                c = db.quote("channel"),
-                m = db.quote("message"),
-                t = db.quote(EVENTS)
-            );
-            let weak = Arc::downgrade(&hub);
-            drop(hub);
-            tokio::spawn(async move {
-                let mut tick = tokio::time::interval(POLL);
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                loop {
-                    tick.tick().await;
-                    let Some(hub) = weak.upgrade() else { return };
-                    // The database briefly unavailable: try again next tick.
-                    let Ok(rows) = db.all(&sql, &[Value::from(last)]).await else {
-                        continue;
-                    };
-                    for row in rows {
-                        if let Some(id) = row.get("id").and_then(as_i64) {
-                            last = id;
-                        }
-                        let Some(channel) = row.get("channel").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        if !hub.has(channel) {
-                            continue;
-                        }
-                        if let Some(message) = row
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .and_then(|m| serde_json::from_str::<Value>(m).ok())
-                        {
-                            hub.deliver(channel, &message);
-                        }
-                    }
-                }
-            });
+            let reader = Reader::new(self.db.clone(), Arc::downgrade(&self.hub), EVENTS, last);
+            tokio::spawn(reader.run(self.polling.clone()));
         }
         Ok(subscription)
     }

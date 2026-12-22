@@ -23,6 +23,7 @@
 mod body;
 mod compress;
 pub mod config;
+mod connections;
 pub mod csp;
 mod error;
 pub mod frontend;

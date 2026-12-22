@@ -1,0 +1,9 @@
+component IconSquareSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M5 2.25h14q1.14 0 1.95.8.8.81.8 1.95v14q0 1.14-.8 1.95-.81.8-1.95.8H5q-2.75 0-2.75-2.75V5q0-2.75 2.75-2.75"/>
+  </svg>

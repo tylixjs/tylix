@@ -1,0 +1,9 @@
+component IconHourglassSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M6.75 3h10.5a.75.75 0 0 1 .75.75V7.5a.8.8 0 0 1-.26.57L13.15 12l4.59 3.93a.8.8 0 0 1 .26.57v3.75a.75.75 0 0 1-.75.75H6.75a.75.75 0 0 1-.75-.75V16.5a.8.8 0 0 1 .26-.57L10.85 12 6.26 8.07A.8.8 0 0 1 6 7.5V3.75A.75.75 0 0 1 6.75 3"/>
+  </svg>

@@ -1,0 +1,9 @@
+component IconInboxInSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="m11.58 1.38-9 6a.75.75 0 0 0-.2 1.04.75.75 0 0 0 1.04.2L4.35 8h15.3l.93.62a.75.75 0 0 0 1.04-.2.8.8 0 0 0 .11-.57.8.8 0 0 0-.31-.47l-9-6a.8.8 0 0 0-.84 0M4 11.25h4a.75.75 0 0 1 .71.51l.83 2.49h4.92l.83-2.49a.75.75 0 0 1 .71-.51h4a.75.75 0 0 1 .75.75v7q0 1.75-1.75 1.75H5q-1.75 0-1.75-1.75v-7a.75.75 0 0 1 .75-.75"/>
+  </svg>

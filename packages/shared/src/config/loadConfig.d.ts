@@ -91,12 +91,35 @@ export interface ServerConfig {
     maxBodyBytes: number;
     /** KEEP_ALIVE_TIMEOUT_MS: idle keep-alive connections close after this; keep it above your load balancer's idle timeout. Default 65000. */
     keepAliveTimeoutMs: number;
+    /** MAX_HEADER_BYTES: request line and headers together; bigger gets a 431. Default 16384. */
+    maxHeaderBytes: number;
+    /** MAX_IN_FLIGHT: requests answered at the same time per process; more get a 503 with Retry-After. Default 0, no limit. */
+    maxInFlight: number;
+    /** SHED_LOOP_DELAY_MS: requests get a 503 while the event loop stays this late. Default 1000 in production, 0 (not watched) otherwise. */
+    shedLoopDelayMs: number;
+    /** SHUTDOWN_DELAY_MS: after SIGTERM, keep accepting requests this long while /ready answers 503. Default 0. */
+    shutdownDelayMs: number;
+    /** SHUTDOWN_TIMEOUT_MS: after that, how long open requests may take to finish. Default 10000. */
+    shutdownTimeoutMs: number;
     csp: {
         /** CSP_MODE. Default report-only in production, off otherwise. */
         mode: CspMode;
         /** CSP_POLICY. Unset: the built-in policy. */
         policy?: string;
+        /** CSP_STRICT: how the policy without inline scripts is sent. Default enforce. */
+        strict: 'enforce' | 'report' | 'off';
+        /** CSP_TRUSTED_TYPES: the browser refuses plain strings as markup and script URLs. Default false. */
+        trustedTypes: boolean;
     };
+    /** Strict-Transport-Security, sent over HTTPS only. */
+    hsts: {
+        /** HSTS_INCLUDE_SUBDOMAINS: every subdomain must answer over HTTPS too. Default false. */
+        includeSubDomains: boolean;
+        /** HSTS_PRELOAD: allow browsers' built-in list (implies includeSubDomains). Default false. */
+        preload: boolean;
+    };
+    /** CROSS_ORIGIN_RESOURCE_POLICY: which sites may load the app's files. Default same-origin. */
+    resourcePolicy: 'same-origin' | 'same-site' | 'cross-origin' | 'off';
 }
 
 export interface ObservabilityConfig {
@@ -180,7 +203,7 @@ export interface UserConfig {
      */
     backend?: 'node' | 'rust' | 'go';
     app?: Partial<Omit<AppConfig, 'production'>>;
-    server?: Partial<Omit<ServerConfig, 'csp'>> & { csp?: Partial<ServerConfig['csp']> };
+    server?: Partial<Omit<ServerConfig, 'csp' | 'hsts'>> & { csp?: Partial<ServerConfig['csp']>; hsts?: Partial<ServerConfig['hsts']> };
     channels?: Partial<ChannelsConfig>;
     observability?: Partial<ObservabilityConfig>;
     logging?: Partial<LoggingConfig>;
@@ -217,6 +240,8 @@ export interface UserConfig {
         /** Follow links found in pages. Default true. */
         crawl?: boolean;
     };
+    /** `tylix build`: warn about pages that load more JavaScript than this many KB, compressed. Default 200; 0 turns it off. */
+    build?: { budgetKb?: number };
     /** false: tylix dev doesn't write the typed API client. */
     typedRoutes?: boolean;
     /**
@@ -229,12 +254,14 @@ export interface UserConfig {
      * (@tylix/router/native): navigateTo() resolves to a status,
      * `router.block()` guards, focus moves to the new page, and
      * `tylix:navigateerror`. "classic" is the 2.x engine, kept through 3.x
-     * so going back is one line.
+     * so going back is one line. `prefetch`: "viewport" (the default) also
+     * fetches pages whose links stay in view, at most 10 per page and none
+     * with Save-Data or on 2G; "hover" only the link pointed at.
      */
     navigation?:
       | "client"
       | "document"
-      | { mode: "client" | "document"; viewTransitions?: boolean; engine?: "classic" | "router" };
+      | { mode: "client" | "document"; viewTransitions?: boolean; engine?: "classic" | "router"; prefetch?: "viewport" | "hover" };
     /**
      * .tyx pages: render each page's HTML on the server, so it shows before
      * the scripts run and crawlers see it; the browser then takes over that

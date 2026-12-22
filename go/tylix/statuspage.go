@@ -43,6 +43,9 @@ type StatusPage struct {
 	// Actions are the buttons, label and href; the first is the primary
 	// one.
 	Actions [][2]string
+	// Form is a button that posts, before the others (label and action):
+	// for something opening the page must not do by itself.
+	Form [2]string
 }
 
 // NewStatusPage is a page with one "Go home" button.
@@ -57,9 +60,12 @@ func esc(s string) string { return escaper.Replace(s) }
 // Render is the page's HTML.
 func (p *StatusPage) Render() string {
 	var buttons strings.Builder
+	if p.Form[0] != "" {
+		buttons.WriteString(`<form method="post" action="` + esc(p.Form[1]) + `"><button class="btn btn-primary" style="font-family:inherit;cursor:pointer" type="submit">` + esc(p.Form[0]) + `</button></form>`)
+	}
 	for i, a := range p.Actions {
 		primary := ""
-		if i == 0 {
+		if i == 0 && p.Form[0] == "" {
 			primary = " btn-primary"
 		}
 		buttons.WriteString(`<a class="btn` + primary + `" href="` + esc(a[1]) + `">` + esc(a[0]) + `</a>`)

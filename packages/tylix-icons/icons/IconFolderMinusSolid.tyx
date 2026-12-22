@@ -1,0 +1,9 @@
+component IconFolderMinusSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M2.25 7q0-2.75 2.75-2.75h4a.8.8 0 0 1 .53.22l1.78 1.78H19q1.14 0 1.95.8.8.81.8 1.95v8q0 2.75-2.75 2.75H5q-1.14 0-1.94-.8-.81-.81-.81-1.95zM15 12.25H9a.75.75 0 0 0-.75.75.75.75 0 0 0 .75.75h6a.75.75 0 0 0 .75-.75.75.75 0 0 0-.75-.75"/>
+  </svg>

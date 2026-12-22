@@ -17,8 +17,14 @@
 //! | `POST /api/auth/resend-verification` | a new verification link |
 //! | `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` | password reset by email |
 //! | `POST /api/auth/change-password` | keeps this session, ends the others |
+//! | `GET /api/auth/activity` | recent sign-ins and changes to the account |
+//! | `POST /api/auth/magic-link` | mails a link that signs in, once |
+//! | `GET /api/auth/magic-link`, `POST /api/auth/magic-link/confirm` | the page the link opens, and its button |
+//! | `GET /api/auth/passkeys`, `DELETE /api/auth/passkeys/:id` | the user's passkeys |
+//! | `POST /api/auth/passkeys/options`, `POST /api/auth/passkeys` | adds one |
+//! | `POST /api/auth/passkey/options`, `POST /api/auth/passkey/login` | signs in with one |
 //! | `GET /api/auth/providers` | which social sign-ins are configured |
-//! | `GET /api/auth/oauth/:provider`, `.../callback` | "Continue with Google / GitHub" |
+//! | `GET /api/auth/oauth/:provider`, `.../callback` | "Continue with Google / GitHub", an OpenID Connect issuer, Apple |
 //!
 //! Passwords are checked against Have I Been Pwned when
 //! `AUTH_CHECK_BREACHED_PASSWORDS=true` (or `auth.checkBreachedPasswords`),
@@ -33,9 +39,13 @@
 //! }
 //! ```
 
+mod activity;
 mod controller;
 mod cookies;
+mod magic;
 mod oauth;
+mod oidc;
+mod passkeys;
 mod password_resets;
 pub mod rules;
 pub mod sessions;
@@ -56,6 +66,8 @@ use tylix_db::Db;
 use crate::ratelimit::{Limiter, LoginThrottle};
 use crate::shared::Shared;
 use crate::store::Store;
+pub use activity::AuthEvent;
+pub(crate) use activity::EventHooks;
 pub use sessions::{SessionSettings, Sessions};
 
 /// The default secret of a new app. It is public, so production refuses
@@ -80,6 +92,11 @@ pub struct AuthState {
     pub(crate) resend_ip_limiter: Limiter,
     pub(crate) resend_email_limiter: Limiter,
     pub(crate) oauth_limiter: Limiter,
+    pub(crate) magic_ip_limiter: Limiter,
+    pub(crate) magic_email_limiter: Limiter,
+    pub(crate) magic_use_limiter: Limiter,
+    pub(crate) passkey_limiter: Limiter,
+    pub(crate) event_hooks: EventHooks,
     /// APP_URL (or app.url), for the links in emails.
     pub(crate) app_url: String,
     /// Whether APP_URL was set (the OAuth callback otherwise uses the
@@ -98,6 +115,7 @@ pub(crate) struct AuthParts {
     pub env: tylix_core::Env,
     pub permissions: Option<crate::permissions::Permissions>,
     pub production: bool,
+    pub event_hooks: EventHooks,
 }
 
 impl AuthState {
@@ -129,6 +147,11 @@ impl AuthState {
             resend_ip_limiter: Limiter::new("resend-verification-ip", 10, 15 * 60_000),
             resend_email_limiter: Limiter::new("resend-verification-email", 3, 3_600_000),
             oauth_limiter: Limiter::new("oauth-callback", 30, 15 * 60_000),
+            magic_ip_limiter: Limiter::new("magic-link-ip", 10, 15 * 60_000),
+            magic_email_limiter: Limiter::new("magic-link-email", 5, 3_600_000),
+            magic_use_limiter: Limiter::new("magic-link-use", 30, 15 * 60_000),
+            passkey_limiter: Limiter::new("passkey-login", 30, 15 * 60_000),
+            event_hooks: parts.event_hooks,
             app_url,
             app_url_set: app_url_raw.is_some(),
             check_breached,
@@ -142,6 +165,8 @@ impl AuthState {
 /// without types: the client generator knows their bodies and responses.
 pub(crate) fn routes(r: &mut Router) {
     use controller::*;
+    use magic::{confirm_magic_link, magic_link, show_magic_link};
+    use passkeys::*;
     let http = r.untyped();
     http.post("/api/register", register)
         .post("/api/login", login)
@@ -158,7 +183,18 @@ pub(crate) fn routes(r: &mut Router) {
         .post("/api/auth/change-password", change_password)
         .get("/api/auth/providers", oauth_providers)
         .get("/api/auth/oauth/:provider", oauth_start)
-        .get("/api/auth/oauth/:provider/callback", oauth_callback);
+        .get("/api/auth/oauth/:provider/callback", oauth_callback)
+        .post("/api/auth/oauth/:provider/callback", oidc::oauth_form_callback)
+        .get("/api/auth/activity", recent_activity)
+        .post("/api/auth/magic-link", magic_link)
+        .get("/api/auth/magic-link", show_magic_link)
+        .post("/api/auth/magic-link/confirm", confirm_magic_link)
+        .get("/api/auth/passkeys", passkeys)
+        .post("/api/auth/passkeys/options", passkey_options)
+        .post("/api/auth/passkeys", add_passkey)
+        .delete("/api/auth/passkeys/:id", remove_passkey)
+        .post("/api/auth/passkey/options", passkey_login_options)
+        .post("/api/auth/passkey/login", passkey_login);
     for (method, pattern, auth) in [
         ("POST", "/api/register", false),
         ("POST", "/api/login", false),
@@ -176,6 +212,17 @@ pub(crate) fn routes(r: &mut Router) {
         ("GET", "/api/auth/providers", false),
         ("GET", "/api/auth/oauth/:provider", false),
         ("GET", "/api/auth/oauth/:provider/callback", false),
+        ("POST", "/api/auth/oauth/:provider/callback", false),
+        ("GET", "/api/auth/activity", true),
+        ("POST", "/api/auth/magic-link", false),
+        ("GET", "/api/auth/magic-link", false),
+        ("POST", "/api/auth/magic-link/confirm", false),
+        ("GET", "/api/auth/passkeys", true),
+        ("POST", "/api/auth/passkeys/options", true),
+        ("POST", "/api/auth/passkeys", true),
+        ("DELETE", "/api/auth/passkeys/:id", true),
+        ("POST", "/api/auth/passkey/options", false),
+        ("POST", "/api/auth/passkey/login", false),
     ] {
         r.document(method, pattern, auth);
     }

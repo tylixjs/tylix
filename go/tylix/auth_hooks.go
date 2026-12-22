@@ -44,6 +44,7 @@ type authHooks struct {
 	onRegister     []AuthHook
 	onLogin        []AuthHook
 	meFields       []func(c *Ctx, user Row, me *ordered.Object) error
+	onEvent        []func(c *Ctx, event AuthEvent)
 }
 
 // RegisterFields adds fields to the sign-up form: checked with the
@@ -63,9 +64,10 @@ func (a *App) OnRegister(hook AuthHook) *App {
 	return a
 }
 
-// OnLogin runs once a password sign-in has checked out (verified email
-// included), before the session starts: an error refuses it and is the
-// answer.
+// OnLogin runs once a sign-in has checked out (password, passkey, sign-in
+// link or a provider), before the session starts: an error refuses it and
+// is the answer. A provider's sign-in goes back to the login page instead,
+// with error=signin_refused.
 func (a *App) OnLogin(hook AuthHook) *App {
 	a.hooks.onLogin = append(a.hooks.onLogin, hook)
 	return a

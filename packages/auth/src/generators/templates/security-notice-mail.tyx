@@ -1,0 +1,16 @@
+import { Mailable } from '@tylix/mail';
+
+export class SecurityNoticeMail extends Mailable {
+    constructor(notice) {
+        super();
+        this.notice = notice;
+    }
+
+    build() {
+        return {
+            subject: this.notice.title,
+            view: 'security-notice',
+            data: { ...this.notice },
+        };
+    }
+}

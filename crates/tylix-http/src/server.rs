@@ -1,12 +1,11 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
 use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -23,6 +22,7 @@ use tylix_pages::{Assets, Bundle, Pack, Props};
 use crate::body::read_body;
 use crate::compress::{KeepEncoded, compress_body, compress_stream, page_etag};
 use crate::config::{AccessLog, ServerConfig, origin_of};
+use crate::connections::{self, Timeouts};
 use crate::error::{Failure, failure_response};
 use crate::frontend::{Frontend, serialize_for_script};
 use crate::maintenance::{MAINTENANCE_FILE, Maintenance};
@@ -90,6 +90,42 @@ pub(crate) struct Inner {
     in_process: Arc<OnceLock<InProcess>>,
     started: Instant,
     maintenance: Maintenance,
+    load: Load,
+}
+
+/// How long a client is asked to wait when the server is overloaded.
+const OVERLOADED_RETRY_AFTER: u32 = 2;
+
+/// Requests in progress (`MAX_IN_FLIGHT`) and whether the server is
+/// shutting down.
+#[derive(Default)]
+pub(crate) struct Load {
+    in_flight: AtomicUsize,
+    shed: AtomicUsize,
+    /// When the last overload warning was logged (Unix ms).
+    warned: AtomicI64,
+    draining: Arc<AtomicBool>,
+}
+
+/// Counts a request until it is dropped: when its response is made, or for
+/// a streamed one, sent.
+struct InFlight(Shared);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.load.in_flight.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The size of a request's line and headers as they were sent.
+fn header_bytes(req: &Request) -> usize {
+    let line = req.method().as_str().len() + req.uri().path_and_query().map_or(1, |p| p.as_str().len()) + 12;
+    let headers: usize = req
+        .headers()
+        .iter()
+        .map(|(name, value)| name.as_str().len() + value.len() + 4)
+        .sum();
+    line + headers
 }
 
 /// What every request shares.
@@ -158,6 +194,8 @@ pub struct App {
     layers: Vec<Layer>,
     errors: Vec<String>,
     maintenance_file: PathBuf,
+    // Set when the server is asked to stop (Load::draining).
+    draining: Arc<AtomicBool>,
     // The app folder (App::app_dir): where page render workers run.
     app_root: Option<PathBuf>,
 }
@@ -227,7 +265,7 @@ impl Inner {
     // Browsers label cross-origin requests (Sec-Fetch-Site / Origin), so a
     // browser write from another site is refused. Requests with neither
     // header (curl, webhooks) are not browser CSRF and pass.
-    fn is_cross_site_write(&self, method: &Method, headers: &HeaderMap) -> bool {
+    fn is_cross_site_write(&self, method: &Method, path: &str, headers: &HeaderMap) -> bool {
         if !matches!(*method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE) {
             return false;
         }
@@ -243,6 +281,14 @@ impl Inner {
             return false;
         }
         if matches!(site, Some("same-origin" | "none")) {
+            return false;
+        }
+        // "Sign in with Apple" posts its answer. That route only sends the
+        // browser on to the GET callback, which checks the state cookie.
+        let provider = path
+            .strip_prefix("/api/auth/oauth/")
+            .and_then(|p| p.strip_suffix("/callback"));
+        if method == Method::POST && provider.is_some_and(|p| !p.is_empty() && !p.contains('/')) {
             return false;
         }
         let Some(origin) = origin else { return true };
@@ -266,8 +312,11 @@ impl Inner {
         );
         // allow-popups keeps OAuth and payment popups working.
         set_if_absent(headers, "cross-origin-opener-policy", "same-origin-allow-popups");
+        if let Some(policy) = self.config.resource_policy {
+            set_if_absent(headers, "cross-origin-resource-policy", policy);
+        }
         if info.secure {
-            set_if_absent(headers, "strict-transport-security", "max-age=31536000");
+            set_if_absent(headers, "strict-transport-security", &self.config.hsts);
         }
         for (name, value) in &self.csp_headers {
             set_if_absent(headers, name, value);
@@ -840,6 +889,15 @@ impl Inner {
     }
 
     async fn ready(&self) -> Response {
+        if self.load.draining.load(Ordering::Relaxed) {
+            let mut res = json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "status": "draining", "checks": {} }),
+            );
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return res;
+        }
         let results = futures_util::future::join_all(self.checks.iter().map(|(name, check)| async move {
             let started = Instant::now();
             let outcome = match tokio::time::timeout(Duration::from_millis(2000), check()).await {
@@ -1103,6 +1161,42 @@ impl Inner {
         json_response(StatusCode::NOT_FOUND, json!({ "error": "Not found" }))
     }
 
+    /// The 503 for a request above `MAX_IN_FLIGHT`. Health checks and metrics
+    /// still answer, or a load balancer would drop the server for being busy.
+    fn overloaded(&self, info: &RequestInfo) -> Response {
+        let shed = self.load.shed.fetch_add(1, Ordering::Relaxed) + 1;
+        // One line now and then, not one per request.
+        let now = tylix_core::time::now_ms();
+        if now - self.load.warned.load(Ordering::Relaxed) > 10_000 {
+            self.load.warned.store(now, Ordering::Relaxed);
+            tracing::warn!(
+                shed,
+                limit = self.config.max_in_flight,
+                "Overloaded: answering some requests 503"
+            );
+        }
+        let mut res = if info.wants_html {
+            let (title, message) = describe_status(503, None);
+            let mut page = StatusPage::new(title, message);
+            page.code = Some("503".into());
+            html_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "text/html; charset=utf-8",
+                page.render(),
+            )
+        } else {
+            json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "error": "The server is busy. Try again shortly." }),
+            )
+        };
+        res.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(OVERLOADED_RETRY_AFTER));
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        res
+    }
+
     fn log_request(&self, info: &RequestInfo, status: StatusCode, elapsed: Duration) {
         let ms = elapsed.as_millis() as u64;
         if self.config.slow_request_ms > 0 && ms > self.config.slow_request_ms {
@@ -1125,15 +1219,31 @@ impl Inner {
 
 async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) -> Response {
     let started = Instant::now();
+    let req_version = req.version();
     let info = request_info(&req, shared.config.trust_proxy);
     req.extensions_mut().insert(info.clone());
     let request_headers = req.headers().clone();
+    let counted = {
+        shared.load.in_flight.fetch_add(1, Ordering::Relaxed);
+        InFlight(shared.clone())
+    };
+    let limit = shared.config.max_in_flight;
+    let overloaded = limit > 0
+        && shared.load.in_flight.load(Ordering::Relaxed) > limit
+        && !matches!(info.path.as_str(), "/health" | "/ready" | "/metrics");
 
     let applied = shared.rules.find(info.method.as_str(), &info.path);
     let rule_cache = applied
         .cache
         .filter(|_| info.method == Method::GET || info.method == Method::HEAD);
-    let mut res = if shared.is_cross_site_write(req.method(), req.headers()) {
+    let mut res = if header_bytes(&req) > shared.config.max_header_bytes {
+        let mut res = StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE.into_response();
+        res.headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+        res
+    } else if overloaded {
+        shared.overloaded(&info)
+    } else if shared.is_cross_site_write(req.method(), req.uri().path(), req.headers()) {
         json_response(StatusCode::FORBIDDEN, json!({ "error": "Cross-site request blocked." }))
     } else if let Some(down) = shared.maintenance.holds(&info, req.headers()) {
         // "tylix off": the site is offline and this visitor isn't let through.
@@ -1194,6 +1304,11 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
         };
     }
     shared.apply_security_headers(&info, res.headers_mut());
+    if shared.load.draining.load(Ordering::Relaxed) && req_version == axum::http::Version::HTTP_11 {
+        // The client's next request goes to a server that stays up.
+        res.headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
     // A rule's Cache-Control replaces whatever the route or server set.
     if let Some(cache) = rule_cache
         && (res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED)
@@ -1217,7 +1332,7 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
             started,
         };
         let body = body.into_data_stream().map(move |chunk| {
-            let _ = &guard;
+            let _ = (&guard, &counted);
             chunk
         });
         return Response::from_parts(parts, Body::from_stream(body));
@@ -1631,6 +1746,7 @@ impl App {
             layers: Vec::new(),
             errors: Vec::new(),
             maintenance_file: PathBuf::from(MAINTENANCE_FILE),
+            draining: Arc::default(),
             app_root: None,
         }
     }
@@ -1939,6 +2055,10 @@ impl App {
             in_process: in_process.clone(),
             started: Instant::now(),
             maintenance: Maintenance::new(self.maintenance_file),
+            load: Load {
+                draining: self.draining,
+                ..Load::default()
+            },
         }));
         let fallback = {
             let shared = shared.clone();
@@ -1975,6 +2095,7 @@ impl App {
     pub async fn serve_with(self, on_listen: impl FnOnce(u16)) -> io::Result<()> {
         let config = self.config.clone();
         let port_cell = self.port_cell.clone();
+        let draining = self.draining.clone();
         let router = self.into_router()?;
         let mut port = config.port;
         let mut attempts = 0;
@@ -2012,9 +2133,25 @@ impl App {
             cell.store(bound, std::sync::atomic::Ordering::SeqCst);
         }
         on_listen(bound);
-        axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-            .with_graceful_shutdown(shutdown_signal())
-            .await
+        connections::serve(
+            listener,
+            router,
+            Timeouts {
+                keep_alive: Duration::from_millis(config.keep_alive_timeout_ms),
+                shutdown_delay: Duration::from_millis(config.shutdown_delay_ms),
+                shutdown: Duration::from_millis(config.shutdown_timeout_ms),
+            },
+            shutdown_signal(),
+            move || {
+                draining.store(true, Ordering::Relaxed);
+                // A second signal doesn't wait.
+                tokio::spawn(async {
+                    shutdown_signal().await;
+                    std::process::exit(1);
+                });
+            },
+        )
+        .await
     }
 
     /// [`App::serve_with`], printing where it listens.
@@ -2038,7 +2175,11 @@ impl App {
             .build()
             .and_then(|rt| rt.block_on(self.serve()));
         if let Err(err) = result {
-            eprintln!("✘ Failed to start: {err}");
+            if err.kind() == io::ErrorKind::TimedOut {
+                eprintln!("{err}");
+            } else {
+                eprintln!("✘ Failed to start: {err}");
+            }
             std::process::exit(1);
         }
     }

@@ -34,22 +34,43 @@
       "types": "./react/index.d.ts",
       "default": "./react/index.js"
     },
+    "./react/*": {
+      "types": "./react/index.d.ts",
+      "default": "./react/icons/*.js"
+    },
     "./vue": {
       "types": "./vue/index.d.ts",
       "default": "./vue/index.js"
+    },
+    "./vue/*": {
+      "types": "./vue/index.d.ts",
+      "default": "./vue/icons/*.js"
     },
     "./svelte": {
       "types": "./svelte/index.d.ts",
       "svelte": "./svelte/index.js",
       "default": "./svelte/index.js"
     },
+    "./svelte/*": {
+      "types": "./svelte/index.d.ts",
+      "svelte": "./svelte/*.js",
+      "default": "./svelte/*.js"
+    },
     "./angular": {
       "types": "./angular/index.d.ts",
       "default": "./angular/fesm2022/index.mjs"
     },
+    "./angular/*": {
+      "types": "./angular/index.d.ts",
+      "default": "./angular/fesm2022/*.mjs"
+    },
     "./data": {
       "types": "./data/index.d.ts",
       "default": "./data/index.js"
+    },
+    "./data/search": {
+      "types": "./data/search.d.ts",
+      "default": "./data/search.js"
     },
     "./tylix-components.json": "./tylix-components.json",
     "./icons/*": "./icons/*",
@@ -74,6 +95,7 @@
   },
   "scripts": {
     "generate": "node scripts/generate.mjs",
+    "solid": "node scripts/solid.mjs",
     "test": "node --test scripts/*.test.mjs"
   },
   "peerDependencies": {

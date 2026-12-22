@@ -158,3 +158,36 @@ test("query() with no where() returns all rows", async () => {
   const results = await Post.query().get();
   assert.equal(results.length, 3);
 });
+
+test("each() reads every row in pieces, in id order", async () => {
+  for (let i = 4; i <= 25; i++) await Post.create({ title: `Post ${i}`, views: i, status: "published" });
+  const queries = [];
+  const stop = onQuery((q) => queries.push(q));
+  const ids = [];
+  for await (const row of Post.query().each(10)) ids.push(row.id);
+  stop();
+  assert.deepEqual(ids, Array.from({ length: 25 }, (_, i) => i + 1));
+  assert.equal(queries.length, 3);
+
+  const limited = [];
+  for await (const row of Post.where("status", "published").limit(7).each(3)) limited.push(row.id);
+  assert.deepEqual(limited, [2, 3, 4, 5, 6, 7, 8]);
+});
+
+test("each() keeps the chosen columns and an orderBy()", async () => {
+  const rows = [];
+  for await (const row of Post.select("title").orderBy("views", "DESC").each(2)) rows.push({ ...row });
+  assert.deepEqual(rows, [{ title: "Popular Post" }, { title: "Medium Post" }, { title: "Draft Post" }]);
+  await assert.rejects(async () => {
+    for await (const row of Post.query().each(0)) void row;
+  }, /whole number/);
+});
+
+test("each() isn't disturbed by rows deleted on the way", async () => {
+  const seen = [];
+  for await (const row of Post.query().each(1)) {
+    seen.push(row.title);
+    await Post.delete(row.id);
+  }
+  assert.equal(seen.length, 3);
+});

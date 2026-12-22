@@ -2,7 +2,7 @@
 // slow-query warnings and database metrics, and the /health, /ready and
 // /metrics endpoints.
 import { ConnectionManager, onQuery } from '@tylix/orm'
-import { addReadinessCheck, configureLogging, JobRecord, logger, metrics, runReadinessChecks } from '@tylix/core'
+import { addReadinessCheck, configureLogging, isDraining, JobRecord, logger, metrics, runReadinessChecks } from '@tylix/core'
 
 let stopQueryListener = null
 
@@ -46,7 +46,7 @@ export function configureObservability(config) {
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
 // /health: the process is up. /ready: it can serve (the database answers,
-// plus any addReadinessCheck()). /metrics: Prometheus metrics, when on.
+// plus any addReadinessCheck(), and it isn't shutting down). /metrics: Prometheus metrics, when on.
 // Registered after the app's routes, so an app's own /health wins.
 export function registerOperationsRoutes(router, config) {
   addReadinessCheck('database', () => ConnectionManager.getAdapter().ping())
@@ -57,8 +57,12 @@ export function registerOperationsRoutes(router, config) {
   })
 
   router.get('/ready', async (req, res) => {
-    const result = await runReadinessChecks()
     res.setHeader('Cache-Control', 'no-store')
+    if (isDraining()) {
+      res.status(503).json({ status: 'draining', checks: {} })
+      return
+    }
+    const result = await runReadinessChecks()
     res.status(result.ok ? 200 : 503).json({ status: result.ok ? 'ready' : 'unavailable', checks: result.checks })
   })
 

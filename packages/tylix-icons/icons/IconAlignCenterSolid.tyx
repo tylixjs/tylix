@@ -1,0 +1,9 @@
+component IconAlignCenterSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M20.25 4.25H3.75a1 1 0 0 0-1 1 1 1 0 0 0 1 1h16.5a1 1 0 0 0 1-1 1 1 0 0 0-1-1m-3 4.5H6.75a1 1 0 0 0-1 1 1 1 0 0 0 1 1h10.5a1 1 0 0 0 1-1 1 1 0 0 0-1-1m-13.5 4.5h16.5a1 1 0 0 1 1 1 1 1 0 0 1-1 1H3.75a1 1 0 0 1-1-1 1 1 0 0 1 1-1m13.5 4.5H6.75a1 1 0 0 0-1 1 1 1 0 0 0 1 1h10.5a1 1 0 0 0 1-1 1 1 0 0 0-1-1"/>
+  </svg>

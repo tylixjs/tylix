@@ -2,12 +2,15 @@
 // .tyx file and where: `tylix check`, the dev error overlay and the
 // editor language server all call diagnoseTyx().
 //
-//   const { kind, name, diagnostics, symbols } = diagnoseTyx(source, {
+//   const { kind, name, diagnostics, warnings, symbols } = diagnoseTyx(source, {
 //     language: { not: 'loose' },  // same switches as the real build
 //     typecheck: true,             // run the TypeScript checker (pages
 //                                  // and components)
 //     apiHelpersSource: '',        // app/useApi/*.ts, module syntax stripped
 //   })
+//
+// `diagnostics` are errors: the file doesn't build. `warnings` (the same
+// shape, severity 'warning') are shown and fail nothing.
 //
 // Positions are 1-based lines and columns in `source` itself (not in a
 // section), so they can be shown or underlined as they are.
@@ -25,6 +28,7 @@ import { normalizeLanguageOptions } from '../parser/languageOptions.js'
 import { extractImports } from '../imports/extractImports.js'
 import { typecheckPage } from '../typecheckPage.js'
 import { checkHeadNodes } from '../codegen/generateHead.js'
+import { RAW_HTML_WARNING, isTrustedHtml, rawHtmlNodes } from './rawHtml.js'
 import { generateParams } from '../codegen/generateExpression.js'
 
 const HEADER_RE = /^\s*(page|component|capability)\s+([A-Za-z_$][A-Za-z0-9_$]*)/
@@ -268,7 +272,7 @@ function hiddenTemplateError(source, clean, language) {
 
 export function diagnoseTyx(source, options = {}) {
   const { kind, name } = detectTyxKind(source)
-  const result = { kind, name, diagnostics: [], symbols: [], imports: [] }
+  const result = { kind, name, diagnostics: [], warnings: [], symbols: [], imports: [] }
   if (kind === 'other') return result
 
   let language
@@ -327,7 +331,13 @@ export function diagnoseTyx(source, options = {}) {
 
   if (parts.template.trim().length > 0) {
     try {
-      parseTemplate(parts.template, language)
+      for (const node of rawHtmlNodes(parseTemplate(parts.template, language))) {
+        if (isTrustedHtml(node.expression)) continue
+        result.warnings.push({
+          ...rangeDiagnostic(clean, parts.templateOffset + node.start, node.end - node.start, RAW_HTML_WARNING, 'html'),
+          severity: 'warning',
+        })
+      }
     } catch (err) {
       result.diagnostics.push(
         sectionError(clean, err, parts.templateOffset, 'syntax'),
@@ -362,7 +372,7 @@ export function diagnoseTyx(source, options = {}) {
   }
 
   // Offsets were measured in `clean`; give them in `source`.
-  for (const d of result.diagnostics) {
+  for (const d of [...result.diagnostics, ...result.warnings]) {
     d.offset = lineStartOffset(source, d.line) + d.column - 1
   }
   return result

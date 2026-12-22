@@ -1,5 +1,5 @@
 // The Content-Security-Policy the server sends (CSP_MODE, CSP_POLICY,
-// CSP_STRICT). The Rust and Go servers build the same headers
+// CSP_STRICT, CSP_TRUSTED_TYPES). The Rust and Go servers build the same headers
 // (contract/pages/README.md, "Content-Security-Policy").
 import { createHash } from 'node:crypto'
 import { MAINTENANCE_LIVE_SCRIPT } from './maintenance.js'
@@ -55,6 +55,14 @@ export function strictCsp(policy, hashes = []) {
   return directives.join('; ')
 }
 
+// CSP_TRUSTED_TYPES=true: added to the strict policy. The browser then
+// refuses a plain string where markup or a script's URL goes (innerHTML,
+// script.src): only values from the policies named here pass. `tylix` is the
+// page runtime's (and {{@html}} with sanitizeHtml() or trusted()), the
+// others are the hosted frontends' own and DOMPurify's.
+export const TRUSTED_TYPES =
+  "require-trusted-types-for 'script'; trusted-types tylix default dompurify vue svelte-trusted-html angular angular#bundler goog#html"
+
 // CSP_STRICT: how the strict policy is sent. "enforce" (the default)
 // enforces it in place of the policy; "report" sends it as
 // Content-Security-Policy-Report-Only next to the enforced policy, so a
@@ -65,12 +73,12 @@ export function strictCsp(policy, hashes = []) {
 // Returns [[header, value], ...] for a response; `hashes` are the inline
 // scripts of the pages the app serves (the page bundle's
 // manifest.csp.scriptHashes, or one page's in development).
-export function cspHeaders({ mode, strict = 'enforce', policy = DEFAULT_CSP, custom = false }, hashes = []) {
+export function cspHeaders({ mode, strict = 'enforce', policy = DEFAULT_CSP, custom = false, trustedTypes = false }, hashes = []) {
   if (mode !== 'enforce' && mode !== 'report-only') return []
   if (custom || strict === 'off') {
     return [[mode === 'enforce' ? 'Content-Security-Policy' : 'Content-Security-Policy-Report-Only', policy]]
   }
-  const strictPolicy = strictCsp(policy, [...BUILT_IN_SCRIPT_HASHES, ...hashes])
+  const strictPolicy = strictCsp(policy, [...BUILT_IN_SCRIPT_HASHES, ...hashes]) + (trustedTypes ? `; ${TRUSTED_TYPES}` : '')
   if (mode === 'report-only') return [['Content-Security-Policy-Report-Only', strictPolicy]]
   if (strict === 'enforce') return [['Content-Security-Policy', strictPolicy]]
   return [

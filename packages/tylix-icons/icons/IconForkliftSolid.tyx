@@ -1,0 +1,9 @@
+component IconForkliftSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M18.75 3v14.25H22a.75.75 0 0 1 .75.75.75.75 0 0 1-.75.75h-4a.75.75 0 0 1-.75-.75V3a.75.75 0 0 1 .75-.75.75.75 0 0 1 .75.75M2.25 18V9q0-1.75 1.75-1.75h4a.8.8 0 0 1 .67.42l1.8 3.58H14a.75.75 0 0 1 .75.75v3.68q1 .66 1 2.32 0 2.75-2.75 2.75T10.25 18h-.5q0 2.75-2.75 2.75T4.25 18h-.5a.75.75 0 0 1-.75.75.75.75 0 0 1-.75-.75"/>
+  </svg>

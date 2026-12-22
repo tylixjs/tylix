@@ -1,0 +1,9 @@
+component IconTrendingUpSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M13 6h8a1 1 0 0 1 .7.3h.02A1 1 0 0 1 22 7v8a1 1 0 0 1-1 1 1 1 0 0 1-1-1V9.41l-6.3 6.3a1 1 0 0 1-1.4 0L9 12.4l-5.3 5.3a1 1 0 0 1-.7.3 1 1 0 0 1-.7-.3 1 1 0 0 1 0-1.4l6-6a1 1 0 0 1 1.4 0l3.3 3.29L18.59 8H13a1 1 0 0 1-1-1 1 1 0 0 1 1-1"/>
+  </svg>

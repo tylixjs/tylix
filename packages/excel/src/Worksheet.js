@@ -16,6 +16,8 @@ export const DEFAULT_TOTAL_STYLE = {
 
 const NUMERIC_FORMATS = /^(integer|number|decimal|currency|accounting|percent\d?|date|datetime|time|scientific)$/
 
+const PROTECTABLE = ['formatCells', 'formatColumns', 'formatRows', 'insertColumns', 'insertRows', 'insertHyperlinks', 'deleteColumns', 'deleteRows', 'sort', 'autoFilter', 'pivotTables']
+
 const TOTALS = { sum: 'SUM', average: 'AVERAGE', avg: 'AVERAGE', count: 'COUNTA', min: 'MIN', max: 'MAX' }
 
 export class Worksheet {
@@ -31,6 +33,8 @@ export class Worksheet {
     this.links = []
     this.tables = []
     this.images = []
+    this.comments = new Map() // address -> { text, author, width, height }
+    this.protection = null
     this.columns = []
     this.nextRow = 0
     this.pane = null
@@ -50,6 +54,9 @@ export class Worksheet {
     else if (this.headerRow != null && options.freeze !== false) this.freeze(this.headerRow + 1, 0)
     if (options.table) this.addTable(options.table === true ? {} : options.table)
     else if (options.autoFilter ?? this.headerRow != null) this.autoFilter(options.autoFilter === true || options.autoFilter === undefined ? undefined : options.autoFilter)
+    if (options.protect) this.protect(options.protect === true ? {} : options.protect)
+    // { B2: 'text' } or { B2: { text, author } }, for renderXlsx().
+    for (const [ref, c] of Object.entries(options.comments ?? {})) this.comment(ref, typeof c === 'object' && c ? c.text : c, typeof c === 'object' && c ? c : {})
     if (options.merge) for (const m of [].concat(options.merge)) this.merge(m)
   }
 
@@ -262,6 +269,32 @@ export class Worksheet {
     return this
   }
 
+  // A note on a cell, shown when the pointer is over it.
+  comment(address, text, { author, width = 200, height = 80 } = {}) {
+    const { row, col } = toPosition(address)
+    if (text == null || text === '') this.comments.delete(cellRef(row, col))
+    else this.comments.set(cellRef(row, col), { text: String(text), author: author ?? this.workbook.properties?.creator ?? 'Tylix', width, height })
+    return this
+  }
+
+  // Locks the sheet against edits in Excel, except in cells whose style
+  // has locked: false. allow: what people may still do ('sort',
+  // 'autoFilter', 'formatCells', 'formatColumns', 'formatRows',
+  // 'insertColumns', 'insertRows', 'insertHyperlinks', 'deleteColumns',
+  // 'deleteRows', 'pivotTables'). It prevents mistakes, not a reader who
+  // wants the contents: the file isn't encrypted.
+  protect({ password, allow = [] } = {}) {
+    const unknown = [].concat(allow).find((a) => !PROTECTABLE.includes(a))
+    if (unknown !== undefined) throw new Error(`protect: unknown permission "${unknown}" (${PROTECTABLE.join(', ')})`)
+    this.protection = { password: password == null ? null : String(password), allow: [].concat(allow) }
+    return this
+  }
+
+  unprotect() {
+    this.protection = null
+    return this
+  }
+
   // An Excel table (filter buttons, banded rows, structured refs) over
   // the header + data rows (default: the whole column block).
   addTable({ name, range, style = 'TableStyleMedium2', stripes = true, totals = false } = {}) {
@@ -354,12 +387,12 @@ function plain(v) {
   return v
 }
 
-function columnStyle(col) {
-  if (!col.style && !col.format && !col.align && !col.wrap) return null
-  return { ...(col.format ? { format: col.format } : {}), ...(col.align ? { align: col.align } : {}), ...(col.wrap ? { wrap: true } : {}), ...(col.style ?? {}) }
+export function columnStyle(col) {
+  if (!col.style && !col.format && !col.align && !col.wrap && col.locked === undefined) return null
+  return { ...(col.format ? { format: col.format } : {}), ...(col.align ? { align: col.align } : {}), ...(col.wrap ? { wrap: true } : {}), ...(col.locked !== undefined ? { locked: col.locked } : {}), ...(col.style ?? {}) }
 }
 
-function getPath(obj, key) {
+export function getPath(obj, key) {
   if (obj == null || key == null) return undefined
   if (key in obj) return obj[key]
   return String(key).split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj)

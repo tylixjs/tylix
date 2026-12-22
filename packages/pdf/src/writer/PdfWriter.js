@@ -3,7 +3,10 @@
 
 import { ByteWriter, latin1, hex } from '../util/bytes.js'
 import { canCompress, deflate } from '../util/deflate.js'
-import { PdfRef, serialize, hexString } from './objects.js'
+import { PdfRef, serialize, hexString, pdfDate, textString, HexString } from './objects.js'
+import { createEncryption } from './encrypt.js'
+
+const COMPRESS_AT_ONCE = 8
 
 export class PdfWriter {
   constructor({ compress = true } = {}) {
@@ -37,25 +40,65 @@ export class PdfWriter {
     return this.setStream(this.alloc(), dict, data, options)
   }
 
-  async build({ root, info, documentId }) {
-    // Compress streams in parallel; keep the raw bytes when compression
+  // Encrypts every string and stream, and adds the dictionary that says how.
+  async encrypt(options) {
+    const encryption = await createEncryption(options)
+    const seal = async (value) => {
+      if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean' || value instanceof PdfRef) return value
+      if (typeof value === 'string' && value.startsWith('/')) return value
+      if (typeof value === 'string' || value instanceof HexString || value instanceof Date) return hexString(hex(await encryption.bytes(stringBytes(value))))
+      if (Array.isArray(value)) return Promise.all(value.map(seal))
+      const proto = Object.getPrototypeOf(value)
+      if (proto !== Object.prototype && proto !== null) return value // raw()
+      const entries = await Promise.all(Object.entries(value).map(async ([k, v]) => [k, await seal(v)]))
+      return Object.fromEntries(entries)
+    }
+    for (const obj of this.objects) {
+      if (!obj) continue
+      if (obj.stream) {
+        obj.stream.dict = await seal(obj.stream.dict)
+        obj.stream.data = await encryption.bytes(obj.stream.data)
+      } else obj.value = await seal(obj.value)
+    }
+    const { P, ...keys } = encryption.fields
+    return this.add({
+      Filter: '/Standard',
+      V: 5,
+      R: 6,
+      Length: 256,
+      P,
+      ...Object.fromEntries(Object.entries(keys).map(([k, bytes]) => [k, hexString(hex(bytes))])),
+      EncryptMetadata: true,
+      CF: { StdCF: { Type: '/CryptFilter', CFM: '/AESV3', AuthEvent: '/DocOpen', Length: 32 } },
+      StmF: '/StdCF',
+      StrF: '/StdCF',
+    })
+  }
+
+  async build({ root, info, documentId, encrypt }) {
+    // Compress streams in parallel, a few at a time (each compressor takes
+    // some 300 KB, and a report can have a thousand pages); keep the raw bytes when compression
     // doesn't help (tiny streams).
     if (this.compress) {
-      await Promise.all(
-        this.objects.map(async (obj) => {
-          const s = obj?.stream
-          if (!s || !s.compress || s.data.length < 64) return
+      const streams = this.objects.map((obj) => obj?.stream).filter((s) => s?.compress && s.data.length >= 64)
+      let next = 0
+      const work = async () => {
+        while (next < streams.length) {
+          const s = streams[next++]
           const packed = await deflate(s.data)
           if (packed.length < s.data.length) {
             s.data = packed
             s.dict.Filter = '/FlateDecode'
           }
-        }),
-      )
+        }
+      }
+      await Promise.all(Array.from({ length: COMPRESS_AT_ONCE }, work))
     }
 
+    const encryptRef = encrypt ? await this.encrypt(encrypt) : undefined
+
     const out = new ByteWriter()
-    out.write('%PDF-1.7\n')
+    out.write(encrypt ? '%PDF-2.0\n' : '%PDF-1.7\n')
     out.write(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])) // binary marker
     const offsets = []
     this.objects.forEach((obj, i) => {
@@ -80,11 +123,25 @@ export class PdfWriter {
     const id = hexString(fileId(this.objects.length, documentId))
     out.write(
       'trailer\n' +
-        serialize({ Size: this.objects.length + 1, Root: root, Info: info, ID: [id, id] }) +
+        serialize({ Size: this.objects.length + 1, Root: root, Info: info, ID: [id, id], Encrypt: encryptRef }) +
         `\nstartxref\n${xref}\n%%EOF\n`,
     )
     return out.bytes()
   }
+}
+
+// The bytes a string stands for in a file: what serialize() would write,
+// without the parentheses, escapes and hex.
+function stringBytes(value) {
+  if (value instanceof HexString) return fromHex(value.hex)
+  const written = textString(value instanceof Date ? pdfDate(value) : value)
+  return written.startsWith('<') ? fromHex(written.slice(1, -1)) : latin1(String(value instanceof Date ? pdfDate(value) : value))
+}
+
+function fromHex(text) {
+  const out = new Uint8Array(text.length / 2)
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(text.substr(i * 2, 2), 16)
+  return out
 }
 
 // A stable-enough document id (doesn't need to be cryptographic). With

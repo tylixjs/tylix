@@ -37,8 +37,11 @@ const rows = await fromXlsx('./import.xlsx') // [{ Name: 'Ada', Email: '…', Jo
 - **Safe CSV.** `toCsv` neutralizes formula injection by default. CSV
   parsing handles quotes, embedded newlines, byte-order marks and
   semicolon-separated files from European Excel.
-- **Fast enough for big exports.** It writes 100,000 rows × 6 columns in
-  about 2.5 s and reads them back in under 2 s on a laptop.
+- **Any number of rows.** `xlsxStream` writes a million rows × 6 columns
+  in about 11 s on a laptop, in 112 MB of memory; `readRows` reads them
+  back one at a time.
+- **Safe for your users' data.** Text starting with `=`, `+`, `-` or `@`
+  is stored as text, so a name like `=HYPERLINK(...)` never runs.
 
 ## Writing a report
 
@@ -146,6 +149,26 @@ sheet.conditionalFormat('E2:E100', { type: 'colorScale' })            // red, ye
 sheet.conditionalFormat('E2:E100', { type: 'dataBar', color: '#60a5fa' })
 ```
 
+## Comments and protection
+
+```js
+sheet.comment('B2', 'Checked by Ada', { author: 'Ada' })
+
+const sheet = workbook.addSheet('Budget', {
+  columns: [
+    { header: 'Team', key: 'team' },
+    { header: 'Amount', key: 'amount', format: 'currency', locked: false }, // still editable
+  ],
+  rows,
+  protect: { password: 'secret', allow: ['sort', 'autoFilter'] },
+})
+sheet.style('D2', { locked: false })   // or one cell; hidden: true hides a formula
+sheet.unprotect()
+```
+
+Protection prevents mistakes. The file isn't encrypted, so don't rely on
+it to keep contents from someone.
+
 ## Several sheets at once
 
 ```js
@@ -154,6 +177,33 @@ await toXlsx({
   Orders: { rows: orders, columns: [{ header: 'Total', key: 'total', format: 'currency', total: 'sum' }] },
 })
 ```
+
+## Any number of rows
+
+A workbook is built in memory. For long exports, write the rows as they
+come instead: `rows` is an array or any (async) iterable, and memory stays
+the same however many there are.
+
+```js
+import { xlsxStream, saveXlsx, readRows } from '@tylix/excel'
+
+const options = { sheet: 'Orders', columns: [{ header: 'Total', key: 'total', format: 'currency' }] }
+
+await res.download(xlsxStream(Order.query().each(), options), 'orders.xlsx') // Tylix
+return xlsxResponse(rows, 'orders.xlsx', options)                            // a fetch handler
+const count = await saveXlsx('orders.xlsx', rows, options)                   // a file
+
+for await (const row of readRows('import.xlsx')) await importRow(row)         // objects, one at a time
+```
+
+- Several sheets: `sheets: [{ name, columns, rows }, …]` in the options.
+- Column widths are measured on the first 100 rows.
+- Totals rows and Excel tables need the whole sheet, so they are refused.
+- An object in the rows is written as JSON text. Set `formulas: true` to
+  take `{ formula }` and `{ link }` objects from the rows; what a column's
+  own `value()` returns always counts.
+- `saveXlsx` renames the file into place when it is complete, so a failed
+  export leaves nothing behind.
 
 ## A workbook from plain data
 
@@ -198,9 +248,20 @@ Values come back with their types:
 - Errors become `{ error: '#N/A' }`.
 - Formulas give the result Excel last saved.
 
-You can edit a workbook you've read and save it again. Values, merges,
-column widths, row heights and frozen panes are kept; cell styles are
-not.
+You can edit a workbook you've read and save it again. Values, cell
+styles, links, comments, filters, sheet protection, merges, column widths,
+row heights and frozen panes are kept. Charts, pivot tables, images,
+conditional formatting and dropdowns are not.
+
+`styles: false` skips styles, links and comments when you only need the
+values, which is faster. `fromXlsx` and `readRows` always do.
+
+### Text that looks like a formula
+
+Text starting with `=`, `+`, `-` or `@` is written as text and marked so
+(as if typed with a leading `'`), so it stays text when someone edits the
+cell in Excel. A formula is always `{ formula: '…' }`.
+`createWorkbook({ escapeFormulas: false })` turns the mark off.
 
 ## CSV
 
@@ -234,12 +295,12 @@ await workbook.toBlob()
 
 ```js
 router.get('/orders/export', async (req, res) => {
-  await res.download(ordersExport(await Order.all()), 'orders.xlsx')
+  await res.download(ordersExport(Order.query().each()), 'orders.xlsx')
 })
 ```
 
-`tylix make:export Orders` creates `app/exports/OrdersExport.js`. A
-workbook can also be a mail attachment:
+`tylix make:export Orders` creates `app/exports/OrdersExport.js`, which
+streams its rows. A workbook can also be a mail attachment:
 `{ filename: 'orders.xlsx', content: workbook }`. In the browser, `.tyx`
 pages can import the package from `/_tylix/excel/index.js`.
 
@@ -253,6 +314,7 @@ server's memory (a 1 MB `.xlsx` can unzip to gigabytes):
 | `maxBytes` | 200 MB | what all parts may unzip to together |
 | `maxPartBytes` | 100 MB | what one part (one sheet) may unzip to |
 | `maxCells` | 5,000,000 | cells kept across the sheets read |
+| `maxSheetBytes` | 2 GB | what the sheet may unzip to in `readRows`, which doesn't keep it |
 
 Over a limit, `readWorkbook` and `fromXlsx` fail with a message that names
 it. Raise a limit for files you trust: `fromXlsx(bytes, { maxCells: 20_000_000 })`.
@@ -268,7 +330,5 @@ off, `remote: { hosts: ['cdn.example.com'] }` allows only those hosts, and
 - **Formulas aren't calculated.** Excel and LibreOffice calculate them
   when the file is opened. Pass `{ formula, result }` to include a value
   for programs that don't calculate.
-- **Not supported:** charts, pivot tables, comments, sheet protection and
-  the old binary `.xls` format.
-- **Reading keeps values, not styles.** Cell styles from the file are
-  dropped.
+- **Not supported:** charts, pivot tables and the old binary `.xls`
+  format.

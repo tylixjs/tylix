@@ -1,0 +1,9 @@
+component IconCreditCardSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M4.5 5.25h15q2.25 0 2.25 2.25V10a.75.75 0 0 0-.75-.75H3a.75.75 0 0 0-.75.75V7.5q0-2.25 2.25-2.25m16.5 5.5a.75.75 0 0 0 .75-.75v6.5q0 2.25-2.25 2.25h-15q-.93 0-1.6-.66-.65-.66-.65-1.59V10a.75.75 0 0 0 .75.75zm-14.5 3h3a.75.75 0 0 1 .75.75.75.75 0 0 1-.75.75h-3a.75.75 0 0 1-.75-.75.75.75 0 0 1 .75-.75"/>
+  </svg>

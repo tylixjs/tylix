@@ -10,7 +10,7 @@ import { parseTemplate } from '../parser/parseTemplate.js'
 import { parsePageFile } from '../parser/parsePageFile.js'
 import { parseComponentFile } from '../parser/parseComponentFile.js'
 import { renderPageDocument } from '../renderPageDocument.js'
-import { reactive, effect, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, clearRange, __tylixFail, __tylixClone } from '../runtime/reactive.js'
+import { reactive, effect, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, clearRange, __tylixFail, __tylixClone, __tylixMarkup } from '../runtime/reactive.js'
 
 const A = 'data-t-x'
 
@@ -84,7 +84,7 @@ function render(source, state, clone) {
   const { document } = new JSDOM().window
   const instance = reactive(structuredClone(state))
   const fn = new Function(
-    'document', 'effect', 'instance', 'components', 'batch', 'ifBlock', 'eachBlock', 'awaitBlock', 'lazyBlock', 'clearRange', '__tylixFail', '__tylixClone',
+    'document', 'effect', 'instance', 'components', 'batch', 'ifBlock', 'eachBlock', 'awaitBlock', 'lazyBlock', 'clearRange', '__tylixFail', '__tylixClone', '__tylixMarkup',
     `${code}\nreturn ${rootVar};`,
   )
   const components = {
@@ -97,7 +97,7 @@ function render(source, state, clone) {
     },
   }
   const host = document.createElement('div')
-  host.appendChild(fn(document, effect, instance, components, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, clearRange, __tylixFail, __tylixClone))
+  host.appendChild(fn(document, effect, instance, components, batch, ifBlock, eachBlock, awaitBlock, lazyBlock, clearRange, __tylixFail, __tylixClone, __tylixMarkup))
   return { host, instance }
 }
 

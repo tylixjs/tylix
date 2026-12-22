@@ -2942,6 +2942,7 @@ dependencies = [
  "tylix-macros",
  "tylix-mail",
  "tylix-pages",
+ "uuid",
 ]
 
 [[package]]
@@ -2954,6 +2955,7 @@ dependencies = [
  "hex",
  "hkdf",
  "hmac",
+ "ring",
  "scrypt",
  "serde_json",
  "sha1",
@@ -2995,6 +2997,8 @@ dependencies = [
  "futures-util",
  "hex",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "serde",
  "serde_json",
  "sha2",

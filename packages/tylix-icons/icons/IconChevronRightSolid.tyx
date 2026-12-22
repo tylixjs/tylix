@@ -1,0 +1,9 @@
+component IconChevronRightSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="m9.7 5.3 6 6a1 1 0 0 1 0 1.4l-6 6a1 1 0 0 1-.7.3 1 1 0 0 1-.7-.3 1 1 0 0 1 0-1.4l5.29-5.3-5.3-5.3a1 1 0 0 1 0-1.4 1 1 0 0 1 1.42 0"/>
+  </svg>

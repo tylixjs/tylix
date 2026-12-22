@@ -112,7 +112,7 @@ function __tylixShowForbidden(required) {
   panel.setAttribute('role', 'alert')
   panel.style.cssText =
     'min-height:70vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:var(--tx-font,system-ui,sans-serif);'
-  panel.innerHTML =
+  panel.innerHTML = __tylixMarkup(
     '<div style="max-width:420px;text-align:center;padding:40px 32px;border-radius:var(--tx-radius,14px);' +
     'background:rgb(var(--tx-panel,255 255 255));border:1px solid rgb(var(--tx-line,222 219 230));box-shadow:var(--tx-shadow,none);">' +
     '<div style="width:44px;height:44px;margin:0 auto 18px;border-radius:12px;display:flex;align-items:center;justify-content:center;' +
@@ -120,7 +120,7 @@ function __tylixShowForbidden(required) {
     '<h1 style="margin:0 0 8px;font-size:20px;font-weight:600;color:rgb(var(--tx-ink,23 21 28));">You don’t have access to this page</h1>' +
     '<p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:rgb(var(--tx-muted,107 104 120));">Ask an administrator for the permission it needs.</p>' +
     '<a href="/" style="display:inline-block;padding:9px 18px;border-radius:var(--tx-radius-sm,9px);text-decoration:none;font-size:14px;font-weight:600;' +
-    'background:rgb(var(--tx-brand,0 52 202));color:rgb(var(--tx-on-brand,255 255 255));">Go home</a></div>'
+    'background:rgb(var(--tx-brand,0 52 202));color:rgb(var(--tx-on-brand,255 255 255));">Go home</a></div>')
   const code = document.createElement('p')
   code.style.cssText = 'margin:14px 0 0;font:12px var(--tx-mono,ui-monospace,monospace);color:rgb(var(--tx-muted,107 104 120));'
   code.textContent = 'Needs: ' + required.join(', ')

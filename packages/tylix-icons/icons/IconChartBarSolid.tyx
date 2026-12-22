@@ -1,0 +1,9 @@
+component IconChartBarSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M12 21H3a1 1 0 0 1-1-1 1 1 0 0 1 1-1h1v-9a1 1 0 0 1 1-1 1 1 0 0 1 1 1v9h5V4a1 1 0 0 1 1-1 1 1 0 0 1 1 1v15h5v-6a1 1 0 0 1 1-1 1 1 0 0 1 1 1v6h1a1 1 0 0 1 1 1 1 1 0 0 1-1 1z"/>
+  </svg>

@@ -6,7 +6,7 @@ export interface RenderOptions {
   session?: { user: TylixUser | null } | null
   /** Loads one API url in-process for this visitor. */
   load?: (url: string) => Promise<{ status: number; data: unknown }>
-  /** Render passes at most; each pass can load more data. Default 4. */
+  /** Render passes at most; each pass can load more data. Default 10. */
   maxPasses?: number
   /** The error status the server chose for this request; read it with the error hook. */
   error?: HttpErrorInfo | null

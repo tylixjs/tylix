@@ -37,6 +37,10 @@
       "types": "./src/validation/index.d.ts",
       "default": "./src/validation/index.js"
     },
+    "./html": {
+      "types": "./src/html/index.d.ts",
+      "default": "./src/html/sanitizeHtml.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

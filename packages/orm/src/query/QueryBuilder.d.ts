@@ -20,6 +20,8 @@ export declare class QueryBuilder<TRow> {
     /** Relations to load with the rows, each in one query: with("author", "comments.author"). */
     with(...relations: (string | string[])[]): this;
     get(): Promise<TRow[]>;
+    /** The rows one at a time, read `size` (default 1000) per query, for tables too long to load at once. */
+    each(size?: number): AsyncGenerator<TRow, void, unknown>;
     first(): Promise<TRow | null>;
     count(): Promise<number>;
     pluck(column: string): Promise<unknown[]>;

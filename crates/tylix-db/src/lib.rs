@@ -45,6 +45,7 @@ use std::sync::Arc;
 
 pub use error::DbError;
 pub use model::{Model, ModelQuery, Page, PageMeta, eager, ops as model_ops};
+pub use postgres::Listener;
 pub use query::{Direction, Query};
 pub use serde_json::{Map, Value};
 pub use settings::{DatabaseSettings, Driver};
@@ -294,6 +295,20 @@ impl Db {
 
     pub fn dialect(&self) -> Dialect {
         self.dialect
+    }
+
+    /// Whether the database has `LISTEN`/`NOTIFY`: PostgreSQL does.
+    /// CockroachDB speaks its protocol, but doesn't.
+    pub fn can_listen(&self) -> bool {
+        self.dialect() == Dialect::Postgres
+    }
+
+    /// Runs `LISTEN` on a connection of its own. PostgreSQL only.
+    pub async fn listen(&self, channel: &str) -> Result<Listener, DbError> {
+        match &*self.pool {
+            Pool::Postgres(pool) if self.can_listen() => postgres::listen(pool, channel).await,
+            _ => Err(DbError::new("LISTEN needs PostgreSQL.")),
+        }
     }
 
     /// Opened read-only (`TYLIX_DB_READ_ONLY=1`): every write fails.

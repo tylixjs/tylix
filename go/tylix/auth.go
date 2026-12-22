@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"go.tylix.dev/auth"
@@ -41,6 +42,14 @@ const DevAuthSecret = "tylix-dev-secret-change-me"
 //	POST /api/auth/forgot-password           a reset link by email
 //	POST /api/auth/reset-password            sets a new password from the link
 //	POST /api/auth/change-password           keeps this session, ends the others
+//	GET  /api/auth/activity                  recent sign-ins and changes to the account
+//	POST /api/auth/magic-link                mails a link that signs in, once
+//	GET  /api/auth/magic-link                the page the link opens, with a button
+//	POST /api/auth/magic-link/confirm        that button: signs in
+//	GET  /api/auth/passkeys                  the user's passkeys
+//	POST /api/auth/passkeys/options, /api/auth/passkeys   adds one
+//	DELETE /api/auth/passkeys/:id            removes one
+//	POST /api/auth/passkey/options, /api/auth/passkey/login   signs in with one
 //	GET  /api/auth/providers                 which social sign-ins are configured
 //	GET  /api/auth/oauth/:provider           "Continue with Google / GitHub"
 //	GET  /api/auth/oauth/:provider/callback  where the provider sends the user back
@@ -160,6 +169,10 @@ func (a *App) buildServices(logger *slog.Logger) error {
 		resendIPLimiter:       limiter("resend-verification-ip", 10, 15*time.Minute),
 		resendEmailLimiter:    limiter("resend-verification-email", 3, time.Hour),
 		oauthLimiter:          limiter("oauth-callback", 30, 15*time.Minute),
+		magicIPLimiter:        limiter("magic-link-ip", 10, 15*time.Minute),
+		magicEmailLimiter:     limiter("magic-link-email", 5, time.Hour),
+		magicUseLimiter:       limiter("magic-link-use", 30, 15*time.Minute),
+		passkeyLimiter:        limiter("passkey-login", 30, 15*time.Minute),
 		appURL:                strings.TrimRight(cmpOr(appURL, "http://localhost:3000"), "/"),
 		appURLSet:             appURL != "",
 		checkBreached:         checkBreached,
@@ -341,6 +354,17 @@ func authRoutes(r *Router) {
 	Get(r, "/api/auth/providers", authProviders)
 	Get(r, "/api/auth/oauth/:provider", authOAuthStart)
 	Get(r, "/api/auth/oauth/:provider/callback", authOAuthCallback)
+	Post(r, "/api/auth/oauth/:provider/callback", authOAuthFormCallback)
+	Get(r, "/api/auth/activity", authActivity).Use(RequireAuth)
+	Post(r, "/api/auth/magic-link", authMagicLink)
+	Get(r, "/api/auth/magic-link", authShowMagicLink)
+	Post(r, "/api/auth/magic-link/confirm", authConfirmMagicLink)
+	Get(r, "/api/auth/passkeys", authPasskeys).Use(RequireAuth)
+	Post(r, "/api/auth/passkeys/options", authPasskeyOptions).Use(RequireAuth)
+	Post(r, "/api/auth/passkeys", authAddPasskey).Use(RequireAuth)
+	Delete(r, "/api/auth/passkeys/:id", authRemovePasskey).Use(RequireAuth)
+	Post(r, "/api/auth/passkey/options", authPasskeyLoginOptions)
+	Post(r, "/api/auth/passkey/login", authPasskeyLogin)
 }
 
 // authState is everything the auth routes share.
@@ -356,7 +380,10 @@ type authState struct {
 	throttle    *ratelimit.LoginThrottle
 
 	registerLimiter, changePasswordLimiter, forgotIPLimiter, forgotEmailLimiter,
-	resendIPLimiter, resendEmailLimiter, oauthLimiter ratelimit.Limiter
+	resendIPLimiter, resendEmailLimiter, oauthLimiter,
+	magicIPLimiter, magicEmailLimiter, magicUseLimiter, passkeyLimiter ratelimit.Limiter
+
+	activityWarning sync.Once
 
 	// appURL is APP_URL, for the links in emails; appURLSet is whether it
 	// was set (the OAuth callback otherwise uses the request's host, as

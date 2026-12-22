@@ -1,0 +1,9 @@
+component IconFolderCheckSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M2.25 7q0-2.75 2.75-2.75h4a.8.8 0 0 1 .53.22l1.78 1.78H19q1.14 0 1.95.8.8.81.8 1.95v8q0 2.75-2.75 2.75H5q-1.14 0-1.94-.8-.81-.81-.81-1.95zM11 13.94l-1.47-1.47a.75.75 0 0 0-1.06 0 .8.8 0 0 0-.22.53.8.8 0 0 0 .22.53l2 2a.75.75 0 0 0 1.06 0l4-4a.75.75 0 0 0 0-1.06.75.75 0 0 0-1.06 0z"/>
+  </svg>

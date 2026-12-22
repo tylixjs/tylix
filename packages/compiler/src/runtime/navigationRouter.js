@@ -109,8 +109,8 @@ function __tylixRefreshSession() {
     .catch(() => false)
 }
 
-function __tylixInstallNavigation() {
-  __tylixNavigator.install()
+function __tylixInstallNavigation(def) {
+  __tylixNavigator.install({ viewport: def.prefetch !== 'hover' })
 }
 
 const __tylixRouter = {

@@ -45,7 +45,7 @@ export function mark(block, painter, x, y) {
 }
 
 export class TextBlock extends Block {
-  constructor(lines, { align = 'left', width, orphans = 2, widows = 2 } = {}) {
+  constructor(lines, { align = 'start', width, orphans = 2, widows = 2 } = {}) {
     super()
     this.lines = lines
     this.align = align

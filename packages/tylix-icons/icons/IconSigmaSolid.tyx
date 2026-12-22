@@ -1,0 +1,9 @@
+component IconSigmaSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M17 7V5H8l4.8 6.4a1 1 0 0 1 0 1.2L8 19h9v-2a1 1 0 0 1 1-1 1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H6a1 1 0 0 1-.6-.2 1 1 0 0 1-.39-.66 1 1 0 0 1 .19-.74l5.55-7.4L5.2 4.6A1 1 0 0 1 5 4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1 1 1 0 0 1-1-1"/>
+  </svg>

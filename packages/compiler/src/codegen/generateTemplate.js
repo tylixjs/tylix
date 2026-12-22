@@ -1,3 +1,4 @@
+import { isTrustedHtml } from '../diagnostics/rawHtml.js'
 import { generateTemplateExpression } from './generateTemplateExpression.js'
 import { paramNames } from './jsGlobals.js'
 import { planTemplate, escapeAttr } from './staticMarkup.js'
@@ -265,7 +266,11 @@ function compileNode(node, lines, scope, inSvg = false) {
     // <template> parses the markup without running any <script> in it.
     lines.push(`  const __v = ${expr};`)
     lines.push(`  const __t = document.createElement("template");`)
-    lines.push(`  __t.innerHTML = __v == null ? "" : String(__v);`)
+    // Wrapped in sanitizeHtml() or trusted(), it passes the `tylix` Trusted
+    // Types policy (runtime/reactive.js); anything else is left to the
+    // browser, which refuses it when CSP_TRUSTED_TYPES is on.
+    const markup = '__v == null ? "" : String(__v)'
+    lines.push(`  __t.innerHTML = ${isTrustedHtml(node.expression) ? `__tylixMarkup(${markup})` : markup};`)
     lines.push(`  __frag.appendChild(__t.content);`)
     emitRangeClose(lines, endVar)
     return containerVar

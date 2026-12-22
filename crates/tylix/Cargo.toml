@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+uuid.workspace = true
 tylix-core.workspace = true
 tylix-http.workspace = true
 tylix-auth.workspace = true

@@ -166,6 +166,40 @@ export class PostgresAdapter extends DatabaseAdapter {
     }
   }
 
+  // LISTEN on a connection of its own, outside the pool: onMessage(payload)
+  // for each NOTIFY on the channel, onEnd() when the connection is lost.
+  // It doesn't keep the process running. PostgreSQL only.
+  async listen(channel, onMessage, onEnd = () => {}) {
+    this.ensureConnected()
+    const { default: pg } = await import('pg')
+    const { max, ...config } = this.config
+    const client = new pg.Client({ ...config, keepAlive: true })
+    let ended = false
+    const end = () => {
+      if (ended) return
+      ended = true
+      onEnd()
+    }
+    client.on('error', end)
+    client.on('end', end)
+    client.on('notification', (message) => onMessage(message.payload ?? ''))
+    try {
+      await client.connect()
+      client.unref()
+      await client.query(`LISTEN ${this.quoteIdentifier(channel)}`)
+    } catch (err) {
+      ended = true
+      await client.end().catch(() => {})
+      throw normalizeDatabaseError(this.driverName, err)
+    }
+    return {
+      close: async () => {
+        ended = true
+        await client.end().catch(() => {})
+      },
+    }
+  }
+
   async run(sql, params = []) {
     const result = await this.execute(
       toPositionalPlaceholders(ensureReturningId(sql)),

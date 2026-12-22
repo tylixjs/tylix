@@ -41,3 +41,5 @@ export {
     leds,
 } from './utils/banner.js';
 export { detectLanguage } from './config/detectLanguage.js';export * from './utils/colors.js';
+export { sanitizeHtml, trusted } from './html/index.js';
+export type { SanitizeHtmlOptions } from './html/index.js';

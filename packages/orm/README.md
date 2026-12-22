@@ -66,6 +66,13 @@ schema changes, so DDL inside one can't be rolled back.
 
 ## Migrations
 
+A table too long to load at once is read in pieces (1,000 rows per
+query; `each(200)` for fewer):
+
+```js
+for await (const order of Order.where('status', 'paid').each()) await archive(order)
+```
+
 `tylix migrate` passes each migration a schema builder. In your own code:
 `createSchema(adapter)`.
 

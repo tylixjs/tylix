@@ -88,7 +88,8 @@ export interface NavigateOptions {
 export interface Navigator {
   readonly state: NavigationState
   readonly installed: boolean
-  install(): void
+  /** `viewport`: also prefetch pages whose links stay in view, at most 10 per page. */
+  install(options?: { viewport?: boolean }): void
   navigate(href: string, options?: NavigateOptions): Promise<NavigationResult>
   back(): void
   forward(): void

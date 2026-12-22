@@ -9,6 +9,9 @@
 // Concurrent 401s share one refresh. Tabs hear about sign-outs from each
 // other through BroadcastChannel, so `onSignOut` fires everywhere.
 
+import { createPasskey, usePasskey } from './passkeys.js'
+export { passkeysSupported } from './passkeys.js'
+
 export function createAuthClient({ baseUrl = '', basePath = '/api/auth', fetch: fetchImpl = globalThis.fetch?.bind(globalThis), onSignOut } = {}) {
   let refreshing = null
   const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('tylix-auth') : null
@@ -20,7 +23,7 @@ export function createAuthClient({ baseUrl = '', basePath = '/api/auth', fetch: 
   })
 
   const url = (path) => `${baseUrl}${basePath}${path}`
-  const authPaths = new Set(['/refresh', '/logout', '/logout-all'].map((p) => `${basePath}${p}`))
+  const authPaths = new Set(['/refresh', '/logout', '/logout-all', '/passkey/options', '/passkey/login', '/magic-link'].map((p) => `${basePath}${p}`))
 
   function refresh() {
     refreshing ??= fetchImpl(url('/refresh'), { method: 'POST', credentials: 'include' })
@@ -52,6 +55,15 @@ export function createAuthClient({ baseUrl = '', basePath = '/api/auth', fetch: 
     return fetchImpl(input, request)
   }
 
+  // A POST whose answer is JSON; a refusal throws the server's message.
+  async function post(path, body = {}) {
+    const response = await authFetch(url(path), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const answer = await response.json().catch(() => ({}))
+    if (response.ok) return answer
+    const message = answer.error ?? Object.values(answer.errors ?? {}).flat()[0] ?? `The server answered ${response.status}.`
+    throw Object.assign(new Error(message), { status: response.status, errors: answer.errors })
+  }
+
   return {
     fetch: authFetch,
     refresh,
@@ -65,6 +77,31 @@ export function createAuthClient({ baseUrl = '', basePath = '/api/auth', fetch: 
     },
     async revokeSession(id) {
       return (await authFetch(url(`/sessions/${encodeURIComponent(id)}`), { method: 'DELETE' })).ok
+    },
+    // Passkeys, in a Tylix app (`tylix make:auth`). Rejects with the
+    // browser's NotAllowedError when the person closes its dialog.
+    async signInWithPasskey({ remember = true } = {}) {
+      const { publicKey } = await post('/passkey/options')
+      return (await post('/passkey/login', { credential: await usePasskey(publicKey), remember })).user
+    },
+    async addPasskey(name) {
+      const { publicKey } = await post('/passkeys/options')
+      return (await post('/passkeys', { credential: await createPasskey(publicKey), name })).passkey
+    },
+    async passkeys() {
+      const response = await authFetch(url('/passkeys'))
+      return response.ok ? (await response.json()).passkeys : []
+    },
+    async removePasskey(id) {
+      return (await authFetch(url(`/passkeys/${encodeURIComponent(id)}`), { method: 'DELETE' })).ok
+    },
+    /** Mails a link that signs in. Resolves the same whether or not the address is registered. */
+    async sendSignInLink(email, { returnTo } = {}) {
+      await post('/magic-link', { email, returnTo })
+    },
+    async activity() {
+      const response = await authFetch(url('/activity'))
+      return response.ok ? (await response.json()).events : []
     },
     async signOut({ everywhere = false } = {}) {
       await fetchImpl(url(everywhere ? '/logout-all' : '/logout'), { method: 'POST', credentials: 'include' }).catch(() => {})

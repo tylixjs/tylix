@@ -1,7 +1,7 @@
 // Cell styles -> styles.xml. A style is a plain object:
 //   { bold, italic, underline, strike, font, size, color,
 //     fill (or background), align, valign, wrap, indent, rotate,
-//     border, format }
+//     border, format, locked, hidden }
 // Identical styles share one entry.
 
 import { escapeXml } from './refs.js'
@@ -93,6 +93,7 @@ export class StyleRegistry {
     this.xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>']
     this.dxfs = []
     this.cache = new Map()
+    this.objects = new WeakMap()
     this.index = { fonts: new Map([[this.fonts[0], 0]]), fills: new Map(), borders: new Map([[this.borders[0], 0]]), xfs: new Map([[this.xfs[0], 0]]) }
   }
 
@@ -134,9 +135,15 @@ export class StyleRegistry {
   // Style object -> cellXfs index.
   id(style) {
     if (!style) return 0
+    // Most cells of a column share one style object.
+    const seen = this.objects.get(style)
+    if (seen !== undefined) return seen
     const key = JSON.stringify(style)
     const hit = this.cache.get(key)
-    if (hit !== undefined) return hit
+    if (hit !== undefined) {
+      this.objects.set(style, hit)
+      return hit
+    }
     const fontId = this.add(this.fonts, this.index.fonts, this.fontXml(style))
     const fill = style.fill ?? style.background
     let fillId = 0
@@ -150,11 +157,17 @@ export class StyleRegistry {
     if (fontId) xf += ' applyFont="1"'
     if (fillId) xf += ' applyFill="1"'
     if (borderId) xf += ' applyBorder="1"'
+    // Text that looks like a formula stays text when someone edits it.
+    if (style.quotePrefix) xf += ' quotePrefix="1"'
     const align = alignmentXml(style)
-    if (align) xf += ` applyAlignment="1">${align}</xf>`
-    else xf += '/>'
+    if (align) xf += ' applyAlignment="1"'
+    const guarded = style.locked === false || style.hidden === true
+    if (guarded) xf += ' applyProtection="1"'
+    const protection = guarded ? `<protection${style.locked === false ? ' locked="0"' : ''}${style.hidden ? ' hidden="1"' : ''}/>` : ''
+    xf += align || protection ? `>${align}${protection}</xf>` : '/>'
     const id = this.add(this.xfs, this.index.xfs, xf)
     this.cache.set(key, id)
+    this.objects.set(style, id)
     return id
   }
 

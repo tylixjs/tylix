@@ -45,6 +45,21 @@ pub struct ServerConfig {
     pub trust_proxy: bool,
     /// `MAX_BODY_BYTES` (default 1 MB).
     pub max_body_bytes: usize,
+    /// `MAX_HEADER_BYTES` (default 16 KB): request line and headers
+    /// together; bigger gets a 431.
+    pub max_header_bytes: usize,
+    /// `MAX_IN_FLIGHT` (default 0, no limit): requests answered at the same
+    /// time; more get a 503 with Retry-After.
+    pub max_in_flight: usize,
+    /// `KEEP_ALIVE_TIMEOUT_MS` (default 65000): how long an idle connection
+    /// stays open. Above the 60 s of common load balancers.
+    pub keep_alive_timeout_ms: u64,
+    /// `SHUTDOWN_DELAY_MS` (default 0): after SIGTERM, how long to keep
+    /// accepting connections while `/ready` answers 503.
+    pub shutdown_delay_ms: u64,
+    /// `SHUTDOWN_TIMEOUT_MS` (default 10000): after that, how long open
+    /// requests may take to finish.
+    pub shutdown_timeout_ms: u64,
     /// `TRUSTED_ORIGINS` and `APP_URL`: origins allowed to send browser
     /// write requests from another site.
     pub trusted_origins: HashSet<String>,
@@ -52,6 +67,15 @@ pub struct ServerConfig {
     /// `CSP_POLICY`, else [`DEFAULT_CSP`].
     pub csp: String,
     pub csp_strict: CspStrict,
+    /// `CSP_TRUSTED_TYPES`: Trusted Types in the strict policy.
+    pub csp_trusted_types: bool,
+    /// `Strict-Transport-Security`, sent over HTTPS only
+    /// (`HSTS_INCLUDE_SUBDOMAINS`, `HSTS_PRELOAD`).
+    pub hsts: String,
+    /// `CROSS_ORIGIN_RESOURCE_POLICY` (default same-origin): which sites may
+    /// load the app's responses as images, scripts or media. `None` (`off`)
+    /// sends no header.
+    pub resource_policy: Option<&'static str>,
     /// Compress JSON responses of at least this many bytes (0: never).
     pub compress_min_bytes: usize,
     pub access_log: AccessLog,
@@ -88,6 +112,20 @@ pub(crate) fn origin_of(value: &str) -> Option<String> {
         _ => host,
     };
     Some(format!("{scheme}://{host}"))
+}
+
+/// The preload list takes only sites that include their subdomains, so
+/// `preload` implies that.
+fn hsts_header(include_subdomains: bool, preload: bool) -> String {
+    format!(
+        "max-age=31536000{}{}",
+        if include_subdomains || preload {
+            "; includeSubDomains"
+        } else {
+            ""
+        },
+        if preload { "; preload" } else { "" }
+    )
 }
 
 impl ServerConfig {
@@ -140,12 +178,29 @@ impl ServerConfig {
             debug: env.is_true("APP_DEBUG"),
             trust_proxy: env.is_true("TRUST_PROXY"),
             max_body_bytes: number("MAX_BODY_BYTES").map_or(1024 * 1024, |n| n as usize),
+            max_header_bytes: number("MAX_HEADER_BYTES").map_or(16 * 1024, |n| n as usize),
+            max_in_flight: number("MAX_IN_FLIGHT").map_or(0, |n| n as usize),
+            keep_alive_timeout_ms: number("KEEP_ALIVE_TIMEOUT_MS").unwrap_or(65_000),
+            shutdown_delay_ms: number("SHUTDOWN_DELAY_MS").unwrap_or(0),
+            shutdown_timeout_ms: number("SHUTDOWN_TIMEOUT_MS").unwrap_or(10_000),
             trusted_origins,
             csp_mode,
             csp: env
                 .get_non_empty("CSP_POLICY")
                 .unwrap_or_else(|| DEFAULT_CSP.to_string()),
             csp_strict,
+            csp_trusted_types: env.is_true("CSP_TRUSTED_TYPES"),
+            hsts: hsts_header(env.is_true("HSTS_INCLUDE_SUBDOMAINS"), env.is_true("HSTS_PRELOAD")),
+            resource_policy: match env
+                .get_non_empty("CROSS_ORIGIN_RESOURCE_POLICY")
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("same-site") => Some("same-site"),
+                Some("cross-origin") => Some("cross-origin"),
+                Some("off") => None,
+                _ => Some("same-origin"),
+            },
             compress_min_bytes: 1024,
             access_log,
             slow_request_ms: env
@@ -193,6 +248,10 @@ mod tests {
         assert_eq!(c.max_body_bytes, 1024 * 1024);
         let dev = ServerConfig::from_env(&Env::from_map(HashMap::new()));
         assert_eq!(dev.csp_mode, CspMode::Off);
+        assert_eq!(dev.hsts, "max-age=31536000");
+        assert_eq!(dev.resource_policy, Some("same-origin"));
+        assert_eq!(hsts_header(true, false), "max-age=31536000; includeSubDomains");
+        assert_eq!(hsts_header(false, true), "max-age=31536000; includeSubDomains; preload");
         assert!(dev.auto_port);
         assert_eq!(dev.access_log, AccessLog::Api);
     }

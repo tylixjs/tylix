@@ -77,14 +77,16 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null, ex
     sink.pushLine(`  props!: ${className}Props;`, null)
   }
 
-  // href() in the template is the instance's (__tylixExpose): typed as the
-  // global, unless the page has its own `href`.
+  // href(), sanitizeHtml() and trusted() in the template are the instance's
+  // (__tylixExpose): typed as the globals, unless the page has its own.
   const own = new Set(
     [pageNode.props, pageNode.state, pageNode.computed, pageNode.inject, pageNode.forms, pageNode.load, pageNode.actions, pageNode.uses]
       .flatMap((list) => list ?? [])
       .map((m) => m.name ?? m.alias),
   )
-  if (!own.has('href')) sink.pushLine(`  href!: typeof href;`, null)
+  for (const name of ['href', 'sanitizeHtml', 'trusted']) {
+    if (!own.has(name)) sink.pushLine(`  ${name}!: typeof ${name};`, null)
+  }
 
   // The `search` section: values typed from its rules. A rule that breaks
   // is a compile error, reported there.

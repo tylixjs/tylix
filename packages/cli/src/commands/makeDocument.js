@@ -85,26 +85,29 @@ export async function makeExport(name) {
   const ext = isTs ? 'ts' : 'js'
   const fn = `${name.charAt(0).toLowerCase()}${name.slice(1)}Export`
   const file = path.join(baseDir, 'app', 'exports', `${name}Export.${ext}`)
-  const param = isTs ? 'rows: Record<string, any>[]' : 'rows'
+  const param = isTs ? 'rows: RowSource' : 'rows'
   await writeNew(
     file,
-    `import { createWorkbook } from '@tylix/excel'
+    `import { xlsxStream${isTs ? ', type RowSource' : ''} } from '@tylix/excel'
 
 // Usage:
 //   router.get('/${name.toLowerCase()}/export', async (req, res) => {
-//     await res.download(${fn}(rows), '${name.toLowerCase()}.xlsx')
+//     await res.download(${fn}(Model.query().each()), '${name.toLowerCase()}.xlsx')
 //   })
+//
+// The file is sent while the rows are read, so any number of rows fits in
+// memory. rows can also be an array. For a totals row, an Excel table or a
+// mail attachment, build a workbook with createWorkbook() and return that.
 export function ${fn}(${param}) {
-  const workbook = createWorkbook({ title: '${name}' })
-  workbook.addSheet('${name}', {
+  return xlsxStream(rows, {
+    title: '${name}',
+    sheet: '${name}',
     columns: [
       { header: 'ID', key: 'id' },
       { header: 'Name', key: 'name' },
-      { header: 'Created', key: 'createdAt', format: 'date' },
+      { header: 'Created', key: 'created_at', format: 'date' },
     ],
-    rows,
   })
-  return workbook
 }
 `,
   )

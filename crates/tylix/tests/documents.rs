@@ -160,6 +160,15 @@ fn built_workbook(id: &str) -> Option<Workbook> {
                 .auto_filter()
                 .set("zoom", 120),
         ),
+        "xlsx.protected" => book().sheet(
+            sheet("Prices")
+                .add(column("Item", "name"))
+                .add(column("Price", "price").set("locked", false))
+                .rows(&json!([{ "name": "Oak table", "price": 1200 }]))
+                .comment("A1", "Set by the warehouse")
+                .comment("B2", "Yours to change")
+                .protect("", &["sort", "formatCells"]),
+        ),
         _ => return None,
     })
 }

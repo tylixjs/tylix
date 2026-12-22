@@ -5,6 +5,8 @@
 import { num } from '../writer/objects.js'
 import { parseColor } from '../util/color.js'
 import { parsePath } from './svgPath.js'
+import { COMPLEX } from '../fonts/shape.js'
+import { RTL, visualRuns } from '../layout/bidi.js'
 
 const KAPPA = 0.5522847498
 
@@ -26,6 +28,11 @@ export class Painter {
 
   content() {
     return this.ops.join('\n')
+  }
+
+  // Joins what was drawn so far into one string.
+  pack() {
+    if (this.ops.length > 1) this.ops = [this.content()]
   }
 
   // State
@@ -284,8 +291,19 @@ export class Painter {
 
   // Text: one line at the baseline (x, y). For wrapped text use the
   // layout nodes, or doc.text() in canvas callbacks.
-  showText(text, x, y, { font, size = 12, color, wordSpacing = 0, characterSpacing = 0, render } = {}) {
+  // rtl: the text is one run in that direction. Left out, a text with
+  // right-to-left letters in it is drawn run by run.
+  showText(text, x, y, { font, size = 12, color, wordSpacing = 0, characterSpacing = 0, render, rtl } = {}) {
     if (!font) font = this.doc.fonts.resolve({})
+    if (rtl === undefined && RTL.test(text)) {
+      for (const run of visualRuns(text)) {
+        this.showText(run.text, x, y, { font, size, color, wordSpacing, characterSpacing, render, rtl: run.rtl })
+        x += (font.measure(run.text, run.rtl) * size) / 1000
+      }
+      return this
+    }
+    // Joined letters can't be spaced out.
+    if (COMPLEX.test(text)) characterSpacing = 0
     const name = this.resources.font(font)
     this.op('BT')
     if (color !== undefined) this.fillColor(color)
@@ -293,7 +311,7 @@ export class Painter {
     if (characterSpacing) this.op(`${num(characterSpacing)} Tc`)
     this.op(`/${name} ${num(size)} Tf`)
     this.op(`1 0 0 -1 ${num(x)} ${num(y)} Tm`)
-    this.op(font.show(text, (wordSpacing * 1000) / size))
+    this.op(font.show(text, (wordSpacing * 1000) / size, { rtl, size }))
     return this.op('ET')
   }
 

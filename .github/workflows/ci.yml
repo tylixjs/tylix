@@ -21,6 +21,9 @@ jobs:
           go-version: stable
           cache-dependency-path: go/go.sum
       - run: npm ci
+      # Known vulnerabilities in what the packages install in an app (high
+      # and critical), as cargo-deny and govulncheck do for Rust and Go.
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm test
       # contract/documents (BACKENDS.md §3, D0): @tylix/pdf and @tylix/excel
       # still render the committed descriptions to the committed bytes.

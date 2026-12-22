@@ -409,6 +409,7 @@ func authRegister(c *Ctx) (any, error) {
 	if err := st.sendVerification(ctx, user); err != nil {
 		return nil, err
 	}
+	st.record(c, "account.registered", userID(user), "", "")
 	c.Status(201)
 	return ordered.New("user", safeUser(user),
 		"message", "Registration successful. Check your email to verify your account before logging in."), nil
@@ -442,6 +443,11 @@ func authLogin(c *Ctx) (any, error) {
 		if err := st.throttle.Fail(ctx, st.store, email, c.Info.IP); err != nil {
 			return nil, err
 		}
+		var who any
+		if user != nil {
+			who = userID(user)
+		}
+		st.record(c, "login.failed", who, "password", "")
 		return replyError(c, 401, "Invalid email or password.")
 	}
 	if !isVerified(user) {
@@ -451,10 +457,8 @@ func authLogin(c *Ctx) (any, error) {
 	if err := st.throttle.Succeed(ctx, st.store, email, c.Info.IP); err != nil {
 		return nil, err
 	}
-	for _, hook := range st.hooks.onLogin {
-		if err := hook(c, user); err != nil {
-			return nil, err
-		}
+	if err := st.runLoginHooks(c, user); err != nil {
+		return nil, err
 	}
 	id := userID(user)
 	// Old-format or weaker hashes are upgraded while we have the password.
@@ -465,7 +469,7 @@ func authLogin(c *Ctx) (any, error) {
 	}
 	// "Remember me" unticked: the cookies end with the browser session.
 	persistent := bodyField(c, "remember") != false
-	cookies, err := st.sessions.signIn(ctx, metaOf(c), id, persistent)
+	cookies, err := st.startSession(c, user, "password", persistent)
 	if err != nil {
 		return nil, err
 	}
@@ -500,6 +504,7 @@ func authLogoutAll(c *Ctx) (any, error) {
 	if err := st.sessions.revokeAll(c.Context(), c.User().UserID, ""); err != nil {
 		return nil, err
 	}
+	st.record(c, "sessions.revoked", c.User().UserID, "", "")
 	setCookies(c, st.sessions.clear(metaOf(c)))
 	return NoContent(), nil
 }
@@ -536,6 +541,7 @@ func authRevokeSession(c *Ctx) (any, error) {
 	if err := st.sessions.revoke(ctx, id); err != nil {
 		return nil, err
 	}
+	st.record(c, "session.revoked", c.User().UserID, "", "")
 	if c.User().SessionID == id {
 		setCookies(c, st.sessions.clear(metaOf(c)))
 	}
@@ -682,7 +688,14 @@ func authResetPassword(c *Ctx) (any, error) {
 	if err := st.sessions.revokeAll(ctx, id, ""); err != nil {
 		return nil, err
 	}
+	// For the same reason, passkeys go too: someone else may have added
+	// one. People add theirs again after signing in.
+	if _, err := st.db.Table("passkeys").Where("user_id", id).Delete(ctx); err != nil {
+		st.log.Warn("[auth] Couldn't remove the passkeys: " + err.Error())
+	}
 	setCookies(c, st.sessions.clear(metaOf(c)))
+	event := st.record(c, "password.reset", id, "", "")
+	st.notify(user, "Your password was changed", "The password of your account was reset with a link sent to this address. Every device was signed out.", event)
 	return ordered.New("ok", true, "message", "Password updated. Please log in again."), nil
 }
 
@@ -771,5 +784,7 @@ func authChangePassword(c *Ctx) (any, error) {
 	if err := st.sessions.revokeAll(ctx, id, me.SessionID); err != nil {
 		return nil, err
 	}
+	event := st.record(c, "password.changed", id, "", "")
+	st.notify(user, "Your password was changed", "The password of your account was changed. Other devices were signed out.", event)
 	return ordered.New("ok", true, "message", "Password changed. You have been signed out on other devices."), nil
 }

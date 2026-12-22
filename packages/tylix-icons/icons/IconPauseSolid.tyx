@@ -1,0 +1,9 @@
+component IconPauseSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M12 22.75q-4.45 0-7.6-3.15T1.25 12 4.4 4.4 12 1.25t7.6 3.15 3.15 7.6-3.15 7.6-7.6 3.15m-2-14.5a.75.75 0 0 1 .75.75v6a.75.75 0 0 1-.75.75.75.75 0 0 1-.75-.75V9a.75.75 0 0 1 .75-.75m4 0a.75.75 0 0 1 .75.75v6a.75.75 0 0 1-.75.75.75.75 0 0 1-.75-.75V9a.75.75 0 0 1 .75-.75"/>
+  </svg>

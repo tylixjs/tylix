@@ -5,10 +5,10 @@ import { escapeXml, cellRef, columnName, parseRange, rangeRef, dateToSerial } fr
 import { StyleRegistry, argb, formatCode } from './styles.js'
 import { loadSource } from './source.js'
 
-const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
-const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+export const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+export const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+export const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+export const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 
 const OPERATORS = {
   '>': 'greaterThan', '>=': 'greaterThanOrEqual', '<': 'lessThan', '<=': 'lessThanOrEqual', '=': 'equal', '==': 'equal',
@@ -30,6 +30,7 @@ export async function writeXlsx(workbook) {
     return i
   }
 
+  const text = { shared: sharedString }
   const files = []
   const contentTypes = [
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
@@ -44,6 +45,7 @@ export async function writeXlsx(workbook) {
   let tableCount = 0
   let drawingCount = 0
   let imageCount = 0
+  let commentCount = 0
   const definedNames = [...(workbook.names ?? [])]
   const usedTableNames = new Set()
   const sheets = workbook.sheets
@@ -53,11 +55,7 @@ export async function writeXlsx(workbook) {
   for (const [si, sheet] of sheets.entries()) {
     const n = si + 1
     const rels = []
-    const relId = (type, target, external) => {
-      const id = `rId${rels.length + 1}`
-      rels.push(`<Relationship Id="${id}" Type="${REL}/${type}" Target="${escapeXml(target)}"${external ? ' TargetMode="External"' : ''}/>`)
-      return id
-    }
+    const relId = (type, target) => addRel(rels, type, target)
 
     // Table header cells must hold unique column names; settle them
     // before the cells are written.
@@ -103,7 +101,7 @@ export async function writeXlsx(workbook) {
       if (row) {
         for (const c of [...row.keys()].sort((a, b) => a - b)) {
           const cell = row.get(c)
-          const xml = cellXml(cell, r, c, styles, sharedString, opts, sheet)
+          const xml = cellXml(cell, r, c, { styles, strings: text, opts, sheet })
           if (!xml) continue
           rowXml += xml
           if (r < minRow) minRow = r
@@ -122,47 +120,10 @@ export async function writeXlsx(workbook) {
     const dimension = maxRow >= 0 ? rangeRef({ row: minRow, col: minCol }, { row: maxRow, col: maxCol }) : 'A1'
 
     let xml = XML_HEAD + `<worksheet xmlns="${NS}" xmlns:r="${NS_R}">`
-    const fitToPage = sheet.print?.fitToWidth || sheet.print?.fitToPage
-    if (sheet.tabColor || fitToPage) {
-      xml += '<sheetPr>'
-      if (sheet.tabColor) xml += `<tabColor rgb="${argb(sheet.tabColor)}"/>`
-      if (fitToPage) xml += '<pageSetUpPr fitToPage="1"/>'
-      xml += '</sheetPr>'
-    }
-    xml += `<dimension ref="${dimension}"/>`
-    xml += '<sheetViews><sheetView'
-    if (si === (workbook.activeSheet ?? 0)) xml += ' tabSelected="1"'
-    if (!sheet.showGridLines) xml += ' showGridLines="0"'
-    if (sheet.rightToLeft) xml += ' rightToLeft="1"'
-    if (sheet.zoom) xml += ` zoomScale="${sheet.zoom}"`
-    xml += ' workbookViewId="0">'
-    if (sheet.pane && (sheet.pane.row || sheet.pane.col)) {
-      const { row, col } = sheet.pane
-      const pane = row && col ? 'bottomRight' : row ? 'bottomLeft' : 'topRight'
-      xml += `<pane${col ? ` xSplit="${col}"` : ''}${row ? ` ySplit="${row}"` : ''} topLeftCell="${cellRef(row, col)}" activePane="${pane}" state="frozen"/>`
-      xml += `<selection pane="${pane}" activeCell="${cellRef(row, col)}" sqref="${cellRef(row, col)}"/>`
-    }
-    xml += '</sheetView></sheetViews>'
-    xml += `<sheetFormatPr defaultRowHeight="15"${opts.defaultColumnWidth ? ` defaultColWidth="${opts.defaultColumnWidth}"` : ''}/>`
-
-    const colIndexes = [...new Set([...sheet.colProps.keys(), ...widths.keys()])].sort((a, b) => a - b)
-    if (colIndexes.length) {
-      xml += '<cols>'
-      for (const c of colIndexes) {
-        const p = sheet.colProps.get(c) ?? {}
-        const width = p.width ?? (widths.has(c) ? clampWidth(widths.get(c)) : null)
-        if (width == null && !p.hidden && !p.style) continue
-        xml += `<col min="${c + 1}" max="${c + 1}"`
-        xml += ` width="${width ?? 9.140625}"${width != null ? ' customWidth="1"' : ''}`
-        if (p.hidden) xml += ' hidden="1"'
-        if (p.style) xml += ` style="${styles.id(p.style)}"`
-        if (p.outline) xml += ` outlineLevel="${p.outline}"`
-        xml += '/>'
-      }
-      xml += '</cols>'
-      xml = xml.replace('<cols></cols>', '')
-    }
+    xml += sheetViewXml(sheet, si === (workbook.activeSheet ?? 0), opts, dimension)
+    xml += colsXml(sheet, widths, styles)
     xml += `<sheetData>${sheetData}</sheetData>`
+    xml += await protectionXml(sheet)
 
     // Auto filter (not with tables, which have their own).
     let filterRef = null
@@ -173,7 +134,7 @@ export async function writeXlsx(workbook) {
         definedNames.push({ name: '_xlnm._FilterDatabase', sheet: si, ref: absolute(sheet.name, filterRef), hidden: true })
       }
     }
-    if (sheet.merges.length) xml += `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>`
+    xml += mergesXml(sheet)
 
     if (sheet.conditionals.length) {
       let priority = 1
@@ -188,18 +149,10 @@ export async function writeXlsx(workbook) {
     }
     const links = []
     for (const [r, row] of sheet.rows) for (const [c, cell] of row) if (cell.link || (cell.value && typeof cell.value === 'object' && cell.value.link)) links.push({ ref: cellRef(r, c), ...(cell.link ?? { target: cell.value.link, tooltip: cell.value.tooltip }) })
-    if (links.length) {
-      xml += '<hyperlinks>'
-      for (const l of links) {
-        const target = String(l.target)
-        const tip = l.tooltip ? ` tooltip="${escapeXml(l.tooltip)}"` : ''
-        if (target.startsWith('#')) xml += `<hyperlink ref="${l.ref}" location="${escapeXml(target.slice(1))}"${tip}/>`
-        else xml += `<hyperlink ref="${l.ref}" r:id="${relId('hyperlink', target, true)}"${tip}/>`
-      }
-      xml += '</hyperlinks>'
-    }
+    xml += linksXml(links, rels)
 
     const print = sheet.print
+    const fitToPage = print?.fitToWidth || print?.fitToPage
     if (print) {
       if (print.gridLines || print.center) xml += `<printOptions${print.gridLines ? ' gridLines="1"' : ''}${print.center ? ' horizontalCentered="1"' : ''}/>`
       const m = { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3, ...(print.margins ?? {}) }
@@ -262,6 +215,17 @@ export async function writeXlsx(workbook) {
       xml += `<drawing r:id="${relId('drawing', `../drawings/drawing${drawingCount}.xml`)}"/>`
     }
 
+    // Comments: their text, and the boxes Excel draws them in.
+    if (sheet.comments.size) {
+      commentCount++
+      const { comments, drawing } = commentParts(sheet)
+      files.push({ name: `xl/comments${commentCount}.xml`, data: comments })
+      files.push({ name: `xl/drawings/vmlDrawing${commentCount}.vml`, data: drawing })
+      contentTypes.push(`<Override PartName="/xl/comments${commentCount}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>`)
+      relId('comments', `../comments${commentCount}.xml`)
+      xml += `<legacyDrawing r:id="${relId('vmlDrawing', `../drawings/vmlDrawing${commentCount}.vml`)}"/>`
+    }
+
     if (sheet.tables.length) {
       const parts = []
       for (const [ti, t] of sheet.tables.entries()) {
@@ -294,29 +258,11 @@ export async function writeXlsx(workbook) {
     contentTypes.push(`<Override PartName="/xl/worksheets/sheet${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`)
   }
 
+  if (commentCount) contentTypes.unshift('<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>')
   for (const ext of imageExts) contentTypes.unshift(`<Default Extension="${ext}" ContentType="${{ png: 'image/png', jpeg: 'image/jpeg', gif: 'image/gif' }[ext]}"/>`)
 
-  // Workbook.
-  let wbXml = XML_HEAD + `<workbook xmlns="${NS}" xmlns:r="${NS_R}">`
-  wbXml += `<workbookPr${opts.date1904 ? ' date1904="1"' : ''}/>`
-  wbXml += `<bookViews><workbookView activeTab="${workbook.activeSheet ?? 0}"/></bookViews><sheets>`
-  sheets.forEach((s, i) => {
-    wbXml += `<sheet name="${escapeXml(s.name)}" sheetId="${i + 1}"${s.hidden ? ' state="hidden"' : ''} r:id="rId${i + 1}"/>`
-  })
-  wbXml += '</sheets>'
-  if (definedNames.length) {
-    wbXml += '<definedNames>'
-    for (const d of definedNames) {
-      wbXml += `<definedName name="${escapeXml(d.name)}"${d.sheet != null ? ` localSheetId="${d.sheet}"` : ''}${d.hidden ? ' hidden="1"' : ''}>${escapeXml(d.ref)}</definedName>`
-    }
-    wbXml += '</definedNames>'
-  }
-  wbXml += '<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>'
-  files.push({ name: 'xl/workbook.xml', data: wbXml })
-  const wbRels = sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`)
-  wbRels.push(`<Relationship Id="rId${sheets.length + 1}" Type="${REL}/styles" Target="styles.xml"/>`)
-  wbRels.push(`<Relationship Id="rId${sheets.length + 2}" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/>`)
-  files.push({ name: 'xl/_rels/workbook.xml.rels', data: relsXml(wbRels) })
+  files.push({ name: 'xl/workbook.xml', data: workbookXml(workbook, definedNames) })
+  files.push({ name: 'xl/_rels/workbook.xml.rels', data: workbookRelsXml(sheets.length) })
 
   files.push({ name: 'xl/styles.xml', data: styles.xml() })
   files.push({
@@ -328,41 +274,12 @@ export async function writeXlsx(workbook) {
       '</sst>',
   })
 
-  const p = workbook.properties
   // modified (default: now) also dates the zip entries, so a workbook with
   // created and modified set gives the same bytes every time.
-  const modified = workbookDate(p.modified, 'modified') ?? new Date()
-  const now = w3cdtf(modified)
-  files.push({
-    name: 'docProps/core.xml',
-    data:
-      XML_HEAD +
-      '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
-      (p.title ? `<dc:title>${escapeXml(p.title)}</dc:title>` : '') +
-      (p.subject ? `<dc:subject>${escapeXml(p.subject)}</dc:subject>` : '') +
-      `<dc:creator>${escapeXml(p.creator ?? 'Tylix')}</dc:creator>` +
-      (p.keywords ? `<cp:keywords>${escapeXml([].concat(p.keywords).join(', '))}</cp:keywords>` : '') +
-      (p.description ? `<dc:description>${escapeXml(p.description)}</dc:description>` : '') +
-      `<cp:lastModifiedBy>${escapeXml(p.creator ?? 'Tylix')}</cp:lastModifiedBy>` +
-      `<dcterms:created xsi:type="dcterms:W3CDTF">${p.created ? w3cdtf(workbookDate(p.created, 'created')) : now}</dcterms:created>` +
-      `<dcterms:modified xsi:type="dcterms:W3CDTF">${now}</dcterms:modified>` +
-      '</cp:coreProperties>',
-  })
-  files.push({
-    name: 'docProps/app.xml',
-    data:
-      XML_HEAD +
-      '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">' +
-      `<Application>${escapeXml(p.application ?? 'Tylix Excel')}</Application>${p.company ? `<Company>${escapeXml(p.company)}</Company>` : ''}</Properties>`,
-  })
-  files.push({
-    name: '_rels/.rels',
-    data: relsXml([
-      `<Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/>`,
-      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>',
-      `<Relationship Id="rId3" Type="${REL}/extended-properties" Target="docProps/app.xml"/>`,
-    ]),
-  })
+  const modified = workbookDate(workbook.properties.modified, 'modified') ?? new Date()
+  files.push({ name: 'docProps/core.xml', data: corePropertiesXml(workbook.properties, modified) })
+  files.push({ name: 'docProps/app.xml', data: appPropertiesXml(workbook.properties) })
+  files.push({ name: '_rels/.rels', data: rootRelsXml() })
   files.unshift({
     name: '[Content_Types].xml',
     data: XML_HEAD + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${contentTypes.join('')}</Types>`,
@@ -370,8 +287,191 @@ export async function writeXlsx(workbook) {
   return writeZip(files, { compress: opts.compress !== false, date: modified })
 }
 
+// ---- Parts the streaming writer (stream.js) shares ----
+
+export function contentTypesXml(sheets) {
+  const types = ['<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>', '<Default Extension="xml" ContentType="application/xml"/>']
+  const part = (name, type) => types.push(`<Override PartName="/${name}" ContentType="application/vnd.openxmlformats-${type}+xml"/>`)
+  part('xl/workbook.xml', 'officedocument.spreadsheetml.sheet.main')
+  part('xl/styles.xml', 'officedocument.spreadsheetml.styles')
+  part('docProps/core.xml', 'package.core-properties')
+  part('docProps/app.xml', 'officedocument.extended-properties')
+  for (let n = 1; n <= sheets; n++) part(`xl/worksheets/sheet${n}.xml`, 'officedocument.spreadsheetml.worksheet')
+  return XML_HEAD + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${types.join('')}</Types>`
+}
+
+export function workbookXml(workbook, definedNames) {
+  let xml = XML_HEAD + `<workbook xmlns="${NS}" xmlns:r="${NS_R}">`
+  xml += `<workbookPr${workbook.options.date1904 ? ' date1904="1"' : ''}/>`
+  xml += `<bookViews><workbookView activeTab="${workbook.activeSheet ?? 0}"/></bookViews><sheets>`
+  workbook.sheets.forEach((s, i) => {
+    xml += `<sheet name="${escapeXml(s.name)}" sheetId="${i + 1}"${s.hidden ? ' state="hidden"' : ''} r:id="rId${i + 1}"/>`
+  })
+  xml += '</sheets>'
+  if (definedNames.length) {
+    xml += '<definedNames>'
+    for (const d of definedNames) {
+      xml += `<definedName name="${escapeXml(d.name)}"${d.sheet != null ? ` localSheetId="${d.sheet}"` : ''}${d.hidden ? ' hidden="1"' : ''}>${escapeXml(d.ref)}</definedName>`
+    }
+    xml += '</definedNames>'
+  }
+  return xml + '<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>'
+}
+
+export function workbookRelsXml(sheets, { strings = true } = {}) {
+  const rels = Array.from({ length: sheets }, (_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`)
+  rels.push(`<Relationship Id="rId${sheets + 1}" Type="${REL}/styles" Target="styles.xml"/>`)
+  if (strings) rels.push(`<Relationship Id="rId${sheets + 2}" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/>`)
+  return relsXml(rels)
+}
+
+export function corePropertiesXml(p, modified) {
+  const now = w3cdtf(modified)
+  return (
+    XML_HEAD +
+    '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
+    (p.title ? `<dc:title>${escapeXml(p.title)}</dc:title>` : '') +
+    (p.subject ? `<dc:subject>${escapeXml(p.subject)}</dc:subject>` : '') +
+    `<dc:creator>${escapeXml(p.creator ?? 'Tylix')}</dc:creator>` +
+    (p.keywords ? `<cp:keywords>${escapeXml([].concat(p.keywords).join(', '))}</cp:keywords>` : '') +
+    (p.description ? `<dc:description>${escapeXml(p.description)}</dc:description>` : '') +
+    `<cp:lastModifiedBy>${escapeXml(p.creator ?? 'Tylix')}</cp:lastModifiedBy>` +
+    `<dcterms:created xsi:type="dcterms:W3CDTF">${p.created ? w3cdtf(workbookDate(p.created, 'created')) : now}</dcterms:created>` +
+    `<dcterms:modified xsi:type="dcterms:W3CDTF">${now}</dcterms:modified>` +
+    '</cp:coreProperties>'
+  )
+}
+
+export function appPropertiesXml(p) {
+  return (
+    XML_HEAD +
+    '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">' +
+    `<Application>${escapeXml(p.application ?? 'Tylix Excel')}</Application>${p.company ? `<Company>${escapeXml(p.company)}</Company>` : ''}</Properties>`
+  )
+}
+
+export const rootRelsXml = () =>
+  relsXml([
+    `<Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/>`,
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>',
+    `<Relationship Id="rId3" Type="${REL}/extended-properties" Target="docProps/app.xml"/>`,
+  ])
+
+export function sheetViewXml(sheet, selected, opts, dimension) {
+  let xml = ''
+  const fitToPage = sheet.print?.fitToWidth || sheet.print?.fitToPage
+  if (sheet.tabColor || fitToPage) {
+    xml += '<sheetPr>'
+    if (sheet.tabColor) xml += `<tabColor rgb="${argb(sheet.tabColor)}"/>`
+    if (fitToPage) xml += '<pageSetUpPr fitToPage="1"/>'
+    xml += '</sheetPr>'
+  }
+  if (dimension) xml += `<dimension ref="${dimension}"/>`
+  xml += '<sheetViews><sheetView'
+  if (selected) xml += ' tabSelected="1"'
+  if (!sheet.showGridLines) xml += ' showGridLines="0"'
+  if (sheet.rightToLeft) xml += ' rightToLeft="1"'
+  if (sheet.zoom) xml += ` zoomScale="${sheet.zoom}"`
+  xml += ' workbookViewId="0">'
+  if (sheet.pane && (sheet.pane.row || sheet.pane.col)) {
+    const { row, col } = sheet.pane
+    const pane = row && col ? 'bottomRight' : row ? 'bottomLeft' : 'topRight'
+    xml += `<pane${col ? ` xSplit="${col}"` : ''}${row ? ` ySplit="${row}"` : ''} topLeftCell="${cellRef(row, col)}" activePane="${pane}" state="frozen"/>`
+    xml += `<selection pane="${pane}" activeCell="${cellRef(row, col)}" sqref="${cellRef(row, col)}"/>`
+  }
+  xml += '</sheetView></sheetViews>'
+  return xml + `<sheetFormatPr defaultRowHeight="15"${opts.defaultColumnWidth ? ` defaultColWidth="${opts.defaultColumnWidth}"` : ''}/>`
+}
+
+export function colsXml(sheet, widths, styles) {
+  let xml = ''
+  for (const c of [...new Set([...sheet.colProps.keys(), ...widths.keys()])].sort((a, b) => a - b)) {
+    const p = sheet.colProps.get(c) ?? {}
+    const width = p.width ?? (widths.has(c) ? clampWidth(widths.get(c)) : null)
+    if (width == null && !p.hidden && !p.style) continue
+    xml += `<col min="${c + 1}" max="${c + 1}"`
+    xml += ` width="${width ?? 9.140625}"${width != null ? ' customWidth="1"' : ''}`
+    if (p.hidden) xml += ' hidden="1"'
+    if (p.style) xml += ` style="${styles.id(p.style)}"`
+    if (p.outline) xml += ` outlineLevel="${p.outline}"`
+    xml += '/>'
+  }
+  return xml ? `<cols>${xml}</cols>` : ''
+}
+
+export const mergesXml = (sheet) => (sheet.merges.length ? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : '')
+
+export function addRel(rels, type, target, external) {
+  const id = `rId${rels.length + 1}`
+  rels.push(`<Relationship Id="${id}" Type="${REL}/${type}" Target="${escapeXml(target)}"${external ? ' TargetMode="External"' : ''}/>`)
+  return id
+}
+
+// links: [{ ref, target, tooltip }]
+export function linksXml(links, rels) {
+  if (!links.length) return ''
+  let xml = '<hyperlinks>'
+  for (const l of links) {
+    const target = String(l.target)
+    const tip = l.tooltip ? ` tooltip="${escapeXml(l.tooltip)}"` : ''
+    if (target.startsWith('#')) xml += `<hyperlink ref="${l.ref}" location="${escapeXml(target.slice(1))}"${tip}/>`
+    else xml += `<hyperlink ref="${l.ref}" r:id="${addRel(rels, 'hyperlink', target, true)}"${tip}/>`
+  }
+  return xml + '</hyperlinks>'
+}
+
+// Excel's hash of a protection password: SHA-512 over the salt and the
+// UTF-16 text, then over the last hash and a counter.
+const SPINS = 10000
+async function passwordHash(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16))
+  const digest = async (bytes) => new Uint8Array(await crypto.subtle.digest('SHA-512', bytes))
+  const text = new Uint8Array(password.length * 2)
+  for (let i = 0; i < password.length; i++) new DataView(text.buffer).setUint16(i * 2, password.charCodeAt(i), true)
+  let hash = await digest(new Uint8Array([...salt, ...text]))
+  const round = new Uint8Array(68)
+  for (let i = 0; i < SPINS; i++) {
+    round.set(hash)
+    new DataView(round.buffer).setUint32(64, i, true)
+    hash = await digest(round)
+  }
+  const base64 = (bytes) => btoa(String.fromCharCode(...bytes))
+  return `algorithmName="SHA-512" hashValue="${base64(hash)}" saltValue="${base64(salt)}" spinCount="${SPINS}"`
+}
+
+export async function protectionXml(sheet) {
+  const p = sheet.protection
+  if (!p) return ''
+  // Read from a file: its password stays, though nobody knows it here.
+  if (p.attributes) return `<sheetProtection ${Object.entries(p.attributes).map(([k, v]) => `${k}="${escapeXml(v)}"`).join(' ')}/>`
+  const hash = p.password ? `${await passwordHash(p.password)} ` : ''
+  return `<sheetProtection ${hash}sheet="1" objects="1" scenarios="1"${p.allow.map((a) => ` ${a}="0"`).join('')}/>`
+}
+
+function commentParts(sheet) {
+  const list = [...sheet.comments].map(([ref, c]) => ({ ref, ...parseRange(ref).start, ...c })).sort((a, b) => a.row - b.row || a.col - b.col)
+  const authors = [...new Set(list.map((c) => c.author))]
+  const comments =
+    XML_HEAD +
+    `<comments xmlns="${NS}"><authors>${authors.map((a) => `<author>${escapeXml(a)}</author>`).join('')}</authors><commentList>` +
+    list.map((c) => `<comment ref="${c.ref}" authorId="${authors.indexOf(c.author)}"><text><r><rPr><sz val="9"/><rFont val="Tahoma"/></rPr><t xml:space="preserve">${escapeXml(c.text)}</t></r></text></comment>`).join('') +
+    '</commentList></comments>'
+  const shapes = list.map(
+    (c, i) =>
+      `<v:shape id="_x0000_s${1025 + i}" type="#_x0000_t202" style="position:absolute;margin-left:60pt;margin-top:2pt;width:${Math.round(c.width * 0.75)}pt;height:${Math.round(c.height * 0.75)}pt;z-index:${i + 1};visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto">` +
+      '<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>' +
+      `<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:AutoFill>False</x:AutoFill><x:Row>${c.row}</x:Row><x:Column>${c.col}</x:Column></x:ClientData></v:shape>`,
+  )
+  const drawing =
+    '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">' +
+    '<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout>' +
+    '<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>' +
+    `${shapes.join('')}</xml>`
+  return { comments, drawing }
+}
+
 // created / modified: a Date or an ISO 8601 string.
-function workbookDate(value, name) {
+export function workbookDate(value, name) {
   if (value === undefined || value === null) return undefined
   const date = value instanceof Date ? value : new Date(value)
   if (Number.isNaN(date.getTime())) throw new TypeError(`${name} is not a date: ${JSON.stringify(value)}`)
@@ -380,11 +480,11 @@ function workbookDate(value, name) {
 
 const w3cdtf = (date) => date.toISOString().replace(/\.\d+Z$/, 'Z')
 
-function relsXml(list) {
+export function relsXml(list) {
   return XML_HEAD + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list.join('')}</Relationships>`
 }
 
-function absolute(sheetName, ref) {
+export function absolute(sheetName, ref) {
   const { start, end } = parseRange(ref)
   const quoted = `'${sheetName.replace(/'/g, "''")}'`
   return `${quoted}!$${columnName(start.col)}$${start.row + 1}:$${columnName(end.col)}$${end.row + 1}`
@@ -410,12 +510,12 @@ function isMergedOrigin(sheet, r, c) {
   return false
 }
 
-function clampWidth(chars) {
+export function clampWidth(chars) {
   return Math.round(Math.min(80, Math.max(6, chars * 1.1 + 2)) * 100) / 100
 }
 
 // Approximate characters a value needs.
-function displayWidth(cell, opts) {
+export function displayWidth(cell, opts) {
   const v = cell.value
   if (v == null) return 0
   const bold = cell.style?.bold ? 1.1 : 1
@@ -454,9 +554,25 @@ function longestLine(text) {
   return max
 }
 
-function cellXml(cell, r, c, styles, sharedString, opts, sheet) {
+// Text that a spreadsheet would run as a formula if someone edits the cell
+// (toCsv has the same rule).
+const FORMULA_START = /^[=+\-@\t\r]/
+const quoted = new WeakMap()
+const QUOTED = { quotePrefix: true }
+function withQuotePrefix(style) {
+  if (!style) return QUOTED
+  let copy = quoted.get(style)
+  if (!copy) quoted.set(style, (copy = { ...style, quotePrefix: true }))
+  return copy
+}
+const PLAIN_DATE = { format: 'date' }
+const PLAIN_DATETIME = { format: 'datetime' }
+
+// strings: { shared: (text) => index }, or { inline: true } to write text
+// into the cell (a file that is written as it goes has no table of them).
+export function cellXml(cell, r, c, { styles, strings, opts, sheet }) {
   let v = cell.value
-  let style = cell.style ? { ...cell.style } : null
+  let style = cell.style ?? null
   const ref = cellRef(r, c)
   if (v && typeof v === 'object' && !(v instanceof Date) && v.link && !v.formula) {
     // { text, link }: blue underlined text unless styled otherwise.
@@ -469,11 +585,12 @@ function cellXml(cell, r, c, styles, sharedString, opts, sheet) {
     else {
       if (!style?.format) {
         const hasTime = opts.dateMode === 'local' ? v.getHours() || v.getMinutes() || v.getSeconds() : v.getUTCHours() || v.getUTCMinutes() || v.getUTCSeconds()
-        style = { ...(style ?? {}), format: hasTime ? 'datetime' : 'date' }
+        style = style ? { ...style, format: hasTime ? 'datetime' : 'date' } : hasTime ? PLAIN_DATETIME : PLAIN_DATE
       }
       v = dateToSerial(v, { date1904: opts.date1904, local: opts.dateMode === 'local' })
     }
   }
+  if (typeof v === 'string' && opts.escapeFormulas !== false && FORMULA_START.test(v) && !/^-?\d/.test(v)) style = withQuotePrefix(style)
   const s = style ? styles.id(style) : 0
   const sAttr = s ? ` s="${s}"` : ''
   if (v == null || v === '') return s ? `<c r="${ref}"${sAttr}/>` : ''
@@ -507,7 +624,8 @@ function cellXml(cell, r, c, styles, sharedString, opts, sheet) {
           return `<r>${rPr ? `<rPr>${rPr}</rPr>` : ''}<t xml:space="preserve">${escapeXml(run.text)}</t></r>`
         })
         .join('')
-      const idx = sharedString({ xml: `<si>${runs}</si>`, toString: () => runs })
+      if (strings.inline) return `<c r="${ref}"${sAttr} t="inlineStr"><is>${runs}</is></c>`
+      const idx = strings.shared({ xml: `<si>${runs}</si>`, toString: () => runs })
       return `<c r="${ref}"${sAttr} t="s"><v>${idx}</v></c>`
     }
     if (v.error) return `<c r="${ref}"${sAttr} t="e"><v>${escapeXml(v.error)}</v></c>`
@@ -516,7 +634,8 @@ function cellXml(cell, r, c, styles, sharedString, opts, sheet) {
   }
   const text = String(v)
   if (text.length > 32767) throw new Error(`Cell ${sheet.name}!${ref} has more than 32,767 characters (Excel's limit)`)
-  return `<c r="${ref}"${sAttr} t="s"><v>${sharedString(text)}</v></c>`
+  if (strings.inline) return `<c r="${ref}"${sAttr} t="inlineStr"><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`
+  return `<c r="${ref}"${sAttr} t="s"><v>${strings.shared(text)}</v></c>`
 }
 
 function cfValue(v) {

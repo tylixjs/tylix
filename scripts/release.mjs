@@ -5,6 +5,10 @@ import { execSync } from 'node:child_process'
 const VERSION = process.argv[2]
 const MODE = process.argv[3] // bump | dry | publish
 const OTP = process.argv[4] || process.env.NPM_OTP
+// npm provenance: a signed statement, shown on the package's npm page, of the
+// commit and workflow it was built from. npm can only make one in CI
+// (.github/workflows/release.yml), so a release from a laptop has none.
+const PROVENANCE = MODE === 'publish' && process.env.GITHUB_ACTIONS === 'true'
 
 if (!VERSION || !/^\d+\.\d+\.\d+$/.test(VERSION) || !['bump', 'dry', 'publish'].includes(MODE)) {
   console.error('usage: node scripts/release.mjs <x.y.z> <bump|dry|publish> [otp]')
@@ -154,7 +158,7 @@ for (const n of order) {
     console.log(`skip ${n}@${VERSION} (already published)`)
     continue
   }
-  const base = `npm publish --access public${MODE === 'dry' ? ' --dry-run' : ''}`
+  const base = `npm publish --access public${MODE === 'dry' ? ' --dry-run' : ''}${PROVENANCE ? ' --provenance' : ''}`
   console.log(`\n> ${n}: ${base}`)
   try {
     execSync(OTP ? `${base} --otp=${OTP}` : base, { cwd: pkgs[n].dir, stdio: 'inherit' })

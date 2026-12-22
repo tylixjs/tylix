@@ -33,6 +33,10 @@ export interface CellStyle {
   border?: true | BorderStyle | { style?: BorderStyle; color?: string; top?: BorderSide; right?: BorderSide; bottom?: BorderSide; left?: BorderSide }
   /** A named format or an Excel format code like '0.000' or 'dd/mm/yyyy'. */
   format?: NamedFormat | string
+  /** false: people may still edit the cell when the sheet is protected. */
+  locked?: boolean
+  /** Hide the cell's formula when the sheet is protected. */
+  hidden?: boolean
 }
 
 export type CellValue =
@@ -66,6 +70,8 @@ export interface Column<Row = any> {
   style?: CellStyle
   headerStyle?: CellStyle
   hidden?: boolean
+  /** false: people may still edit the column when the sheet is protected. */
+  locked?: boolean
   value?: (row: Row) => CellValue
   /** A totals row under the data. */
   total?: 'sum' | 'average' | 'avg' | 'count' | 'min' | 'max' | string | { formula: string } | ((range: { first: number; last: number }) => CellValue)
@@ -107,6 +113,29 @@ export interface SheetOptions<Row = any> {
   /** Size columns to their content (default true). */
   autoWidth?: boolean
   print?: PrintSetup
+  /** Lock the sheet against edits (true: no password). */
+  protect?: boolean | ProtectOptions
+  /** Notes by cell: { B2: 'Checked by Ada' }. */
+  comments?: Record<string, string | ({ text: string } & CommentOptions)>
+}
+
+export interface CommentOptions {
+  /** Default: the workbook's creator. */
+  author?: string
+  /** The note's size in pixels (200 by 80). */
+  width?: number
+  height?: number
+}
+
+export type SheetPermission =
+  | 'formatCells' | 'formatColumns' | 'formatRows' | 'insertColumns' | 'insertRows' | 'insertHyperlinks'
+  | 'deleteColumns' | 'deleteRows' | 'sort' | 'autoFilter' | 'pivotTables'
+
+export interface ProtectOptions {
+  /** Asked for by Excel before it unlocks the sheet. */
+  password?: string
+  /** What people may still do. */
+  allow?: SheetPermission | SheetPermission[]
 }
 
 export interface TableOptions {
@@ -163,6 +192,14 @@ export declare class Worksheet<Row = any> {
   conditionalFormat(range: string, rule: ConditionalRule): this
   /** URL, mailto:, or "#Sheet!A1" for a spot in the workbook. */
   link(address: Address, target: string, text?: string, tooltip?: string): this
+  /** A note on a cell; no text removes it. */
+  comment(address: Address, text: string | null, options?: CommentOptions): this
+  /**
+   * Lock the sheet against edits, except in cells and columns with
+   * `locked: false`. It prevents mistakes; the file isn't encrypted.
+   */
+  protect(options?: ProtectOptions): this
+  unprotect(): this
   addTable(options?: TableOptions): this
   addImage(source: Source, options?: { at?: Address; width?: number; height?: number; offsetX?: number; offsetY?: number }): this
   toArrays(options?: { skipEmpty?: boolean }): CellValue[][]
@@ -195,6 +232,8 @@ export interface WorkbookOptions {
   /** Which http(s) URLs images may load from (default: public addresses only, 20 MB). */
   remote?: boolean | RemoteOptions
   compress?: boolean
+  /** Mark text starting with = + - @ as text, so Excel never runs it as a formula (default true). */
+  escapeFormulas?: boolean
 }
 
 export interface SendableResponse {
@@ -249,9 +288,50 @@ export interface CsvWriteOptions {
 }
 
 export declare function createWorkbook(options?: WorkbookOptions): Workbook
-export declare function readWorkbook(source: Source, options?: { sheets?: string | number | Array<string | number>; raw?: boolean; basePath?: string; types?: boolean; delimiter?: string; sheetName?: string } & ReadLimits): Promise<Workbook>
+export declare function readWorkbook(source: Source, options?: { sheets?: string | number | Array<string | number>; raw?: boolean; basePath?: string; types?: boolean; delimiter?: string; sheetName?: string; /** false: skip cell styles, links and comments, which is faster. */ styles?: boolean } & ReadLimits): Promise<Workbook>
 export declare function toXlsx<Row = any>(rows: Row[] | Record<string, Row[] | SheetOptions<Row>>, options?: WorkbookOptions & SheetOptions<Row> & { sheet?: string }): Promise<Uint8Array>
 export declare function fromXlsx<T = Record<string, any>>(source: Source, options?: { sheet?: string | number; headerRow?: number; raw?: boolean; basePath?: string } & ReadLimits): Promise<T[]>
+/** Rows for a stream: an array, or any (async) iterable such as a database cursor. */
+export type RowSource<Row = any> = Iterable<Row> | AsyncIterable<Row>
+
+/** The workbook's options and one sheet's. Tables and totals need the whole sheet, so a stream refuses them. */
+export type StreamOptions<Row = any> = WorkbookOptions &
+  Omit<SheetOptions<Row>, 'rows' | 'table' | 'totals'> & {
+    /** The sheet's name (default Sheet1). */
+    sheet?: string
+    /** Several sheets, each with its rows; pass no rows of their own then. */
+    sheets?: Array<Omit<SheetOptions<Row>, 'rows' | 'table' | 'totals'> & { name?: string; rows: RowSource<Row> }>
+    /**
+     * Take { formula } and { link } objects found in the rows for formulas
+     * and links (default false: written as JSON text). What a column's
+     * value() returns always counts.
+     */
+    formulas?: boolean
+  }
+
+/** An .xlsx file written row by row, in the same memory however many rows. */
+export declare function xlsxStream<Row = any>(rows: RowSource<Row> | null | undefined, options?: StreamOptions<Row>): ReadableStream<Uint8Array>
+/** The same as a download (fetch handlers, Hono, Next.js routes). */
+export declare function xlsxResponse<Row = any>(rows: RowSource<Row> | null | undefined, filename?: string, options?: StreamOptions<Row>): Response
+/** The same to a file; resolves the number of rows written. */
+export declare function saveXlsx<Row = any>(path: string, rows: RowSource<Row> | null | undefined, options?: StreamOptions<Row>): Promise<number>
+export interface ReadRowsOptions {
+  /** By name or index (default the first). */
+  sheet?: string | number
+  /** 1-based (default 1); false gives arrays. */
+  headerRow?: number | false
+  raw?: boolean
+  skipEmpty?: boolean
+  basePath?: string
+  /** CSV only. */
+  types?: boolean
+  delimiter?: string
+  /** What the sheet may unzip to (default 2 GB: its rows aren't kept). */
+  maxSheetBytes?: number
+}
+/** The rows of one sheet, one at a time, so a file of any length can be imported. */
+export declare function readRows(source: Source, options: ReadRowsOptions & { headerRow: false } & ReadLimits): AsyncGenerator<CellValue[], void, unknown>
+export declare function readRows<T = Record<string, any>>(source: Source, options?: ReadRowsOptions & ReadLimits): AsyncGenerator<T, void, unknown>
 /** A workbook described as plain data (JSON), e.g. by a Go, Rust or Java builder. */
 export interface WorkbookDescription extends WorkbookOptions {
   sheets?: Array<SheetOptions & { name?: string }>

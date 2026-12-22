@@ -1,0 +1,9 @@
+component IconHeartSolid
+
+props
+  class?: string
+
+template
+  <svg class='{{ class or "w-5 h-5" }}' fill="currentColor" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M11.6 20.63q-7.18-4.6-9.57-9.29-1.17-2.19-.45-4.58.71-2.39 2.92-3.57t4.59-.46q1.8.54 2.91 1.91 1.12-1.37 2.91-1.91 2.4-.72 4.6.46t2.91 3.57-.46 4.6q-2.38 4.66-9.55 9.27a.8.8 0 0 1-.82 0"/>
+  </svg>
