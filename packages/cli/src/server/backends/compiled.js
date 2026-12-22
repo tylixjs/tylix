@@ -311,6 +311,8 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
       await stopChild()
       port = await freePort()
       const bin = await driver.binary(baseDir)
+      // Closed while this waited: nobody would stop what starts now.
+      if (closed) return
       const current = spawn(bin, [], {
         cwd: baseDir,
         env: binaryEnv({ PORT: String(port), AUTO_PORT: 'false', TYLIX_DEV: '1' }),
@@ -332,6 +334,7 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
       state = { status: 'ready', error: null }
       log(`  ✔ ${label} backend ready in ${Math.round(performance.now() - started)}ms (${description.routes.length} routes)`)
     } catch (err) {
+      if (closed) return
       await stopChild()
       state = { status: 'failed', error: err.message }
       log(`  ✘ ${err.message}`)
@@ -488,7 +491,7 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
     },
     async start() {
       await rebuild()
-      watchSources()
+      if (!closed) watchSources()
     },
     forward,
     /** Called after every rebuild (with the new state), for a browser reload. */

@@ -331,6 +331,11 @@ the tables exist.
   `Cache-Control: no-store`**, as the contract says, on Node, Rust and Go,
   so a browser doesn't keep a redirect you later change.
 - **CockroachDB: `DATABASE_POOL_MAX` had no effect** on the Node server.
+- **Rust and Go: `tylix dev` no longer leaves the backend running** when you
+  stop it while a saved file is still being rebuilt.
+- **`tylix check` accepts imports from `/_tylix/...`** in `.tyx` pages, such
+  as the auth client at `/_tylix/auth/client.js`. It reported them as
+  missing modules.
 - **Tinker:** `migrate()` no longer leaves the session without a database
   connection, and `reload()` also reads again what a model imports.
 - **Client navigation with `ssr`: a link you hovered first opened slower

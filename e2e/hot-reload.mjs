@@ -152,10 +152,18 @@ try {
 
     await report.step('a new page is routed without restarting by hand', async () => {
       edit('app/pages/HotReloadCheck.tyx', () => `page HotReloadCheck\n\ntemplate\n  <h1>${MARK}-new</h1>\n`)
-      await waitFor(async () => (await serverHtml('/hotreloadcheck')).includes(`${MARK}-new`), {
-        timeout: 30000,
-        what: '/hotreloadcheck to be served',
-      })
+      // Looked at in the browser: a native page's template is in its script,
+      // not in the HTML. Until the restart is done, the old server answers
+      // 404 or nobody does.
+      await waitFor(
+        async () => {
+          const response = await page.goto(`${base}/hotreloadcheck`)
+          if (response.status() !== 200) throw new Error(`status ${response.status()}`)
+          await page.getByRole('heading', { name: `${MARK}-new` }).waitFor({ timeout: 5000 })
+          return true
+        },
+        { timeout: 30000, what: '/hotreloadcheck to be served' },
+      )
     })
   }
 } finally {

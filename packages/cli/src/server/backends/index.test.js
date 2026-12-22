@@ -1,7 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { BACKENDS, backendDriver, compiledDrivers } from './index.js'
-import { backendHttpError, describedRoutes, missingFromBackend, parseDescription } from './compiled.js'
+import { backendHttpError, createBackendSupervisor, describedRoutes, missingFromBackend, parseDescription } from './compiled.js'
 
 const DRIVER_KEYS = ['name', 'label', 'toolchainName', 'buildCommand', 'releaseBuildCommand', 'firstBuildNote', 'dir', 'manifest', 'present', 'toolchain', 'toolchainVersion', 'build', 'compileErrors', 'binary', 'testCommand', 'watches', 'hints']
 
@@ -61,4 +64,72 @@ test("a binary's JSON error on a page request becomes the HttpError abort() thro
   assert.equal(down.expose, false)
   assert.equal(down.hasCustomMessage, false)
   assert.deepEqual(down.headers, { 'retry-after': '120', 'set-cookie': ['a=1'] })
+})
+
+// Saving a file and stopping tylix dev before the rebuild was done left the
+// new binary running with nobody to stop it.
+test('a rebuild that ends after close() does not start the backend', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-backend-close-'))
+  const started = path.join(dir, 'started')
+  const bin = path.join(dir, 'app.mjs')
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}')
+  fs.mkdirSync(path.join(dir, 'server'))
+  fs.writeFileSync(
+    bin,
+    `#!${process.execPath}
+import fs from 'node:fs'
+import http from 'node:http'
+if (process.env.TYLIX_DESCRIBE) {
+  console.log('{"version":1,"routes":[]}')
+} else {
+  fs.writeFileSync(${JSON.stringify(started)}, String(process.pid))
+  http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT))
+}
+`,
+    { mode: 0o755 },
+  )
+
+  const run = async (closeBeforeStart) => {
+    let asked = 0
+    const backend = createBackendSupervisor(
+      {
+        name: 'fake',
+        label: 'Fake',
+        dir: () => 'server',
+        build: async () => ({ ok: true, output: '' }),
+        // Asked twice per build: to describe the routes, then to start it.
+        binary: async () => {
+          if (++asked === 2 && closeBeforeStart) backend.close()
+          return bin
+        },
+        compileErrors: (output) => output,
+        watches: () => false,
+      },
+      dir,
+      { log: () => {} },
+    )
+    await backend.start()
+    return { backend, asked }
+  }
+
+  try {
+    const normal = await run(false)
+    assert.equal(normal.backend.state.status, 'ready')
+    assert.ok(fs.existsSync(started))
+    await normal.backend.close()
+    fs.rmSync(started)
+
+    const { asked } = await run(true)
+    assert.equal(asked, 2)
+    assert.equal(fs.existsSync(started), false, 'the backend was started after close()')
+  } finally {
+    if (fs.existsSync(started)) {
+      try {
+        process.kill(Number(fs.readFileSync(started, 'utf8')))
+      } catch {
+        // Already gone.
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
