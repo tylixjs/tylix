@@ -49,6 +49,9 @@ All Tylix packages share one version number and are released together.
 - **`tylix build` says how much JavaScript a page loads** in a hosted
   frontend, and warns above `build.budgetKb` (200 KB compressed; 0 turns
   it off), with the largest modules.
+- `bench/frameworks` compares Tylix on Node, Rust and Go with Laravel on PHP,
+  Go and Rust, and AdonisJS. The results, the ones Tylix loses included, are
+  in its README.
 
 ### Scalability
 - **An overloaded server says so instead of getting slower for everybody.**

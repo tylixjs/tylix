@@ -1,6 +1,5 @@
-import { createAuthClient, passkeysSupported } from '@tylix/auth/client'
 // @if ts
-import type { PasskeyInfo } from '@tylix/auth/client'
+import type { AuthClient, PasskeyInfo } from '@tylix/auth/client'
 // @endif
 
 // Passkeys: signing in with a fingerprint, a face or the device's PIN. The
@@ -13,7 +12,23 @@ export type { PasskeyInfo }
 export type PasskeyResult<T> = { ok: true; data: T; error: '' } | { ok: false; data: null; error: string }
 
 // @endif
-const client = createAuthClient()
+// Loaded when someone uses a passkey, so that the login page doesn't wait
+// for it.
+// @if ts
+let loading: Promise<AuthClient> | undefined
+// @endif
+// @if !ts
+let loading
+// @endif
+function client() {
+  loading ??= import('@tylix/auth/client')
+    .then((m) => m.createAuthClient())
+    .catch((err) => {
+      loading = undefined // offline: the next click tries again
+      throw err
+    })
+  return loading
+}
 
 // What to show for a failed attempt. Closing the browser's dialog is not a
 // failure: it says nothing.
@@ -50,15 +65,16 @@ async function attempt(run) {
 
 // Each call resolves to { ok, data, error } and never throws.
 export const passkeysService = {
-  supported: passkeysSupported,
-  signIn: () => attempt(() => client.signInWithPasskey()),
-  list: () => attempt(() => client.passkeys()),
+  /** Whether this browser has passkeys at all. */
+  supported: () => typeof PublicKeyCredential !== 'undefined',
+  signIn: () => attempt(async () => (await client()).signInWithPasskey()),
+  list: () => attempt(async () => (await client()).passkeys()),
 // @if ts
-  add: (name?: string) => attempt(() => client.addPasskey(name)),
-  remove: (id: PasskeyInfo['id']) => attempt(() => client.removePasskey(id)),
+  add: (name?: string) => attempt(async () => (await client()).addPasskey(name)),
+  remove: (id: PasskeyInfo['id']) => attempt(async () => (await client()).removePasskey(id)),
 // @endif
 // @if !ts
-  add: (name) => attempt(() => client.addPasskey(name)),
-  remove: (id) => attempt(() => client.removePasskey(id)),
+  add: (name) => attempt(async () => (await client()).addPasskey(name)),
+  remove: (id) => attempt(async () => (await client()).removePasskey(id)),
 // @endif
 }

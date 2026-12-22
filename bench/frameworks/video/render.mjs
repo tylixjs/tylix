@@ -40,7 +40,7 @@ data.setups = [
   `Tylix ${data.tylix}: tylix start on Node ${version('tylix-node', /Node v(\d+)/)}, and the Rust and Go release binaries`,
   `Laravel for Rust ${version('laravel-rust', /Rust (\S+)/)} and for Go ${version('laravel-go', /Go v(\S+)/)}, both in beta: release builds serving public/ themselves`,
   `Laravel ${version('laravel-php', /Framework (\S+?),/)} on PHP ${version('laravel-php', /PHP (\d+\.\d+)/)}: Apache httpd 2.4 + PHP-FPM with OPcache. Octane, which is faster, not included`,
-  `AdonisJS ${version('adonis', /core (\S+?),/)} production build with @adonisjs/static, on Node ${version('adonis', /Node v(\d+)/)}`,
+  `AdonisJS ${version('adonis', /core (\S+?),/)} on Node ${version('adonis', /Node v(\d+)/)} with @adonisjs/static, production build (AdonisJS 7 needs Node 24)`,
 ]
 
 // scene.js as a classic script: file:// pages cannot import modules.

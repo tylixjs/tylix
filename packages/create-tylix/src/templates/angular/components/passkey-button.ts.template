@@ -1,5 +1,4 @@
 import { Component, computed, output, signal } from '@angular/core'
-import { IconFingerprint } from 'tylix-icons/angular'
 import { injectAuth, injectHydrated } from '@tylix/angular/core'
 import { passkeysService } from '../services/passkeys'
 
@@ -7,11 +6,10 @@ import { passkeysService } from '../services/passkeys'
 // passkeys show it; people add one on the dashboard (PasskeyList).
 @Component({
   selector: 'app-passkey-button',
-  imports: [IconFingerprint],
   template: `
     @if (supported()) {
       <button type="button" [disabled]="busy()" class="tx-btn tx-btn-outline tx-btn-block mt-3" (click)="signIn()">
-        <icon-fingerprint class="w-4 h-4" />
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 12a4.5 4.5 0 0 1 9 0v2.25a6.75 6.75 0 0 1-1.5 4.25M12 12v3.75a6.7 6.7 0 0 1-1.05 3.6M9.75 12v2.25c0 1.256-.253 2.453-.71 3.542M15 12a3 3 0 0 0-6 0v1.5M4.5 9.75A7.5 7.5 0 0 1 12 4.5a7.5 7.5 0 0 1 7.5 5.25"/></svg>
         {{ busy() ? 'Waiting for your device…' : 'Sign in with a passkey' }}
       </button>
       @if (error()) {

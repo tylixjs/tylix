@@ -13,10 +13,8 @@ const C = {
   line: '#232838',
   ink: '#ECEBF1',
   muted: '#8B90A5',
-  faint: '#4A5068',
   brand: '#3D6DFF',
   good: '#3DDC97',
-  bad: '#FF5C5C',
 }
 const SANS = '"Noto Sans", sans-serif'
 const MONO = '"JetBrains Mono", monospace'
@@ -55,42 +53,42 @@ const SCENARIOS = [
     title: 'A JSON route',
     request: 'GET /api/conformance/small  →  {"ok":true}',
     note: () =>
-      `Tylix Node: ${x(rps('tylix-node', 'json'), rps('adonis', 'json'))}× AdonisJS (both on Node)   ·   Tylix Rust: ${x(rps('tylix-rust', 'json'), rps('laravel', 'json'))}× Laravel on PHP-FPM`,
+      `Tylix is ${x(rps('tylix-rust', 'json'), rps('laravel-rust', 'json'))}× Laravel in Rust and ${x(rps('tylix-go', 'json'), rps('laravel-go', 'json'))}× in Go, and ${x(rps('tylix-node', 'json'), rps('adonis', 'json'))}× AdonisJS on Node`,
   },
   {
     id: 'css',
     short: 'Stylesheet, 32 KB',
     title: 'A 32 KB stylesheet',
     request: 'GET /app.css',
-    note: () => "Laravel's files never reach PHP: Apache (written in C) serves them",
+    note: () => "Laravel PHP's files never reach PHP: Apache, written in C, serves them, faster than Tylix Node does",
   },
   {
     id: 'css-br',
     short: '…as a browser asks',
     title: 'The same stylesheet, as a browser asks for it',
     request: 'GET /app.css   Accept-Encoding: gzip, deflate, br',
-    note: () => 'Tylix compresses once and keeps it · Apache compresses on every request · AdonisJS sends all 32 KB',
+    note: () => 'Tylix sends 2.7 KB, compressed once and kept · Apache compresses every time · the others send all 32 KB',
   },
   {
     id: 'css-304',
     short: '…a repeat visit (304)',
     title: 'A repeat visit: is my copy still good?',
     request: 'GET /app.css   If-None-Match: "…"   →   304 Not Modified',
-    note: () => 'No body at all: this is pure framework overhead',
+    note: () => 'No body to send: this is pure overhead. Tylix Node trails Apache and both compiled Laravels here',
   },
   {
     id: 'photo',
     short: 'Photo, 512 KB',
     title: 'A 512 KB photo',
     request: 'GET /photo.jpg',
-    note: () => `Big files favour Apache's sendfile · Tylix Rust is within ${Math.round((1 - rps('tylix-rust', 'photo') / rps('laravel', 'photo')) * 100)}%`,
+    note: () => `Big files favour Apache's sendfile: ${Math.round((rps('laravel-php', 'photo') / rps('tylix-rust', 'photo') - 1) * 100)}% ahead of Tylix Rust`,
   },
   {
     id: 'range',
     short: '1 MB of a video',
     title: 'Seeking in a video: 1 MB of 8 MB',
     request: 'GET /video.mp4   Range: bytes=0-1048575   →   206',
-    note: () => `Apache leads here: ${x(rps('laravel', 'range'), rps('tylix-rust', 'range'))}× Tylix Rust. Big media belongs on a CDN either way`,
+    note: () => `Apache leads: ${x(rps('laravel-php', 'range'), rps('tylix-rust', 'range'))}× Tylix Rust. Tylix Go and Laravel Go tie. Big media belongs on a CDN either way`,
   },
 ]
 
@@ -290,10 +288,10 @@ function race(t, d, scenario) {
   note(scenario.note(), a * span(t, start + RUN + 0.3, start + RUN + 0.9))
 }
 
-// The same language on both sides, so the runtime is not what differs.
+// The same language on both sides.
 function headToHead(t, d) {
   const a = fade(t, d)
-  heading('Same language, side by side', 'Requests per second · the runtime is the same, so the difference is the framework', a)
+  heading('Same language, side by side', 'Requests per second · the same language on both sides, two of the six tests', a)
   const pairs = [
     ['Rust', 'tylix-rust', 'laravel-rust'],
     ['Go', 'tylix-go', 'laravel-go'],

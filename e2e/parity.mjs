@@ -31,6 +31,13 @@ async function rawPage(url, { maxRedirects = 0 } = {}) {
   return { status: res.status(), location: res.headers().location, html: await res.text() }
 }
 
+// The values the server put in the page (packages/cli/src/frontend/session.js):
+// one JSON block, which a fixed script copies to window.__TYLIX_*__.
+function pageGlobals(html) {
+  const json = /<script type="application\/json" id="tylix-globals">(.*?)<\/script>/s.exec(html)?.[1]
+  return json ? JSON.parse(json) : {}
+}
+
 const CHROMIUM_CANDIDATES = [
   process.env.CHROMIUM_PATH,
   '/usr/bin/chromium-browser',
@@ -141,7 +148,7 @@ try {
       if (login.status !== 200 || !login.html.includes('Continue to your dashboard')) {
         throw new Error(`/login was not server-rendered (status ${login.status})`)
       }
-      if (!login.html.includes('window.__TYLIX_SSR__=true')) throw new Error('no SSR marker in the page')
+      if (pageGlobals(login.html).SSR !== true) throw new Error('no SSR marker in the page')
     })
 
     await step('SSR: an unknown URL answers with HTTP status 404', async () => {
@@ -248,7 +255,7 @@ try {
   await step('page loads carry the session, so /api/me is not fetched', async () => {
     const before = countRequests('/api/me')
     const res = await page.goto(`${base}/dashboard`)
-    if (!(await res.text()).includes('window.__TYLIX_SESSION__')) throw new Error('session not injected into the HTML')
+    if (!pageGlobals(await res.text()).SESSION?.user) throw new Error('session not injected into the HTML')
     await page.getByTestId('dashboard-name').waitFor()
     if (countRequests('/api/me') !== before) throw new Error('/api/me was still requested')
   })

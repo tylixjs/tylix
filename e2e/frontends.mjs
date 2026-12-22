@@ -245,19 +245,22 @@ async function runFrontend(frontend, index) {
 
   // Dev ------------------------------------------------------------------
   let account = null
+  let accountWorks = true
   const dev = await serve(appDir, ['dev', '--port', String(devPort)], { port: devPort, env: { APP_DEBUG: 'true' }, log })
   if (dev) console.log(`  tylix dev on :${devPort}`)
   if (dev) try {
     if (hosted) {
       const parity = await check('parity.mjs', [base(devPort), ...ssrArgs], { log })
       record('dev parity', parity.ok)
+      // It may have stopped before the account was verified.
+      accountWorks = parity.ok
       account = /account: (\S+)/.exec(parity.output)?.[1] ?? null
     } else {
       // The native pages' account, for the passkey checks.
       const secret = /^AUTH_SECRET=(.+)$/m.exec(fs.readFileSync(path.join(appDir, '.env'), 'utf8'))?.[1].trim()
       account = await createAccount(base(devPort), secret)
     }
-    if (account) record('dev passkeys', (await check('passkeys.mjs', [base(devPort), account], { log })).ok)
+    if (account && accountWorks) record('dev passkeys', (await check('passkeys.mjs', [base(devPort), account], { log })).ok)
     record('dev hot reload', (await check('hot-reload.mjs', [appDir, base(devPort)], { log })).ok)
     // --keep: the throwing page and the abort() route file stay, so the
     // production build has them.
@@ -297,6 +300,7 @@ async function runFrontend(frontend, index) {
           if (compiled) {
             try {
               account = await createAccount(base(prodPort), env.AUTH_SECRET)
+              accountWorks = true
             } catch (err) {
               console.log(`    ✘ creating an account: ${err.message}`)
             }
@@ -305,7 +309,7 @@ async function runFrontend(frontend, index) {
             if (account) record('production parity', (await check('parity.mjs', [base(prodPort), ...ssrArgs, '--existing', account], { log })).ok)
             else record(`production parity (no account from the ${compiled ? 'API' : 'dev run'})`, false)
           }
-          if (account) record('production passkeys', (await check('passkeys.mjs', [base(prodPort), account], { log })).ok)
+          if (account && accountWorks) record('production passkeys', (await check('passkeys.mjs', [base(prodPort), account], { log })).ok)
           record('production error pages', (await check('error-pages.mjs', [appDir, base(prodPort), '--production'], { log })).ok)
         } finally {
           await prod.stop()
