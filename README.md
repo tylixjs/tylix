@@ -704,6 +704,12 @@ tylix doctor
 tylix tinker
 ```
 
+`tylix tinker` opens a console on your app: its models, services and API.
+In production it needs `--production` and is read-only until you add
+`--write`, which asks before it deletes. `--read-only` makes the database
+refuse every write anywhere, and `--connection <url>` uses another database
+user. `help()` lists the rest.
+
 `tylix check` reports every problem in your `.tyx` pages, components,
 layouts and capabilities with its file, line and column, and exits 1 when
 there are any. In TypeScript projects it typechecks too (`--typecheck` /

@@ -133,6 +133,10 @@ const KIND_INFO = {
     title: column ? `Value is too long for "${column}"` : 'Value is too long for its column',
     hint: 'Shorten the value, or change the column to a larger type (for example `text` instead of `string`).',
   }),
+  read_only: () => ({
+    title: 'The database connection is read-only',
+    hint: 'It was opened with TYLIX_DB_READ_ONLY=1, which `tylix tinker --read-only` sets, so nothing can be written through it.',
+  }),
   syntax: () => ({
     title: 'The SQL has a syntax error',
     hint: 'Look at the SQL below. The database stopped at the spot it quotes in the message.',
@@ -177,6 +181,7 @@ const MYSQL_KINDS = {
   ER_ACCESS_DENIED_ERROR: 'auth_failed',
   ER_BAD_DB_ERROR: 'unknown_database',
   ER_DATA_TOO_LONG: 'data_too_long',
+  ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION: 'read_only',
   ECONNREFUSED: 'connection_failed',
   ENOTFOUND: 'connection_failed',
   ETIMEDOUT: 'connection_failed',
@@ -223,6 +228,7 @@ const PG_KINDS = {
   '23503': 'foreign_key',
   '42601': 'syntax',
   '22001': 'data_too_long',
+  25006: 'read_only',
   '28P01': 'auth_failed',
   '28000': 'auth_failed',
   '3D000': 'unknown_database',
@@ -273,6 +279,9 @@ function classifySqlite(err, message) {
   if (/FOREIGN KEY constraint failed/.test(message)) {
     return { kind: 'foreign_key', table: null, column: null, detail: null }
   }
+  if (/attempt to write a readonly database/i.test(message)) {
+    return { kind: 'read_only', table: null, column: null, detail: null }
+  }
   if (/syntax error/i.test(message)) {
     return { kind: 'syntax', table: null, column: null, detail: null }
   }
@@ -321,6 +330,21 @@ const CLASSIFIERS = {
   cockroach: classifyPostgres,
   sqlite: classifySqlite,
   mongodb: classifyMongo,
+}
+
+/** The error a read-only adapter throws for a statement it refuses itself. */
+export function readOnlyError(driver, { sql = null, params = [] } = {}) {
+  const { title, hint } = KIND_INFO.read_only()
+  return new DatabaseError('This database connection is read-only.', { driver, kind: 'read_only', title, hint, sql, params })
+}
+
+// SET, BEGIN and the like could switch a read-only session back to
+// read-write, so a read-only adapter refuses them. (This stops accidents;
+// a database user with only SELECT rights is the guarantee.)
+const SESSION_STATEMENT = /(^|;)\s*(SET|RESET|DISCARD|BEGIN|START|COMMIT|END|ROLLBACK)\b/i
+
+export function refuseSessionChange(driver, sql, params) {
+  if (SESSION_STATEMENT.test(sql)) throw readOnlyError(driver, { sql, params })
 }
 
 /**

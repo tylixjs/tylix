@@ -20,8 +20,8 @@ const SESSION = [
 ]
 
 export class CockroachAdapter extends PostgresAdapter {
-  constructor({ connectionString, host, port = 26257, user = 'root', password, database, ssl } = {}) {
-    super({ connectionString, host, port, user, password, database, ssl })
+  constructor({ connectionString, host, port = 26257, user = 'root', password, database, ssl, poolMax, readOnly } = {}) {
+    super({ connectionString, host, port, user, password, database, ssl, poolMax, readOnly })
   }
 
   get dialect() {

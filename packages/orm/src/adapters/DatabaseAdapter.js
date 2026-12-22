@@ -8,6 +8,10 @@ import { buildCountSql, buildDeleteSql, buildSelectSql } from '../query/buildSel
  * driver.
  */
 export class DatabaseAdapter {
+  // Opened with { readOnly: true } (TYLIX_DB_READ_ONLY=1): the database
+  // refuses every write on this adapter's connections.
+  readOnly = false
+
   // INSERT/UPDATE ... RETURNING *: Model.create() and update() get the
   // written row from the same statement instead of reading it back.
   get supportsReturning() {

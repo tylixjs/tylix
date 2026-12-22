@@ -109,6 +109,12 @@ function poolMaxFromEnv() {
   return n
 }
 
+// TYLIX_DB_READ_ONLY=1: every connection this process opens refuses writes
+// (`tylix tinker --read-only`). The Rust and Go servers read it too.
+function readOnlyFromEnv() {
+  return toBoolean(env('TYLIX_DB_READ_ONLY')) ? { readOnly: true } : {}
+}
+
 function databaseFromEnv(driver) {
   const poolMax = driver === 'sqlite' ? undefined : poolMaxFromEnv()
   switch (driver) {
@@ -167,6 +173,7 @@ function resolveDatabase(userDatabase, cwd) {
     ...driverDefaults(driver, cwd),
     ...defined(userDatabase),
     ...(useEnv ? databaseFromEnv(driver) : {}),
+    ...readOnlyFromEnv(),
     driver,
   }
 }

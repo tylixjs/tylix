@@ -1249,7 +1249,7 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 				search = info.URL[at:]
 			}
 			if status, location, ok := s.frontend.RedirectFor(info.Path, search); ok {
-				return &response{status: status, header: http.Header{"Location": {location}}}
+				return &response{status: status, header: http.Header{"Location": {location}, "Cache-Control": {"no-store"}}}
 			}
 		}
 		// A hosted frontend: every other browser navigation gets its

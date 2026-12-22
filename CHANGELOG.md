@@ -30,6 +30,33 @@ All Tylix packages share one version number and are released together.
   10,152 and 12,348; Go 83, 4,138 and 10,798.
 
 ### Security
+- **`tylix tinker` is safe to open on production.** Until now it gave full
+  write access to whatever database `.env` names, without a word.
+  - **With `APP_ENV=production` (or `NODE_ENV=production`) it now needs
+    `--production`, and is read-only unless you add `--write`.** An
+    interactive session asks you to type the app's name. Scripts that run
+    `tylix tinker --eval` on a production server need the flags too.
+  - **`--read-only`** works anywhere, and the database enforces it: SQLite
+    opens the file read-only, PostgreSQL, CockroachDB, MySQL and MariaDB
+    get a read-only session on every connection. (MongoDB has no such
+    session: Tinker refuses the writes itself.) `request()` with POST,
+    PUT, PATCH or DELETE, `dispatch()`, `migrate()`, `seed()` and cache
+    writes are refused with a message.
+  - **`--connection <url>`** or `TINKER_DATABASE_URL` opens another
+    database, or the same one as a user with fewer rights.
+  - **`--safe`**, always on with `--production --write`, counts the rows
+    and asks before a delete, a bulk update, or `DROP`, `TRUNCATE` and
+    `ALTER`. With `--eval`, `--yes` answers for you.
+  - **History:** lines that hold a password, token or key are no longer
+    saved. `history.clear()` empties it, `--no-history` or
+    `TINKER_HISTORY=0` turns it off, and production sessions don't save it
+    without `--history`. New apps ignore `.tylix_tinker_history` in git;
+    `tylix doctor` tells you when an existing app doesn't.
+- **`TYLIX_DB_READ_ONLY=1`** starts any Tylix server (Node, Rust or Go)
+  with a database connection that refuses writes. The cache and rate
+  limits then stay in the process's memory. In Rust, `DatabaseSettings`
+  has a new public field, `read_only`; code that builds one by hand must
+  set it.
 - **Pages work with a Content-Security-Policy that blocks inline
   scripts.** Until now the default policy had to allow `'unsafe-inline'`
   scripts, because every page carried its code and props inline, so it
@@ -100,6 +127,16 @@ All Tylix packages share one version number and are released together.
   `htmlFiles: true` allows files.
 
 ### Fixed
+- **Rust: new apps compile again.** Since 2026-12-21, `tylix-macros` on
+  `main` only built when another dependency turned on a feature of `syn`,
+  so a new app's first build (or one after `cargo update`) failed with
+  `cannot move out of u.union_token`. CI now checks each crate on its own.
+- **Hosted frontends: `router.redirects` answers have
+  `Cache-Control: no-store`**, as the contract says, on Node, Rust and Go,
+  so a browser doesn't keep a redirect you later change.
+- **CockroachDB: `DATABASE_POOL_MAX` had no effect** on the Node server.
+- **Tinker:** `migrate()` no longer leaves the session without a database
+  connection, and `reload()` also reads again what a model imports.
 - **Client navigation with `ssr`: a link you hovered first opened slower
   than one you didn't.** A hover prefetches the page but not its data, and
   the click then used the prefetched page without asking `/_tylix/nav` for
@@ -111,6 +148,11 @@ All Tylix packages share one version number and are released together.
   6.x; critical advisories) and `@tylix/core` on ws 8.23.4 (high).
 
 ### Added
+- **Tinker:** `transaction(async () => { ... })`; `reload.routes()`, which
+  builds the API again after you fix or edit it. A model or service that
+  can't be imported is reported with its file and line. Errors in `--eval`
+  print the message only (`--verbose` adds the stack), and an option Tinker
+  doesn't know is an error.
 - **Pages are compressed**, on Node, Rust and Go: an HTML response of
   1 KB or more (pages, not-found, error and maintenance pages) is sent
   with Brotli, else gzip, when the browser accepts it, as JSON already

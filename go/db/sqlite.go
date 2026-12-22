@@ -17,13 +17,13 @@ import (
 // enforced, WAL (readers keep reading while the queue worker or a Node CLI
 // command writes), synchronous = NORMAL, and a 5 s busy timeout. ":memory:"
 // is one private in-memory database. Connections open on first use.
-func OpenSQLite(path string) (*DB, error) { return openSQLite(path, 8) }
+func OpenSQLite(path string) (*DB, error) { return openSQLite(path, 8, false) }
 
-func openSQLite(path string, size int) (*DB, error) {
+func openSQLite(path string, size int, readOnly bool) (*DB, error) {
 	if path == ":memory:" {
 		size = 1 // every connection would be its own database
 	}
-	return &DB{conn: &sqlitePool{path: path, free: make(chan *sqlite3.Conn, size), slots: make(chan struct{}, size)}, dialect: SQLite}, nil
+	return &DB{conn: &sqlitePool{path: path, readOnly: readOnly, free: make(chan *sqlite3.Conn, size), slots: make(chan struct{}, size)}, dialect: SQLite, readOnly: readOnly}, nil
 }
 
 // sqlitePool hands each statement a connection of its own (a connection
@@ -31,20 +31,29 @@ func openSQLite(path string, size int) (*DB, error) {
 // database/sql, whose drivers turn text in DATE and DATETIME columns into
 // time.Time: node:sqlite returns the stored text, and so must this.
 type sqlitePool struct {
-	path   string
-	free   chan *sqlite3.Conn
-	slots  chan struct{} // one per open connection
-	mu     sync.Mutex
-	closed bool
+	path     string
+	readOnly bool
+	free     chan *sqlite3.Conn
+	slots    chan struct{} // one per open connection
+	mu       sync.Mutex
+	closed   bool
 }
 
 func (p *sqlitePool) open() (*sqlite3.Conn, error) {
-	c, err := sqlite3.OpenFlags(p.path, sqlite3.OPEN_READWRITE|sqlite3.OPEN_CREATE|sqlite3.OPEN_URI)
+	flags := sqlite3.OPEN_READWRITE | sqlite3.OPEN_CREATE | sqlite3.OPEN_URI
+	if p.readOnly && p.path != ":memory:" {
+		flags = sqlite3.OPEN_READONLY | sqlite3.OPEN_URI
+	}
+	c, err := sqlite3.OpenFlags(p.path, flags)
 	if err != nil {
 		return nil, &Error{Message: err.Error()}
 	}
 	setup := "PRAGMA foreign_keys = ON"
-	if p.path != ":memory:" {
+	if p.readOnly {
+		// The file keeps the journal mode it has. (query_only also covers an
+		// in-memory database, which can't be opened read-only.)
+		setup += "; PRAGMA query_only = ON"
+	} else if p.path != ":memory:" {
 		setup += "; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL"
 	}
 	err = c.BusyTimeout(5 * time.Second)
@@ -166,7 +175,11 @@ func (p *sqlitePool) begin(ctx context.Context) (tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := sqliteRun(ctx, c, "BEGIN IMMEDIATE", nil); err != nil {
+	begin := "BEGIN IMMEDIATE"
+	if p.readOnly {
+		begin = "BEGIN" // there is no write lock to take
+	}
+	if _, err := sqliteRun(ctx, c, begin, nil); err != nil {
 		p.release(c)
 		return nil, err
 	}

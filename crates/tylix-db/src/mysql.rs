@@ -3,20 +3,29 @@
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::{Number, Value};
 use sqlx::mysql::{MySqlArguments, MySqlConnectOptions, MySqlPool, MySqlPoolOptions, MySqlRow, MySqlValueRef};
-use sqlx::{Arguments, Column, Decode, MySql, Row as _, TypeInfo, ValueRef};
+use sqlx::{Arguments, Column, Decode, Executor, MySql, Row as _, TypeInfo, ValueRef};
 
 use crate::params::{iso, mysql_datetime};
 use crate::{DbError, Row, RunResult};
 
-pub(crate) fn pool(options: &MySqlConnectOptions, max: u32) -> MySqlPool {
+pub(crate) fn pool(options: &MySqlConnectOptions, max: u32, read_only: bool) -> MySqlPool {
     // No idle reaping: it needs a background task, and Db::from_env must
     // work before the Tokio runtime starts.
-    MySqlPoolOptions::new()
+    let mut pool = MySqlPoolOptions::new()
         .max_connections(max)
         .min_connections(0)
         .idle_timeout(None)
-        .max_lifetime(None)
-        .connect_lazy_with(options.clone())
+        .max_lifetime(None);
+    if read_only {
+        // A connection whose setup fails is closed, never used.
+        pool = pool.after_connect(|conn, _meta| {
+            Box::pin(async move {
+                conn.execute("SET SESSION TRANSACTION READ ONLY").await?;
+                Ok(())
+            })
+        });
+    }
+    pool.connect_lazy_with(options.clone())
 }
 
 // mysql2's execute(): numbers as integers or doubles, strings as text

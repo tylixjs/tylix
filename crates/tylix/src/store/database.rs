@@ -2,6 +2,10 @@
 //! messages in `tylix_events`, which subscribers poll every 250 ms. Same
 //! tables, indexes, statements and value encoding (JSON text) as Node;
 //! expired values are swept at most once a minute, after a write.
+//!
+//! On a read-only database (`TYLIX_DB_READ_ONLY=1`) nothing is written to
+//! the tables: writes, counters and messages stay in this process's memory,
+//! and `get` looks there first, then in the table (as in Node).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -12,6 +16,7 @@ use tokio::sync::{Mutex, OnceCell};
 use tylix_core::time::now_ms;
 use tylix_db::{Db, DbError, Dialect, as_i64};
 
+use super::memory::MemoryStore;
 use super::{Hub, StoreError, Subscription};
 
 const STORE: &str = "tylix_store";
@@ -53,11 +58,14 @@ pub(crate) struct DatabaseStore {
     published: std::sync::atomic::AtomicU64,
     last_sweep: AtomicI64,
     sweep_every_ms: i64,
+    /// Set when the database is read-only.
+    local: Option<MemoryStore>,
 }
 
 impl DatabaseStore {
     pub(crate) fn new(db: Db) -> Self {
         Self {
+            local: db.is_read_only().then(MemoryStore::default),
             db,
             ready: OnceCell::new(),
             hub: Arc::new(Hub::default()),
@@ -85,6 +93,9 @@ impl DatabaseStore {
     /// Deletes every expired value now; returns how many. Also runs on its
     /// own, at most once a minute, after writes.
     pub(crate) async fn sweep(&self) -> Result<u64, StoreError> {
+        if self.local.is_some() {
+            return Ok(0);
+        }
         self.setup().await?;
         self.last_sweep.store(now_ms(), Ordering::Relaxed);
         Ok(self.db.run(&self.sweep_sql(), &[Value::from(now_ms())]).await?.changes)
@@ -199,7 +210,14 @@ impl DatabaseStore {
     }
 
     pub(crate) async fn get(&self, key: &str) -> Result<Option<Value>, StoreError> {
-        self.setup().await?;
+        match &self.local {
+            None => self.setup().await?,
+            Some(local) => {
+                if let Some(value) = local.get(key) {
+                    return Ok(Some(value));
+                }
+            }
+        }
         let q = |n: &str| self.q(n);
         let row = self
             .db
@@ -213,10 +231,17 @@ impl DatabaseStore {
                 ),
                 &[Value::from(key)],
             )
-            .await?;
+            .await;
+        let row = match row {
+            // Nothing was ever stored, and a read-only app can't make the table.
+            Err(err) if self.local.is_some() && err.is_missing_table() => return Ok(None),
+            row => row?,
+        };
         let Some(row) = row else { return Ok(None) };
         if Self::expired(&row) {
-            self.delete(key).await?;
+            if self.local.is_none() {
+                self.delete(key).await?;
+            }
             return Ok(None);
         }
         Ok(row
@@ -226,6 +251,10 @@ impl DatabaseStore {
     }
 
     pub(crate) async fn set(&self, key: &str, value: &Value, ttl_ms: Option<i64>) -> Result<(), StoreError> {
+        if let Some(local) = &self.local {
+            local.set(key, value.clone(), ttl_ms);
+            return Ok(());
+        }
         self.setup().await?;
         let q = |n: &str| self.q(n);
         let expires = ttl_ms.map_or(Value::Null, |t| Value::from(now_ms() + t));
@@ -262,6 +291,10 @@ impl DatabaseStore {
     }
 
     pub(crate) async fn delete(&self, key: &str) -> Result<(), StoreError> {
+        if let Some(local) = &self.local {
+            local.delete(key);
+            return Ok(());
+        }
         self.setup().await?;
         self.db
             .run(
@@ -273,6 +306,9 @@ impl DatabaseStore {
     }
 
     pub(crate) async fn delete_prefix(&self, prefix: &str) -> Result<u64, StoreError> {
+        if let Some(local) = &self.local {
+            return Ok(local.delete_prefix(prefix));
+        }
         self.setup().await?;
         // "!" escapes LIKE wildcards: a backslash would itself need
         // escaping on MySQL.
@@ -299,6 +335,9 @@ impl DatabaseStore {
     }
 
     pub(crate) async fn increment(&self, key: &str, by: i64, ttl_ms: Option<i64>) -> Result<i64, StoreError> {
+        if let Some(local) = &self.local {
+            return Ok(local.increment(key, by, ttl_ms));
+        }
         self.setup().await?;
         self.maybe_sweep();
         let q = |n: &str| self.q(n);
@@ -368,6 +407,10 @@ impl DatabaseStore {
     }
 
     pub(crate) async fn publish(&self, channel: &str, message: &Value) -> Result<(), StoreError> {
+        if let Some(local) = &self.local {
+            local.publish(channel, message);
+            return Ok(());
+        }
         self.setup().await?;
         let q = |n: &str| self.q(n);
         self.db
@@ -415,6 +458,9 @@ impl DatabaseStore {
     }
 
     pub(crate) async fn subscribe(&self, channel: &str) -> Result<Subscription, StoreError> {
+        if let Some(local) = &self.local {
+            return Ok(local.subscribe(channel));
+        }
         self.setup().await?;
         let subscription = self.hub.add(channel);
         let mut started = self.poller.lock().await;

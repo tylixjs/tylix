@@ -1,7 +1,7 @@
 // mysql2 is imported on connect(), so apps on other drivers never load it.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { DatabaseAdapter } from './DatabaseAdapter.js'
-import { normalizeDatabaseError } from './DatabaseError.js'
+import { normalizeDatabaseError, refuseSessionChange } from './DatabaseError.js'
 import { mysqlConnectionOptions } from './mysqlConnection.js'
 import { emitQuery, hasQueryListeners } from '../instrumentation.js'
 
@@ -30,8 +30,9 @@ export function toMysqlDateTime(value) {
 }
 
 export class MysqlAdapter extends DatabaseAdapter {
-  constructor({ host, port, user, password, database, ssl, sslCa, allowPublicKeyRetrieval, serverPublicKey, poolMax } = {}) {
+  constructor({ host, port, user, password, database, ssl, sslCa, allowPublicKeyRetrieval, serverPublicKey, poolMax, readOnly = false } = {}) {
     super()
+    this.readOnly = Boolean(readOnly)
     this.config = { host, port, user, password, database, ssl, sslCa, allowPublicKeyRetrieval, serverPublicKey }
     // DATABASE_POOL_MAX; 10 as on the Rust and Go servers.
     this.poolMax = poolMax ?? 10
@@ -56,6 +57,16 @@ export class MysqlAdapter extends DatabaseAdapter {
       enableKeepAlive: true,
       keepAliveInitialDelay: 10000,
     })
+    if (this.readOnly) {
+      // A connection runs its commands in order, so this comes before
+      // anything the app sends on it. One that can't be made read-only is
+      // closed, never used.
+      this.connection.on('connection', (conn) => {
+        conn.query('SET SESSION TRANSACTION READ ONLY', (err) => {
+          if (err) conn.destroy()
+        })
+      })
+    }
     try {
       const conn = await this.connection.getConnection() // fail fast on bad credentials
       conn.release()
@@ -91,6 +102,7 @@ export class MysqlAdapter extends DatabaseAdapter {
   // is translated into a DatabaseError that carries the SQL.
   async execute(sql, params = []) {
     this.ensureConnected()
+    if (this.readOnly) refuseSessionChange(this.driverName, sql, params)
     const converted = params.map(toMysqlDateTime)
     const timed = hasQueryListeners()
     const start = timed ? performance.now() : 0

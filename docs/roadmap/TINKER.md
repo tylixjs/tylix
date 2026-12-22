@@ -9,6 +9,23 @@ Source: an external review of the Tinker documentation (December 3,
 it is tested. Items the review asked for that already exist are listed as
 such, so nobody builds them twice.
 
+**Status (2026-12-22):** P0 (T1-T6) is built, in
+`packages/cli/src/commands/tinker.js` and `packages/cli/src/tinker/`, with
+tests in both places. The table below describes Tinker before that. Where
+the build differs from the text:
+
+- T3 asks about what is typed into Tinker. Code of the app that it calls
+  (a service, a route through `request()`) isn't asked about. When the
+  number of rows can't be told (a join, a `LIMIT`), the question says so.
+  Answering anything but yes throws, so the rest of a script doesn't run.
+- T2: on a read-only connection the database store (cache, rate limits)
+  keeps its writes in the process's memory, so a `GET` that is rate
+  limited or caches still works. `TYLIX_DB_READ_ONLY=1` does the same for
+  any Tylix server.
+- T5: `reload.routes()` came with it (it is part of T7).
+- An option Tinker doesn't know is an error, so a mistyped `--read-only`
+  never opens a session that writes.
+
 ## Principles (keep these)
 
 1. Node's REPL underneath, with implicit `await`. No custom interpreter.
@@ -43,7 +60,7 @@ such, so nobody builds them twice.
 | Schedule inspection | The scheduler exists (`@tylix/core` scheduling, Rust `schedule`). No Tinker helper |
 | Rust: first `request()` triggers a cargo build | **True.** No way to build up front |
 
-## P0: safety and reliability
+## P0: safety and reliability (built)
 
 ### T1. Environment guard and `--production`
 

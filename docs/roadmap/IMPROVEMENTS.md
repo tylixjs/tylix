@@ -11,7 +11,7 @@ Order of work, as asked:
 2. Tylix native on Rust
 3. Tylix native on Go
 4. Hosted frontends (React, Vue, Svelte, Angular)
-5. Tinker (`TINKER.md`, still to build)
+5. Tinker (`TINKER.md`; P0 is built)
 6. `@tylix/auth`, `@tylix/icons`, `@tylix/excel`, `@tylix/pdf`
 
 Every "Today" line was checked against the code on 2026-12-21, with the
@@ -270,18 +270,18 @@ was built, where it differs from the plan below:
 
 ## 5. Tinker: build `TINKER.md`
 
-`TINKER.md` is a complete plan. Almost none of it is built yet
-(`packages/cli/src/commands/tinker.js`, 629 lines):
+`TINKER.md` is a complete plan. P0 (T1-T6) is built
+(`packages/cli/src/commands/tinker.js` and `packages/cli/src/tinker/`):
 
-| `TINKER.md` item | State on 2026-12-21 |
+| `TINKER.md` item | State on 2026-12-22 |
 |---|---|
-| T1 environment guard, `--production` | Not started |
-| T2 read-only mode | Not started |
-| T3 confirmation before deletes and bulk updates | Not started |
-| T4 history | Partly: the file is mode 600 (Node). Not ignored by git yet, no secret filtering, no `--no-history` |
-| T5 errors | Not started |
-| T6 `transaction()` global | Not started |
-| T7 `reload()` | Partly: reloads models only |
+| T1 environment guard, `--production` | **Done** |
+| T2 read-only mode | **Done** on Node, Rust and Go (`TYLIX_DB_READ_ONLY=1`), contract `auth.read-only` |
+| T3 confirmation before deletes and bulk updates | **Done** |
+| T4 history | **Done** |
+| T5 errors | **Done** |
+| T6 `transaction()` global | **Done** |
+| T7 `reload()` | Partly: `reload()` reads models again, with the files they import; `reload.routes()` rebuilds the API. Left: services, and saying which names were replaced |
 | T8-T18 | Not started |
 
 Two notes in `TINKER.md` are out of date:
@@ -292,8 +292,7 @@ Two notes in `TINKER.md` are out of date:
 - **Export:** T17's `.xlsx` export should use the streaming writer (X1
   below) rather than building in memory.
 
-**Order:** P0 (T1-T6) first, as `TINKER.md` says, because the deployer
-already runs Tinker against production databases. Then P1 to P3.
+**Order:** P0 (T1-T6) came first, as `TINKER.md` says. P1 to P3 are step 8.
 
 ## 6. Auth, icons, Excel, PDF
 
@@ -388,7 +387,7 @@ framework gets one module with every icon, which bundlers can tree-shake
 | 1 | S1, S2, S3 | Security bugs and a red CI. **Done** |
 | 2 | N9 + R5 + G5 + F3 (CSP) | Largest security gain, on all backends together. Ships report-only first. **Done** |
 | 3 | N1-N3, R1, G1, F2 (page cache, ETags, prerender) | Largest speed gain for pages, on all backends together. **Done** (`bench/pages.mjs`: a kept page is answered 50 to 100 times as fast as a rendered one) |
-| 4 | Tinker P0 (T1-T6) | Production safety |
+| 4 | Tinker P0 (T1-T6) | Production safety. **Done** |
 | 5 | N4-N8, R2-R4, G2-G4, F1, F4 | Remaining speed and scale work |
 | 6 | A1-A5 | Auth |
 | 7 | X1-X5, P1-P5, I1-I5 | Documents and icons |

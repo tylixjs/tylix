@@ -90,6 +90,21 @@ test("MySQL and MariaDB read their TLS settings from the environment", async () 
   }
 });
 
+test("TYLIX_DB_READ_ONLY opens the database read-only, as on Rust and Go", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "tylix-config-test-"));
+  const before = process.env.TYLIX_DB_READ_ONLY;
+  try {
+    for (const [value, expected] of [["1", true], ["true", true], ["0", undefined], ["", undefined]]) {
+      process.env.TYLIX_DB_READ_ONLY = value;
+      assert.equal((await loadConfig(tmpDir)).database.readOnly, expected, value);
+    }
+  } finally {
+    if (before === undefined) delete process.env.TYLIX_DB_READ_ONLY;
+    else process.env.TYLIX_DB_READ_ONLY = before;
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("DATABASE_POOL_MAX sizes the connection pool, as on Rust and Go", async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "tylix-config-test-"));
   const keys = ["DATABASE_DRIVER", "DATABASE_POOL_MAX"];

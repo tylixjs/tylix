@@ -403,6 +403,32 @@ mod tests {
         exercise(Store::database(db, "t:"), "sqlite").await;
     }
 
+    // The table is read; writes stay in this process's memory.
+    #[tokio::test]
+    async fn read_only_database() {
+        let dir = std::env::temp_dir().join(format!("tylix-store-ro-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("app.sqlite");
+        let writer = Db::sqlite(&file).unwrap();
+        writer.run("CREATE TABLE other (id INTEGER)", &[]).await.unwrap();
+        let env = tylix_core::Env::from_map(std::collections::HashMap::from([
+            ("DATABASE_FILENAME".to_string(), file.to_string_lossy().into_owned()),
+            ("TYLIX_DB_READ_ONLY".to_string(), "1".to_string()),
+        ]));
+        let store = Store::database(Db::from_env(&env, &dir).unwrap(), "");
+        assert_eq!(store.get("x").await.unwrap(), None, "no table yet");
+        let shared = Store::database(writer, "");
+        shared.set("stats", &json!(3), None).await.unwrap();
+        assert_eq!(store.get("stats").await.unwrap(), Some(json!(3)));
+        assert_eq!(store.increment("hits", 1, Some(60_000)).await.unwrap(), 1);
+        assert_eq!(store.increment("hits", 1, Some(60_000)).await.unwrap(), 2);
+        store.set("stats", &json!(4), None).await.unwrap();
+        assert_eq!(store.get("stats").await.unwrap(), Some(json!(4)));
+        assert_eq!(shared.get("stats").await.unwrap(), Some(json!(3)));
+        assert_eq!(shared.get("hits").await.unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[tokio::test]
     async fn database_sweeps_expired_values_using_an_index() {
         let db = Db::sqlite(std::path::Path::new(":memory:")).unwrap();

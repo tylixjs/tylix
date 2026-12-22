@@ -320,8 +320,10 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             quote! { defs.define(#name, |_| ::std::format!("export type {} = {}", #name, #union)) }
         }
         Data::Union(u) => {
-            return Err(syn::Error::new_spanned(
-                u.union_token,
+            // The span, not the token: copying a token needs a syn feature that
+            // only some apps' other dependencies turn on.
+            return Err(syn::Error::new(
+                u.union_token.span,
                 "derive(Api) doesn't support unions",
             ));
         }

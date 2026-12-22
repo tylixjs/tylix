@@ -1,7 +1,7 @@
 // pg is imported on connect(), so apps on other drivers never load it.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { DatabaseAdapter } from './DatabaseAdapter.js'
-import { normalizeDatabaseError } from './DatabaseError.js'
+import { normalizeDatabaseError, refuseSessionChange } from './DatabaseError.js'
 import { emitQuery, hasQueryListeners } from '../instrumentation.js'
 
 const COLUMN_TYPES = {
@@ -37,8 +37,9 @@ export class PostgresAdapter extends DatabaseAdapter {
     return true
   }
 
-  constructor({ connectionString, host, port, user, password, database, ssl, poolMax } = {}) {
+  constructor({ connectionString, host, port, user, password, database, ssl, poolMax, readOnly = false } = {}) {
     super()
+    this.readOnly = Boolean(readOnly)
     this.config = connectionString
       ? { connectionString }
       : { host, port, user, password, database }
@@ -67,7 +68,18 @@ export class PostgresAdapter extends DatabaseAdapter {
 
   async connect() {
     const { default: pg } = await import('pg')
-    this.pool = new pg.Pool(this.config)
+    this.pool = new pg.Pool({
+      ...this.config,
+      // Runs before a new connection is handed out; a connection that
+      // can't be made read-only is thrown away, never used.
+      ...(this.readOnly
+        ? {
+            verify: (client, done) => {
+              client.query('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY').then(() => done(), done)
+            },
+          }
+        : {}),
+    })
     this.pool.on('connect', (client) => {
       Promise.resolve(this.onConnect(client)).catch(() => {})
     })
@@ -116,6 +128,7 @@ export class PostgresAdapter extends DatabaseAdapter {
   // SQL (with $1, $2 placeholders), exactly what PostgreSQL received.
   async execute(sql, params = []) {
     this.ensureConnected()
+    if (this.readOnly) refuseSessionChange(this.driverName, sql, params)
     const timed = hasQueryListeners()
     const start = timed ? performance.now() : 0
     try {

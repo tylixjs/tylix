@@ -497,7 +497,8 @@ function fallbackCases(ctx) {
   const guest = { user: null }
   return [
     { id: 'frontend.ssr-fallback.root', req: { path: '/', headers: NAVIGATE }, expect: (r) => documentResponse(r, csr, { session: guest }) },
-    { id: 'frontend.ssr-fallback.unknown-path', req: { path: '/no/such/page', headers: NAVIGATE }, expect: (r) => documentResponse(r, csr, { session: guest }) },
+    // No page has the path: 404, rendered or not (router.strictNotFound).
+    { id: 'frontend.ssr-fallback.unknown-path', req: { path: '/no/such/page', headers: NAVIGATE }, expect: (r) => documentResponse(r, csr, { session: guest, status: 404 }) },
     { id: 'frontend.ssr-fallback.user', req: { path: '/dashboard', headers: NAVIGATE }, as: 'user', expect: (r) => documentResponse(r, csr, { session: signedIn(ctx) }) },
     {
       id: 'frontend.ssr-fallback.error',

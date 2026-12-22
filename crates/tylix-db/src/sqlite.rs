@@ -10,7 +10,7 @@ use sqlx::{Arguments, Column, Decode, Executor, Row as _, Sqlite, SqlitePool, Ty
 
 use crate::{DbError, Row, RunResult};
 
-pub(crate) fn pool(path: &Path) -> Result<SqlitePool, DbError> {
+pub(crate) fn pool(path: &Path, read_only: bool) -> Result<SqlitePool, DbError> {
     let options = if path.as_os_str() == ":memory:" {
         SqliteConnectOptions::from_str("sqlite::memory:").map_err(|e| DbError::new(e.to_string()))?
     } else {
@@ -20,10 +20,16 @@ pub(crate) fn pool(path: &Path) -> Result<SqlitePool, DbError> {
     // are enforced. WAL, as Node's SqliteAdapter sets it: readers keep
     // reading while another process (the queue worker, a Node CLI command)
     // writes. synchronous = NORMAL is safe with WAL and much faster.
-    .create_if_missing(true)
+    .create_if_missing(!read_only)
     .foreign_keys(true)
     .busy_timeout(std::time::Duration::from_secs(5));
-    let options = if path.as_os_str() == ":memory:" {
+    let options = if read_only {
+        // The file keeps the journal mode it has. (query_only also covers
+        // an in-memory database, which can't be opened read-only.)
+        options
+            .read_only(path.as_os_str() != ":memory:")
+            .pragma("query_only", "ON")
+    } else if path.as_os_str() == ":memory:" {
         options
     } else {
         options

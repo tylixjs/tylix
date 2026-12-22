@@ -74,9 +74,17 @@ func openPostgres(s Settings) (*DB, error) {
 	}
 	cfg.MinConns = 0
 	cfg.MaxConnIdleTime = 5 * time.Minute
+	var session []string
 	if s.Dialect == Cockroach {
+		session = append(session, cockroachSession...)
+	}
+	if s.ReadOnly {
+		session = append(session, "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+	}
+	if len(session) > 0 {
+		// A connection whose setup fails is closed, never used.
 		cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
-			for _, statement := range cockroachSession {
+			for _, statement := range session {
 				if _, err := c.Exec(ctx, statement); err != nil {
 					return err
 				}
@@ -88,7 +96,7 @@ func openPostgres(s Settings) (*DB, error) {
 	if err != nil {
 		return nil, newError("%v", err)
 	}
-	return &DB{conn: &pgPool{pool: pool}, dialect: s.Dialect}, nil
+	return &DB{conn: &pgPool{pool: pool}, dialect: s.Dialect, readOnly: s.ReadOnly}, nil
 }
 
 type pgPool struct{ pool *pgxpool.Pool }

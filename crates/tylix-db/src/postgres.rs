@@ -33,7 +33,10 @@ const COCKROACH_SESSION: [&str; 3] = [
     "SET enable_experimental_alter_column_type_general = true",
 ];
 
-pub(crate) fn pool(options: &PgConnectOptions, max: u32, cockroach: bool) -> PgPool {
+/// A read-only app's session (`TYLIX_DB_READ_ONLY=1`).
+const READ_ONLY_SESSION: &str = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
+
+pub(crate) fn pool(options: &PgConnectOptions, max: u32, cockroach: bool, read_only: bool) -> PgPool {
     // No idle reaping: it needs a background task, and Db::from_env must
     // work before the Tokio runtime starts.
     let mut pool = PgPoolOptions::new()
@@ -41,11 +44,17 @@ pub(crate) fn pool(options: &PgConnectOptions, max: u32, cockroach: bool) -> PgP
         .min_connections(0)
         .idle_timeout(None)
         .max_lifetime(None);
-    if cockroach {
-        pool = pool.after_connect(|conn, _meta| {
+    if cockroach || read_only {
+        // A connection whose setup fails is closed, never used.
+        pool = pool.after_connect(move |conn, _meta| {
             Box::pin(async move {
-                for statement in COCKROACH_SESSION {
-                    conn.execute(statement).await?;
+                if cockroach {
+                    for statement in COCKROACH_SESSION {
+                        conn.execute(statement).await?;
+                    }
+                }
+                if read_only {
+                    conn.execute(READ_ONLY_SESSION).await?;
                 }
                 Ok(())
             })

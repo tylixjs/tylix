@@ -56,6 +56,11 @@ jobs:
         working-directory: crates
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: crates
+      # Each crate on its own, as an app builds them: in the workspace, one
+      # crate's dependencies can turn on a feature another one is missing.
+      - name: cargo check, one crate at a time
+        run: for crate in tylix-*/ tylix/; do cargo check -q -p "$(basename "$crate")" || exit 1; done
+        working-directory: crates
       # Security advisories, licenses and sources of the dependencies
       # (crates/deny.toml), as govulncheck does for Go.
       - uses: EmbarkStudios/cargo-deny-action@v2

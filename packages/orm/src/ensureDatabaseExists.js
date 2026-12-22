@@ -8,7 +8,9 @@ const loadPg = async () => (await import('pg')).default
 const loadMysql = async () => (await import('mysql2/promise')).default
 
 export async function ensureDatabaseExists(databaseConfig) {
-  const { driver } = databaseConfig
+  const { driver, readOnly } = databaseConfig
+  // Read-only: nothing may be created. A missing database fails on connect.
+  if (readOnly) return
   if (driver === 'postgres') {
     await ensurePostgresDatabase(databaseConfig)
   } else if (driver === 'cockroach') {

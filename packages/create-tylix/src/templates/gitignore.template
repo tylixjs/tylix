@@ -6,3 +6,4 @@ database.sqlite-shm
 dist/
 storage/logs/*.log
 .tylix/
+.tylix_tinker_history

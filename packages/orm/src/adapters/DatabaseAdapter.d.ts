@@ -8,6 +8,9 @@ export declare class DatabaseAdapter {
     /** SQL keyword used for LIKE conditions: "LIKE" by default, "ILIKE" on Postgres. */
     readonly likeOperator: 'LIKE' | 'ILIKE';
 
+    /** Opened read-only (TYLIX_DB_READ_ONLY=1): every write is refused. */
+    readonly readOnly: boolean;
+
     /** Which SQL the schema builder writes for this database. */
     readonly dialect: 'sqlite' | 'postgres' | 'cockroach' | 'mysql' | 'mariadb' | 'mongodb';
     /** The name errors, metrics and banners use. */

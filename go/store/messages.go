@@ -109,6 +109,9 @@ const (
 )
 
 func (s *databaseStore) publish(ctx context.Context, channel string, text []byte) error {
+	if s.local != nil {
+		return s.local.publish(ctx, channel, text)
+	}
 	if err := s.setup(ctx); err != nil {
 		return err
 	}
@@ -125,6 +128,9 @@ func (s *databaseStore) publish(ctx context.Context, channel string, text []byte
 }
 
 func (s *databaseStore) subscribe(ctx context.Context, channel string) (*Subscription, error) {
+	if s.local != nil {
+		return s.local.subscribe(ctx, channel)
+	}
 	if err := s.setup(ctx); err != nil {
 		return nil, err
 	}

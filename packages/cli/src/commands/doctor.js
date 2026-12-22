@@ -9,6 +9,7 @@ import { bootstrapDatabase } from '../bootstrap.js'
 import { FRONTEND_PACKAGES, NATIVE_DRIVER, SSR_OUTLET, loadFrontendAdapter } from '../frontend/frontendHost.js'
 import { resolveFromProject } from '../frontend/importFromProject.js'
 import { findRouteFile, ROUTES_MARKER } from '../frontend/generateFiles.js'
+import { HISTORY_FILE } from '../tinker/history.js'
 
 const execFileAsync = promisify(execFile)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -223,6 +224,13 @@ export async function checkCompiledSsr({ check, baseDir, compiled, production = 
   })
 }
 
+// Whether .gitignore leaves out Tinker's history; null without a .gitignore.
+export async function historyIgnored(baseDir) {
+  const text = await fs.readFile(path.join(baseDir, '.gitignore'), 'utf-8').catch(() => null)
+  if (text === null) return null
+  return text.split(/\r?\n/).some((line) => /^\/?(\*\*\/)?\.tylix(_tinker_history|_\*|\*)$/.test(line.trim()))
+}
+
 export async function doctor() {
   const baseDir = process.cwd()
   const startedAt = performance.now()
@@ -286,6 +294,12 @@ export async function doctor() {
     const missing = keys.filter((key) => process.env[key] === undefined)
     if (missing.length) return warn(`not set anywhere: ${missing.join(', ')}`)
     return `${keys.length} variables, all set`
+  })
+  await check('.gitignore', async () => {
+    const ignored = await historyIgnored(baseDir)
+    if (ignored === null) return 'no .gitignore'
+    if (!ignored) return warn(`add ${HISTORY_FILE}: it holds the lines typed in "tylix tinker"`)
+    return `${HISTORY_FILE} is ignored`
   })
   if (config) {
     await check('auth secret', async () => {

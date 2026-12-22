@@ -1042,6 +1042,8 @@ impl Inner {
                     if let Ok(location) = HeaderValue::from_str(&location) {
                         res.headers_mut().insert(header::LOCATION, location);
                     }
+                    res.headers_mut()
+                        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                     return res;
                 }
             }

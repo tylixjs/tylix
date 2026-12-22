@@ -26,6 +26,10 @@ pub struct DatabaseSettings {
     /// The pool's size (`DATABASE_POOL_MAX`; default 10, as the Node
     /// drivers; 8 for SQLite files).
     pub max_connections: u32,
+    /// `TYLIX_DB_READ_ONLY=1` (`tylix tinker --read-only`): the database
+    /// refuses every write on this app's connections. SQLite files are
+    /// opened read-only; the others get a read-only session.
+    pub read_only: bool,
 }
 
 impl DatabaseSettings {
@@ -161,6 +165,7 @@ impl DatabaseSettings {
             dialect,
             driver,
             max_connections,
+            read_only: matches!(env.get_non_empty("TYLIX_DB_READ_ONLY").as_deref(), Some("1" | "true")),
         })
     }
 }

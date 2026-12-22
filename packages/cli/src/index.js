@@ -308,12 +308,13 @@ async function main() {
   }
 
   if (command === 'tinker') {
-    const evalAt = rest.findIndex((a) => a === '--eval' || a === '-e')
-    if (evalAt !== -1 && rest[evalAt + 1] === undefined) {
-      console.error('Usage: tylix tinker [--eval "code"]')
+    const { parseTinkerArgs, TINKER_USAGE } = await import('./tinker/args.js')
+    const options = parseTinkerArgs(rest)
+    if (options.problem) {
+      console.error(`${options.problem}\n${TINKER_USAGE}`)
       process.exit(1)
     }
-    await tinker({ evalCode: evalAt === -1 ? null : rest[evalAt + 1] })
+    await tinker(options)
     return
   }
 

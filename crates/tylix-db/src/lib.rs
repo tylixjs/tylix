@@ -130,6 +130,7 @@ type PinSlot = Arc<std::sync::Mutex<Option<Arc<tokio::sync::Mutex<Option<Pinned>
 pub struct Db {
     pool: Arc<Pool>,
     dialect: Dialect,
+    read_only: bool,
     pinned: PinSlot,
 }
 
@@ -206,10 +207,15 @@ impl Db {
     /// A database from explicit settings (connects lazily).
     pub fn connect(settings: &DatabaseSettings) -> Result<Self, DbError> {
         match &settings.driver {
-            Driver::Sqlite { path } => Self::sqlite(path),
+            Driver::Sqlite { path } => Self::open_sqlite(path, settings.read_only),
             Driver::Mysql(options) => Ok(Self {
-                pool: Arc::new(Pool::Mysql(mysql::pool(options, settings.max_connections))),
+                pool: Arc::new(Pool::Mysql(mysql::pool(
+                    options,
+                    settings.max_connections,
+                    settings.read_only,
+                ))),
                 dialect: settings.dialect,
+                read_only: settings.read_only,
                 pinned: Default::default(),
             }),
             Driver::Postgres(options) => Ok(Self {
@@ -217,8 +223,10 @@ impl Db {
                     options,
                     settings.max_connections,
                     settings.dialect == Dialect::Cockroach,
+                    settings.read_only,
                 ))),
                 dialect: settings.dialect,
+                read_only: settings.read_only,
                 pinned: Default::default(),
             }),
         }
@@ -266,20 +274,31 @@ impl Db {
             dialect,
             driver,
             max_connections: 5,
+            read_only: false,
         })
     }
 
     /// A SQLite database file (created when missing, as Node does).
     pub fn sqlite(path: &Path) -> Result<Self, DbError> {
+        Self::open_sqlite(path, false)
+    }
+
+    fn open_sqlite(path: &Path, read_only: bool) -> Result<Self, DbError> {
         Ok(Self {
-            pool: Arc::new(Pool::Sqlite(sqlite::pool(path)?)),
+            pool: Arc::new(Pool::Sqlite(sqlite::pool(path, read_only)?)),
             dialect: Dialect::Sqlite,
+            read_only,
             pinned: Default::default(),
         })
     }
 
     pub fn dialect(&self) -> Dialect {
         self.dialect
+    }
+
+    /// Opened read-only (`TYLIX_DB_READ_ONLY=1`): every write fails.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// `name` quoted for this database (`"name"`, or `` `name` `` on MySQL).

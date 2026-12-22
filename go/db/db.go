@@ -118,8 +118,9 @@ func IsMissingTable(err error) bool {
 
 // DB is a connection pool to the app's database. Safe for concurrent use.
 type DB struct {
-	conn    driver
-	dialect Dialect
+	conn     driver
+	dialect  Dialect
+	readOnly bool
 
 	mu      sync.RWMutex
 	onQuery []func(QueryEvent)
@@ -185,6 +186,10 @@ func timed[T any](d *DB, ctx context.Context, query string, f func(runner) (T, e
 	}
 	return out, err
 }
+
+// ReadOnly is whether the database was opened read-only
+// (TYLIX_DB_READ_ONLY=1): every write fails.
+func (d *DB) ReadOnly() bool { return d.readOnly }
 
 // Dialect is which database this is.
 func (d *DB) Dialect() Dialect { return d.dialect }

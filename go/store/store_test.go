@@ -163,3 +163,50 @@ func TestFromEnv(t *testing.T) {
 		}
 	}
 }
+
+// On a read-only database the store reads its table and keeps writes in
+// this process's memory.
+func TestReadOnlyDatabase(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "s.sqlite")
+	d, err := db.OpenSQLite(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ctx := context.Background()
+	if _, err := d.Run(ctx, "CREATE TABLE other (id INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := db.Open(db.Settings{Dialect: db.SQLite, Filename: file, ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	s := Database(ro, "")
+	if _, ok, err := s.Get(ctx, "x"); ok || err != nil {
+		t.Errorf("no table yet: %v %v", ok, err)
+	}
+	shared := Database(d, "")
+	if err := shared.Set(ctx, "stats", 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok, err := s.Get(ctx, "stats"); !ok || err != nil || fmt.Sprint(v) != "3" {
+		t.Errorf("%v %v %v", v, ok, err)
+	}
+	_, _ = s.Increment(ctx, "hits", 1, time.Minute)
+	if n, err := s.Increment(ctx, "hits", 1, time.Minute); n != 2 || err != nil {
+		t.Errorf("%d %v", n, err)
+	}
+	if err := s.Set(ctx, "stats", 4, 0); err != nil {
+		t.Error(err)
+	}
+	if v, _, _ := s.Get(ctx, "stats"); fmt.Sprint(v) != "4" {
+		t.Error(v)
+	}
+	if v, _, _ := shared.Get(ctx, "stats"); fmt.Sprint(v) != "3" {
+		t.Errorf("the table changed: %v", v)
+	}
+	if _, ok, _ := shared.Get(ctx, "hits"); ok {
+		t.Error("the counter was written")
+	}
+}

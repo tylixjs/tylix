@@ -1,4 +1,5 @@
 import { ConnectionManager, MongoAdapter, MysqlAdapter, PostgresAdapter } from '@tylix/orm'
+import { createMemoryStore } from './memory.js'
 
 // Keeps values in the app's own database (table tylix_store), so every
 // process and server using that database shares them, with nothing new to
@@ -7,6 +8,10 @@ import { ConnectionManager, MongoAdapter, MysqlAdapter, PostgresAdapter } from '
 //
 // Tables are created on first use. On MongoDB values work, messages don't
 // (use Redis).
+//
+// On a read-only connection (TYLIX_DB_READ_ONLY=1) nothing is written to the
+// tables: writes, counters and messages stay in this process's memory, and
+// get() looks there first, then in the table.
 
 const STORE = 'tylix_store'
 const EVENTS = 'tylix_events'
@@ -58,6 +63,8 @@ function dialectOf(adapter) {
   return 'sqlite'
 }
 
+const rowExpired = (row) => row.expires_at !== null && row.expires_at !== undefined && Number(row.expires_at) <= Date.now()
+
 export function createDatabaseStore({ adapter: given, pollMs = 250, sweepMs = SWEEP_EVERY_MS } = {}) {
   const adapter = () => given ?? ConnectionManager.getAdapter()
   let ready = null
@@ -90,7 +97,6 @@ export function createDatabaseStore({ adapter: given, pollMs = 250, sweepMs = SW
     return attempt
   }
 
-  const expired = (row) => row.expires_at !== null && row.expires_at !== undefined && Number(row.expires_at) <= Date.now()
   const expiry = (ttlMs) => (ttlMs ? Date.now() + ttlMs : null)
 
   async function getRow(key) {
@@ -175,13 +181,13 @@ export function createDatabaseStore({ adapter: given, pollMs = 250, sweepMs = SW
     }
   }
 
-  return {
+  const store = {
     driver: 'database',
     shared: true,
     async get(key) {
       const row = await getRow(key)
       if (!row) return null
-      if (expired(row)) {
+      if (rowExpired(row)) {
         await remove(key)
         return null
       }
@@ -287,4 +293,43 @@ export function createDatabaseStore({ adapter: given, pollMs = 250, sweepMs = SW
       subscriptions.clear()
     },
   }
+  return readOnlyAware(store, adapter, q)
+}
+
+// The store as it is, until the connection turns out to be read-only.
+function readOnlyAware(store, adapter, q) {
+  let memory = null
+  const local = () => (adapter().readOnly ? (memory ??= createMemoryStore()) : null)
+  const wrapped = { ...store }
+  for (const method of ['set', 'delete', 'deletePrefix', 'increment', 'publish', 'subscribe']) {
+    wrapped[method] = async (...args) => (local() ?? store)[method](...args)
+  }
+  wrapped.sweep = async () => (local() ? 0 : store.sweep())
+  wrapped.get = async (key) => {
+    const own = local()
+    if (!own) return store.get(key)
+    const value = await own.get(key)
+    return value ?? readRow(adapter(), q, key)
+  }
+  wrapped.close = async () => {
+    await memory?.close()
+    await store.close()
+  }
+  return wrapped
+}
+
+// A stored value, without creating the table or deleting an expired row.
+async function readRow(db, q, key) {
+  let row
+  try {
+    row =
+      dialectOf(db) === 'mongo'
+        ? await db.db.collection(STORE).findOne({ key })
+        : await db.get(`SELECT ${q('value')}, ${q('expires_at')} FROM ${q(STORE)} WHERE ${q('key')} = ?`, [key])
+  } catch (err) {
+    if (err?.kind === 'missing_table') return null
+    throw err
+  }
+  if (!row || rowExpired(row)) return null
+  return JSON.parse(row.value)
 }

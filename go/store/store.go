@@ -105,6 +105,9 @@ func Memory(prefix string) *Store {
 // use).
 func Database(d *db.DB, prefix string) *Store {
 	s := &databaseStore{db: d, sweepEvery: time.Minute, hub: newHub()}
+	if d.ReadOnly() {
+		s.local = &memoryStore{values: map[string]memoryValue{}, hub: newHub()}
+	}
 	s.lastSweep.Store(time.Now().UnixMilli())
 	return &Store{driver: s, prefix: prefix}
 }
@@ -167,7 +170,7 @@ func (s *Store) Subscribe(ctx context.Context, channel string) (*Subscription, e
 // writes; memory and Redis expire values on their own (0).
 func (s *Store) Sweep(ctx context.Context) (int64, error) {
 	d, ok := s.driver.(*databaseStore)
-	if !ok {
+	if !ok || d.local != nil {
 		return 0, nil
 	}
 	if err := d.setup(ctx); err != nil {
@@ -278,12 +281,17 @@ func (m *memoryStore) increment(_ context.Context, key string, by int64, ttl tim
 // tylix_store, the same table, index, statements and value encoding (JSON
 // text) as Node. Expired values are swept at most once a minute, after a
 // write.
+//
+// On a read-only database (TYLIX_DB_READ_ONLY=1) nothing is written to the
+// tables: writes, counters and messages stay in this process's memory, and
+// get looks there first, then in the table (as in Node).
 type databaseStore struct {
 	db         *db.DB
 	mu         sync.Mutex
 	ready      bool
 	lastSweep  atomic.Int64
 	sweepEvery time.Duration
+	local      *memoryStore // set when the database is read-only
 
 	hub       *hub
 	published atomic.Int64
@@ -382,15 +390,25 @@ func (s *databaseStore) maybeSweep() {
 }
 
 func (s *databaseStore) get(ctx context.Context, key string) (any, bool, error) {
-	if err := s.setup(ctx); err != nil {
+	if s.local != nil {
+		if v, ok, err := s.local.get(ctx, key); ok || err != nil {
+			return v, ok, err
+		}
+	} else if err := s.setup(ctx); err != nil {
 		return nil, false, err
 	}
 	row, err := s.db.Get(ctx, fmt.Sprintf("SELECT %s, %s FROM %s WHERE %s = ?", s.q("value"), s.q("expires_at"), s.q("tylix_store"), s.q("key")), key)
+	if s.local != nil && db.IsMissingTable(err) {
+		return nil, false, nil // never stored, and a read-only app can't make the table
+	}
 	if err != nil || row == nil {
 		return nil, false, err
 	}
 	exp, _ := row.Get("expires_at")
 	if n, ok := db.Int64(exp); ok && exp != nil && n <= clock.Now().UnixMilli() {
+		if s.local != nil {
+			return nil, false, nil
+		}
 		return nil, false, s.delete(ctx, key)
 	}
 	text, _ := row.String("value")
@@ -402,6 +420,9 @@ func (s *databaseStore) get(ctx context.Context, key string) (any, bool, error) 
 }
 
 func (s *databaseStore) set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	if s.local != nil {
+		return s.local.set(ctx, key, value, ttl)
+	}
 	if err := s.setup(ctx); err != nil {
 		return err
 	}
@@ -428,6 +449,9 @@ func (s *databaseStore) set(ctx context.Context, key string, value any, ttl time
 }
 
 func (s *databaseStore) delete(ctx context.Context, key string) error {
+	if s.local != nil {
+		return s.local.delete(ctx, key)
+	}
 	if err := s.setup(ctx); err != nil {
 		return err
 	}
@@ -436,6 +460,9 @@ func (s *databaseStore) delete(ctx context.Context, key string) error {
 }
 
 func (s *databaseStore) deletePrefix(ctx context.Context, prefix string) (int64, error) {
+	if s.local != nil {
+		return s.local.deletePrefix(ctx, prefix)
+	}
 	if err := s.setup(ctx); err != nil {
 		return 0, err
 	}
@@ -454,6 +481,9 @@ func (s *databaseStore) deletePrefix(ctx context.Context, prefix string) (int64,
 }
 
 func (s *databaseStore) increment(ctx context.Context, key string, by int64, ttl time.Duration) (int64, error) {
+	if s.local != nil {
+		return s.local.increment(ctx, key, by, ttl)
+	}
 	if err := s.setup(ctx); err != nil {
 		return 0, err
 	}

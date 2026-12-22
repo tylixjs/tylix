@@ -1563,6 +1563,7 @@ export async function createApp(
           if (hit) {
             res.statusCode = hit.status
             res.setHeader('Location', hit.location)
+            res.setHeader('Cache-Control', 'no-store')
             res.end()
             return true
           }

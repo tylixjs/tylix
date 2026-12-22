@@ -32,6 +32,10 @@ type Settings struct {
 	SSLCA string
 	// PoolMax is DATABASE_POOL_MAX (default 10; 8 for SQLite files).
 	PoolMax int
+	// ReadOnly is TYLIX_DB_READ_ONLY=1 (tylix tinker --read-only): the
+	// database refuses every write on this app's connections. SQLite files
+	// are opened read-only; the others get a read-only session.
+	ReadOnly bool
 }
 
 // SettingsFromEnv reads DATABASE_DRIVER (default sqlite; "none" counts as
@@ -67,6 +71,10 @@ func SettingsFromEnv(e *env.Env, baseDir string) (Settings, error) {
 			return s, newError("DATABASE_POOL_MAX must be a whole number above 0, got %q.", n)
 		}
 		s.PoolMax = v
+	}
+	switch strings.ToLower(get("TYLIX_DB_READ_ONLY")) {
+	case "true", "1":
+		s.ReadOnly = true
 	}
 
 	if s.Dialect == SQLite {
@@ -166,7 +174,7 @@ func Open(s Settings) (*DB, error) {
 		if s.PoolMax > 0 {
 			size = s.PoolMax
 		}
-		return openSQLite(s.Filename, size)
+		return openSQLite(s.Filename, size, s.ReadOnly)
 	case s.Dialect.IsMySQL():
 		return openMySQL(s)
 	default:

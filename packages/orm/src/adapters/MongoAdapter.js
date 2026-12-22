@@ -1,6 +1,6 @@
 // mongodb is imported on connect(), so apps on other drivers never load it.
 import { DatabaseAdapter } from './DatabaseAdapter.js'
-import { normalizeDatabaseError } from './DatabaseError.js'
+import { normalizeDatabaseError, readOnlyError } from './DatabaseError.js'
 
 // Same rule the SQL builder uses: plain identifiers only, with optional
 // dots for nested fields. Rejects "$where", "$or", spaces, quotes, etc.
@@ -102,8 +102,11 @@ export function parseQuery(sql) {
 }
 
 export class MongoAdapter extends DatabaseAdapter {
-  constructor({ url = 'mongodb://localhost:27017', database, poolMax } = {}) {
+  constructor({ url = 'mongodb://localhost:27017', database, poolMax, readOnly = false } = {}) {
     super()
+    // MongoDB has no read-only session: the writes below are refused here.
+    // Only a database user with the "read" role makes the server do it.
+    this.readOnly = Boolean(readOnly)
     this.url = url
     this.dbName = database
     this.poolMax = poolMax
@@ -120,8 +123,13 @@ export class MongoAdapter extends DatabaseAdapter {
     return 'mongodb'
   }
 
+  refuseWrite(sql, params) {
+    if (this.readOnly) throw readOnlyError('mongodb', { sql, params })
+  }
+
   async updateWhere(table, values, where) {
     this.ensureConnected()
+    this.refuseWrite(`db.${table}.updateMany(...)`)
     const result = await this.db.collection(table).updateMany({ ...where }, { $set: { ...values } })
     return result.modifiedCount
   }
@@ -196,8 +204,10 @@ export class MongoAdapter extends DatabaseAdapter {
     return result.seq
   }
 
+  // Every statement run() understands writes.
   async run(sql, params = []) {
     this.ensureConnected()
+    this.refuseWrite(sql, params)
     return this.guard({ sql, params }, () => this._run(sql, params))
   }
 
@@ -439,6 +449,7 @@ export class MongoAdapter extends DatabaseAdapter {
   async deleteQuery(table, { wheres = [] } = {}) {
     this.ensureConnected()
     if (wheres.length === 0) throw new Error('delete() needs at least one where() condition.')
+    this.refuseWrite(`db.${table}.deleteMany(...)`)
     let filter = {}
     const describe = () => `db.${table}.deleteMany(${JSON.stringify(filter, (key, v) => (v instanceof RegExp ? String(v) : v))})`
     return this.guard({ get sql() { return describe() } }, async () => {

@@ -31,6 +31,11 @@
 //                  (contract/pages/guards.md): signed out, a bad token,
 //                  allowed, forbidden, a wildcard grant
 //
+//   auth.read-only every server started again with TYLIX_DB_READ_ONLY=1
+//                  (`tylix tinker --read-only`): it reads the same people
+//                  and sessions, and a request that writes answers 500 and
+//                  changes nothing
+//
 // Each core/sessions step states what the response must be, and every
 // backend's responses must match Node's once tokens, ids and times are
 // replaced by placeholders (status, headers, Set-Cookie and body).
@@ -834,8 +839,8 @@ async function openDb(dir) {
   }
 }
 
-function startServer(label, cmd, cmdArgs, { cwd, port }) {
-  const child = spawn(cmd, cmdArgs, { cwd, env: { ...process.env, ...ENV, NODE_ENV: 'production', PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] })
+function startServer(label, cmd, cmdArgs, { cwd, port, env = {} }) {
+  const child = spawn(cmd, cmdArgs, { cwd, env: { ...process.env, ...ENV, NODE_ENV: 'production', PORT: String(port), ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
   child.output = ''
   child.stdout.on('data', (d) => (child.output += d))
   child.stderr.on('data', (d) => (child.output += d))
@@ -852,6 +857,51 @@ async function waitUntilUp(target) {
     await sleep(200)
   }
   throw new Error(`${target.label} did not answer /health within 60 s:\n${target.child.output}`)
+}
+
+// ---- auth.read-only ----------------------------------------------------------
+
+// `target` was started with TYLIX_DB_READ_ONLY=1; `writer` is a normal server
+// on the same database, where the person signs up and logs in.
+async function readOnly(target, writer, db) {
+  const result = { passed: 0, failed: 0 }
+  const step = async (id, fn) => {
+    try {
+      await fn()
+      result.passed++
+    } catch (err) {
+      result.failed++
+      console.log(`  ✘ auth.read-only.${id} (${target.label}): ${err instanceof Failed ? err.message : err.stack}`)
+    }
+  }
+  const email = `reader-${target.label}@example.com`
+  const password = 'correct horse battery staple'
+  const signup = await send(writer.base, { method: 'POST', path: '/api/register', body: { name: 'Reader', email, password } })
+  check(signup.status < 300, `sign-up on ${writer.label}: ${signup.status} ${signup.text}`)
+  await db.run('UPDATE users SET email_verified_at = created_at WHERE email = ?', [email])
+  const login = await send(writer.base, { method: 'POST', path: '/api/login', body: { email, password } })
+  check(login.status === 200, `login on ${writer.label}: ${login.status} ${login.text}`)
+  const headers = cookieHeader(keep({}, login))
+  const rows = async () => ({
+    users: Number((await db.get('SELECT COUNT(*) AS n FROM users')).n),
+    sessions: Number((await db.get('SELECT COUNT(*) AS n FROM auth_sessions')).n),
+    store: Number((await db.get('SELECT COUNT(*) AS n FROM tylix_store')).n),
+  })
+  const before = await rows()
+  const refused = (r) => {
+    eq(r.status, 500, 'status')
+    check(!/read.?only/i.test(r.text), `the answer says why: ${r.text}`)
+  }
+
+  await step('reads', async () => {
+    const r = await send(target.base, { path: '/api/me', headers })
+    json(r, 200)
+    eq(r.json, (await send(writer.base, { path: '/api/me', headers })).json, 'body')
+  })
+  await step('register-refused', async () => refused(await send(target.base, { method: 'POST', path: '/api/register', body: { name: 'No', email: `no-${target.label}@example.com`, password } })))
+  await step('login-refused', async () => refused(await send(target.base, { method: 'POST', path: '/api/login', body: { email, password } })))
+  await step('nothing-changed', async () => eq(await rows(), before, 'rows'))
+  return result
 }
 
 // ---- Main ------------------------------------------------------------------
@@ -900,6 +950,18 @@ async function runOn(driver) {
       const m = await mixed(node, other, db)
       console.log(`${m.failed === 0 ? '✔' : '✘'} auth.mixed (node + ${other.label}): ${m.passed}/${m.passed + m.failed} steps`)
       if (m.failed > 0) ok = false
+    }
+
+    // The same servers again, on a read-only connection.
+    const env = { TYLIX_DB_READ_ONLY: '1' }
+    const readers = [startServer('node', process.execPath, [cli, 'start'], { cwd: dir, port: await freePort(), env })]
+    for (const backend of backends) readers.push(startServer(backend.name, backend.fixture('auth'), ['--app', dir], { cwd: dir, port: await freePort(), env }))
+    targets.push(...readers)
+    for (const t of readers) await waitUntilUp(t)
+    for (const t of readers) {
+      const r = await readOnly(t, node, db)
+      console.log(`${r.failed === 0 ? '✔' : '✘'} auth.read-only (${t.label}): ${r.passed}/${r.passed + r.failed} steps`)
+      if (r.failed > 0) ok = false
     }
   } catch (err) {
     console.error(err)

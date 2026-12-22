@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	sqldriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"math"
@@ -47,6 +48,9 @@ func openMySQL(s Settings) (*DB, error) {
 	if err != nil {
 		return nil, newError("%v", err)
 	}
+	if s.ReadOnly {
+		connector = readOnlyConnector{connector}
+	}
 	pool := sql.OpenDB(connector)
 	size := 10
 	if s.PoolMax > 0 {
@@ -57,7 +61,28 @@ func openMySQL(s Settings) (*DB, error) {
 	// Servers close idle connections (wait_timeout, 8 hours by default);
 	// renew them well before that.
 	pool.SetConnMaxIdleTime(5 * time.Minute)
-	return &DB{conn: &mysqlPool{pool: pool}, dialect: s.Dialect}, nil
+	return &DB{conn: &mysqlPool{pool: pool}, dialect: s.Dialect, readOnly: s.ReadOnly}, nil
+}
+
+// readOnlyConnector makes every new connection's session read-only. One
+// whose setup fails is closed, never used.
+type readOnlyConnector struct{ sqldriver.Connector }
+
+func (c readOnlyConnector) Connect(ctx context.Context) (sqldriver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	exec, ok := conn.(sqldriver.ExecerContext)
+	if !ok {
+		_ = conn.Close()
+		return nil, errors.New("db: the MySQL driver can't set up a read-only session")
+	}
+	if _, err := exec.ExecContext(ctx, "SET SESSION TRANSACTION READ ONLY", nil); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 // mysqlTLS is the TLS setup of DATABASE_SSL and DATABASE_SSL_CA, with the
