@@ -25,6 +25,30 @@ export function findProjectRoot(file) {
   }
 }
 
+// The Tylix apps in a folder: itself, or up to three folders down (a
+// monorepo's apps/*).
+export function findProjects(folder) {
+  const out = []
+  const look = (dir, depth) => {
+    if (CONFIG_NAMES.some((n) => fs.existsSync(path.join(dir, n)))) {
+      out.push(dir)
+      return
+    }
+    if (depth === 0) return
+    let entries = []
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (e.isDirectory() && !e.name.startsWith('.') && !/^(node_modules|dist|build|target|vendor)$/.test(e.name)) look(path.join(dir, e.name), depth - 1)
+    }
+  }
+  look(folder, 3)
+  return out
+}
+
 // `compiler: { not: 'loose' }` read out of the config text.
 export function readCompilerOptions(root) {
   const routeRules = readRouteRules(root)

@@ -6,9 +6,19 @@
 // text); `project` describes the rest of the app:
 //   { capabilities: Map<name, { file, text, symbols }>,
 //     resolveImport(specifier) -> absolute .tyx path | null,
-//     routes: [{ id, path, file }] (the app's pages, project.js) }
+//     routes: [{ id, path, file }] (the app's pages, project.js),
+//     api: [{ method, path, file, … }] (its API routes, graph.js),
+//     componentFile(doc, tag) -> file | null, component(file) -> its
+//     outline, components: Map<name, file>, packages: Map<name,
+//     { specifier, file }> (components.js),
+//     types: what TypeScript knows (types.js) }
+// Each is optional: what is missing completes nothing.
 
 import { createMatcher } from '@tylix/router/match'
+import { callsIn, routeForCall } from './graph.js'
+import { importEdit } from './lint.js'
+import { embeddedLanguageAt } from './regions.js'
+import { tagsIn } from './scan.js'
 
 export const SECTION_KEYWORDS = {
   page: [
@@ -136,7 +146,7 @@ export function contextAt(text, offset) {
   const indent = linePrefix.length - linePrefix.trimStart().length
 
   const templateAt = lastLineMatch(before, /^template[ \t]*$/gm)
-  const styleAt = lastLineMatch(before, /^style[ \t]*$/gm)
+  const styleAt = lastLineMatch(before, /^style(?:[ \t]+(?:scoped|global))?[ \t]*$/gm)
   let section = 'script'
   if (styleAt > -1 && styleAt > templateAt) section = 'style'
   else if (templateAt > -1) section = 'template'
@@ -279,30 +289,156 @@ function routeItems(literal, text, routes) {
   })
 }
 
+// --------------------------------------------------------- API routes
+//
+// The URL in useApi("/api/…"), `posts: GET "/api/…"` or form.submit("/api/…").
+const API_STRING = /(?:\b(useApi|getApi|postApi|putApi|deleteApi|fetch)\s*\(\s*|\b(GET|POST|PUT|PATCH|DELETE)\s+|\.submit\(\s*)(["'`])([^"'`\n]*)$/
+const API_METHOD = { getApi: 'GET', postApi: 'POST', putApi: 'PUT', deleteApi: 'DELETE' }
+
+function apiItems(text, offset, api) {
+  const lineStart = text.lastIndexOf('\n', offset - 1) + 1
+  const m = API_STRING.exec(text.slice(lineStart, offset))
+  if (!m) return null
+  const [, fn, verb, quote, typed] = m
+  const method = verb ?? API_METHOD[fn] ?? null
+  const start = offset - typed.length
+  let end = offset
+  while (end < text.length && text[end] !== quote && text[end] !== '\n') end++
+  const range = { start: positionAt(text, start), end: positionAt(text, end) }
+  const seen = new Set()
+  const items = []
+  for (const r of api) {
+    if (method && r.method !== method) continue
+    // A parameter needs a template literal: /api/posts/${id}
+    if (quote !== '`' && /\/[:*]/.test(r.path)) continue
+    const key = method ? r.path : `${r.method} ${r.path}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    let n = 0
+    items.push({
+      label: r.path,
+      kind: KIND.Reference,
+      detail: r.method,
+      documentation: r.relative ?? r.file,
+      filterText: r.path,
+      insertTextFormat: 2,
+      textEdit: { range, newText: r.path.replace(/:(\w+)/g, (_, name) => `\\\${\${${++n}:${name}}\\}`) },
+    })
+  }
+  return items
+}
+
+// The API call whose URL the cursor is in, with the route it reaches.
+export function apiCallAt(text, offset, api) {
+  const call = callsIn(text).find((c) => offset >= c.start && offset <= c.end)
+  return call ? { ...call, route: routeForCall(call, api) } : null
+}
+
+// ------------------------------------------------- tags and attributes
+
+function tagItems(doc, project) {
+  const items = []
+  const taken = new Set()
+  const add = (label, detail, extra) => {
+    if (taken.has(label)) return
+    taken.add(label)
+    items.push({ label, kind: KIND.Class, detail, ...extra })
+  }
+  for (const imp of doc.imports ?? []) for (const n of imp.names) add(n.local, `component from "${imp.specifier}"`)
+  for (const [name, file] of project?.components ?? []) if (file !== doc.file) add(name, 'component')
+  for (const [name, { specifier }] of project?.packages ?? []) {
+    if (taken.has(name)) continue
+    // The import is worked out when the item is picked (resolveImportItem).
+    add(name, `import from "${specifier}"`, { sortText: `~${name}`, data: { import: specifier, name } })
+  }
+  return items
+}
+
+// The edit that comes with a tag from a package, for completionItem/resolve.
+export function resolveImportItem(item, text) {
+  const e = importEdit(text, item.data.name, item.data.import)
+  return { ...item, additionalTextEdits: [{ range: { start: positionAt(text, e.start), end: positionAt(text, e.end) }, newText: e.newText }] }
+}
+
+const DIRECTIVES = [
+  ['bind:value', '{{ ${1:field} }}', 'bind'], ['bind:checked', '{{ ${1:field} }}', 'bind'], ['bind:group', '{{ ${1:field} }}', 'bind'],
+  ['bind:this', '{{ ${1:element} }}', 'bind'], ['use:', null, 'use'], ['class:', null, null], ['style:', null, null],
+  ['transition:fade', null, 'transition'], ['transition:fly', '{{ { y: ${1:20} } }}', 'transition'], ['transition:scale', null, 'transition'],
+  ['transition:slide', null, 'transition'], ['animate:flip', null, 'animate'], ['onclick', '{{ $1 }}', 'action'], ['oninput', '{{ $1 }}', 'action'],
+  ['onchange', '{{ $1 }}', 'action'], ['onsubmit', '{{ $1 }}', 'action'], ['onkeydown', '{{ $1 }}', 'action'],
+]
+
+// The tag whose attribute list the cursor is in, or null.
+function tagAround(text, offset) {
+  const tag = tagsIn(text).find((t) => !t.closing && offset > t.end && offset < t.contentStart)
+  if (!tag) return null
+  // Not inside a value.
+  const before = text.slice(tag.end, offset).replace(/\{\{[\s\S]*?\}\}/g, '').replace(/"[^"]*"|'[^']*'/g, '')
+  return /["'=]\S*$/.test(before) || /["'][^"']*$/.test(before) ? null : tag
+}
+
+function attributeItems(doc, tag, project) {
+  const used = new Set(tag.attributes.map((a) => a.name))
+  if (/^[A-Z]/.test(tag.name)) {
+    const file = project?.componentFile?.(doc, tag.name)
+    const props = (file && project.component?.(file)?.symbols.filter((s) => s.kind === 'prop')) || []
+    return props.filter((p) => !used.has(p.name)).map((p) => ({
+      label: p.name,
+      kind: KIND.Property,
+      detail: `(prop) ${p.detail}`,
+      sortText: p.detail.startsWith(`${p.name}?`) ? `1${p.name}` : `0${p.name}`,
+      insertTextFormat: 2,
+      insertText: /:\s*string\b/.test(p.detail) ? `${p.name}="$1"` : `${p.name}="{{ $1 }}"`,
+    }))
+  }
+  return DIRECTIVES.filter(([label]) => !used.has(label)).map(([label, value, doc_]) => ({
+    label,
+    kind: KIND.Property,
+    detail: 'Tylix',
+    documentation: doc_ ? { kind: 'markdown', value: KEYWORD_DOCS[doc_] } : undefined,
+    insertTextFormat: 2,
+    insertText: value ? `${label}="${value}"` : label,
+  }))
+}
+
+// TypeScript's kinds as LSP's.
+const TS_KIND = { method: KIND.Method, function: KIND.Function, 'local function': KIND.Function, property: KIND.Property, getter: KIND.Property }
+
+const typeItems = (found) => found.map((e) => ({ label: e.name, kind: TS_KIND[e.kind] ?? KIND.Variable, sortText: e.sortText }))
+
 export function completions(doc, position, project, { trigger } = {}) {
   const text = doc.text
   const offset = offsetAt(text, position)
   const ctx = contextAt(text, offset)
-  const { qualifier } = wordAt(text, offset)
+  const { qualifier, start, end } = wordAt(text, offset)
   const symbols = doc.symbols ?? []
 
   if (ctx.section === 'style' || ctx.section === 'header') return []
+  // Typed for the HTML and CSS the editor completes itself.
+  if (trigger === ':' || trigger === '/') return []
 
   // href("posts.|"), navigateTo('/po|'): the app's route IDs or paths.
   const literal = routeStringAt(text, offset)
   if (literal) return routeItems(literal, text, project?.routes ?? [])
+  // useApi("/api/|"): the backend's routes.
+  const api = apiItems(text, offset, project?.api ?? [])
+  if (api) return api
   // A quote opens a string: only a route string completes there.
   if (trigger === '"' || trigger === "'" || trigger === '`') return []
 
   // Something.member
-  if (qualifier) {
-    if (qualifier === 'this') return memberItems(symbols)
-    const form = symbols.find((s) => s.kind === 'form' && s.name === qualifier)
-    if (form) return formItems(form)
-    if (symbols.some((s) => s.kind === 'load' && s.name === qualifier)) return loadItems()
-    const cap = project?.capabilities?.get(qualifier)
-    if (cap) return memberItems(cap.symbols)
-    return []
+  if (text[start - 1] === '.') {
+    const chained = /[\w$)\]]\s*\??\.[\w$]*$/.test(text.slice(Math.max(0, start - 80), start)) && /\.\s*[\w$]+\.$/.test(text.slice(Math.max(0, start - 80), start))
+    if (!chained && qualifier) {
+      if (qualifier === 'this') return memberItems(symbols)
+      const form = symbols.find((s) => s.kind === 'form' && s.name === qualifier)
+      if (form) return formItems(form)
+      if (symbols.some((s) => s.kind === 'load' && s.name === qualifier)) return loadItems()
+      const cap = project?.capabilities?.get(qualifier)
+      if (cap) return memberItems(cap.symbols)
+    }
+    if (ctx.section === 'template' && !ctx.inExpression) return []
+    return typeItems(project?.types?.completions(start, end) ?? [])
   }
 
   if (ctx.section === 'template') {
@@ -315,14 +451,10 @@ export function completions(doc, position, project, { trigger } = {}) {
         ...WORD_OPERATORS.map((n) => ({ label: n, kind: KIND.Keyword, documentation: KEYWORD_DOCS[n] })),
       ]
     }
-    if (ctx.afterTagOpen) {
-      return (doc.imports ?? []).flatMap((imp) =>
-        imp.names.map((n) => ({
-          label: n.local,
-          kind: KIND.Class,
-          detail: `component from "${imp.specifier}"`,
-        })),
-      )
+    if (ctx.afterTagOpen) return tagItems(doc, project)
+    if (embeddedLanguageAt(text, offset) === 'html') {
+      const tag = tagAround(text, offset)
+      if (tag) return attributeItems(doc, tag, project)
     }
     return BLOCK_SNIPPETS.map((s) => ({ ...s, kind: KIND.Snippet, insertTextFormat: 2 }))
   }
@@ -336,6 +468,7 @@ export function completions(doc, position, project, { trigger } = {}) {
     return items
   }
   items.push(
+    ...typeItems(end > start ? project?.types?.completions(start, end, { locals: true }) ?? [] : []),
     ...STATEMENT_KEYWORDS.map((k) => ({ label: k, kind: KIND.Keyword })),
     ...WORD_OPERATORS.map((k) => ({ label: k, kind: KIND.Keyword, documentation: KEYWORD_DOCS[k] })),
     ...capabilityItems(project),
@@ -368,14 +501,38 @@ export function hover(doc, position, project) {
     return { contents: { kind: 'markdown', value }, range }
   }
 
+  // useApi("/api/posts/1"): the route that answers.
+  const call = apiCallAt(text, offset, project?.api ?? [])
+  if (call) {
+    const value = call.route
+      ? `**${call.route.method}** \`${call.route.path}\`\n\n${call.route.action ? `${call.route.action} in ` : ''}${call.route.relative ?? call.route.file}`
+      : `**${call.method}** \`${call.path}\`\n\nNo route in this app\u2019s source has this path. (Tylix\u2019s own, such as \`/api/login\`, and plugins\u2019 are not in it.)`
+    return { contents: { kind: 'markdown', value }, range: { start: positionAt(text, call.start), end: positionAt(text, call.end) } }
+  }
+
   const { word, start, end, qualifier } = wordAt(text, offset)
   if (!word) return null
   const range = { start: positionAt(text, start), end: positionAt(text, end) }
 
-  if (qualifier && qualifier !== 'this') {
+  const typed = () => {
+    const d = project?.types?.describe(start, end)
+    return d ? { contents: { kind: 'markdown', value: `\`\`\`typescript\n${d.signature}\n\`\`\`${d.documentation ? `\n${d.documentation}` : ''}` }, range } : null
+  }
+
+  // <Card title="…">
+  if (/^[A-Z]/.test(word) && /<\/?$/.test(text.slice(Math.max(0, start - 2), start))) {
+    const file = project?.componentFile?.(doc, word)
+    const component = file && project.component?.(file)
+    if (component) {
+      const props = component.symbols.filter((s) => s.kind === 'prop').map((s) => `  ${s.detail}`)
+      return { contents: { kind: 'markdown', value: `\`\`\`typescript\ncomponent ${word}${props.length ? ` {\n${props.join('\n')}\n}` : ''}\n\`\`\`\n${component.rel ?? file}` }, range }
+    }
+  }
+
+  if (qualifier !== 'this' && text[start - 1] === '.') {
     const cap = project?.capabilities?.get(qualifier)
     const sym = cap?.symbols.find((s) => s.name === word)
-    return sym ? { ...symbolHover(sym, `Defined in capability **${qualifier}**`), range } : null
+    return sym ? { ...symbolHover(sym, `Defined in capability **${qualifier}**`), range } : typed()
   }
 
   const sym = (doc.symbols ?? []).find((s) => s.name === word && s.kind !== 'lifecycle' && s.kind !== 'watch' && s.kind !== 'provide')
@@ -396,13 +553,14 @@ export function hover(doc, position, project) {
   if (!qualifier && KEYWORD_DOCS[word]) {
     return { contents: { kind: 'markdown', value: KEYWORD_DOCS[word] }, range }
   }
-  return null
+  const lang = embeddedLanguageAt(text, offset)
+  return lang ? null : typed()
 }
 
 // ----------------------------------------------------------- definition
 
 // The 0-based range of `name` on 1-based `line` of `text`.
-function nameRange(text, line, name) {
+export function nameRange(text, line, name) {
   const lines = text.split('\n')
   const lineText = lines[line - 1] ?? ''
   const re = new RegExp(`(^|[^\\w$])(${name.replace(/[$]/g, '\\$')})(?![\\w$])`)
@@ -426,6 +584,10 @@ export function definition(doc, position, project) {
     return route ? { uri: route.file, range: zeroRange() } : null
   }
 
+  // useApi("/api/posts") -> where the backend registers it
+  const call = apiCallAt(text, offset, project?.api ?? [])
+  if (call) return call.route ? { uri: call.route.file, range: call.route.range ?? zeroRange() } : null
+
   const { word, start, qualifier } = wordAt(text, offset)
   if (!word) return null
 
@@ -441,6 +603,8 @@ export function definition(doc, position, project) {
 
   // <Card ...> -> the imported component file
   if (/<\/?$/.test(text.slice(Math.max(0, start - 2), start))) {
+    const own = project?.componentFile?.(doc, word)
+    if (own) return { uri: own, range: zeroRange() }
     for (const i of doc.imports ?? []) {
       if (i.names.some((n) => n.local === word) && i.kind === 'local') {
         const file = project?.resolveImport?.(i.specifier)

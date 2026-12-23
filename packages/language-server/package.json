@@ -1,7 +1,7 @@
 {
   "name": "@tylix/language-server",
   "version": "3.2.0",
-  "description": "Language server for Tylix .tyx files: diagnostics, completion, hover, go to definition and outline for any LSP editor.",
+  "description": "Language server for Tylix .tyx files: diagnostics, completion with types, hover, references, rename, quick fixes and the app's API routes, for any LSP editor.",
   "license": "MIT",
   "author": "Mbiyrukzz",
   "type": "module",
@@ -26,7 +26,9 @@
   "main": "./src/server.js",
   "exports": {
     ".": "./src/server.js",
-    "./analysis": "./src/analysis.js"
+    "./analysis": "./src/analysis.js",
+    "./regions": "./src/regions.js",
+    "./graph": "./src/graph.js"
   },
   "bin": {
     "tylix-language-server": "src/bin.js"

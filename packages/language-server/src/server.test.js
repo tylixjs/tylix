@@ -170,3 +170,62 @@ test('language server: diagnostics, typecheck, completion, hover, definition, sy
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('language server: references, rename, quick fixes, signature help, types and the project graph', async () => {
+  const dir = makeProject({
+    'package.json': '{"type":"module"}',
+    'tylix.config.js': 'export default {}\n',
+    'app/routes/posts.js': 'export default (router) => {\n  router.get("/api/posts", (req, res) => res.json([]))\n}\n',
+    'app/pages/components/Card.tyx': 'component Card\n\nprops\n  title: string\n\ntemplate\n  <b>{{ title }}</b>\n',
+    'app/pages/Index.tyx':
+      'page Index\n\nstate\n  rows(Row[]): []\n\ntype Row = { id: number }\n\nload\n  posts: GET "/api/posts"\n\naction\n  pick(id: number) {\n    this.rows = []\n  }\n\ntemplate\n  <Crad title="x" />\n  {{#each r in rows}}<Card title="{{ r.id }}" onclick="{{ pick(r.id) }}" />{{/each}}\n',
+  })
+  const uriOf = (rel) => pathToFileURL(path.join(dir, rel)).href
+  const uri = uriOf('app/pages/Index.tyx')
+  const text = fs.readFileSync(path.join(dir, 'app/pages/Index.tyx'), 'utf-8')
+  const at = (needle, plus = 0) => {
+    const before = text.slice(0, text.indexOf(needle) + plus).split('\n')
+    return { textDocument: { uri }, position: { line: before.length - 1, character: before.at(-1).length } }
+  }
+  const client = startClient()
+  try {
+    await client.request('initialize', { processId: process.pid, rootUri: pathToFileURL(dir).href, capabilities: { workspace: { workspaceEdit: { resourceOperations: ['create'] } } }, initializationOptions: { trusted: false } })
+    client.notify('initialized', {})
+    client.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'tyx', version: 1, text } })
+    const { params } = await client.waitFor((n) => diagnosticsFor(uri)(n) && n.params.diagnostics.length > 0)
+    assert.deepEqual(params.diagnostics.map((d) => [d.code, d.severity]), [['unknown-component', 2]])
+
+    const actions = await client.request('textDocument/codeAction', { textDocument: { uri }, range: params.diagnostics[0].range, context: { diagnostics: params.diagnostics } })
+    assert.deepEqual(actions.map((a) => a.title), ['Change to <Card>', 'Create app/pages/components/Crad.tyx'])
+
+    const refs = await client.request('textDocument/references', { ...at('rows('), context: { includeDeclaration: true } })
+    assert.equal(refs.length, 3)
+    const range = await client.request('textDocument/prepareRename', at('rows('))
+    assert.equal(range.placeholder, 'rows')
+    const edit = await client.request('textDocument/rename', { ...at('rows('), newName: 'list' })
+    assert.equal(edit.changes[uri].length, 3)
+    assert.equal(await client.request('textDocument/rename', { ...at('rows('), newName: 'pick' }), undefined) // an error
+
+    const members = await client.request('textDocument/completion', at('r.id }}"', 2))
+    assert.deepEqual(members.map((m) => m.label), ['id'])
+    const help = await client.request('textDocument/signatureHelp', at('pick(r.id', 5))
+    assert.match(help.signatures[0].label, /pick\(id: number\)/)
+
+    // The API route, both ways.
+    const route = await client.request('textDocument/definition', at('/api/posts', 3))
+    assert.equal(route.uri, uriOf('app/routes/posts.js'))
+    assert.equal(route.range.start.line, 1)
+    const callers = await client.request('tylix/related', { uri: uriOf('app/routes/posts.js'), position: { line: 1, character: 4 } })
+    assert.deepEqual(callers.map((c) => [c.label, c.uri]), [['GET /api/posts', uri]])
+    const card = await client.request('textDocument/definition', at('<Card', 2))
+    assert.equal(card.uri, uriOf('app/pages/components/Card.tyx'))
+
+    const [project] = await client.request('tylix/graph', { folders: [dir] })
+    assert.deepEqual([project.pages.length, project.components.length, project.routes.length, project.routes[0].calls.length, project.unanswered.length], [1, 1, 1, 1, 0])
+    const symbols = await client.request('workspace/symbol', { query: 'card' })
+    assert.deepEqual(symbols.map((s) => s.name), ['Card'])
+  } finally {
+    await client.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

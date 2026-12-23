@@ -2,6 +2,26 @@
 
 All Tylix packages share one version number and are released together.
 
+## Unreleased
+
+### Editors
+- **`@tylix/language-server` knows types and the whole app.** Members of any
+  expression complete with their types, loop variables included. There is
+  signature help, find references and rename across files, and quick fixes.
+- **API calls lead to the route that answers them**, in Node, Rust and Go
+  code, and API routes complete in `useApi("…")` and `load`.
+- **New warnings in the editor:** a template name nothing declares, and a
+  component tag no component has. Both compile and show nothing at run time.
+  `tylix check` doesn't report them yet.
+- **Components in `app/pages/components` are found without an import**, as
+  the app finds them: go to definition and completion only knew imported ones.
+- **VS Code extension 2.7.0:** all of the above, HTML and CSS completion in
+  `template` and `style`, a Tylix view, and commands for the CLI. Themes and
+  highlighting are unchanged.
+- **Fixed in the VS Code extension:** TypeScript was missing from the package,
+  so a TypeScript app without its own `@tylix/compiler`, or in an untrusted
+  folder, showed "Cannot find module 'typescript'" on every valid page.
+
 ## 3.2.0
 
 ### Performance

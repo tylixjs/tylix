@@ -36,6 +36,18 @@ export function typecheckPage(
   apiHelpersSource = '',
   languageOption = {},
 ) {
+  const { source: virtualSource, lineMap, startLines } = virtualPage(source, languageOption)
+  const diagnostics = typecheckSource(virtualSource, apiHelpersSource)
+
+  return diagnostics.map((d) => {
+    const { line, section } = mapVirtualLine(lineMap, d.virtualLine)
+    return { message: d.message, line: line + startLines[section] - 1, section }
+  })
+}
+// The TypeScript a page is checked as: { source, lineMap, startLines },
+// where startLines gives each section's first line in the file. The editor's
+// language server asks TypeScript about the same text.
+export function virtualPage(source, languageOption = {}) {
   // createApp has a variable named `language` that holds
   // 'typescript' | 'javascript'. Passing that here by mistake would
   // silently fall back to defaults, so refuse it loudly.
@@ -65,17 +77,14 @@ export function typecheckPage(
         .filter((p) => p.expr)
         .map((p) => ({ type: 'Interpolation', expression: p.expr, line: pageNode.titleLine }))
     : null
-  const { source: virtualSource, lineMap } = buildVirtualPageTs(
+  const virtual = buildVirtualPageTs(
     pageNode,
     pageName,
     templateNodes,
     { headNodes, titleNodes },
   )
-  const diagnostics = typecheckSource(virtualSource, apiHelpersSource)
-
-  return diagnostics.map((d) => {
-    const { line, section } = mapVirtualLine(lineMap, d.virtualLine)
-    const startLine = section === 'template' ? templateStartLine : section === 'head' ? head.startLine : scriptStartLine
-    return { message: d.message, line: line + startLine - 1, section }
-  })
+  return {
+    ...virtual,
+    startLines: { script: scriptStartLine, template: templateStartLine, head: head?.startLine },
+  }
 }

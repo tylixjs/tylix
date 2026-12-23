@@ -1,8 +1,8 @@
 {
   "name": "tyx-language",
   "displayName": "Tylix (.tyx) — Language, Themes & Icons",
-  "description": "Tylix .tyx support: highlighting, live errors and type checking, completion, hover, go to definition, snippets, Tylix Dark/Light themes in tylix.dev's colours, and file icons with the Tylix, React, Vue, Svelte, Angular, Go, Rust, Node.js and Docker logos.",
-  "version": "2.6.0",
+  "description": "Tylix .tyx support: highlighting, live errors and type checking, completion with types, HTML and CSS help, rename, references, quick fixes, a project view that links pages to their API routes, Tylix Dark/Light themes and file icons.",
+  "version": "2.7.0",
   "private": true,
   "publisher": "tylix",
   "license": "MIT",
@@ -103,6 +103,21 @@
           "default": "auto",
           "description": "When the language server runs the TypeScript checker on .tyx files."
         },
+        "tylix.diagnostics.unknownNames": {
+          "type": "boolean",
+          "default": true,
+          "description": "Warn about names in a template that nothing declares, and component tags that no component has."
+        },
+        "tylix.embeddedLanguages.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use VS Code's HTML and CSS completion and hover in the template and style sections."
+        },
+        "tylix.languages.suggest": {
+          "type": "boolean",
+          "default": true,
+          "description": "In a Tylix app, suggest the extension for a Go, Rust, Vue or Svelte file when it isn't installed."
+        },
         "tylix.trace.server": {
           "type": "string",
           "enum": [
@@ -132,6 +147,62 @@
         "command": "tylix.showOutput",
         "title": "Show Language Server Output",
         "category": "Tylix"
+      },
+      {
+        "command": "tylix.indexProject",
+        "title": "Index Project",
+        "category": "Tylix",
+        "icon": "$(refresh)",
+        "enablement": "tylix.hasApp"
+      },
+      {
+        "command": "tylix.checkProject",
+        "title": "Check Project",
+        "category": "Tylix",
+        "icon": "$(checklist)",
+        "enablement": "isWorkspaceTrusted && tylix.hasApp"
+      },
+      {
+        "command": "tylix.openFeature",
+        "title": "Open Feature…",
+        "category": "Tylix",
+        "enablement": "tylix.hasApp"
+      },
+      {
+        "command": "tylix.goToRelated",
+        "title": "Go to Related Code (Page ↔ API Route)",
+        "category": "Tylix",
+        "enablement": "tylix.hasApp"
+      },
+      {
+        "command": "tylix.languageTools",
+        "title": "Language Tools",
+        "category": "Tylix"
+      },
+      {
+        "command": "tylix.makePage",
+        "title": "New Page…",
+        "category": "Tylix",
+        "icon": "$(new-file)",
+        "enablement": "isWorkspaceTrusted && tylix.hasApp"
+      },
+      {
+        "command": "tylix.makeComponent",
+        "title": "New Component…",
+        "category": "Tylix",
+        "enablement": "isWorkspaceTrusted && tylix.hasApp"
+      },
+      {
+        "command": "tylix.makeFeature",
+        "title": "New Feature…",
+        "category": "Tylix",
+        "enablement": "isWorkspaceTrusted && tylix.hasApp"
+      },
+      {
+        "command": "tylix.migrate",
+        "title": "Run Migrations…",
+        "category": "Tylix",
+        "enablement": "isWorkspaceTrusted && tylix.hasApp"
       }
     ],
     "iconThemes": [
@@ -152,11 +223,83 @@
         "uiTheme": "vs",
         "path": "./themes/tylix-light-color-theme.json"
       }
-    ]
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "tylix",
+          "title": "Tylix",
+          "icon": "./icons/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "tylix": [
+        {
+          "id": "tylix.explorer",
+          "name": "App",
+          "when": "tylix.hasApp",
+          "icon": "./icons/activity.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "tylix.explorer",
+        "contents": "Reading the app…\n[Index Project](command:tylix.indexProject)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "tylix.makePage",
+          "when": "view == tylix.explorer",
+          "group": "navigation@1"
+        },
+        {
+          "command": "tylix.checkProject",
+          "when": "view == tylix.explorer",
+          "group": "navigation@2"
+        },
+        {
+          "command": "tylix.indexProject",
+          "when": "view == tylix.explorer",
+          "group": "navigation@3"
+        },
+        {
+          "command": "tylix.makeComponent",
+          "when": "view == tylix.explorer",
+          "group": "1_new@1"
+        },
+        {
+          "command": "tylix.makeFeature",
+          "when": "view == tylix.explorer",
+          "group": "1_new@2"
+        },
+        {
+          "command": "tylix.migrate",
+          "when": "view == tylix.explorer",
+          "group": "2_run@1"
+        },
+        {
+          "command": "tylix.languageTools",
+          "when": "view == tylix.explorer",
+          "group": "3_tools@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "tylix.goToRelated",
+          "when": "tylix.hasApp && resourceExtname =~ /^\\.(tyx|ts|js|mjs|tsx|jsx|vue|svelte|go|rs)$/",
+          "group": "navigation@9"
+        }
+      ]
+    }
   },
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.mjs",
+    "test:vscode": "node test/vscode/run.mjs",
     "package": "node scripts/build.mjs && vsce package --no-dependencies --out tylix.vsix",
     "icons": "node scripts/icons.mjs --png",
     "publish": "vsce publish --no-dependencies",
