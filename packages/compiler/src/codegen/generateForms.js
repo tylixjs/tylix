@@ -18,7 +18,7 @@ function defaultValue(typeAnnotation) {
   const type = (typeAnnotation ?? '').trim()
   if (type === 'boolean') return 'false'
   if (type === 'number' || /\bnull\b/.test(type)) return 'null'
-  if (/\[\]$/.test(type) || /^(Array|ReadonlyArray)</.test(type)) return '[]'
+  if (/\[\]$/.test(type) || /^(Array|ReadonlyArray)</.test(type) || /^array\b/.test(type)) return '[]'
   return '""'
 }
 

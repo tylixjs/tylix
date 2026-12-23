@@ -1,6 +1,7 @@
 // Passkeys in a starter, with Chromium's virtual authenticator as the
 // device: sign in with the password, add a passkey on the dashboard, sign
-// out, sign in with the passkey, remove it.
+// out, sign in with the passkey ("Remember me" unticked, then ticked),
+// remove it.
 //
 //   node e2e/passkeys.mjs <base url> <email:password>
 //
@@ -45,6 +46,13 @@ try {
   const add = page.getByRole('button', { name: 'Add a passkey' })
   const signIn = page.getByRole('button', { name: 'Sign in with a passkey' })
   const list = page.getByTestId('passkeys')
+  const signInCookies = async () => {
+    const all = await context.cookies()
+    const names = ['tylix_access_token', 'tylix_refresh_token']
+    const cookies = all.filter((c) => names.includes(c.name))
+    if (cookies.length !== names.length) throw new Error(`cookies: ${all.map((c) => c.name).join(', ')}`)
+    return cookies
+  }
 
   await report.step('the login page offers a passkey next to the password', async () => {
     await page.goto(`${base}/login`)
@@ -83,9 +91,20 @@ try {
     await signIn.click()
     await page.waitForURL(`${base}/dashboard`)
     await list.getByText('Passkey', { exact: true }).waitFor()
-    const cookies = (await context.cookies()).map((c) => c.name)
-    if (!cookies.includes('tylix_access_token') || !cookies.includes('tylix_refresh_token')) throw new Error(`cookies: ${cookies.join(', ')}`)
+    const cookies = await signInCookies()
+    if (cookies.some((c) => c.expires !== -1)) throw new Error('"Remember me" is unticked, and the cookies outlive the browser')
     await other.close()
+  })
+
+  await report.step('with "Remember me" ticked, it outlives the browser', async () => {
+    await context.clearCookies()
+    await page.goto(`${base}/login`)
+    await signIn.waitFor()
+    await page.getByLabel('Remember me').check()
+    await signIn.click()
+    await page.waitForURL(`${base}/dashboard`)
+    await list.getByText('Passkey', { exact: true }).waitFor()
+    if ((await signInCookies()).some((c) => c.expires === -1)) throw new Error('the cookies end with the browser')
   })
 
   await report.step('a removed passkey is gone, and no longer signs in', async () => {

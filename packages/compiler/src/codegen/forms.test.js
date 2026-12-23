@@ -54,6 +54,20 @@ function fakeFetch(reply) {
   return { sent, restore: () => (globalThis.fetch = original) }
 }
 
+test('a list field starts as an empty list, however its type is written', () => {
+  for (const type of ['string[]', 'Array<string>', 'array', 'array<string>']) {
+    const { form } = mount(`component Signup
+
+form signup
+  tags(${type}): isArray
+
+template
+  <p>{{ signup.tags.length }}</p>
+`)
+    assert.deepEqual(form.tags, [], type)
+  }
+})
+
 test('fields start empty (or by type), and are bound to their inputs', () => {
   const { document, form, window } = mount()
   assert.equal(form.email, '')

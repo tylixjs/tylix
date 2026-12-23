@@ -1,3 +1,6 @@
+// `array` as a type: any[], or T[] when given a type argument.
+type array<T = any> = T[]
+
 // Packages the server serves to the browser, imported by URL:
 //   const { createPdf } = await import('/_tylix/pdf/index.js')
 declare module '/_tylix/*'

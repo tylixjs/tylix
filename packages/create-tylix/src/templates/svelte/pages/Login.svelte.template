@@ -28,6 +28,8 @@
 
   let email = $state('')
   let password = $state('')
+  // Unticked, the sign-in ends when the browser closes.
+  let remember = $state(false)
   let error = $state($session.expired ? 'Your session ended. Log in again.' : '')
   let submitting = $state(false)
   // The second step, for an account with two-factor sign-in. A link or a
@@ -46,7 +48,7 @@
     if (error) return
 
     submitting = true
-    const result = await auth.login(email, password)
+    const result = await auth.login(email, password, { remember })
     if (result.ok && !result.data.twoFactor) {
       router.replace(nextPath($search.next))
       return
@@ -136,7 +138,11 @@
           <label for="password" class="tx-label">Password</label>
           <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" bind:value={password} class={inputClass} />
 
-          <div class="flex justify-end -mt-1 mb-4">
+          <div class="flex items-center justify-between -mt-1 mb-4">
+            <label class="flex items-center gap-2 text-sm text-muted">
+              <input type="checkbox" name="remember" bind:checked={remember} class="rounded border-line-strong" />
+              Remember me
+            </label>
             <a href="/forgot-password" class="text-sm tx-link">Forgot password?</a>
           </div>
 
@@ -148,7 +154,7 @@
             {submitting ? 'Logging in…' : 'Log in'}
           </button>
 
-          <PasskeyButton onSignedIn={() => router.replace(nextPath($search.next))} />
+          <PasskeyButton {remember} onSignedIn={() => router.replace(nextPath($search.next))} />
 
           <p class="text-sm text-muted text-center mt-6">
             Need an account? <a href="/register" class="tx-link">Sign up</a>

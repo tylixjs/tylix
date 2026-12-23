@@ -5,10 +5,10 @@
   // "Sign in with a passkey", for the login page. Only browsers that have
   // passkeys show it; people add one on the dashboard (PasskeyList).
   // @if ts
-  let { onSignedIn }: { onSignedIn: () => void } = $props()
+  let { remember, onSignedIn }: { remember: boolean; onSignedIn: () => void } = $props()
   // @endif
   // @if !ts
-  let { onSignedIn } = $props()
+  let { remember, onSignedIn } = $props()
   // @endif
 
   const hydrated = useHydrated()
@@ -19,7 +19,7 @@
     if (busy) return
     busy = true
     error = ''
-    const result = await passkeysService.signIn()
+    const result = await passkeysService.signIn(remember)
     if (result.ok) {
       // The session is in the cookies now: read who it belongs to.
       await auth.reload()

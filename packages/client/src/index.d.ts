@@ -58,9 +58,10 @@ export interface Auth {
   reload(): Promise<void>
   /**
    * With two-factor sign-in on, data is { twoFactor: true } without a user:
-   * ask for a code and call loginWithCode().
+   * ask for a code and call loginWithCode(). `remember: false` ends the
+   * session when the browser closes; by default it outlives it.
    */
-  login(email: string, password: string): Promise<ApiResult<{ user: TylixUser; twoFactor?: boolean }>>
+  login(email: string, password: string, options?: { remember?: boolean }): Promise<ApiResult<{ user: TylixUser; twoFactor?: boolean }>>
   /** The second step: a code from the authenticator app, or a recovery code. */
   loginWithCode(code: string): Promise<ApiResult<{ user: TylixUser }>>
   register(details: RegisterDetails): Promise<ApiResult<{ user: TylixUser; message: string }>>

@@ -116,6 +116,18 @@ test('init with no session ends as guest without looping on refresh', async () =
   assert.equal(count(server.calls, '/api/auth/refresh'), 1)
 })
 
+test('login sends "remember me" only when it is given', async () => {
+  const server = fakeServer()
+  const { auth } = createClient({ fetch: server.fetch, channel: null })
+  await auth.login('ada@example.com', 'secret123')
+  await auth.login('ada@example.com', 'secret123', { remember: false })
+  await auth.login('ada@example.com', 'secret123', { remember: true })
+
+  const sent = server.calls.filter((c) => c.path === '/api/login').map((c) => JSON.parse(c.body))
+  assert.deepEqual(sent.map((body) => body.remember), [undefined, false, true])
+  assert.equal('remember' in sent[0], false)
+})
+
 test('an expired access token is refreshed and the request replayed', async () => {
   const server = fakeServer()
   const { api, auth } = createClient({ fetch: server.fetch, channel: null })

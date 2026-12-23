@@ -151,6 +151,14 @@ All Tylix packages share one version number and are released together.
   value, `remember`, and send it to `/api/login`, then pass `this.remember` in
   `app/pages/Login.tyx`. For passkeys, give `PasskeyButton.tyx` a `remember`
   prop and call `signInWithPasskey({ remember: this.remember })`.
+- **The React, Vue, Svelte and Angular starters have "Remember me" too**, for
+  passwords and passkeys. It works as on the `.tyx` page: in a new app, a
+  visitor who leaves it unticked is signed out when the browser is closed. An
+  app you already have keeps remembering everyone until you add the checkbox
+  and pass it on: `login(email, password, { remember })`.
+- **`array` is a type in `.tyx` files**: `items: array` is `any[]`, and
+  `items: array<{ title: string }>` a typed list. It was reported as an unknown
+  name. A form field with that type starts as an empty list.
 - **`tylix dev` on Rust and Go no longer watches the build output.** Cargo's
   `target` has thousands of folders, enough to reach the system's limit on
   watched files, which then stopped the dev server.

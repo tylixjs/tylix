@@ -20,7 +20,7 @@
 //               uploads.mjs        a post's cover image
 //               early-typing.mjs   a form filled in before the scripts ran
 //                                  (with SSR)
-//               remember-me.mjs    native only: the login page's checkbox
+//               remember-me.mjs    the login page's checkbox
 //               dev-tools.mjs      native only: tylix check, compile error
 //                                  locations, runtime overlay, DevTools panel
 //   production  tylix build, then tylix start with two workers:
@@ -270,7 +270,7 @@ async function runFrontend(frontend, index) {
     if (account && accountWorks) record('dev two-factor', (await check('two-factor.mjs', [base(devPort), account], { log })).ok)
     if (account && accountWorks) record('dev uploads', (await check('uploads.mjs', [base(devPort), account], { log })).ok)
     if (ssrArgs.length) record('dev early typing', (await check('early-typing.mjs', [base(devPort)], { log })).ok)
-    if (!hosted && account && accountWorks) record('dev remember me', (await check('remember-me.mjs', [base(devPort), account], { log })).ok)
+    if (account && accountWorks) record('dev remember me', (await check('remember-me.mjs', [base(devPort), account], { log })).ok)
     record('dev hot reload', (await check('hot-reload.mjs', [appDir, base(devPort)], { log })).ok)
     // --keep: the throwing page and the abort() route file stay, so the
     // production build has them.
@@ -323,7 +323,7 @@ async function runFrontend(frontend, index) {
           if (account && accountWorks) record('production two-factor', (await check('two-factor.mjs', [base(prodPort), account], { log })).ok)
           if (account && accountWorks) record('production uploads', (await check('uploads.mjs', [base(prodPort), account], { log })).ok)
           if (ssrArgs.length) record('production early typing', (await check('early-typing.mjs', [base(prodPort)], { log })).ok)
-          if (!hosted && account && accountWorks) record('production remember me', (await check('remember-me.mjs', [base(prodPort), account], { log })).ok)
+          if (account && accountWorks) record('production remember me', (await check('remember-me.mjs', [base(prodPort), account], { log })).ok)
           record('production error pages', (await check('error-pages.mjs', [appDir, base(prodPort), '--production'], { log })).ok)
         } finally {
           await prod.stop()

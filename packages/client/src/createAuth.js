@@ -176,9 +176,10 @@ export function createAuth({
   }
 
   // An account with two-factor sign-in answers { twoFactor: true }: nobody
-  // is logged in until loginWithCode().
-  async function login(email, password) {
-    return signedIn(await api('/api/login', { method: 'POST', body: { email, password } }))
+  // is logged in until loginWithCode(). remember: false ends the session with
+  // the browser; left out, the server decides (it remembers).
+  async function login(email, password, { remember } = {}) {
+    return signedIn(await api('/api/login', { method: 'POST', body: { email, password, remember } }))
   }
 
   // The second step: a code from the authenticator app, or a recovery code.

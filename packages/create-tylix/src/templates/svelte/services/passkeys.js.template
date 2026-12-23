@@ -67,13 +67,16 @@ async function attempt(run) {
 export const passkeysService = {
   /** Whether this browser has passkeys at all. */
   supported: () => typeof PublicKeyCredential !== 'undefined',
-  signIn: () => attempt(async () => (await client()).signInWithPasskey()),
   list: () => attempt(async () => (await client()).passkeys()),
 // @if ts
+  /** remember: false ends the session when the browser closes. */
+  signIn: (remember: boolean) => attempt(async () => (await client()).signInWithPasskey({ remember })),
   add: (name?: string) => attempt(async () => (await client()).addPasskey(name)),
   remove: (id: PasskeyInfo['id']) => attempt(async () => (await client()).removePasskey(id)),
 // @endif
 // @if !ts
+  /** remember: false ends the session when the browser closes. */
+  signIn: (remember) => attempt(async () => (await client()).signInWithPasskey({ remember })),
   add: (name) => attempt(async () => (await client()).addPasskey(name)),
   remove: (id) => attempt(async () => (await client()).removePasskey(id)),
 // @endif

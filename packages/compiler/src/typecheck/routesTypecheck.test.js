@@ -93,3 +93,13 @@ action
   }`)
   assert.deepEqual(messages(source), [])
 })
+
+test('`array` is a type: any[], or a typed list with an argument', () => {
+  const props = (type, read) => messages(page(`props\n  items: ${type}\n\naction\n  first() {\n    return this.props.items[0]${read}\n  }`))
+  for (const type of ['array', 'any[]', 'Array<any>']) assert.deepEqual(props(type, '.anything'), [], type)
+  assert.deepEqual(props('array<{ title: string }>', '.title'), [])
+  assert.match(props('array<{ title: string }>', '.titel').join(), /'titel' does not exist/)
+  // TypeScript's own Array needs its argument, and other names are checked.
+  assert.match(props('Array', '').join(), /requires 1 type argument/)
+  assert.match(props('arry', '').join(), /Cannot find name 'arry'/)
+})

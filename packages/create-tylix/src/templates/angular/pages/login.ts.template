@@ -62,7 +62,11 @@ const inputClass =
               <label for="password" class="tx-label">Password</label>
               <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" [(ngModel)]="password" [class]="inputClass" />
 
-              <div class="flex justify-end -mt-1 mb-4">
+              <div class="flex items-center justify-between -mt-1 mb-4">
+                <label class="flex items-center gap-2 text-sm text-muted">
+                  <input type="checkbox" name="remember" [(ngModel)]="remember" class="rounded border-line-strong" />
+                  Remember me
+                </label>
                 <a href="/forgot-password" class="text-sm tx-link">Forgot password?</a>
               </div>
 
@@ -74,7 +78,7 @@ const inputClass =
                 {{ submitting() ? 'Logging in…' : 'Log in' }}
               </button>
 
-              <app-passkey-button (signedIn)="goOn()" />
+              <app-passkey-button [remember]="remember()" (signedIn)="goOn()" />
 
               <p class="text-sm text-muted text-center mt-6">
                 Need an account? <a href="/register" class="tx-link">Sign up</a>
@@ -87,8 +91,8 @@ const inputClass =
   `,
 })
 export default class Login {
-  // Until Angular hydrates, the fields are read-only and the button is off:
-  // text typed before would be cleared, and a submit would reload the page.
+  // The button is off until Angular hydrates: a submit before would reload
+  // the page. What was typed by then stays.
   protected readonly hydrated = injectHydrated()
 
   // ?next= from the URL: where the visitor was headed.
@@ -109,6 +113,8 @@ export default class Login {
 
   protected readonly email = signal('')
   protected readonly password = signal('')
+  // Unticked, the sign-in ends when the browser closes.
+  protected readonly remember = signal(false)
   protected readonly error = signal(this.auth.expired() ? 'Your session ended. Log in again.' : '')
   protected readonly submitting = signal(false)
   // The second step, for an account with two-factor sign-in. A link or a
@@ -132,7 +138,7 @@ export default class Login {
     if (this.error()) return
 
     this.submitting.set(true)
-    const result = await this.auth.login(this.email(), this.password())
+    const result = await this.auth.login(this.email(), this.password(), { remember: this.remember() })
     if (result.ok && !result.data.twoFactor) {
       await this.router.replace(nextPath(this.next()))
       return

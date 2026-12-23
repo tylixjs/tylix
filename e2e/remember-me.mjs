@@ -1,9 +1,9 @@
-// "Remember me" on the native login page: ticked, the sign-in outlives the
+// "Remember me" on the login page: ticked, the sign-in outlives the
 // browser; unticked, its cookies end with it.
 //
 //   node e2e/remember-me.mjs <base url> <email:password>
 //
-// Run by frontends.mjs for the .tyx starter, the one with the checkbox.
+// Run by frontends.mjs for every starter.
 import { createReport, launchBrowser } from './lib/browser.mjs'
 
 const [base, account] = process.argv.slice(2)

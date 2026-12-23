@@ -51,6 +51,7 @@ await auth.init()
 auth.subscribe((state) => console.log(state.status, state.user))
 
 await auth.login(email, password)
+await auth.login(email, password, { remember: false }) // ends with the browser
 await auth.register({ name, email, password })
 await auth.logout()
 await auth.forgotPassword(email)

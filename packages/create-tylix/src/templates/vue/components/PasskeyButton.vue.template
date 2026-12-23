@@ -6,9 +6,11 @@ import { passkeysService } from '../services/passkeys'
 // "Sign in with a passkey", for the login page. Only browsers that have
 // passkeys show it; people add one on the dashboard (PasskeyList).
 // @if ts
+const props = defineProps<{ remember: boolean }>()
 const emit = defineEmits<{ 'signed-in': [] }>()
 // @endif
 // @if !ts
+const props = defineProps({ remember: Boolean })
 const emit = defineEmits(['signed-in'])
 // @endif
 
@@ -22,7 +24,7 @@ async function signIn() {
   if (busy.value) return
   busy.value = true
   error.value = ''
-  const result = await passkeysService.signIn()
+  const result = await passkeysService.signIn(props.remember)
   if (result.ok) {
     // The session is in the cookies now: read who it belongs to.
     await reload()

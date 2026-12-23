@@ -28,6 +28,8 @@ const { login, loginWithCode, expired } = useAuth()
 
 const email = ref('')
 const password = ref('')
+// Unticked, the sign-in ends when the browser closes.
+const remember = ref(false)
 const error = ref(expired.value ? 'Your session ended. Log in again.' : '')
 const submitting = ref(false)
 // The second step, for an account with two-factor sign-in. A link or a
@@ -46,7 +48,7 @@ async function submit() {
   if (error.value) return
 
   submitting.value = true
-  const result = await login(email.value, password.value)
+  const result = await login(email.value, password.value, { remember: remember.value })
   if (result.ok && !result.data.twoFactor) {
     await router.replace(nextPath(route.query.next))
     return
@@ -124,7 +126,11 @@ const hydrated = useHydrated()
             <label for="password" class="tx-label">Password</label>
             <input id="password" v-model="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" :class="inputClass" />
 
-            <div class="flex justify-end -mt-1 mb-4">
+            <div class="flex items-center justify-between -mt-1 mb-4">
+              <label class="flex items-center gap-2 text-sm text-muted">
+                <input v-model="remember" type="checkbox" name="remember" class="rounded border-line-strong" />
+                Remember me
+              </label>
               <RouterLink to="/forgot-password" class="text-sm tx-link">Forgot password?</RouterLink>
             </div>
 
@@ -136,7 +142,7 @@ const hydrated = useHydrated()
               {{ submitting ? 'Logging in…' : 'Log in' }}
             </button>
 
-            <PasskeyButton @signed-in="router.replace(nextPath(route.query.next))" />
+            <PasskeyButton :remember="remember" @signed-in="router.replace(nextPath(route.query.next))" />
 
             <p class="text-sm text-muted text-center mt-6">
               Need an account? <RouterLink to="/register" class="tx-link">Sign up</RouterLink>

@@ -138,8 +138,8 @@ const cardClass = 'tx-panel p-5'
   `,
 })
 export default class Dashboard {
-  // Until Angular hydrates, the fields are read-only and the button is off:
-  // text typed before would be cleared, and a submit would reload the page.
+  // The button is off until Angular hydrates: a submit before would reload
+  // the page. What was typed by then stays.
   protected readonly hydrated = injectHydrated()
 
   protected readonly auth = injectAuth()
