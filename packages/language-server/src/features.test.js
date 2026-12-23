@@ -263,6 +263,10 @@ template
     assert.equal(help.activeParameter, 1)
     assert.match(help.signatures[0].label, /save\(id: number, note\?: string\)/)
     assert.equal(argumentAt('if (x', 5), null)
+    // A block whose end isn't typed yet, inside an element.
+    const typing = text.replace(/ {2}\{\{#each[^\n]*/, '  <ul>\n    {{#if posts}}{{#each p in posts}}\n    {{ p. }}\n  </ul>')
+    const dot = typing.indexOf('p. ') + 2
+    assert.deepEqual(service.completions({ ...doc, text: typing }, dot, dot).map((e) => e.name), ['id', 'title'])
   } finally {
     service.dispose()
   }

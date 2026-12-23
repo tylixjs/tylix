@@ -176,6 +176,10 @@ function findInterpEnd(source, from) {
 // to every expression parsed out of the template, so `{{ not a has b }}`
 // follows the same `not` mode as script code.
 //
+// `options.openBlocks` lets the closing tag of an element also end the
+// {{#if}}, {{#each}}... blocks still open in it. Only for the editor, which
+// looks types up in templates that are half typed; elsewhere it's an error.
+//
 // HTML comments (<!-- ... -->) are allowed anywhere a node is allowed
 // and produce no output.
 // Errors leave with `offset` (index into `source`) and, when known,
@@ -326,6 +330,7 @@ class TemplateParser {
 
       if (this.at('</')) {
         this.stopHit = null
+        if (stopMarker !== null && !this.options.openBlocks) throw this.closingTagInBlock(stopMarker)
         if (stopTag === null) return nodes
         this.consumeClosingTag(stopTag)
         return nodes
@@ -413,6 +418,28 @@ class TemplateParser {
     }
     this.stopHit = null
     return nodes
+  }
+
+  // The error for a closing tag met inside a block that is still open.
+  // When the tag closes an element around the block, the block's own end
+  // is what is missing; otherwise the tag is the one too many.
+  closingTagInBlock(stopMarker) {
+    const block = this.open[this.open.length - 1]
+    const opening = this.source.slice(block.pos, block.pos + block.length).replace(/\s+/g, ' ')
+    const label = opening.length > 60 ? `${opening.slice(0, 57)}...` : opening
+    const closing = /^<\/([a-zA-Z][a-zA-Z0-9-]*)?[^>]*>?/.exec(this.source.slice(this.pos, this.pos + 200))
+    if (this.open.some((o) => o.tag && o.tag === closing[1])) {
+      return markAt(
+        new Error(`Unclosed block: ${label} needs a ${stopMarker} before </${closing[1]}>`),
+        block.pos,
+        block.length,
+      )
+    }
+    return markAt(
+      new Error(`Unexpected closing tag ${closing[0]} inside ${label}: nothing in the block opens it`),
+      this.pos,
+      closing[0].length,
+    )
   }
 
   // Always consumes at least one character: when parseNodes lands
@@ -586,9 +613,6 @@ class TemplateParser {
       this.pos = nameEnd + 2
       catchChildren = this.parseNodes(null, '{{/try}}')
     }
-    if (this.stopHit !== '{{/try}}') {
-      throw markAt(new Error('Unclosed {{#try}}: expected {{/try}} before this point'), blockStart, 7)
-    }
     this.open.pop()
     return { type: 'Try', children, errorName, retryName, catchChildren, line }
   }
@@ -621,9 +645,6 @@ class TemplateParser {
     }
     this.open.push({ pos: blockStart, length: this.pos - blockStart })
     const children = this.parseNodes(null, '{{/snippet}}')
-    if (this.stopHit !== '{{/snippet}}') {
-      throw markAt(new Error('Unclosed {{#snippet}}: expected {{/snippet}} before this point'), blockStart, headerStart - blockStart)
-    }
     this.open.pop()
     return { type: 'Snippet', name: m[1], params, children, line }
   }
@@ -685,11 +706,8 @@ class TemplateParser {
       if (section === 'pending') pending = children
       else if (section === 'then') thenChildren = children
       else catchChildren = children
-      if (this.stopHit === '{{/await}}') break
-      if (this.stopHit === null) {
-        // A closing tag (or the end) came first.
-        throw markAt(new Error('Unclosed {{#await}}: expected {{/await}} before this point'), blockStart, headerStart - blockStart)
-      }
+      // null: a closing tag ended it, with the openBlocks option.
+      if (this.stopHit === '{{/await}}' || this.stopHit === null) break
 
       const marker = this.stopHit
       const markerStart = this.pos
@@ -847,7 +865,7 @@ class TemplateParser {
       }
     }
 
-    this.open.push({ pos: elementStart, length: tag.length + 1 })
+    this.open.push({ pos: elementStart, length: tag.length + 1, tag })
     const children = this.parseNodes(tag)
     this.open.pop()
     return { ...ElementNode(tag, attributes, children), line }

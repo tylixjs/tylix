@@ -74,7 +74,8 @@ export function createTypeService() {
       const marked = text.slice(0, from) + MARK + text.slice(to)
       const clean = extractImports(marked).source
       const asPage = kind === 'component' ? clean.replace(/^(\s*)component(\s)/, '$1page     $2') : clean
-      source = virtualPage(asPage, language).source
+      // A block is typed before its end: {{#each post in posts}}{{ post. }}
+      source = virtualPage(asPage, { ...language, openBlocks: true }).source
     } catch {
       return null
     }

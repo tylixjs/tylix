@@ -230,7 +230,9 @@ test('language server: references, rename, quick fixes, signature help, types an
   }
 })
 
-test('language server: formats a file, a range, and says why it can\u2019t', async () => {
+const UNCLOSED = 'page B\n\ntemplate\n  <div>\n    {{#if a}}x\n  </div>\n'
+
+test('language server: formats a file and a range, not one with errors', async () => {
   const dir = makeProject({ 'package.json': '{}', 'tylix.config.js': 'export default {}\n' })
   const client = startClient()
   const options = { tabSize: 2, insertSpaces: true }
@@ -250,8 +252,32 @@ test('language server: formats a file, a range, and says why it can\u2019t', asy
     const some = await client.request('textDocument/rangeFormatting', { textDocument: page, range, options })
     assert.deepEqual(some.map((e) => e.range.start.line), [3])
 
-    const odd = open('B.tyx', 'page B\n\ntemplate\n  <div>\n    {{#if a}}x\n  </div>\n')
+    // An unclosed block is the compiler's error: it is in Problems already.
+    const odd = open('B.tyx', UNCLOSED)
     assert.deepEqual(await client.request('textDocument/formatting', { textDocument: odd, options }), [])
+    const { params } = await client.waitFor((n) => diagnosticsFor(odd.uri)(n) && n.params.diagnostics.length > 0)
+    assert.equal(params.diagnostics[0].message, 'Unclosed block: {{#if a}} needs a {{/if}} before </div>')
+    assert.deepEqual(params.diagnostics[0].range, { start: { line: 4, character: 4 }, end: { line: 4, character: 13 } })
+  } finally {
+    await client.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('language server: says why it can’t format what the app’s older compiler accepts', async () => {
+  const dir = makeProject({
+    'package.json': '{}',
+    'tylix.config.js': 'export default {}\n',
+    'node_modules/@tylix/compiler/package.json': '{ "name": "@tylix/compiler", "type": "module", "main": "index.js" }',
+    'node_modules/@tylix/compiler/index.js': "export const diagnoseTyx = () => ({ kind: 'page', name: 'B', diagnostics: [], warnings: [], symbols: [], imports: [] })\n",
+  })
+  const client = startClient()
+  try {
+    await client.request('initialize', { processId: process.pid, rootUri: pathToFileURL(dir).href, capabilities: {}, initializationOptions: { trusted: true, typecheck: 'never' } })
+    client.notify('initialized', {})
+    const uri = pathToFileURL(path.join(dir, 'app', 'pages', 'B.tyx')).href
+    client.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'tyx', version: 1, text: UNCLOSED } })
+    assert.deepEqual(await client.request('textDocument/formatting', { textDocument: { uri }, options: { tabSize: 2, insertSpaces: true } }), [])
     const said = await client.waitFor((n) => n.method === 'window/showMessageRequest' || n.method === 'window/showMessage')
     assert.match(said.params.message, /B\.tyx was not formatted: line 5: \{\{#if\}\} is still open at <\/div> on line 6\./)
   } finally {

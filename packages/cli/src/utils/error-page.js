@@ -37,8 +37,8 @@ const KNOWN_ISSUES = [
     hint: 'A decimal number written without a leading zero (like <code>.5</code>) lexes as a bare dot. Write <code>0.5</code> instead.',
   },
   {
-    test: /Unclosed block: reached end of template looking for/,
-    hint: 'A <code>{{#if}}</code> or <code>{{#each}}</code> is missing its matching <code>{{/if}}</code> or <code>{{/each}}</code>. Check for a block that was never closed above this point.',
+    test: /Unclosed block:/,
+    hint: 'A block such as <code>{{#if}}</code> or <code>{{#each}}</code> is missing its matching <code>{{/if}}</code> or <code>{{/each}}</code>. It must be closed inside the element it was opened in.',
   },
   {
     test: /Invalid \{\{#each\}\} header/,

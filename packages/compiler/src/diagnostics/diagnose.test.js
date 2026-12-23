@@ -122,6 +122,9 @@ test('{{#if}} and {{#each}} header errors are located', () => {
 test('unclosed tags and blocks point at where they were opened', () => {
   assert.equal(at(first(`page A\n\ntemplate\n  <div>\n    <span>hi</span>\n`)), '4:3')
   assert.equal(at(first(`page A\n\ntemplate\n  <p/>\n  {{#if a}}\n    <p/>\n`)), '5:3')
+  const d = first(`page A\n\ntemplate\n  <div>\n    {{#if a}}\n    <p/>\n  </div>\n`)
+  assert.equal(at(d), '5:5')
+  assert.equal(d.message, 'Unclosed block: {{#if a}} needs a {{/if}} before </div>')
 })
 
 test('a mismatched closing tag is underlined', () => {

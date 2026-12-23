@@ -4,6 +4,15 @@ All Tylix packages share one version number and are released together.
 
 ## Unreleased
 
+### Upgrading
+- **A block that is never closed is now an error.** The compiler let the
+  closing tag of an element also end an `{{#if}}`, `{{#each}}` or `{{#key}}`
+  still open inside it, so `<div>{{#if a}}…</div>` built without its
+  `{{/if}}`. `{{#try}}`, `{{#snippet}}` and `{{#await}}` were already
+  checked. The build, `tylix check` and the editor now all point at the block
+  that was opened. A page that built this way needs the missing tag; right
+  before the element's closing tag, it renders as it did.
+
 ### Editors
 - **`@tylix/language-server` knows types and the whole app.** Members of any
   expression complete with their types, loop variables included. There is

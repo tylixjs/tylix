@@ -465,7 +465,8 @@ export function startServer(connection = createConnection(ProposedFeatures.all))
     const result = formatTyx(text, { tabSize: options.tabSize, insertSpaces: options.insertSpaces, markup: settings.markup })
     if (!result.edits) {
       // The compiler's errors are in the editor already; what only the
-      // formatter minds (a block closed by its parent's tag) is not.
+      // formatter minds is not, such as an unclosed block in an app whose
+      // own compiler is older than that error.
       const name = path.basename(at.doc.file)
       if (result.problem && at.project.diagnoseTyx(text).diagnostics.length === 0) connection.window.showWarningMessage(`${name} was not formatted: ${result.problem}.`)
       else connection.console.log(`[tylix] ${name} was not formatted: ${result.problem ?? 'it has errors'}`)
