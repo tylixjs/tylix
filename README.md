@@ -713,9 +713,11 @@ user. `help()` lists the rest.
 `tylix check` reports every problem in your `.tyx` pages, components,
 layouts and capabilities with its file, line and column, and exits 1 when
 there are any. In TypeScript projects it typechecks too (`--typecheck` /
-`--no-typecheck` to choose). `--format=json` is for scripts, and
+`--no-typecheck` to choose). A template name that nothing declares and a
+component tag no component has are warnings: they show nothing when the
+page runs, and don't fail the check. `--format=json` is for scripts, and
 `--format=github` prints annotations that show up on pull requests.
-`tylix build` runs the same check.
+`tylix build` runs the same check, without those warnings.
 
 ---
 

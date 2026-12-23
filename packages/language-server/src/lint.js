@@ -1,50 +1,6 @@
-// Warnings for what the compiler lets through but can't work when the
-// page runs: a component that doesn't exist (its place stays empty), and a template name that
-// nothing declares. With the quick fixes for them.
-import { JS_GLOBALS, namesIn, snippetNames, tagsIn } from './scan.js'
-
-
-const BUILT_IN_TAGS = new Set(['Portal'])
-
-// On every page and component instance (__tylixExpose in the compiler's
-// renderPageDocument.js), and in event handlers.
-const INSTANCE_NAMES = ['$event', 'event', 'props', 'href', 'router', 'sanitizeHtml', 'trusted', 'can', 'cannot', 'canAny', 'hasRole', 't', 'setLocale', 'getLocale', 'search', 'searchErrors', 'setSearch']
-
-// `known` adds what the project gives: { capabilities, components }, sets
-// of names (components: usable without an import).
-// Returns [{ code, name, start, end, message }].
-export function lintTyx(doc, known) {
-  if (doc.kind !== 'page' && doc.kind !== 'component') return []
-  const { text } = doc
-  const out = []
-
-  const imported = new Set((doc.imports ?? []).flatMap((i) => i.names.map((n) => n.local)))
-  for (const tag of tagsIn(text)) {
-    if (tag.closing || !/^[A-Z]/.test(tag.name) || imported.has(tag.name) || known.components.has(tag.name) || BUILT_IN_TAGS.has(tag.name)) continue
-    out.push({ code: 'unknown-component', name: tag.name, start: tag.start, end: tag.end, message: `No component is called <${tag.name}>: import it, or add app/pages/components/${tag.name}.tyx.` })
-  }
-
-  const names = namesIn(text)
-  const declared = new Set([...INSTANCE_NAMES, ...known.capabilities, ...imported, ...snippetNames(text)])
-  for (const s of doc.symbols ?? []) declared.add(s.name.split('.')[0])
-  // Fields made on the fly: this.timer = …
-  for (const n of names) if (n.path?.length === 1 && n.path[0] === 'this') declared.add(n.name)
-  // Module-level helpers, and names the script imports or destructures.
-  const templateAt = names.find((n) => n.region === 'template')?.start ?? text.length
-  const script = text.slice(0, templateAt)
-  for (const m of script.matchAll(/^\s*(?:export\s+)?(?:async\s+)?(?:const|let|var|function|class|enum)\s+(\{[^}]*\}|\[[^\]]*\]|[\w$]+)/gm)) {
-    for (const n of m[1].match(/[A-Za-z_$][\w$]*/g) ?? []) declared.add(n)
-  }
-  // [id].tyx: the page has `id`.
-  for (const m of doc.file.matchAll(/\[(?:\.\.\.)?([\w$]+)\]/g)) declared.add(m[1])
-
-  for (const n of names) {
-    if (n.region !== 'template' || n.local || n.key || n.path?.length !== 0) continue
-    if (declared.has(n.name) || JS_GLOBALS.has(n.name)) continue
-    out.push({ code: 'unknown-name', name: n.name, start: n.start, end: n.end, message: `Nothing declares "${n.name}": it is undefined in the template.` })
-  }
-  return out
-}
+// The warnings for unknown names and components (in the compiler, shared
+// with `tylix check`), and the quick fixes for them.
+export { lintTyx } from '@tylix/compiler/src/diagnostics/lint.js'
 
 // The edit that imports a component: { start, end, newText } offsets.
 // Into the braces of an import of the same package when there is one, else

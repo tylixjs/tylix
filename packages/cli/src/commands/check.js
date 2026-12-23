@@ -2,7 +2,9 @@
 //
 // Parses (and, in TypeScript projects, typechecks) every .tyx file
 // under app/ -- pages, components, layouts and capabilities -- and
-// reports each problem with its file, line and column. With a compiled
+// reports each problem with its file, line and column. A template name that
+// nothing declares and a component tag no component has are warnings, the
+// same as in the editor: they compile, and show nothing. With a compiled
 // backend (Rust: cargo check, Go: go vet), it runs that on server/ too,
 // unless paths or --no-backend are given. Exits 1 when anything is wrong,
 // so it can gate CI.
@@ -35,6 +37,37 @@ async function walkTyx(target, out = []) {
 
 export { loadApiHelpersForTypecheck }
 
+// What the app's files give a template without declaring it there: its
+// capabilities, the components under app/pages/components, and what any
+// file imports (a component's imports are there for the pages that use it).
+// Read from the whole app, also when only some files are checked.
+async function appNames(baseDir, { componentRegistry, detectTyxKind, extractImports }) {
+  const files = await walkTyx(path.join(baseDir, 'app'))
+  const capabilities = new Set()
+  const components = new Set(componentRegistry(baseDir, files).keys())
+  for (const file of files) {
+    const source = await fs.readFile(file, 'utf-8')
+    const { kind, name } = detectTyxKind(source)
+    if (kind === 'capability') capabilities.add(name)
+    if (kind !== 'page' && kind !== 'component') continue
+    try {
+      for (const i of extractImports(source).imports) for (const n of i.names) components.add(n.local)
+    } catch {
+      // Bad import lines are an error of that file.
+    }
+  }
+  return { capabilities, components }
+}
+
+// lintTyx's warnings in the shape of diagnoseTyx's.
+function nameWarnings(found, source, offsetToPosition) {
+  return found.map(({ code, start, end, message }) => {
+    const from = offsetToPosition(source, start)
+    const to = offsetToPosition(source, end)
+    return { severity: 'warning', origin: 'names', code, message, line: from.line, column: from.column, endLine: to.line, endColumn: to.column, offset: start, length: end - start }
+  })
+}
+
 // Project settings check needs: the compiler switches from tylix.config
 // and whether to typecheck (TypeScript projects do, like `tylix dev`).
 async function projectSettings(baseDir) {
@@ -53,15 +86,18 @@ async function projectSettings(baseDir) {
 
 /**
  * Checks .tyx files and returns
- *   { files: [{ file, kind, diagnostics }], errorCount, checked }
- * without printing anything.
+ *   { files: [{ file, kind, diagnostics, warnings }], errorCount, checked }
+ * without printing anything. `lint: false` leaves out the warnings for
+ * unknown names and components.
  */
 export async function runCheck({
   baseDir = process.cwd(),
   paths = [],
   typecheck,
+  lint = true,
 } = {}) {
-  const { diagnoseTyx } = await import('@tylix/compiler')
+  const compiler = await import('@tylix/compiler')
+  const { diagnoseTyx } = compiler
   const settings = await projectSettings(baseDir)
   const doTypecheck = typecheck ?? settings.language === 'typescript'
   const apiHelpersSource = doTypecheck ? await loadApiHelpersForTypecheck(baseDir) : ''
@@ -82,17 +118,24 @@ export async function runCheck({
   }
   const known = translations ? translations.messages[translations.default] : null
 
+  const names = lint ? await appNames(baseDir, compiler) : null
+
   const results = []
   let errorCount = i18nError ? 1 : 0
   let checked = 0
   for (const file of files) {
     const source = await fs.readFile(file, 'utf-8')
-    const { kind, diagnostics, warnings = [] } = diagnoseTyx(source, {
+    const diagnosed = diagnoseTyx(source, {
       language: settings.compiler,
       typecheck: doTypecheck,
       apiHelpersSource,
     })
+    const { kind, diagnostics, warnings = [] } = diagnosed
     if (kind === 'other') continue
+    if (names && !diagnostics.some((d) => d.origin !== 'typecheck')) {
+      warnings.push(...nameWarnings(compiler.lintTyx({ ...diagnosed, text: source, file }, names), source, compiler.offsetToPosition))
+      warnings.sort((a, b) => a.offset - b.offset)
+    }
     if (known) {
       for (const use of messageKeysUsed(source)) {
         if (use.key in known) continue
@@ -328,12 +371,14 @@ export async function check(args = []) {
     }
     const bad = result.files.filter((f) => f.diagnostics.length > 0).length
     const what = result.typecheck ? 'parsed and typechecked' : 'parsed'
+    const warned = result.files.reduce((n, f) => n + (f.warnings?.length ?? 0), 0)
+    const also = warned ? `, ${warned} warning(s)` : ''
     const tyxProblems = result.errorCount - (result.i18n.error ? 1 : 0) - result.routeErrors.length
     if (tyxProblems === 0) {
-      console.log(`${result.i18n.error ? '\n' : ''}✔ ${result.checked} .tyx file(s) ${what}, no problems.`)
+      console.log(`${result.i18n.error ? '\n' : ''}✔ ${result.checked} .tyx file(s) ${what}, no problems${also}.`)
     } else {
       console.log(
-        `\n${tyxProblems} problem(s) in ${bad} of ${result.checked} .tyx file(s) (${what}).`,
+        `\n${tyxProblems} problem(s) in ${bad} of ${result.checked} .tyx file(s) (${what})${also}.`,
       )
     }
     if (result.i18n.error) console.log(`1 problem in ${LANG_DIR}/.`)

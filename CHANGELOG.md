@@ -21,7 +21,8 @@ All Tylix packages share one version number and are released together.
   code, and API routes complete in `useApi("…")` and `load`.
 - **New warnings in the editor:** a template name nothing declares, and a
   component tag no component has. Both compile and show nothing at run time.
-  `tylix check` doesn't report them yet.
+- **`tylix check` gives the same two warnings**, in all three formats. They
+  don't fail it, and a file with a syntax error only has that error.
 - **Components in `app/pages/components` are found without an import**, as
   the app finds them: go to definition and completion only knew imported ones.
 - **`.tyx` files can be formatted** (VS Code extension 2.8.0, and any editor

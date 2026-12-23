@@ -1,39 +1,8 @@
-// Which file a component tag means. A page can use, without importing it:
-// every .tyx file under app/pages/components by its file name (loadComponents
-// in the CLI), and what those components import. An import in the file
-// itself comes first.
+// Which file a component tag means, and the components of packages.
 import fs from 'node:fs'
 import path from 'node:path'
 
-const pascal = (s) => s.split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join('')
-
-// name -> file. Of files with one name the shallowest has it; when two are
-// equally deep neither does, and each is also there with its folders in
-// front: admin/Card.tyx is AdminCard.
-export function componentRegistry(root, files) {
-  const dir = path.join(root, 'app', 'pages', 'components') + path.sep
-  const groups = new Map()
-  for (const file of files) {
-    if (!file.startsWith(dir) || !file.endsWith('.tyx')) continue
-    const segments = file.slice(dir.length).split(path.sep)
-    const base = segments.pop().replace(/\.tyx$/, '')
-    if (!groups.has(base)) groups.set(base, [])
-    groups.get(base).push({ file, segments })
-  }
-  const out = new Map()
-  for (const [base, group] of groups) {
-    group.sort((a, b) => a.segments.length - b.segments.length || a.file.localeCompare(b.file))
-    if (group.length === 1 || group[1].segments.length > group[0].segments.length) out.set(base, group[0].file)
-  }
-  for (const [base, group] of groups) {
-    if (group.length < 2) continue
-    for (const g of group) {
-      const name = g.segments.map(pascal).join('') + base
-      if (g.segments.length && !out.has(name)) out.set(name, g.file)
-    }
-  }
-  return out
-}
+export { componentRegistry } from '@tylix/compiler/src/diagnostics/lint.js'
 
 // name -> { specifier, file } for the component packages the app depends
 // on (a tylix-components.json at the package's root), such as tylix-icons.

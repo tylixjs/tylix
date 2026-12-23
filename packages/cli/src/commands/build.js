@@ -58,7 +58,7 @@ async function checkConfig(baseDir, language, isProduction) {
 // Returns true if every .tyx file under app/ parsed (and typechecked).
 async function checkTyxFiles(baseDir, typecheck) {
   const { formatDiagnostic } = await import('@tylix/compiler')
-  const result = await runCheck({ baseDir, typecheck })
+  const result = await runCheck({ baseDir, typecheck, lint: false })
   const what = typecheck ? 'Typechecking' : 'Checking'
   console.log(`\n${what} ${result.checked} .tyx file(s)...`)
 

@@ -205,3 +205,36 @@ test('{{@html}} with an unwrapped value is a warning: shown, and check passes', 
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('unknown names and components are warnings: shown, and check passes', async () => {
+  const dir = await project({
+    'app/pages/Index.tyx': 'page Home\n\nstate\n  posts: []\n\ntemplate\n  <div>\n    <Crad />\n    <Card />\n    <IconX />\n    {{#each p in posts}}{{ p.title }}{{ pots }}{{/each}}\n    {{ Auth.user }}\n  </div>\n',
+    'app/pages/Broken.tyx': 'page Broken\n\ntemplate\n  <div>{{#if nope}}\n  </div>\n',
+    'app/pages/components/Card.tyx': 'component Card\n\nimport { IconX } from "tylix-icons"\n\ntemplate\n  <IconX />\n',
+    'app/capabilities/Auth.tyx': 'capability Auth\n\nstate\n  user: null\n',
+  })
+  try {
+    const only = ['app/pages/Index.tyx']
+    const result = await runCheck({ baseDir: dir, paths: only })
+    assert.equal(result.errorCount, 0)
+    // One file, with what the rest of the app gives it.
+    assert.deepEqual(
+      result.files[0].warnings.map((w) => [w.code, w.origin, w.line, w.column, w.endColumn]),
+      [['unknown-component', 'names', 8, 6, 10], ['unknown-name', 'names', 11, 41, 45]],
+    )
+    assert.deepEqual((await runCheck({ baseDir: dir, paths: only, lint: false })).files[0].warnings, [])
+    // A file with a syntax error has only that.
+    const all = await runCheck({ baseDir: dir })
+    const broken = all.files.find((f) => f.file.endsWith('Broken.tyx'))
+    assert.deepEqual([broken.diagnostics.length, broken.warnings.length], [1, 0])
+
+    const cli = (...args) => spawnSync(process.execPath, [CLI, 'check', ...only, ...args], { cwd: dir, encoding: 'utf8' })
+    const pretty = cli()
+    assert.equal(pretty.status, 0, pretty.stdout + pretty.stderr)
+    assert.match(pretty.stdout, /⚠ app\/pages\/Index\.tyx[\s\S]*:8:6 {2}No component is called <Crad>[\s\S]*:11:41 {2}Nothing declares "pots"[\s\S]*no problems, 2 warning\(s\)\./)
+    assert.match(cli('--format=github').stdout, /^::warning file=app\/pages\/Index\.tyx,line=8,col=6,title=tylix names::No component/m)
+    assert.deepEqual(JSON.parse(cli('--format=json').stdout).map((d) => [d.severity, d.code]), [['warning', 'unknown-component'], ['warning', 'unknown-name']])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
