@@ -6,21 +6,43 @@ use sqlx::mysql::{MySqlArguments, MySqlConnectOptions, MySqlPool, MySqlPoolOptio
 use sqlx::{Arguments, Column, Decode, Executor, MySql, Row as _, TypeInfo, ValueRef};
 
 use crate::params::{iso, mysql_datetime};
-use crate::{DbError, Row, RunResult};
+use crate::{DatabaseSettings, DbError, Dialect, Row, RunResult};
 
-pub(crate) fn pool(options: &MySqlConnectOptions, max: u32, read_only: bool) -> MySqlPool {
+/// What every new connection runs first.
+fn session(settings: &DatabaseSettings) -> Vec<String> {
+    let mut session = Vec::new();
+    let timeout = settings.query_timeout;
+    if !timeout.is_zero() {
+        session.push(match settings.dialect {
+            Dialect::Mariadb => format!("SET SESSION max_statement_time = {}", timeout.as_secs_f64()),
+            // MySQL has a limit for SELECT only.
+            _ => format!("SET SESSION max_execution_time = {}", timeout.as_millis()),
+        });
+    }
+    if settings.read_only {
+        session.push("SET SESSION TRANSACTION READ ONLY".into());
+    }
+    session
+}
+
+pub(crate) fn pool(options: &MySqlConnectOptions, settings: &DatabaseSettings) -> MySqlPool {
     // No idle reaping: it needs a background task, and Db::from_env must
     // work before the Tokio runtime starts.
     let mut pool = MySqlPoolOptions::new()
-        .max_connections(max)
+        .max_connections(settings.max_connections)
+        .acquire_timeout(settings.acquire_timeout())
         .min_connections(0)
         .idle_timeout(None)
         .max_lifetime(None);
-    if read_only {
+    let session = session(settings);
+    if !session.is_empty() {
         // A connection whose setup fails is closed, never used.
-        pool = pool.after_connect(|conn, _meta| {
+        pool = pool.after_connect(move |conn, _meta| {
+            let session = session.clone();
             Box::pin(async move {
-                conn.execute("SET SESSION TRANSACTION READ ONLY").await?;
+                for statement in &session {
+                    conn.execute(statement.as_str()).await?;
+                }
                 Ok(())
             })
         });

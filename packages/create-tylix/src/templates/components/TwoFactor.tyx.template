@@ -1,0 +1,176 @@
+component TwoFactor
+
+state
+  status: null
+  step: ""
+  secret: ""
+  qrBox: ""
+  qrPath: ""
+  codes: []
+  value: ""
+  busy: false
+  error: ""
+
+computed
+  label() {
+    switch this.step {
+      case "password" {
+        return "Your password"
+      }
+      case "scan" {
+        return "Code from the app"
+      }
+      default {
+        return "Code from the app, or a recovery code"
+      }
+    }
+  }
+
+  submitLabel() {
+    switch this.step {
+      case "password" {
+        return "Continue"
+      }
+      case "scan" {
+        return "Turn on"
+      }
+      case "renew" {
+        return "Make new codes"
+      }
+      default {
+        return "Turn off"
+      }
+    }
+  }
+
+action
+  go(step) {
+    this.step = step
+    this.value = ""
+    this.error = ""
+  }
+
+  setValue(value) {
+    this.value = value
+  }
+
+  async load() {
+    const result = await useApi("/api/auth/two-factor")
+    if result.ok {
+      this.status = result.data
+    } else {
+      this.error = result.error ?? "Couldn't load your two-factor settings."
+    }
+  }
+
+  // One step on: the password, the app's first code, or a code that proves
+  // it is still you.
+  async submit() {
+    if this.busy or not this.value {
+      return null
+    }
+    this.busy = true
+    this.error = ""
+    try {
+      const { createAuthClient } = await import("/_tylix/auth/client.js")
+      const client = createAuthClient()
+      switch this.step {
+        case "password" {
+          const setup = await client.startTwoFactor(this.value)
+          this.secret = setup.secret
+          this.qrBox = `0 0 ${setup.qr.size} ${setup.qr.size}`
+          this.qrPath = setup.qr.path
+          this.go("scan")
+        }
+        case "scan" {
+          this.codes = await client.confirmTwoFactor(this.value)
+          this.go("codes")
+        }
+        case "renew" {
+          this.codes = await client.newRecoveryCodes(this.value)
+          this.go("codes")
+        }
+        default {
+          await client.disableTwoFactor(this.value)
+          this.go("")
+        }
+      }
+      await this.load()
+    } catch (err) {
+      this.error = err.status ? err.message : "That didn't work. Check your connection and try again."
+    }
+    this.busy = false
+  }
+
+onMount
+  async {
+    await this.load()
+  }
+
+template
+  <section class="mb-12" data-testid="two-factor">
+    <div class="flex items-center justify-between gap-4 mb-5">
+      <div>
+        <h2 class="text-lg font-semibold tracking-tight">Two-factor sign-in</h2>
+        <p class="text-sm text-muted">After your password, a code from an authenticator app.</p>
+      </div>
+{{#if status and step is ""}}
+      <button type="button" onclick="{{ go(status.enabled ? 'off' : 'password') }}" class="tx-btn tx-btn-outline tx-btn-sm shrink-0">
+        {{ status.enabled ? 'Turn off' : 'Turn on' }}
+      </button>
+{{/if}}
+    </div>
+{{#if error}}
+    <p role="alert" class="text-sm text-coral mb-3">{{ error }}</p>
+{{/if}}
+{{#if status and step is ""}}
+{{#if status.enabled}}
+    <p class="text-sm text-muted">
+      On. {{ status.recoveryCodesLeft }} recovery codes left.
+      <button type="button" onclick="{{ go('renew') }}" class="tx-link">Make new codes</button>
+    </p>
+{{#else}}
+    <p class="text-sm text-muted">Off.</p>
+{{/if}}
+{{/if}}
+{{#if step is "codes"}}
+    <div class="tx-panel p-5">
+      <p class="text-sm mb-4">Save these recovery codes. Each one signs you in once, when you don't have your phone. They aren't shown again.</p>
+      <ul class="grid grid-cols-2 gap-2 max-w-xs font-mono text-sm mb-5" data-testid="recovery-codes">
+{{#each code in codes}}
+        <li>{{ code }}</li>
+{{/each}}
+      </ul>
+      <button type="button" onclick="{{ go('') }}" class="tx-btn tx-btn-primary tx-btn-sm">I saved them</button>
+    </div>
+{{/if}}
+{{#if step and step is not "codes"}}
+    <div class="tx-panel p-5">
+{{#if step is "scan"}}
+      <div class="mb-5">
+        <p class="text-sm mb-4">Scan this with your authenticator app, then enter the code it shows.</p>
+        <svg viewBox="{{ qrBox }}" role="img" aria-label="QR code for your authenticator app" class="w-44 h-44 bg-white rounded-lg mb-3">
+          <path d="{{ qrPath }}" fill="#000"></path>
+        </svg>
+        <p class="text-xs text-muted">
+          Can't scan it? Enter this key: <code class="break-all" data-testid="two-factor-secret">{{ secret }}</code>
+        </p>
+      </div>
+{{/if}}
+      <label for="two-factor-value" class="tx-label">{{ label }}</label>
+      <input
+        id="two-factor-value"
+        type="{{ step is 'password' ? 'password' : 'text' }}"
+        autocomplete="{{ step is 'password' ? 'current-password' : 'one-time-code' }}"
+        value="{{ value }}"
+        oninput="{{ setValue(event.target.value) }}"
+        onkeydown="{{ event.key is 'Enter' and submit() }}"
+        class="tx-input max-w-xs"
+      />
+      <div class="flex gap-3">
+        <button type="button" onclick="{{ submit() }}" disabled="{{ busy or not value }}" class="tx-btn tx-btn-primary tx-btn-sm">{{ submitLabel }}</button>
+        <button type="button" onclick="{{ go('') }}" class="tx-btn tx-btn-outline tx-btn-sm">Cancel</button>
+      </div>
+    </div>
+{{/if}}
+  </section>

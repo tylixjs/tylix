@@ -45,6 +45,9 @@ pub struct ServerConfig {
     pub trust_proxy: bool,
     /// `MAX_BODY_BYTES` (default 1 MB).
     pub max_body_bytes: usize,
+    /// `BODY_TIMEOUT_MS` (default 60000): how long a request's body may take
+    /// to arrive; slower ones get a 408.
+    pub body_timeout_ms: u64,
     /// `MAX_HEADER_BYTES` (default 16 KB): request line and headers
     /// together; bigger gets a 431.
     pub max_header_bytes: usize,
@@ -81,6 +84,9 @@ pub struct ServerConfig {
     pub access_log: AccessLog,
     /// `SLOW_REQUEST_MS` (default 1000, 0 turns it off).
     pub slow_request_ms: u64,
+    /// `SLOW_QUERY_MS`: database statements slower than this are logged as
+    /// warnings (default 200, 0 turns it off).
+    pub slow_query_ms: u64,
     /// `PORT` (default 3000).
     pub port: u16,
     /// `AUTO_PORT`: take the next free port (default: outside production).
@@ -178,6 +184,7 @@ impl ServerConfig {
             debug: env.is_true("APP_DEBUG"),
             trust_proxy: env.is_true("TRUST_PROXY"),
             max_body_bytes: number("MAX_BODY_BYTES").map_or(1024 * 1024, |n| n as usize),
+            body_timeout_ms: number("BODY_TIMEOUT_MS").unwrap_or(60_000),
             max_header_bytes: number("MAX_HEADER_BYTES").map_or(16 * 1024, |n| n as usize),
             max_in_flight: number("MAX_IN_FLIGHT").map_or(0, |n| n as usize),
             keep_alive_timeout_ms: number("KEEP_ALIVE_TIMEOUT_MS").unwrap_or(65_000),
@@ -207,6 +214,10 @@ impl ServerConfig {
                 .get("SLOW_REQUEST_MS")
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(1000),
+            slow_query_ms: env
+                .get("SLOW_QUERY_MS")
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(200),
             port: env.get("PORT").and_then(|p| p.trim().parse().ok()).unwrap_or(3000),
             auto_port: match env.get("AUTO_PORT").as_deref() {
                 Some(v) => v == "true",

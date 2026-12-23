@@ -11,7 +11,7 @@ import {
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { Server, startDraining } from '@tylix/core'
+import { Server, flushTraces, startDraining } from '@tylix/core'
 import { createApp } from '../server/createApp.js'
 import { backendDriver } from '../server/backends/index.js'
 
@@ -142,6 +142,7 @@ export async function start({ port, workers } = {}) {
     trustProxy: settings.trustProxy,
     debug: app.config.app.debug,
     maxBodyBytes: settings.maxBodyBytes,
+    bodyTimeoutMs: settings.bodyTimeoutMs,
     keepAliveTimeoutMs: settings.keepAliveTimeoutMs,
     maxHeaderBytes: settings.maxHeaderBytes,
     maxInFlight: settings.maxInFlight,
@@ -193,7 +194,7 @@ export async function start({ port, workers } = {}) {
     startDraining()
 
     const stop = () => {
-      httpServer.close(() => process.exit(0))
+      httpServer.close(() => flushTraces().then(() => process.exit(0)))
       // Keep-alive connections with no request in flight would hold close() open.
       httpServer.closeIdleConnections?.()
 

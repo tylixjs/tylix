@@ -37,16 +37,20 @@ mod mysql;
 mod params;
 mod postgres;
 mod query;
+mod replica;
 mod settings;
 mod sqlite;
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub use error::DbError;
 pub use model::{Model, ModelQuery, Page, PageMeta, eager, ops as model_ops};
 pub use postgres::Listener;
 pub use query::{Direction, Query};
+use replica::Replicas;
 pub use serde_json::{Map, Value};
 pub use settings::{DatabaseSettings, Driver};
 use tylix_core::Env;
@@ -126,6 +130,30 @@ enum Pinned {
 
 type PinSlot = Arc<std::sync::Mutex<Option<Arc<tokio::sync::Mutex<Option<Pinned>>>>>>;
 
+/// One statement the database ran (`onQuery` in `@tylix/orm`): for
+/// slow-query logs and metrics.
+#[derive(Debug)]
+pub struct QueryEvent<'a> {
+    /// The `DATABASE_DRIVER` name (`sqlite`, `mysql`, ...).
+    pub driver: &'static str,
+    pub sql: &'a str,
+    pub duration: Duration,
+    /// The statement failed.
+    pub failed: bool,
+    /// Why, when it did.
+    pub error: Option<&'a str>,
+}
+
+type Listeners = Arc<std::sync::RwLock<Vec<Arc<dyn Fn(&QueryEvent<'_>) + Send + Sync>>>>;
+
+/// The connections a [`Db`] has open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolStats {
+    pub in_use: usize,
+    pub idle: usize,
+    pub max: usize,
+}
+
 /// A connection pool to the app's database. Cheap to clone.
 #[derive(Clone)]
 pub struct Db {
@@ -133,6 +161,10 @@ pub struct Db {
     dialect: Dialect,
     read_only: bool,
     pinned: PinSlot,
+    on_query: Listeners,
+    replicas: Option<Arc<Replicas>>,
+    /// What [`Db::replica`] returned: statements go to `replicas`.
+    from_replicas: bool,
 }
 
 impl std::fmt::Debug for Db {
@@ -207,28 +239,42 @@ impl Db {
 
     /// A database from explicit settings (connects lazily).
     pub fn connect(settings: &DatabaseSettings) -> Result<Self, DbError> {
+        let mut db = Self::connect_one(settings)?;
+        if !settings.replicas.is_empty() {
+            let all = settings.replicas.iter().map(|driver| {
+                Self::connect_one(&DatabaseSettings {
+                    driver: driver.clone(),
+                    read_only: true,
+                    replicas: Vec::new(),
+                    is_replica: true,
+                    ..settings.clone()
+                })
+            });
+            db.replicas = Some(Arc::new(Replicas::new(all.collect::<Result<_, _>>()?)));
+        }
+        Ok(db)
+    }
+
+    fn connect_one(settings: &DatabaseSettings) -> Result<Self, DbError> {
         match &settings.driver {
-            Driver::Sqlite { path } => Self::open_sqlite(path, settings.read_only),
+            Driver::Sqlite { path } => Self::open_sqlite(path, settings.max_connections, settings.read_only),
             Driver::Mysql(options) => Ok(Self {
-                pool: Arc::new(Pool::Mysql(mysql::pool(
-                    options,
-                    settings.max_connections,
-                    settings.read_only,
-                ))),
+                pool: Arc::new(Pool::Mysql(mysql::pool(options, settings))),
                 dialect: settings.dialect,
                 read_only: settings.read_only,
                 pinned: Default::default(),
+                on_query: Default::default(),
+                replicas: None,
+                from_replicas: false,
             }),
             Driver::Postgres(options) => Ok(Self {
-                pool: Arc::new(Pool::Postgres(postgres::pool(
-                    options,
-                    settings.max_connections,
-                    settings.dialect == Dialect::Cockroach,
-                    settings.read_only,
-                ))),
+                pool: Arc::new(Pool::Postgres(postgres::pool(options, settings))),
                 dialect: settings.dialect,
                 read_only: settings.read_only,
                 pinned: Default::default(),
+                on_query: Default::default(),
+                replicas: None,
+                from_replicas: false,
             }),
         }
     }
@@ -276,20 +322,26 @@ impl Db {
             driver,
             max_connections: 5,
             read_only: false,
+            query_timeout: Duration::ZERO,
+            replicas: Vec::new(),
+            is_replica: false,
         })
     }
 
     /// A SQLite database file (created when missing, as Node does).
     pub fn sqlite(path: &Path) -> Result<Self, DbError> {
-        Self::open_sqlite(path, false)
+        Self::open_sqlite(path, 8, false)
     }
 
-    fn open_sqlite(path: &Path, read_only: bool) -> Result<Self, DbError> {
+    fn open_sqlite(path: &Path, max_connections: u32, read_only: bool) -> Result<Self, DbError> {
         Ok(Self {
-            pool: Arc::new(Pool::Sqlite(sqlite::pool(path, read_only)?)),
+            pool: Arc::new(Pool::Sqlite(sqlite::pool(path, max_connections, read_only)?)),
             dialect: Dialect::Sqlite,
             read_only,
             pinned: Default::default(),
+            on_query: Default::default(),
+            replicas: None,
+            from_replicas: false,
         })
     }
 
@@ -311,9 +363,39 @@ impl Db {
         }
     }
 
+    /// The database's read replicas (`DATABASE_REPLICA_HOSTS`), for reads
+    /// that may be a moment behind: a list, a report, a search.
+    ///
+    /// ```ignore
+    /// let posts = db.replica().table("posts").all().await?;
+    /// ```
+    ///
+    /// Each statement goes to the next replica. One that can't be reached
+    /// is skipped for 10 s; with none left, the database itself answers.
+    /// Writes fail. Without replicas, this is the database itself.
+    pub fn replica(&self) -> Self {
+        Self {
+            from_replicas: self.replicas.is_some(),
+            ..self.clone()
+        }
+    }
+
+    // What a replica answered, or None for the database to answer: no
+    // replica is up, or a test pinned its transaction.
+    async fn on_replica<T, F: Future<Output = Result<T, DbError>>>(
+        &self,
+        statement: impl Fn(Db) -> F,
+    ) -> Option<Result<T, DbError>> {
+        let replicas = self.replicas.as_ref().filter(|_| self.from_replicas)?;
+        if self.pin().is_some() {
+            return None;
+        }
+        replicas.ask(statement).await
+    }
+
     /// Opened read-only (`TYLIX_DB_READ_ONLY=1`): every write fails.
     pub fn is_read_only(&self) -> bool {
-        self.read_only
+        self.read_only || self.from_replicas
     }
 
     /// `name` quoted for this database (`"name"`, or `` `name` `` on MySQL).
@@ -325,9 +407,64 @@ impl Db {
         }
     }
 
+    /// Calls `f` after every statement of this database and its clones, with
+    /// its duration (waiting for a connection included). `f` runs on the
+    /// request's task: keep it quick.
+    pub fn on_query(&self, f: impl Fn(&QueryEvent<'_>) + Send + Sync + 'static) {
+        self.on_query
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Arc::new(f));
+    }
+
+    /// The connections open now, for metrics.
+    pub fn pool_stats(&self) -> PoolStats {
+        let (open, idle, max) = match &*self.pool {
+            Pool::Sqlite(p) => (p.size(), p.num_idle(), p.options().get_max_connections()),
+            Pool::Mysql(p) => (p.size(), p.num_idle(), p.options().get_max_connections()),
+            Pool::Postgres(p) => (p.size(), p.num_idle(), p.options().get_max_connections()),
+        };
+        PoolStats {
+            in_use: (open as usize).saturating_sub(idle),
+            idle,
+            max: max as usize,
+        }
+    }
+
+    // Runs a statement, reporting it to the listeners when there are any.
+    async fn timed<T>(&self, sql: &str, statement: impl Future<Output = Result<T, DbError>>) -> Result<T, DbError> {
+        let listeners = self.on_query.read().unwrap_or_else(|p| p.into_inner()).clone();
+        if listeners.is_empty() {
+            return statement.await;
+        }
+        let started = Instant::now();
+        let out = statement.await;
+        let event = QueryEvent {
+            driver: self.dialect.name(),
+            sql,
+            duration: started.elapsed(),
+            failed: out.is_err(),
+            error: out.as_ref().err().map(DbError::message),
+        };
+        for f in &listeners {
+            f(&event);
+        }
+        out
+    }
+
     /// The first row of a query, or `None`. Placeholders are `?` on every
     /// database.
     pub async fn get(&self, sql: &str, params: &[Value]) -> Result<Option<Row>, DbError> {
+        self.timed(sql, async {
+            match self.on_replica(|db| async move { db.get_row(sql, params).await }).await {
+                Some(answer) => answer,
+                None => self.get_row(sql, params).await,
+            }
+        })
+        .await
+    }
+
+    async fn get_row(&self, sql: &str, params: &[Value]) -> Result<Option<Row>, DbError> {
         match &*self.pool {
             Pool::Sqlite(pool) => match self.pin() {
                 Some(pinned) => match pinned.lock().await.as_mut() {
@@ -336,12 +473,25 @@ impl Db {
                 },
                 None => sqlite::get(pool, sql, params).await,
             },
-            _ => Ok(self.all(sql, params).await?.into_iter().next()),
+            _ => Ok(self.all_rows(sql, params).await?.into_iter().next()),
         }
     }
 
     /// Every row of a query.
     pub async fn all(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>, DbError> {
+        self.timed(sql, async {
+            match self
+                .on_replica(|db| async move { db.all_rows(sql, params).await })
+                .await
+            {
+                Some(answer) => answer,
+                None => self.all_rows(sql, params).await,
+            }
+        })
+        .await
+    }
+
+    async fn all_rows(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>, DbError> {
         if let Some(pinned) = self.pin() {
             return match pinned.lock().await.as_mut() {
                 Some(Pinned::Sqlite(tx)) => sqlite::all(&mut **tx, sql, params).await,
@@ -364,6 +514,13 @@ impl Db {
     /// without `RETURNING` gets `RETURNING id`, for
     /// [`RunResult::last_insert_id`] (as the ORM's adapter does).
     pub async fn run(&self, sql: &str, params: &[Value]) -> Result<RunResult, DbError> {
+        if self.from_replicas {
+            return Err(DbError::new("replica() only reads. Write to the database itself."));
+        }
+        self.timed(sql, self.run_statement(sql, params)).await
+    }
+
+    async fn run_statement(&self, sql: &str, params: &[Value]) -> Result<RunResult, DbError> {
         if let Some(pinned) = self.pin() {
             return match pinned.lock().await.as_mut() {
                 Some(Pinned::Sqlite(tx)) => sqlite::run(&mut **tx, sql, params).await,
@@ -453,6 +610,13 @@ impl Db {
 
     /// Closes every connection (waits for the ones in use).
     pub async fn close(&self) {
+        if let Some(replicas) = &self.replicas {
+            replicas.close().await;
+        }
+        self.close_pool().await;
+    }
+
+    async fn close_pool(&self) {
         match &*self.pool {
             Pool::Sqlite(pool) => pool.close().await,
             Pool::Mysql(pool) => pool.close().await,

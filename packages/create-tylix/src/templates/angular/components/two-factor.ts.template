@@ -1,0 +1,159 @@
+import { Component, afterNextRender, signal } from '@angular/core'
+import { FormsModule } from '@angular/forms'
+import { twoFactorService } from '../services/two-factor'
+import type { TwoFactorResult, TwoFactorSetup, TwoFactorStatus } from '../services/two-factor'
+
+type Form = 'password' | 'scan' | 'renew' | 'off'
+
+// What each step asks for.
+const FORMS: Record<Form, { label: string; action: string }> = {
+  password: { label: 'Your password', action: 'Continue' },
+  scan: { label: 'Code from the app', action: 'Turn on' },
+  renew: { label: 'Code from the app, or a recovery code', action: 'Make new codes' },
+  off: { label: 'Code from the app, or a recovery code', action: 'Turn off' },
+}
+
+// Two-factor sign-in for the account: scan a QR code with an authenticator
+// app to turn it on, keep the recovery codes, or turn it off.
+@Component({
+  selector: 'app-two-factor',
+  imports: [FormsModule],
+  template: `
+    <section class="mb-12" data-testid="two-factor">
+      <div class="flex items-center justify-between gap-4 mb-4">
+        <div>
+          <h2 class="text-xl font-semibold tracking-tight">Two-factor sign-in</h2>
+          <p class="text-sm text-muted mt-1">After your password, a code from an authenticator app.</p>
+        </div>
+        @if (status(); as now) {
+          @if (!form() && !codes().length) {
+            <button type="button" class="tx-btn tx-btn-outline tx-btn-sm shrink-0" (click)="go(now.enabled ? 'off' : 'password')">
+              {{ now.enabled ? 'Turn off' : 'Turn on' }}
+            </button>
+          }
+        }
+      </div>
+
+      @if (error()) {
+        <p role="alert" class="text-sm text-coral mb-3">{{ error() }}</p>
+      }
+
+      @if (codes().length) {
+        <div class="tx-panel p-5">
+          <p class="text-sm mb-4">Save these recovery codes. Each one signs you in once, when you don't have your phone. They aren't shown again.</p>
+          <ul class="grid grid-cols-2 gap-2 max-w-xs font-mono text-sm mb-5" data-testid="recovery-codes">
+            @for (code of codes(); track code) {
+              <li>{{ code }}</li>
+            }
+          </ul>
+          <button type="button" class="tx-btn tx-btn-primary tx-btn-sm" (click)="go(null)">I saved them</button>
+        </div>
+      } @else if (form(); as step) {
+        <form class="tx-panel p-5" (ngSubmit)="submit()">
+          @if (step === 'scan' && setup(); as made) {
+            <div class="mb-5">
+              <p class="text-sm mb-4">Scan this with your authenticator app, then enter the code it shows.</p>
+              <svg [attr.viewBox]="'0 0 ' + made.qr.size + ' ' + made.qr.size" role="img" aria-label="QR code for your authenticator app" class="w-44 h-44 bg-white rounded-lg mb-3">
+                <path [attr.d]="made.qr.path" fill="#000" />
+              </svg>
+              <p class="text-xs text-muted">
+                Can't scan it? Enter this key: <code class="break-all" data-testid="two-factor-secret">{{ made.secret }}</code>
+              </p>
+            </div>
+          }
+          <label for="two-factor-value" class="tx-label">{{ forms[step].label }}</label>
+          <input
+            id="two-factor-value"
+            name="value"
+            [type]="step === 'password' ? 'password' : 'text'"
+            [autocomplete]="step === 'password' ? 'current-password' : 'one-time-code'"
+            [(ngModel)]="value"
+            class="tx-input max-w-xs"
+          />
+          <div class="flex gap-3">
+            <button type="submit" [disabled]="busy() || !value()" class="tx-btn tx-btn-primary tx-btn-sm">{{ forms[step].action }}</button>
+            <button type="button" class="tx-btn tx-btn-outline tx-btn-sm" (click)="go(null)">Cancel</button>
+          </div>
+        </form>
+      } @else if (status(); as now) {
+        <p class="text-sm text-muted">
+          @if (now.enabled) {
+            On. {{ now.recoveryCodesLeft }} recovery codes left.
+            <button type="button" class="tx-link" (click)="go('renew')">Make new codes</button>
+          } @else {
+            Off.
+          }
+        </p>
+      }
+    </section>
+  `,
+})
+export class TwoFactor {
+  protected readonly forms = FORMS
+  protected readonly status = signal<TwoFactorStatus | null>(null)
+  protected readonly form = signal<Form | null>(null)
+  protected readonly setup = signal<TwoFactorSetup | null>(null)
+  protected readonly codes = signal<string[]>([])
+  protected readonly value = signal('')
+  protected readonly error = signal('')
+  protected readonly busy = signal(false)
+
+  constructor() {
+    // Browser only: the account's own settings aren't server-rendered.
+    afterNextRender(() => {
+      this.load()
+    })
+  }
+
+  private async load() {
+    const result = await twoFactorService.status()
+    if (result.ok) this.status.set(result.data)
+    else this.error.set(result.error)
+  }
+
+  protected go(next: Form | null) {
+    this.form.set(next)
+    this.codes.set([])
+    this.value.set('')
+    this.error.set('')
+  }
+
+  private async run<T>(call: Promise<TwoFactorResult<T>>, done: (data: T) => void) {
+    this.busy.set(true)
+    this.error.set('')
+    const result = await call
+    this.busy.set(false)
+    if (!result.ok) {
+      this.error.set(result.error)
+      return
+    }
+    done(result.data)
+    this.load()
+  }
+
+  protected submit() {
+    if (this.busy()) return
+    const value = this.value()
+    const showCodes = (made: string[]) => {
+      this.go(null)
+      this.codes.set(made)
+    }
+    switch (this.form()) {
+      case 'password':
+        this.run(twoFactorService.start(value), (made) => {
+          this.setup.set(made)
+          this.go('scan')
+        })
+        break
+      case 'scan':
+        this.run(twoFactorService.confirm(value), showCodes)
+        break
+      case 'renew':
+        this.run(twoFactorService.newRecoveryCodes(value), showCodes)
+        break
+      case 'off':
+        this.run(twoFactorService.disable(value), () => this.go(null))
+        break
+    }
+  }
+}

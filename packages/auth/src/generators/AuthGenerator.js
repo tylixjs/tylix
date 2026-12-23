@@ -92,6 +92,12 @@ export class AuthGenerator {
         { overwrite: true },
       )
 
+      results.twoFactorModel = await writeFile(
+        path.join(baseDir, 'app', 'models', `TwoFactor.${ext}`),
+        await read('two-factor-model'),
+        { overwrite: true },
+      )
+
       results.authEventModel = await writeFile(
         path.join(baseDir, 'app', 'models', `AuthEvent.${ext}`),
         await read('auth-event-model'),
@@ -178,6 +184,8 @@ export class AuthGenerator {
     results.passkeyMigration = await writeMigration('create_passkeys_table', 4000, 'passkey-migration')
 
     results.authEventMigration = await writeMigration('create_auth_events_table', 5000, 'auth-event-migration')
+
+    results.twoFactorMigration = await writeMigration('create_auth_two_factor_table', 6000, 'two-factor-migration')
 
     return results
   }

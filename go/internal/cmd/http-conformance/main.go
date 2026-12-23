@@ -18,6 +18,7 @@ import (
 
 	"go.tylix.dev/env"
 	"go.tylix.dev/ordered"
+	"go.tylix.dev/storage"
 	"go.tylix.dev/tylix"
 )
 
@@ -72,6 +73,18 @@ func main() {
 		tylix.Post(r, "/api/conformance/upload", func(c *tylix.Ctx) (*ordered.Object, error) {
 			return ordered.New("bytes", len(c.RawBody())), nil
 		})
+		// Files (contract/http/uploads.md).
+		tylix.Post(r, "/api/conformance/files", listFiles).Upload(tylix.UploadRules{MaxBytes: 4096, MaxFiles: 2, Types: []string{"image/*", "text/csv", "application/vnd.oasis.opendocument.text"}})
+		tylix.Post(r, "/api/conformance/files/any", listFiles).Upload(tylix.UploadRules{MaxFiles: 1})
+		tylix.Post(r, "/api/conformance/files/store", func(c *tylix.Ctx) (*tylix.StoredFile, error) {
+			c.Status(201)
+			return c.File("file").Store("kept")
+		}).Upload(tylix.UploadRules{})
+		// A guard that lets nobody in: nothing may be read or written.
+		tylix.Post(r, "/api/conformance/files/guarded", listFiles).Upload(tylix.UploadRules{}).Use(func(*tylix.Ctx, tylix.Next) (any, error) {
+			return nil, tylix.JSON(401, ordered.New("error", "Not authenticated."))
+		})
+		tylix.Post(r, "/api/conformance/files/s3", func(c *tylix.Ctx) (*ordered.Object, error) { return storeInS3(c, e) }).Upload(tylix.UploadRules{})
 		tylix.PostJSON(r, "/api/conformance/signup", func(_ *tylix.Ctx, in signup) (signup, error) {
 			return in, nil
 		})
@@ -111,4 +124,44 @@ type signup struct {
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: http-conformance --app <dir> [--pack <file>]")
 	os.Exit(2)
+}
+
+func listFiles(c *tylix.Ctx) (*ordered.Object, error) {
+	files := []any{}
+	for _, f := range c.Files() {
+		files = append(files, ordered.New("field", f.Field, "name", f.Name, "type", f.Type, "size", f.Size, "sha256", f.SHA256))
+	}
+	return ordered.New("body", c.Body(), "files", files), nil
+}
+
+func storeInS3(c *tylix.Ctx, e *env.Env) (*ordered.Object, error) {
+	s3, err := storage.New(".", func(name string) string {
+		if name == "STORAGE_DRIVER" {
+			return "s3"
+		}
+		return e.Get(name)
+	})
+	if err != nil {
+		return nil, err
+	}
+	key, _ := c.Body().(*ordered.Object).String("key")
+	file := c.File("file")
+	url, err := s3.Put(c.Context(), key, storage.File(file.Path), file.Type)
+	if err != nil {
+		return nil, err
+	}
+	signed, err := s3.SignedURL(key, 60)
+	if err != nil {
+		return nil, err
+	}
+	small, err := s3.Put(c.Context(), "b.txt", storage.Bytes([]byte("bytes")), "text/plain")
+	if err != nil {
+		return nil, err
+	}
+	for range 2 {
+		if err := s3.Delete(c.Context(), "b.txt"); err != nil {
+			return nil, err
+		}
+	}
+	return ordered.New("url", url, "signed", signed, "small", small), nil
 }

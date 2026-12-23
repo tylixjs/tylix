@@ -14,6 +14,7 @@ export interface UseAuthResult {
   loading: boolean
   isAuthenticated: boolean
   login: Auth['login']
+  loginWithCode: Auth['loginWithCode']
   register: Auth['register']
   logout: Auth['logout']
   reload: Auth['reload']

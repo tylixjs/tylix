@@ -457,24 +457,26 @@ func authLogin(c *Ctx) (any, error) {
 	if err := st.throttle.Succeed(ctx, st.store, email, c.Info.IP); err != nil {
 		return nil, err
 	}
-	if err := st.runLoginHooks(c, user); err != nil {
-		return nil, err
-	}
 	id := userID(user)
 	// Old-format or weaker hashes are upgraded while we have the password.
 	if auth.NeedsRehash(stored) {
 		if err := updatePassword(ctx, st.db, id, password); err != nil {
 			return nil, err
 		}
+		if fresh, err := findUser(ctx, st.db, id); err != nil {
+			return nil, err
+		} else if fresh != nil {
+			user = fresh
+		}
 	}
 	// "Remember me" unticked: the cookies end with the browser session.
 	persistent := bodyField(c, "remember") != false
-	cookies, err := st.startSession(c, user, "password", persistent)
+	cookies, waiting, err := st.signIn(c, user, "password", persistent)
 	if err != nil {
 		return nil, err
 	}
 	setCookies(c, cookies)
-	return ordered.New("user", safeUser(user)), nil
+	return signedInAnswer(user, waiting), nil
 }
 
 func authRefresh(c *Ctx) (any, error) {

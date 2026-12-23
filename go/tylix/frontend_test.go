@@ -35,7 +35,7 @@ func TestFrontendDocumentAtTheOffsets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(f.Document([]Global{{"A", "1"}, {"B", `{"b":2}`}}))
+	got := string(f.Document("", []Global{{"A", "1"}, {"B", `{"b":2}`}}))
 	want := "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script type=\"application/json\" id=\"tylix-globals\">{\"A\":1,\"B\":{\"b\":2}}</script><script>" + GlobalsScript + "</script>\n  <title>Café</title>\n<link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"ls\"></div>\n  <div id=\"root\"></div>\n</body>\n</html>\n"
 	if got != want {
 		t.Fatalf("document:\n%q\nwant\n%q", got, want)
@@ -44,7 +44,7 @@ func TestFrontendDocumentAtTheOffsets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	html := string(angular.Document(nil))
+	html := string(angular.Document("", nil))
 	if !strings.Contains(html, `<div id="root"><app-root></app-root></div>`) || !strings.Contains(html, "<head lang=\"x\">\n  <title>") {
 		t.Fatalf("angular document: %q", html)
 	}

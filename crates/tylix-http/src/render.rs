@@ -32,6 +32,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot, watch};
 
+use crate::permissions::real;
+
+pub use crate::permissions::RenderPermissions;
+
 /// The protocol version this server speaks.
 pub const RENDER_PROTOCOL_VERSION: u64 = 1;
 /// Where `@tylix/cli` keeps the worker, under `node_modules`.
@@ -83,6 +87,9 @@ pub struct RenderOptions {
     pub ping_every: Duration,
     /// A worker that doesn't answer a ping this fast is replaced (5 s).
     pub ping_timeout: Duration,
+    /// What the workers may read (`TYLIX_RENDER_PERMISSIONS`,
+    /// `TYLIX_RENDER_ALLOW_READ`).
+    pub permissions: RenderPermissions,
 }
 
 /// `TYLIX_RENDER_MAX_RSS`: bytes, or a number with K, M or G (powers of
@@ -150,6 +157,7 @@ impl RenderOptions {
             max_rss,
             ping_every: Duration::from_secs(10),
             ping_timeout: Duration::from_secs(5),
+            permissions: RenderPermissions::from_env(&get),
         }
     }
 
@@ -271,10 +279,16 @@ struct Worker {
 
 impl Worker {
     fn start(opts: &RenderOptions) -> Result<Arc<Self>, String> {
-        let script = opts.script()?;
+        // Their real paths: under Node's permissions a link on the way to
+        // them (a `current` release) can't be followed.
+        let script = real(&opts.script()?);
+        let entry = real(&opts.entry);
+        // The .tyx page worker is sent its pages and reads none.
+        let reads = (opts.worker_path != PAGE_WORKER_PATH).then_some(entry.as_path());
         let mut child = Command::new(&opts.node)
+            .args(opts.permissions.args(&opts.node, &opts.dir, &script, reads))
             .arg(&script)
-            .arg(&opts.entry)
+            .arg(&entry)
             .current_dir(&opts.dir)
             .env_clear()
             .envs(opts.env.iter().map(|(k, v)| (k, v)))
@@ -506,6 +520,13 @@ struct Stats {
     recycled_renders: AtomicU64,
     recycled_rss: AtomicU64,
     unresponsive: AtomicU64,
+}
+
+// A render as a span of the request's trace, with its loads below it.
+fn render_span(url: &str) -> tylix_core::trace::Span {
+    let span = tylix_core::trace::Span::start("render");
+    span.set("url.path", url.split('?').next().unwrap_or(url));
+    span
 }
 
 /// A pool of render workers.
@@ -759,7 +780,9 @@ impl RenderPool {
         let timeout = self.opts.timeout;
         let started = Instant::now();
         let request = json!({ "render": { "url": url, "session": session, "error": error } });
-        let outcome = match tokio::time::timeout(timeout, self.exchange(request, &[], false, load, None)).await {
+        let span = render_span(url);
+        let exchange = span.scope(self.exchange(request, &[], false, load, None));
+        let outcome = match tokio::time::timeout(timeout, exchange).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => RenderOutcome::Failed { error, quiet: false },
             Err(_) => RenderOutcome::Failed {
@@ -770,6 +793,10 @@ impl RenderPool {
                 quiet: false,
             },
         };
+        if let RenderOutcome::Failed { error, quiet: false } = &outcome {
+            span.fail(error);
+        }
+        span.end();
         self.record(&outcome, started.elapsed());
         outcome
     }
@@ -797,7 +824,9 @@ impl RenderPool {
         let request = json!({ "render": {
             "url": url, "origin": origin, "userAgent": user_agent, "language": language, "locale": locale, "stream": parts.is_some()
         } });
-        let outcome = match tokio::time::timeout(timeout, self.exchange(request, document, true, load, parts)).await {
+        let span = render_span(url);
+        let exchange = span.scope(self.exchange(request, document, true, load, parts));
+        let outcome = match tokio::time::timeout(timeout, exchange).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => RenderOutcome::Failed { error, quiet: false },
             Err(_) => RenderOutcome::Failed {
@@ -808,6 +837,10 @@ impl RenderPool {
                 quiet: false,
             },
         };
+        if let RenderOutcome::Failed { error, quiet: false } = &outcome {
+            span.fail(error);
+        }
+        span.end();
         self.record(&outcome, started.elapsed());
         outcome
     }

@@ -36,6 +36,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { selectBackends } from '../lib/backends.mjs'
+import { collector, collectorEnv } from '../lib/collector.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const fixture = path.join(root, 'contract', 'subsystems', 'fixture')
@@ -64,7 +65,7 @@ const ENV = {
   AUTO_PORT: 'false',
   LOG_LEVEL: 'warn',
   WORKERS: '1',
-  METRICS: 'false',
+  METRICS: 'true',
   TZ: 'UTC',
 }
 
@@ -83,12 +84,12 @@ function freePort() {
   })
 }
 
-function post(base, urlPath, body) {
+function post(base, urlPath, body, headers = {}) {
   const url = new URL(base)
   const payload = JSON.stringify(body ?? {})
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { host: url.hostname, port: url.port, method: 'POST', path: urlPath, agent: false, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } },
+      { host: url.hostname, port: url.port, method: 'POST', path: urlPath, agent: false, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload), ...headers } },
       (res) => {
         const chunks = []
         res.on('data', (c) => chunks.push(c))
@@ -209,7 +210,7 @@ function run(cmd, cmdArgs, opts) {
 }
 
 function start(label, cmd, cmdArgs, { cwd, env = {} }) {
-  const child = spawn(cmd, cmdArgs, { cwd, env: { ...process.env, ...ENV, NODE_ENV: 'production', ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(cmd, cmdArgs, { cwd, env: { ...process.env, ...ENV, OTEL_SERVICE_NAME: label, NODE_ENV: 'production', ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
   child.output = ''
   child.stdout.on('data', (d) => (child.output += d))
   child.stderr.on('data', (d) => (child.output += d))
@@ -257,7 +258,7 @@ function client(port, channel) {
 
 // ---- The modules ---------------------------------------------------------------
 
-async function modules({ node, other, nodeChannels, otherChannels, smtp, db, store, seeds, seed }) {
+async function modules({ node, other, nodeChannels, otherChannels, smtp, traces, db, store, seeds, seed }) {
   // The other backend's jobs are <Label>Echo, <Label>Flaky, <Label>Fails
   // (contract/describe/README.md); Node's are NodeEcho, ...
   const P = other.jobPrefix
@@ -352,10 +353,84 @@ async function modules({ node, other, nodeChannels, otherChannels, smtp, db, sto
       eq([row.status, row.attempts, row.error], ['failed', 2, 'gave up'], 'failed for good on attempt 2 of 5')
     })
   }
+  // More jobs than one look at the table reads, on workers that run several
+  // at a time: each runs once.
+  for (const worker of workers) {
+    await step(`queue.backlog-${worker.toLowerCase()}`, async () => {
+      const jobs = []
+      for (let n = 0; n < 30; n++) jobs.push((await dispatch(n % 2 ? node : other, `${worker}Echo`, { backlog: n })).json.id)
+      for (const id of jobs) eq((await finished(id)).status, 'done', `job #${id}`)
+      const ran = (await results(`${worker}Echo`)).map((r) => JSON.parse(r.payload).backlog).filter((n) => n !== undefined)
+      eq(ran.sort((a, b) => a - b), Array.from({ length: 30 }, (_, n) => n), 'each job once')
+    })
+  }
   await step('queue.rows-match', async () => {
     const strip = (row) => ({ ...row, job: row?.job?.replace(byWorker, '*'), available_at: row?.available_at ? '<time>' : null })
     eq(strip(outcomes[`${P}Flaky`]), strip(outcomes.NodeFlaky), 'retried job rows')
     eq(strip(outcomes[`${P}Fails`]), strip(outcomes.NodeFails), 'failed job rows')
+  })
+  for (const server of [node, other]) {
+    await step(`queue.metrics-${server.label}`, async () => {
+      const text = await (await fetch(`${server.base}/metrics`)).text()
+      const value = (series) => Number(text.split('\n').find((line) => line.startsWith(`${series} `))?.split(' ')[1] ?? NaN)
+      check(value(`db_query_duration_seconds_count{driver="${ENV.DATABASE_DRIVER}"}`) > 0, 'statements are timed')
+      check(value('tylix_jobs_pending') >= 0, 'the queue is counted')
+      // Node opens one connection to SQLite, not a pool.
+      if (server !== node || ENV.DATABASE_DRIVER !== 'sqlite') {
+        check(value('db_pool_max') > 0, 'the pool has a size')
+        check(value('db_pool_connections{state="idle"}') + value('db_pool_connections{state="used"}') > 0, 'connections are open')
+      }
+    })
+  }
+  // One trace from the caller through the request, its statement and the job,
+  // whichever backends those are.
+  let traceNumber = 0
+  const traced = async (target, worker, flags) => {
+    const traceId = (++traceNumber).toString(16).padStart(32, 'a')
+    const { id } = (await post(target.base, '/api/dispatch', { job: `${worker}Echo`, payload: { traced: true } }, { traceparent: `00-${traceId}-00f067aa0ba902b7-${flags}` })).json
+    await finished(id)
+    return { id, traceId, spans: () => traces.spans.filter((s) => s.traceId === traceId) }
+  }
+  for (const [a] of sides) {
+    for (const worker of workers) {
+      await step(`queue.traced-${worker.toLowerCase()}-dispatched-on-${a.label}`, async () => {
+        const { id, spans } = await traced(a, worker, '01')
+        const label = `${worker === 'Node' ? 'node' : other.label}-worker`
+        const one = (name) => spans().find((s) => s.name === name)
+        const all = await waitFor('the spans', () => {
+          const all = [one('POST /api/dispatch'), one(`dispatch ${worker}Echo`), one(`job ${worker}Echo`)]
+          return all.every(Boolean) && all.every((parent) => spans().some((s) => s.kind === 3 && s.parentSpanId === parent.spanId) || parent === all[0]) ? all : null
+        }, 5000)
+        const [request, sent, job] = all
+        eq([request.kind, request.parentSpanId, request.service], [2, '00f067aa0ba902b7', a.label], 'the request goes on from the caller')
+        const { 'tylix.request_id': requestId, ...attributes } = request.attributes
+        eq(Object.entries(attributes).sort(), Object.entries({ 'http.request.method': 'POST', 'http.route': '/api/dispatch', 'http.response.status_code': 200, 'url.path': '/api/dispatch' }).sort(), 'the request')
+        check(requestId, 'the request id')
+        eq([sent.kind, sent.parentSpanId, sent.service], [4, request.spanId, a.label], 'the dispatch is in the request')
+        eq([job.kind, job.parentSpanId, job.service], [5, sent.spanId, label], 'the job goes on from the dispatch')
+        eq(
+          Object.entries(job.attributes).sort(),
+          Object.entries({ 'messaging.system': 'tylix', 'messaging.operation.name': 'process', 'messaging.destination.name': `${worker}Echo`, 'messaging.message.id': String(id), 'tylix.job.attempt': 1 }).sort(),
+          'the job',
+        )
+        const insert = spans().find((s) => s.kind === 3 && s.parentSpanId === sent.spanId && s.name === 'INSERT')
+        check(insert?.attributes['db.query.text'].includes('jobs') && !insert.attributes['db.query.text'].includes('traced'), `the statement, without its values: ${JSON.stringify(insert)}`)
+        const system = { sqlite: 'sqlite', mysql: 'mysql', mariadb: 'mariadb', postgres: 'postgresql', cockroach: 'cockroachdb' }[ENV.DATABASE_DRIVER]
+        eq(insert.attributes['db.system.name'], system, 'the database')
+        check(spans().some((s) => s.kind === 3 && s.parentSpanId === job.spanId), 'the job has its statements')
+        for (const s of spans()) check(BigInt(s.endTimeUnixNano) >= BigInt(s.startTimeUnixNano) && Math.abs(Number(BigInt(s.startTimeUnixNano) / 1000000n) - Date.now()) < 60000, `times: ${s.name}`)
+      })
+    }
+    await step(`queue.trace-not-sampled-on-${a.label}`, async () => {
+      const kept = await traced(a, 'Node', '00')
+      await sleep(700)
+      eq(kept.spans(), [], 'a caller that records nothing')
+    })
+  }
+  await step('queue.traces-only-requests-and-jobs', () => {
+    const roots = traces.spans.filter((s) => !s.parentSpanId).map((s) => s.name.split(' ')[0])
+    eq([...new Set(roots)].filter((name) => !['POST', 'GET', 'job'].includes(name)), [], 'a worker looking for jobs is not a trace')
+    check(!traces.spans.some((s) => s.name === 'GET /health' || s.attributes['url.path'] === '/health'), 'health checks are left out')
   })
   await step('queue.delayed', async () => {
     const { id } = (await dispatch(other, 'NodeEcho', { delayed: true }, 2)).json
@@ -579,6 +654,8 @@ async function runWith(driver, store, backend) {
   let db = null
   let drop = async () => {}
   const smtp = smtpServer()
+  const traces = await collector()
+  Object.assign(ENV, collectorEnv(traces.port))
   const label = `node + ${backend.name} on ${driver} + ${store} store`
   try {
     console.log(`Subsystems conformance (contract/subsystems): node + ${backend.name} on ${driver}, store ${store}, app in ${dir}`)
@@ -609,8 +686,8 @@ async function runWith(driver, store, backend) {
     const [nodePort, otherPort, nodeChannelsPort, otherChannelsPort] = [await freePort(), await freePort(), await freePort(), await freePort()]
     const node = { ...start('node', process.execPath, [cli, 'start'], { cwd: dir, env: { PORT: String(nodePort) } }), base: `http://127.0.0.1:${nodePort}` }
     const other = { ...start(name, bin, ['--app', dir], { cwd: dir, env: { PORT: String(otherPort) } }), base: `http://127.0.0.1:${otherPort}`, jobPrefix: backend.label }
-    const nodeWorker = start('node-worker', process.execPath, [cli, 'queue:work', '--only', 'NodeEcho,NodeFlaky,NodeFails', '--poll', '200'], { cwd: dir })
-    const otherWorker = start(`${name}-worker`, bin, ['queue:work', '--app', dir, '--poll', '200'], { cwd: dir })
+    const nodeWorker = start('node-worker', process.execPath, [cli, 'queue:work', '--only', 'NodeEcho,NodeFlaky,NodeFails', '--poll', '200', '--concurrency', '3'], { cwd: dir })
+    const otherWorker = start(`${name}-worker`, bin, ['queue:work', '--app', dir, '--poll', '200', '--concurrency', '3'], { cwd: dir })
     const nodeChannels = { ...start('node-channels', process.execPath, [cli, 'channels:work'], { cwd: dir, env: { CHANNELS_PORT: String(nodeChannelsPort) } }), port: nodeChannelsPort }
     const otherChannels = { ...start(`${name}-channels`, bin, ['channels:work', '--app', dir], { cwd: dir, env: { CHANNELS_PORT: String(otherChannelsPort) } }), port: otherChannelsPort }
     procs.push(node, other, nodeWorker, otherWorker, nodeChannels, otherChannels)
@@ -620,7 +697,7 @@ async function runWith(driver, store, backend) {
     await waitForPort(otherChannels, otherChannelsPort)
 
     const seed = (args) => run(bin, ['db:seed', '--app', dir, ...args], { cwd: dir, env: { ...process.env, ...ENV, NODE_ENV: 'production' } })
-    const result = await modules({ node, other, nodeChannels, otherChannels, smtp, db, store, seeds, seed })
+    const result = await modules({ node, other, nodeChannels, otherChannels, smtp, traces, db, store, seeds, seed })
     console.log(`${result.failed === 0 ? '✔' : '✘'} ${label}: ${result.passed}/${result.passed + result.failed} cache + queue + mail + channels + seeders steps`)
     if (result.failed > 0) ok = false
   } catch (err) {
@@ -631,6 +708,7 @@ async function runWith(driver, store, backend) {
     for (const p of procs) p.child.kill('SIGTERM')
     await sleep(300)
     smtp.server.close()
+    traces.close()
     await drop().catch((err) => console.error(`Could not drop the ${driver} database: ${err.message}`))
     if (!ok) for (const p of procs) if (p.child.output.trim()) console.log(`--- ${p.label} output ---\n${p.child.output.slice(-2500)}`)
     if (flag('--keep')) console.log(`Kept ${dir}`)

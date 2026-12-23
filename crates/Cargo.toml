@@ -5,7 +5,9 @@ resolver = "3"
 members = ["tylix-auth", "tylix-core", "tylix-router", "tylix-pages", "tylix-http", "tylix-db", "tylix-macros", "tylix-mail", "tylix"]
 
 [workspace.package]
-version = "0.1.0"
+# The npm packages' version: scripts/release.mjs and bump.mjs set it here, in
+# the tylix-* dependencies below and in Cargo.lock.
+version = "3.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -26,7 +28,7 @@ unicode-normalization = "0.1"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 zstd = "0.13"
-axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "json", "query", "ws"] }
+axum = { version = "0.8", default-features = false, features = ["matched-path", "http1", "http2", "tokio", "json", "query", "ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs"] }
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["http1", "http2", "server"] }
@@ -49,14 +51,14 @@ regex = "1"
 sha1 = "0.10"
 # Passkey and ID token signatures. Already there through rustls.
 ring = "0.17"
-tylix-core = { path = "tylix-core" }
-tylix-router = { path = "tylix-router" }
-tylix-pages = { path = "tylix-pages" }
-tylix-http = { path = "tylix-http" }
-tylix-auth = { path = "tylix-auth" }
-tylix-db = { path = "tylix-db" }
-tylix-macros = { path = "tylix-macros" }
-tylix-mail = { path = "tylix-mail" }
+tylix-core = { path = "tylix-core", version = "=3.2.0" }
+tylix-router = { path = "tylix-router", version = "=3.2.0" }
+tylix-pages = { path = "tylix-pages", version = "=3.2.0" }
+tylix-http = { path = "tylix-http", version = "=3.2.0" }
+tylix-auth = { path = "tylix-auth", version = "=3.2.0" }
+tylix-db = { path = "tylix-db", version = "=3.2.0" }
+tylix-macros = { path = "tylix-macros", version = "=3.2.0" }
+tylix-mail = { path = "tylix-mail", version = "=3.2.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

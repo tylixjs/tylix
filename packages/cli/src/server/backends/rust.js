@@ -44,6 +44,23 @@ export async function crateName(baseDir) {
   return name
 }
 
+// How far the tylix crates in server/Cargo.toml are from this CLI's version
+// (they are released together): null when they match, or come from a path.
+export async function rustVersionProblem(baseDir, version) {
+  const file = `${rustDir(baseDir)}/Cargo.toml`
+  const text = await fs.readFile(rustManifest(baseDir), 'utf8')
+  const wanted = `tag = "v${version}"`
+  for (const [, name, fields] of text.matchAll(/^\s*(tylix(?:-[a-z]+)?)\s*=\s*\{([^}]*)\}/gm)) {
+    if (!/\bgit\s*=/.test(fields)) continue
+    const tag = /\btag\s*=\s*"v?([^"]+)"/.exec(fields)?.[1]
+    if (tag === version) continue
+    const branch = /\bbranch\s*=\s*"([^"]+)"/.exec(fields)?.[1]
+    const now = tag ? `is at ${tag}` : `follows ${branch ? `the branch ${branch}` : 'the repository'}, so cargo update can bring any change`
+    return `${name} in ${file} ${now}; @tylix/cli is ${version}. Write ${wanted} for each tylix crate there`
+  }
+  return null
+}
+
 // One rustc message (cargo --message-format=json) as the dev error page's
 // diagnostics: [{ file, source, line, column, endLine, endColumn, message,
 // origin: 'rust', rendered }] for its primary span. Paths in the app's
@@ -137,6 +154,8 @@ const rust = {
   firstBuildNote: 'cargo build; the first build takes a while',
 
   dir: rustDir,
+  // Where builds go, in that folder: not watched by `tylix dev`.
+  outputDir: 'target',
   // The file whose presence makes a folder a Rust backend.
   manifest: rustManifest,
   present(baseDir) {
@@ -187,6 +206,8 @@ const rust = {
     const target = process.env.CARGO_TARGET_DIR ? path.resolve(baseDir, process.env.CARGO_TARGET_DIR) : path.join(baseDir, rustDir(baseDir), 'target')
     return path.join(target, release ? 'release' : 'debug', `${await crateName(baseDir)}${exe}`)
   },
+
+  versionProblem: rustVersionProblem,
 
   // `tylix test`: the backend's own tests (extra arguments go to cargo).
   testCommand(baseDir, args = []) {

@@ -79,6 +79,10 @@ subsystems fixture):
   (a leading `(?i)`, `(?s)` or `(?m)` moves to `flags`), or `confirmed`'s
   other field; `message` only when the rule has its own. The CLI writes
   these to `app/types/api.rules.json` for `form … from` in `.tyx` pages.
+- `upload` (optional, per route): the route takes files
+  (`contract/http/uploads.md`), with its rules `{ maxBytes, maxFiles,
+  types }`. The typed client's body is then `FormData`, and `body` types
+  the text fields.
 - Field types follow the same rules on every backend: a required field is
   its type, an optional one is `T | null`; JSON numbers are `number`, any
   JSON is `unknown`; names are the JSON names (after renames).

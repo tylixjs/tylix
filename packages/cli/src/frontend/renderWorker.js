@@ -22,6 +22,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { errorText } from './renderPermissions.js'
 import { errorDocumentUrl, runServerRender, serializeForScript, serverBuildHash } from './serverRender.js'
 
 export const RENDER_PROTOCOL_VERSION = 1
@@ -73,7 +74,7 @@ async function main() {
     ;({ render } = await import(pathToFileURL(path.resolve(entry)).href))
     if (typeof render !== 'function') throw new Error(`${entry} has no render() export.`)
   } catch (err) {
-    process.stdout.write(frame({ ready: false, error: String(err?.stack ?? err) }), () => process.exit(1))
+    process.stdout.write(frame({ ready: false, error: errorText(err) }), () => process.exit(1))
     return
   }
   // `ping: true`: this worker answers pings (older ones aren't pinged).
@@ -102,7 +103,7 @@ async function main() {
     else if (out.rendered) {
       send({ id, done: { status: out.status, html: String(out.html), head: String(out.head), data: serializeForScript(out.data) } })
     } else {
-      send({ id, failed: { error: String(out.error?.stack ?? out.error), quiet: out.quiet } })
+      send({ id, failed: { error: errorText(out.error), quiet: out.quiet } })
     }
   }
 
@@ -115,7 +116,7 @@ async function main() {
     }
     const { id } = header
     if (header.render) {
-      start(id, header.render).catch((err) => send({ id, failed: { error: String(err?.stack ?? err), quiet: false } }))
+      start(id, header.render).catch((err) => send({ id, failed: { error: errorText(err), quiet: false } }))
       return
     }
     const state = renders.get(id)

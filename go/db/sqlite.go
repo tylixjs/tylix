@@ -105,6 +105,11 @@ func (p *sqlitePool) release(c *sqlite3.Conn) {
 	p.free <- c
 }
 
+func (p *sqlitePool) stats() PoolStats {
+	idle := len(p.free)
+	return PoolStats{InUse: max(len(p.slots)-idle, 0), Idle: idle, Max: cap(p.slots)}
+}
+
 func (p *sqlitePool) close() error {
 	p.mu.Lock()
 	p.closed = true

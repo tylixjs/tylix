@@ -1,0 +1,33 @@
+import type { AuthClient, TwoFactorSetup, TwoFactorStatus } from '@tylix/auth/client'
+
+// Two-factor sign-in: a code from an authenticator app after the password.
+// The server side is AuthController's twoFactor methods.
+
+export type { TwoFactorSetup, TwoFactorStatus }
+
+export type TwoFactorResult<T> = { ok: true; data: T; error: '' } | { ok: false; data: null; error: string }
+
+async function attempt<T>(run: (client: AuthClient) => Promise<T>): Promise<TwoFactorResult<T>> {
+  try {
+    const { createAuthClient } = await import('@tylix/auth/client')
+    const client = createAuthClient()
+    try {
+      return { ok: true, data: await run(client), error: '' }
+    } finally {
+      client.close()
+    }
+  } catch (err) {
+    const { status, message } = err as { status?: number; message?: string }
+    return { ok: false, data: null, error: (status && message) || "That didn't work. Check your connection and try again." }
+  }
+}
+
+// Each call resolves to { ok, data, error } and never throws. A code is one
+// from the app; the last two also take a recovery code.
+export const twoFactorService = {
+  status: () => attempt((client) => client.twoFactor()),
+  start: (password: string) => attempt((client) => client.startTwoFactor(password)),
+  confirm: (code: string) => attempt((client) => client.confirmTwoFactor(code)),
+  newRecoveryCodes: (code: string) => attempt((client) => client.newRecoveryCodes(code)),
+  disable: (code: string) => attempt((client) => client.disableTwoFactor(code)),
+}

@@ -8,9 +8,9 @@ const PACKAGE_ROOT = path.resolve(__dirname, '..', '..')
 
 // Imported by the layout, so they are written for every project.
 // No-auth projects get a navbar that doesn't depend on the Auth capability. OAuthButtons,
-// PasskeyButton and PasskeyList are used by the login, register and
+// PasskeyButton, PasskeyList and TwoFactor are used by the login, register and
 // dashboard pages, which exist whenever auth does.
-const LAYOUT_COMPONENTS_AUTH = ['SiteNavbar', 'SiteFooter', 'OAuthButtons', 'PasskeyButton', 'PasskeyList']
+const LAYOUT_COMPONENTS_AUTH = ['SiteNavbar', 'SiteFooter', 'OAuthButtons', 'PasskeyButton', 'PasskeyList', 'TwoFactor']
 const LAYOUT_COMPONENTS_PUBLIC = ['SiteNavbarPublic', 'SiteFooter']
 
 // Landing page sections, written for the Starter template.

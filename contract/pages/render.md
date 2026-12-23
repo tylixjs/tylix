@@ -165,7 +165,11 @@ Limits, per render: 32 API loads (the 33rd and later get `429` with
 | --- | --- | --- |
 | `TYLIX_NODE` | `node` | Node, 22 or newer |
 | `TYLIX_PAGE_SSR_WORKER` | `node_modules/@tylix/cli/src/server/pageRenderWorker.js`, looked for from the app folder up | the worker script |
-| `TYLIX_RENDER_WORKERS`, `TYLIX_RENDER_TIMEOUT_MS`, `TYLIX_RENDER_MAX_RENDERS`, `TYLIX_RENDER_MAX_RSS` | as in `contract/frontend/render.md` | |
+| `TYLIX_RENDER_WORKERS`, `TYLIX_RENDER_TIMEOUT_MS`, `TYLIX_RENDER_MAX_RENDERS`, `TYLIX_RENDER_MAX_RSS`, `TYLIX_RENDER_ALLOW_READ`, `TYLIX_RENDER_PERMISSIONS` | as in `contract/frontend/render.md` | |
+
+The worker runs with the permissions of the hosted-frontend worker
+(`contract/frontend/render.md`, "Permissions"). It is sent its pages, so of
+the app it reads nothing but `node_modules`.
 
 `tylix start` sets `TYLIX_NODE` and `TYLIX_PAGE_SSR_WORKER` for the binary.
 An app has either a hosted frontend or `.tyx` pages, so it runs one pool,

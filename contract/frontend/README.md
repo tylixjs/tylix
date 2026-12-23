@@ -73,7 +73,7 @@ comes from the manifest. The Rust and Go release builds pack
 | `extraHead` | Tags that go before `</head>` (the PWA's), or `""`. |
 | `scriptHashes` | The `'sha256-…'` sources of the inline scripts every document has: the shell's own, the loading screen's, `extraHead`'s and the globals script (below), sorted. They go into the strict Content-Security-Policy (`contract/pages/README.md`, "Content-Security-Policy"). Optional: missing means a build by 3.1 or earlier, for which the strict policy is only reported. |
 | `serverBuild` | With `ssr`: the SHA-256 of `dist/server` (`render.md`), which a render worker must report; else `null`. |
-| `pages` | With `frontend.router: "tylix"`: the app's pages (`app/views/pages`), `{ id, path }` in match order, the paths in the router's syntax (`contract/router`). `null` when the app routes itself. Optional: a missing field is `null`. |
+| `pages` | With `frontend.router: "tylix"`: the app's pages (`app/views/pages`), `{ id, path, links }` in match order, the paths in the router's syntax (`contract/router`). `links` is markup: `<link>` tags for the scripts and styles this page needs besides the ones in the shell. Optional: missing is `""` (a build by 3.2 or earlier, an app with a relative Vite `base`, or a page that needs nothing more). `null` when the app routes itself. Optional: a missing field is `null`. |
 | `strictNotFound` | `router.strictNotFound` from `tylix.config`, only with `pages`: a navigation no page matches gets its document at status `404`. Optional: missing is `false`. |
 | `redirects` | `router.redirects` from `tylix.config`, route IDs already turned into paths: `{ from, to, status }`, matched like `contract/router` redirects. Optional: missing is `[]`. |
 
@@ -149,8 +149,10 @@ For a navigation, in this order:
    fails, times out or has no worker gives the client-rendered document
    at the status it would have with SSR off.
 6. **Inject**, into the shell:
-   - before `</head>`: the render's head (SSR), then `extraHead` followed
-     by `\n` when not empty;
+   - before `</head>`: the `links` of the page that matches the decoded
+     path, then the render's head (SSR), then `extraHead` followed by `\n`
+     when not empty. An error document has no `links`, nor has a URL no
+     page matches;
    - right after `<body ...>` when the page is not server rendered and
      `loadingScreen` is not null: `\n  ` then `loadingScreen`;
    - right after `<head ...>`, the globals as one JSON block, keys in

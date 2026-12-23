@@ -5,6 +5,7 @@ database.sqlite-shm
 .env
 dist/
 storage/logs/*.log
+storage/tmp/
 public/tailwind.css
 .tylix/
 .tylix_tinker_history

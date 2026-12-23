@@ -537,6 +537,54 @@
       "auth": false,
       "permissions": [],
       "source": "rust"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/two-factor",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "rust"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/two-factor",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "rust"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/two-factor/confirm",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "rust"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/two-factor/recovery-codes",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "rust"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/two-factor/disable",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "rust"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/two-factor/challenge",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "rust"
     }
   ]
 }

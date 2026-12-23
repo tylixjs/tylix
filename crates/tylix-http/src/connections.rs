@@ -1,9 +1,10 @@
 //! Accepting and closing connections: what `axum::serve` does, plus the
 //! limits it has no settings for.
 //!
-//! - A client that doesn't finish its request headers, or an idle
-//!   keep-alive connection, is closed after `KEEP_ALIVE_TIMEOUT_MS` (65 s,
-//!   as on Node). Without it a client could hold connections open for free.
+//! - An idle keep-alive connection is closed after `KEEP_ALIVE_TIMEOUT_MS`
+//!   (65 s, as on Node), and one whose client doesn't finish its request
+//!   headers after 10 s, as on Go. Without them a client could hold
+//!   connections open for free. (Bodies: `BODY_TIMEOUT_MS`, in body.rs.)
 //! - `TCP_NODELAY`, as Node and Go set it, so the pieces of a streamed page
 //!   aren't held back.
 //! - On SIGTERM: `/ready` answers 503 at once; after `SHUTDOWN_DELAY_MS` no
@@ -24,6 +25,11 @@ use hyper_util::service::TowerToHyperService;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tower::ServiceExt;
+
+use crate::head_timeout::{HeadTimeout, Phase};
+
+/// For a request's headers, from their first byte.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) struct Timeouts {
     pub(crate) keep_alive: Duration,
@@ -115,9 +121,16 @@ async fn connection(
         }
         _ = stopped.changed() => return,
     }
+    let phase = Phase::default();
+    let (asked, answered) = (phase.clone(), phase.clone());
     let service = router
         .into_service::<Body>()
+        .map_response(move |res: axum::response::Response| {
+            answered.answered(res.status() == axum::http::StatusCode::SWITCHING_PROTOCOLS);
+            res
+        })
         .map_request(move |req: Request<Incoming>| {
+            asked.request(req.version() == axum::http::Version::HTTP_2);
             let mut req = req.map(Body::new);
             req.extensions_mut().insert(ConnectInfo(addr));
             req
@@ -126,8 +139,10 @@ async fn connection(
     builder.http1().timer(TokioTimer::new()).header_read_timeout(keep_alive);
     // HTTP/2 WebSockets use CONNECT.
     builder.http2().timer(TokioTimer::new()).enable_connect_protocol();
-    let mut conn =
-        pin!(builder.serve_connection_with_upgrades(TokioIo::new(stream), TowerToHyperService::new(service)));
+    let mut conn = pin!(builder.serve_connection_with_upgrades(
+        TokioIo::new(HeadTimeout::new(stream, phase, HEAD_TIMEOUT)),
+        TowerToHyperService::new(service)
+    ));
     let mut stopping = false;
     loop {
         tokio::select! {

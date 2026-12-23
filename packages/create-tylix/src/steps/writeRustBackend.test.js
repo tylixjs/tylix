@@ -39,6 +39,26 @@ test('writes server/ with the tylix crates by path from a checkout, and ignores 
   }
 })
 
+test('a published create-tylix takes the crates at its own version', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-rust-'))
+  const cwd = process.cwd()
+  const saved = { TYLIX_LOCAL: process.env.TYLIX_LOCAL, TYLIX_RUST_PATH: process.env.TYLIX_RUST_PATH }
+  process.chdir(dir)
+  for (const key of Object.keys(saved)) delete process.env[key]
+  try {
+    await fs.mkdir('app1')
+    await writeRustBackend({ projectName: 'app1' })
+    const manifest = await fs.readFile(path.join('app1', 'server', 'Cargo.toml'), 'utf8')
+    const { version } = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'))
+    const pins = [...manifest.matchAll(/^(tylix|tylix-pages) = \{ git = "https:\/\/github\.com\/tylixjs\/tylix", tag = "v([^"]+)" \}$/gm)]
+    assert.deepEqual(pins.map((m) => [m[1], m[2]]), [['tylix', version], ['tylix-pages', version]])
+  } finally {
+    process.chdir(cwd)
+    for (const [key, value] of Object.entries(saved)) if (value !== undefined) process.env[key] = value
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('pruneNodeApi removes the Node code and keeps migrations and pages', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-rust-prune-'))
   const cwd = process.cwd()

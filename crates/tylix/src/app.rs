@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tylix_auth::{Keyring, TokenSigner};
-use tylix_core::Env;
+use tylix_core::{Env, metrics};
 use tylix_db::Db;
 use tylix_http::ServerConfig;
 
@@ -152,7 +152,7 @@ impl App {
     /// [`AuthEvent`](crate::auth::AuthEvent)): send your own alerts from it.
     /// It runs before the answer, so work that takes long belongs in a job.
     ///
-    /// ```ignore
+    /// ```text
     /// .on_auth_event(|ctx, event| async move {
     ///     if event.kind == "login.failed" { tracing::warn!("failed sign-in from {}", event.ip); }
     /// })
@@ -244,6 +244,10 @@ impl App {
         let pack = self.http.pack_handle();
         let mut http = self.http;
         let mut router = self.router;
+        let tracing = crate::tracing_export::start(&env).unwrap_or_else(|err| {
+            http = std::mem::take(&mut http).fail(err);
+            false
+        });
         let db = Db::from_env(&env, &self.base_dir).map_err(|e| e.message().to_string());
         let store = match Store::from_env(&env, db.as_ref().ok()) {
             Ok(store) => Some(store),
@@ -297,6 +301,17 @@ impl App {
             r.absorb(router.into_http());
         });
         if let Ok(db) = &db {
+            watch_queries(db, http.config());
+            if tracing {
+                db.on_query(|q| tylix_core::trace::query(q.driver, q.sql, q.duration, q.error));
+            }
+            if http.config().metrics {
+                let db = db.clone();
+                http = http.metrics_source(move || {
+                    let db = db.clone();
+                    async move { set_database_gauges(&db).await }
+                });
+            }
             let db = db.clone();
             http = http.readiness_check("database", move || {
                 let db = db.clone();
@@ -348,6 +363,8 @@ impl App {
                 dir: self.base_dir.clone(),
                 ..Default::default()
             }),
+            base_dir: self.base_dir,
+            storage: std::sync::OnceLock::new(),
         });
         (http.extension(shared.clone()), shared, jobs, channels)
     }
@@ -379,7 +396,7 @@ impl App {
     /// and exits (the Tylix CLI reads it for the typed client).
     ///
     /// `queue:work` runs the queue worker instead (`--poll <ms>`, default
-    /// 2000), `channels:work` the channel server on `CHANNELS_PORT`,
+    /// 2000; `--concurrency <n>`, default 1), `channels:work` the channel server on `CHANNELS_PORT`,
     /// `db:seed` the seeders (`--class <name>` for one) and
     /// `schedule:work` the scheduler.
     pub fn run(self) {
@@ -401,6 +418,7 @@ impl App {
             }
             _ => self.finish().run(),
         }
+        crate::tracing_export::flush();
     }
 
     fn runtime(env: &tylix_core::Env, production: bool) -> tokio::runtime::Runtime {
@@ -421,6 +439,21 @@ impl App {
             .find(|w| w[0] == "--poll")
             .and_then(|w| w[1].parse::<u64>().ok())
             .unwrap_or(2000);
+        let concurrency = match args
+            .iter()
+            .position(|a| a == "--concurrency")
+            .map(|at| args.get(at + 1).map_or("", String::as_str))
+            .or_else(|| args.iter().find_map(|a| a.strip_prefix("--concurrency=")))
+        {
+            None => crate::queue::concurrency_from_env(self.env()),
+            Some(given) => given.parse::<usize>().ok().filter(|n| *n > 0).map_or_else(
+                || {
+                    eprintln!("✘ --concurrency must be a whole number above 0, got {given:?}.");
+                    std::process::exit(1)
+                },
+                |n| n.min(1000),
+            ),
+        };
         let rt = Self::runtime(self.env(), production);
         let result = rt.block_on(async move {
             let (_, shared, jobs, _) = self.build();
@@ -433,7 +466,8 @@ impl App {
                 jobs: Arc::new(jobs),
                 shared,
                 poll: std::time::Duration::from_millis(poll.max(50)),
-                batch: 5,
+                batch: concurrency.max(5) as u64,
+                concurrency,
             }
             .run()
             .await
@@ -565,4 +599,46 @@ fn auth_keyring(env: &Env, production: bool) -> Result<Keyring, String> {
         Keyring::new([secret])
     };
     ring.map_err(|e| e.to_string())
+}
+
+/// `db_query_duration_seconds` (`METRICS=true`) and the slow-query log
+/// (`SLOW_QUERY_MS`), as on Node.
+fn watch_queries(db: &Db, config: &tylix_http::ServerConfig) {
+    let slow = config.slow_query_ms;
+    let duration = config.metrics.then(|| {
+        metrics::histogram(
+            "db_query_duration_seconds",
+            "Database statement duration by driver",
+            &[0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0],
+            &["driver"],
+        )
+    });
+    if slow == 0 && duration.is_none() {
+        return;
+    }
+    db.on_query(move |q| {
+        if let Some(duration) = &duration {
+            duration.observe(q.duration.as_secs_f64(), &[q.driver]);
+        }
+        let ms = q.duration.as_millis() as u64;
+        if slow > 0 && ms > slow && !q.failed {
+            let sql = match q.sql.char_indices().nth(500) {
+                Some((at, _)) => format!("{}…", &q.sql[..at]),
+                None => q.sql.to_string(),
+            };
+            tracing::warn!(driver = q.driver, ms, sql, "Slow query");
+        }
+    });
+}
+
+async fn set_database_gauges(db: &Db) {
+    let pool = db.pool_stats();
+    let connections = metrics::gauge("db_pool_connections", "Open database connections by state", &["state"]);
+    connections.set(pool.in_use as f64, &["used"]);
+    connections.set(pool.idle as f64, &["idle"]);
+    metrics::gauge("db_pool_max", "The most database connections the pool opens", &[]).set(pool.max as f64, &[]);
+    // Without a jobs table there is nothing to report.
+    if let Ok(pending) = db.table("jobs").where_eq("status", "pending").count().await {
+        metrics::gauge("tylix_jobs_pending", "Queued jobs waiting for a worker", &[]).set(pending as f64, &[]);
+    }
 }

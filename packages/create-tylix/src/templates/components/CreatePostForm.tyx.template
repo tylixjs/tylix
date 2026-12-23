@@ -50,26 +50,21 @@ action
     this.error = ""
 
     try {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(reader.result)
-        reader.onerror = () => reject(reader.error)
-        reader.readAsDataURL(file)
-      })
-
-      const result = await postApi("uploads", { data: dataUrl })
+      const form = new FormData()
+      form.append("image", file)
+      const result = await postApi("uploads", form)
 
       if result.ok {
         this.coverImage = result.data.url
       } else if result.status is 401 {
         window.location.href = "/login"
       } else if result.status is 413 {
-        this.error = "The server refused an image this size. Set MAX_BODY_BYTES=4194304 in .env and restart."
+        this.error = "The server refused an image this size."
       } else {
-        this.error = result.error or "Couldn't upload that image."
+        this.error = result.data?.errors?.image?.[0] or result.error or "Couldn't upload that image."
       }
     } catch (err) {
-      this.error = "Couldn't read that image."
+      this.error = "Couldn't upload that image."
     } finally {
       this.uploading = false
     }

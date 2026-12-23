@@ -8,6 +8,7 @@
   import { IconMail, IconServer, IconShieldCheck } from 'tylix-icons/svelte'
   import { useHydrated, useSession } from '@tylix/svelte'
   import PasskeyList from '../components/PasskeyList.svelte'
+  import TwoFactor from '../components/TwoFactor.svelte'
   // @if posts
   import { useMyPosts } from '../providers/posts'
   import PageLoading from '../components/PageLoading.svelte'
@@ -109,6 +110,7 @@
   </div>
 
   <PasskeyList />
+  <TwoFactor />
   <!-- @if posts -->
 
   <section>

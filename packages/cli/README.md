@@ -19,11 +19,12 @@ npm install -D @tylix/cli    # new apps from create-tylix already have it
 | `tylix migrate:rollback [--step=N]` | undo the last batch (or the last N migrations) |
 | `tylix migrate:reset` / `migrate:refresh [--seed]` / `migrate:fresh [--seed]` | undo all; undo and migrate; drop every table and migrate (`--force` in production) |
 | `tylix db:seed` | run `app/seeders` |
-| `tylix queue:work` | run queued jobs, with retries and backoff (stops gracefully on SIGTERM) |
+| `tylix queue:work [--concurrency N]` | run queued jobs, with retries and backoff, N at a time (default `QUEUE_CONCURRENCY` or 1; stops gracefully on SIGTERM) |
 | `tylix queue:failed` / `queue:retry <id\|all>` / `queue:flush` | list, retry, delete failed jobs |
 | `tylix queue:prune [--days N]` | delete finished jobs older than N days (default `queue.keepDoneDays`, 7); the worker also does it hourly |
 | `tylix log:tail [channel] [--level=error]` / `log:clear` | follow or empty the log files |
 | `tylix routes:types [--check]` | write the typed API client (`tylix dev` does it on start) |
+| `tylix api:docs [--out <file>] [--check] [--stdout]` | write `openapi.json`, an OpenAPI 3.1 document of the app's API |
 | `tylix export [--out dir]` | static site: every page and its assets in `dist/static` |
 | `tylix deploy:init <adapter> [--force]` | Docker, Fly, Render, Railway, PM2, Netlify, Vercel, GitHub Pages, Cloudflare Pages |
 | `tylix plugins` | the plugins loaded and what each adds |
@@ -41,6 +42,7 @@ npm install -D @tylix/cli    # new apps from create-tylix already have it
 | `tylix make:model`, `make:controller`, `make:validator`, `make:service`, `make:api` | one piece at a time |
 | `tylix make:queue-retries` | the `available_at` column retries need, for apps made before 2.0 |
 | `tylix make:queue-index` | the `jobs` index the worker's polling needs, for apps made before 2.4 |
+| `tylix make:queue-tracing` | the `jobs` column that ties a job to the request that queued it in traces, for apps made before 3.3 |
 | `tylix make:page Reports [--auth]` | a page and its route, in your frontend's own format |
 | `tylix make:component StatCard` | a component for your frontend |
 | `tylix make:job SendInvoice` | a background job (`dispatch('SendInvoice', ...)`) |

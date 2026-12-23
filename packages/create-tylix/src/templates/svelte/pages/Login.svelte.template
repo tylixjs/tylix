@@ -30,6 +30,10 @@
   let password = $state('')
   let error = $state($session.expired ? 'Your session ended. Log in again.' : '')
   let submitting = $state(false)
+  // The second step, for an account with two-factor sign-in. A link or a
+  // provider that did the first step comes here with ?two_factor=1.
+  let needsCode = $state($search.two_factor !== undefined)
+  let code = $state('')
 
   // The same rules the API checks (app/validators/AuthValidator).
   function validate() {
@@ -43,17 +47,34 @@
 
     submitting = true
     const result = await auth.login(email, password)
-    if (result.ok) {
+    if (result.ok && !result.data.twoFactor) {
       router.replace(nextPath($search.next))
       return
     }
 
     submitting = false
-    if (result.status === 401) error = 'Invalid email or password.'
+    if (result.ok) needsCode = true
+    else if (result.status === 401) error = 'Invalid email or password.'
     else if (result.status === 403) error = result.error ?? 'Please verify your email before logging in.'
     else if (result.status === 429) error = 'Too many attempts. Wait a minute and try again.'
     else if (result.status === 0) error = 'Network error. Check your connection and try again.'
     else error = result.error ?? 'Could not log in. Try again.'
+  }
+
+  async function submitCode() {
+    if (submitting || !code) return
+    error = ''
+    submitting = true
+    const result = await auth.loginWithCode(code)
+    if (result.ok) {
+      router.replace(nextPath($search.next))
+      return
+    }
+    submitting = false
+    code = ''
+    error = result.errors?.code?.[0] ?? result.error ?? 'Could not log in. Try again.'
+    // Ten minutes passed, or the password changed: start over.
+    if (result.status === 400) needsCode = false
   }
 
   // Submitting before hydration would reload the page; see useHydrated.
@@ -81,12 +102,15 @@
       novalidate
       onsubmit={(event) => {
         event.preventDefault()
-        submit()
+        if (needsCode) submitCode()
+        else submit()
       }}
     >
       <div class="w-full max-w-sm">
         <h1 class="text-2xl font-semibold tracking-tight mb-1">Log in</h1>
-        <p class="text-sm text-muted mb-8">Continue to your dashboard.</p>
+        <p class="text-sm text-muted mb-8">
+          {needsCode ? 'Enter the code from your authenticator app, or a recovery code.' : 'Continue to your dashboard.'}
+        </p>
 
         {#if error}
           <div role="alert" aria-live="polite" class="tx-alert tx-alert-error mb-6">
@@ -94,32 +118,42 @@
           </div>
         {/if}
 
-        <OAuthButtons returnTo={nextPath($search.next)} />
+        {#if needsCode}
+          <label for="code" class="tx-label">Code</label>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input id="code" name="code" type="text" autocomplete="one-time-code" autofocus bind:value={code} class={inputClass} />
+          <button type="submit" disabled={submitting || !$hydrated} class="tx-btn tx-btn-primary tx-btn-block">
+            {submitting ? 'Checking…' : 'Continue'}
+          </button>
+          <button type="button" onclick={() => (needsCode = false)} class="text-sm tx-link block mx-auto mt-6">Log in another way</button>
+        {:else}
+          <OAuthButtons returnTo={nextPath($search.next)} />
 
-        <label for="email" class="tx-label">Email</label>
-        <!-- svelte-ignore a11y_autofocus -->
-        <input id="email" name="email" type="email" autocomplete="email" autofocus placeholder="you@example.com" bind:value={email} class={inputClass} />
+          <label for="email" class="tx-label">Email</label>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input id="email" name="email" type="email" autocomplete="email" autofocus placeholder="you@example.com" bind:value={email} class={inputClass} />
 
-        <label for="password" class="tx-label">Password</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" bind:value={password} class={inputClass} />
+          <label for="password" class="tx-label">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" bind:value={password} class={inputClass} />
 
-        <div class="flex justify-end -mt-1 mb-4">
-          <a href="/forgot-password" class="text-sm tx-link">Forgot password?</a>
-        </div>
+          <div class="flex justify-end -mt-1 mb-4">
+            <a href="/forgot-password" class="text-sm tx-link">Forgot password?</a>
+          </div>
 
-        <button
-          type="submit"
-          disabled={submitting || !$hydrated}
-          class="tx-btn tx-btn-primary tx-btn-block"
-        >
-          {submitting ? 'Logging in…' : 'Log in'}
-        </button>
+          <button
+            type="submit"
+            disabled={submitting || !$hydrated}
+            class="tx-btn tx-btn-primary tx-btn-block"
+          >
+            {submitting ? 'Logging in…' : 'Log in'}
+          </button>
 
-        <PasskeyButton onSignedIn={() => router.replace(nextPath($search.next))} />
+          <PasskeyButton onSignedIn={() => router.replace(nextPath($search.next))} />
 
-        <p class="text-sm text-muted text-center mt-6">
-          Need an account? <a href="/register" class="tx-link">Sign up</a>
-        </p>
+          <p class="text-sm text-muted text-center mt-6">
+            Need an account? <a href="/register" class="tx-link">Sign up</a>
+          </p>
+        {/if}
       </div>
     </form>
   </div>

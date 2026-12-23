@@ -26,6 +26,26 @@ Content-Security-Policy (CSP_MODE). JSON and HTML of 1 KB or more are
 compressed (Brotli, else gzip) when the client accepts it, and so is a
 page that streams, piece by piece. `res.html(text)` sends an HTML document.
 
+## File uploads and storage
+
+```js
+import { upload, storage } from '@tylix/core'
+
+router.post('/api/covers', requireAuth(upload({ maxBytes: '2mb', types: ['image/*'] }), secret), async (req, res) => {
+  const cover = req.file('cover')
+  if (!cover) return res.status(422).json({ errors: { cover: ['Choose an image.'] } })
+  res.status(201).json(await cover.store('covers')) // { key, url, size, type }
+})
+
+await storage.delete(key)
+```
+
+Files are written to disk as they arrive. Their type comes from their bytes;
+`cover.name` is only for showing. Text fields are in `req.body`. Put sign-in
+and permission checks before `upload()`: the other way round stops the app at
+startup. Files are stored in `public/uploads`, or in an S3 bucket (R2, MinIO,
+Spaces) with `STORAGE_DRIVER=s3` and `S3_BUCKET`.
+
 ## Logs, metrics and health
 
 ```js
@@ -43,6 +63,9 @@ addReadinessCheck('payments', () => paymentsApi.ping())
   queries slower than `SLOW_QUERY_MS` are logged as warnings.
 - `/health` and `/ready` are always on; `/metrics` (Prometheus format) with
   `METRICS=true`, guarded by `METRICS_TOKEN`.
+- `OTEL_EXPORTER_OTLP_ENDPOINT` sends a trace of each request, its
+  statements and the jobs it queued to an OpenTelemetry collector.
+  `await trace('fetch rates', () => fetchRates())` times work of your own.
 
 ## Log channels
 
@@ -95,7 +118,7 @@ await broadcast('chat', { text: 'Deploy finished' }) // to clients of tylix chan
 ```
 
 Queue workers claim each job atomically, so several workers never run the
-same job.
+same job. `tylix queue:work --concurrency 10` runs ten at a time.
 
 Jobs retry with backoff:
 

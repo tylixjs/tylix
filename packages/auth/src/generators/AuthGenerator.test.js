@@ -35,6 +35,8 @@ test('generates auth models, validator, controller, mail files and migrations', 
       'userObserver',
       'welcomeJob',
       'passkeyModel',
+      'twoFactorModel',
+      'twoFactorMigration',
       'passkeyMigration',
       'authEventModel',
       'authEventMigration',
@@ -90,7 +92,7 @@ test('running make:auth again keeps the existing migrations instead of adding co
     const second = await new AuthGenerator().generate(outputDir)
 
     const migrations = (await fs.readdir(path.join(outputDir, 'database', 'migrations'))).sort()
-    assert.equal(migrations.length, 6, `expected 6 migrations, found: ${migrations.join(', ')}`)
+    assert.equal(migrations.length, 7, `expected 7 migrations, found: ${migrations.join(', ')}`)
     assert.equal(second.userMigration, first.userMigration)
     assert.equal(second.sessionMigration, first.sessionMigration)
     assert.equal(second.passwordResetMigration, first.passwordResetMigration)
@@ -115,6 +117,7 @@ test('a Rust app gets only the auth tables and the mail views', async () => {
       'resetPasswordView',
       'securityNoticeView',
       'sessionMigration',
+      'twoFactorMigration',
       'userMigration',
       'verifyEmailView',
     ])

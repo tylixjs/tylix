@@ -406,6 +406,54 @@
     },
     {
       "method": "GET",
+      "path": "/api/auth/two-factor",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/two-factor",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/two-factor/confirm",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/two-factor/recovery-codes",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/two-factor/disable",
+      "params": [],
+      "auth": true,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/two-factor/challenge",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "go"
+    },
+    {
+      "method": "GET",
       "path": "/api/hello",
       "params": [],
       "auth": false,

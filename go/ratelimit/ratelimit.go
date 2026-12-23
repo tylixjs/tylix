@@ -158,3 +158,32 @@ func (t *LoginThrottle) Succeed(ctx context.Context, s *store.Store, identifier,
 	key, _ := t.pair.slot(pairKey(identifier, ip))
 	return s.Delete(ctx, key)
 }
+
+// Tries limits how often something may be guessed for one account, from
+// wherever the guesses come: createRateLimiter in @tylix/auth, on the same
+// keys. Reset it after a right answer.
+type Tries struct{ limit hashed }
+
+// NewTries allows max tries per window.
+func NewTries(name string, max int64, window time.Duration) *Tries {
+	return &Tries{hashed{name, max, window.Milliseconds()}}
+}
+
+// Take counts a try. last is whether it was the last one allowed for now.
+func (t *Tries) Take(ctx context.Context, s *store.Store, identifier string) (v Verdict, last bool, err error) {
+	key, retry := t.limit.slot(identifier)
+	count, err := s.Increment(ctx, key, 1, time.Duration(t.limit.window)*time.Millisecond)
+	if err != nil {
+		return Verdict{}, false, err
+	}
+	if count > t.limit.max {
+		return Verdict{false, retry}, false, nil
+	}
+	return Verdict{Allowed: true}, count == t.limit.max, nil
+}
+
+// Reset gives the account its tries back.
+func (t *Tries) Reset(ctx context.Context, s *store.Store, identifier string) error {
+	key, _ := t.limit.slot(identifier)
+	return s.Delete(ctx, key)
+}

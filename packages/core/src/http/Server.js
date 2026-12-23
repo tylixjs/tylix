@@ -6,10 +6,13 @@ import { createMaintenanceGate } from './maintenance.js'
 import { DEFAULT_CSP, NOT_READY_WARNING, cspHeaders, effectiveStrict } from './csp.js'
 import { OVERLOADED_MESSAGE, RETRY_AFTER_SECONDS, createOverloadGuard } from './overload.js'
 import { requestContext } from '../observability/context.js'
+import { SPAN_KIND, startSpan, tracingEnabled, withSpan } from '../observability/tracing.js'
 import { logger as defaultLogger } from '../observability/logger.js'
 import { metrics as defaultMetrics } from '../observability/metrics.js'
 import { isDraining } from '../observability/health.js'
 import { readBody } from './parseBody.js'
+import { multipartBoundary } from './multipart.js'
+import { UPLOAD_MARK } from './upload.js'
 import { parseQuery } from './parseQuery.js'
 import { parseCookies } from './parseCookies.js'
 
@@ -135,6 +138,10 @@ function pathOf(url) {
   return queryAt === -1 ? String(url) : String(url).slice(0, queryAt)
 }
 
+function acceptsUpload(route) {
+  return route.routeMiddleware.some((fn) => fn[UPLOAD_MARK])
+}
+
 // HTTP/1.1: a request has a body only when it says so with
 // Content-Length or Transfer-Encoding.
 function hasBody(req) {
@@ -151,6 +158,27 @@ const QUIET_PATHS = new Set(['/health', '/ready', '/metrics'])
 function requestIdOf(req) {
   const given = req.headers['x-request-id']
   return typeof given === 'string' && REQUEST_ID.test(given) ? given : randomUUID()
+}
+
+// The request as a span, part of the caller's trace when it sent a
+// `traceparent`. Ends with the response, also one the client left early.
+function startRequestSpan(req, res, { requestId, path }) {
+  const span = startSpan(req.method, {
+    kind: SPAN_KIND.server,
+    parent: req.headers.traceparent,
+    attributes: { 'http.request.method': req.method, 'url.path': path, 'tylix.request_id': requestId },
+  })
+  res.on('close', () => {
+    const route = req.route?.pattern
+    if (route) {
+      span.name = `${req.method} ${route}`
+      span.attributes['http.route'] = route
+    }
+    span.attributes['http.response.status_code'] = res.statusCode
+    if (res.statusCode >= 500) span.error = `HTTP ${res.statusCode}`
+    span.end()
+  })
+  return span
 }
 
 // HTTP and process metrics, defined once per registry.
@@ -237,6 +265,7 @@ export class Server {
       trustProxy,
       debug,
       maxBodyBytes,
+      bodyTimeoutMs,
       keepAliveTimeoutMs,
       maxHeaderBytes,
       maxInFlight,
@@ -301,6 +330,9 @@ export class Server {
     this.maxBodyBytes =
       maxBodyBytes ??
       (Number(process.env.MAX_BODY_BYTES) || DEFAULT_MAX_BODY_BYTES)
+
+    // How long a request's body may take to arrive (BODY_TIMEOUT_MS).
+    this.bodyTimeoutMs = bodyTimeoutMs ?? (numberFrom(process.env.BODY_TIMEOUT_MS, 0) || 60_000)
 
     // Idle keep-alive connections close after this. Defaults to the
     // KEEP_ALIVE_TIMEOUT_MS env var, then 65 s.
@@ -391,7 +423,9 @@ export class Server {
     // metrics in; off by default.
     this.metrics = metrics === true ? defaultMetrics : metrics || null
     this.httpMetrics = this.metrics ? httpMetrics(this.metrics) : null
+    this.metrics?.gauge('http_requests_in_flight', 'Requests being answered', () => this.inFlight)
     this.metrics?.gauge('http_requests_shed', 'Requests answered 503 because the server was overloaded', () => this.overload.shed)
+    this.inFlight = 0
     // Compress JSON and HTML responses of at least this many bytes, and
     // streamed pages whatever their size (false: never).
     this.compressMinBytes = compression === false ? 0 : (compression?.minBytes ?? 1024)
@@ -410,16 +444,27 @@ export class Server {
     function onFinish() {
       server.finishRequest(this.req, this, this.startedAt)
     }
+    function onClose() {
+      server.inFlight--
+    }
     return (req, res) => {
       res.startedAt = performance.now()
       const requestId = requestIdOf(req)
       req.id = requestId
       res.setHeader('X-Request-Id', requestId)
       res.on('finish', onFinish)
+      if (server.metrics) {
+        server.inFlight++
+        res.on('close', onClose)
+      }
       res.compressMinBytes = this.compressMinBytes
       // Everything the request awaits runs inside its context, so logs
       // anywhere below carry its id.
-      return requestContext.run({ requestId, method: req.method, path: pathOf(req.url) }, run, this, req, res)
+      const context = { requestId, method: req.method, path: pathOf(req.url) }
+      if (tracingEnabled() && !QUIET_PATHS.has(context.path)) {
+        return withSpan(startRequestSpan(req, res, context), () => requestContext.run(context, run, this, req, res))
+      }
+      return requestContext.run(context, run, this, req, res)
     }
   }
 
@@ -591,21 +636,31 @@ export class Server {
       req.body = {}
       return match.handler(req, res)
     }
+    // upload() reads it, once the route's guards let the request through.
+    // One that is never read ends with the connection.
+    if (acceptsUpload(match.route) && multipartBoundary(req.headers['content-type']) !== null) {
+      req.rawBody = ''
+      req.body = {}
+      req[UPLOAD_MARK] = { maxFieldBytes: this.maxBodyBytes, bodyLimit, timeoutMs: this.bodyTimeoutMs, keepAlive: res.shouldKeepAlive }
+      // Not a header: a removed Connection header is never sent again.
+      res.shouldKeepAlive = false
+      return match.handler(req, res)
+    }
     return this.dispatchWithBody(req, res, match, bodyLimit ?? this.maxBodyBytes)
   }
 
   async dispatchWithBody(req, res, match, maxBytes) {
     try {
-      const { raw, body } = await readBody(req, { maxBytes })
+      const { raw, body } = await readBody(req, { maxBytes, timeoutMs: this.bodyTimeoutMs })
       // The exact text the client sent. Webhook signatures are computed
       // over these bytes, so they must not be re-serialised from req.body.
       req.rawBody = raw
       req.body = body
     } catch (err) {
       const status = err.status ?? 400
-      // After an oversized upload, don't reuse the connection: the rest of
+      // After an oversized or slow body, don't reuse the connection: the rest of
       // the body may still be on the wire.
-      if (status === 413) res.setHeader('Connection', 'close')
+      if (status === 413 || status === 408) res.setHeader('Connection', 'close')
       res.status(status).json({ error: err.message })
       return
     }

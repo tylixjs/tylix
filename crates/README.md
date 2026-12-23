@@ -26,6 +26,14 @@ npx tylix build    # pages, then one release binary with them inside
 npx tylix start    # runs that binary
 ```
 
+`server/Cargo.toml` takes the crates at the tag of the CLI's version. They are
+released together, so when you update `@tylix/cli`, update the tag too
+(`tylix doctor` compares them):
+
+```toml
+tylix = { git = "https://github.com/tylixjs/tylix", tag = "v3.3.0" }
+```
+
 ```rust
 use tylix::prelude::*;
 
@@ -41,8 +49,43 @@ pub fn routes(r: &mut Router) {
 }
 ```
 
-Not in Rust yet: hosted frontends (React, Vue, ...) and permission rules
-written in JavaScript. See the status notes in the RFC.
+Not in Rust yet: permission rules written in JavaScript. See the status notes
+in the RFC.
+
+### File uploads
+
+```rust
+r.post("/api/covers", store).auth().upload(
+    UploadRules::new().max_bytes(2 << 20).max_files(1).types(["image/png", "image/jpeg"]),
+);
+
+async fn store(ctx: Ctx, upload: Upload) -> Result<Json<StoredFile>, Error> {
+    let cover = upload.file("cover").ok_or_else(|| Error::validation([("cover", "Choose an image.")]))?;
+    Ok(Json(cover.store(&ctx, "covers").await?)) // { key, url, size, type }
+}
+```
+
+Files are written to disk as they arrive, after the route's guards passed, and
+their type comes from their bytes. They are stored in `public/uploads`, or in a
+bucket with `STORAGE_DRIVER=s3` and `S3_BUCKET`; `ctx.storage()?` is the storage
+itself (`put`, `delete`, `url`, `signed_url`). Limits, answers and settings:
+`contract/http/uploads.md`.
+
+### Database, queue, metrics and tracing
+
+- `DATABASE_REPLICA_HOSTS=db2,db3:5433` and `ctx.db()?.replica()` read from a
+  replica, which may be a moment behind. `DATABASE_QUERY_TIMEOUT_MS` makes the
+  database stop a slow statement (MySQL: `SELECT` only), and queries slower
+  than `SLOW_QUERY_MS` are logged.
+- Statements are prepared, so a PgBouncer in transaction mode must be 1.21 or
+  newer.
+- `tylix queue:work --concurrency 10` or `QUEUE_CONCURRENCY` runs several jobs
+  side by side.
+- `METRICS=true` turns on `/metrics` (`METRICS_TOKEN` guards it), with the names
+  Node uses. Your own: `tylix::core::metrics::counter(name, help, &["plan"]).inc(&["pro"])`.
+- `OTEL_EXPORTER_OTLP_ENDPOINT` sends a trace of each request, its statements
+  and the jobs it queued to an OpenTelemetry collector. Time your own work with
+  `tylix::trace::span("fetch rates", fetch_rates()).await`.
 
 ## Working on it
 

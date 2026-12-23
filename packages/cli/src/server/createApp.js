@@ -26,7 +26,7 @@ import { locateCompileError } from './locateError.js'
 import { createDevLocator } from './devLocate.js'
 import { renderStatusPage, wantsHtml } from '../utils/status-page.js'
 import { backendDriver } from './backends/index.js'
-import { createBackendSupervisor } from './backends/compiled.js'
+import { createBackendSupervisor, leaveFiles } from './backends/compiled.js'
 import { createRouteRecorder } from './routeRecorder.js'
 import { normalizeRouteRules } from '@tylix/router/rules'
 import { localePrefixSettings, matchLocalized } from '@tylix/router/locales'
@@ -386,6 +386,14 @@ async function registerAuthRoutes(router, baseDir, authConfig, mailConfig, appUr
     router.delete('/api/auth/passkeys/:id', guarded('removePasskey'))
     router.post('/api/auth/passkey/options', (req, res) => controller.passkeyLoginOptions(req, res))
     router.post('/api/auth/passkey/login', (req, res) => controller.passkeyLogin(req, res))
+  }
+  if (has('twoFactorChallenge') && has('twoFactorSetup')) {
+    router.get('/api/auth/two-factor', guarded('twoFactorStatus'))
+    router.post('/api/auth/two-factor', guarded('twoFactorSetup'))
+    router.post('/api/auth/two-factor/confirm', guarded('twoFactorConfirm'))
+    router.post('/api/auth/two-factor/recovery-codes', guarded('twoFactorRecoveryCodes'))
+    router.post('/api/auth/two-factor/disable', guarded('twoFactorDisable'))
+    router.post('/api/auth/two-factor/challenge', (req, res) => controller.twoFactorChallenge(req, res))
   }
 
   return true
@@ -1265,7 +1273,7 @@ export async function createApp(
     // Other /api/ requests reach the binary through notFoundHandler.
     recorder.setSource(apiDriver.name)
     for (const route of backend.routes) {
-      recorded[route.method.toLowerCase()]?.(route.pattern, (req, res) => backend.forward(req, res, { body: req.rawBody, renderStatusPage }))
+      recorded[route.method.toLowerCase()]?.(route.pattern, leaveFiles, (req, res) => backend.forward(req, res, { body: req.rawBody, renderStatusPage }))
     }
   } else {
     recorder.setSource('routes')

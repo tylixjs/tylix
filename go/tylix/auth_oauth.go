@@ -480,13 +480,16 @@ func authOAuthCallback(c *Ctx) (any, error) {
 	if user == nil {
 		return backToLogin(c, failure, clear)
 	}
-	if err := st.runLoginHooks(c, user); err != nil {
-		st.log.Warn("[auth] " + p.Name + " sign-in refused by OnLogin: " + err.Error())
+	cookies, waiting, err := st.signIn(c, user, p.ID, true)
+	if refused := (*signInRefused)(nil); errors.As(err, &refused) {
+		st.log.Warn("[auth] " + p.Name + " sign-in refused by OnLogin: " + refused.Error())
 		return backToLogin(c, "signin_refused", clear)
 	}
-	cookies, err := st.startSession(c, user, p.ID, true)
 	if err != nil {
 		return nil, err
+	}
+	if waiting {
+		returnTo = askForCode(returnTo)
 	}
 	return oauthRedirect(c, returnTo, append(clear, cookies...))
 }

@@ -109,6 +109,34 @@ function poolMaxFromEnv() {
   return n
 }
 
+// DATABASE_QUERY_TIMEOUT_MS: the database stops a statement that runs
+// longer (0, the default: no limit).
+function queryTimeoutFromEnv() {
+  const raw = env('DATABASE_QUERY_TIMEOUT_MS')
+  if (raw === undefined || raw === '') return undefined
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(`DATABASE_QUERY_TIMEOUT_MS must be a whole number, 0 or more, got ${JSON.stringify(raw)}.`)
+  }
+  return n
+}
+
+// DATABASE_REPLICA_HOSTS ("db2,db3:5433"): the read replicas replica()
+// reads from, as [{ host, port }].
+function replicasFromEnv() {
+  const entries = (env('DATABASE_REPLICA_HOSTS') ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  if (entries.length === 0) return undefined
+  return entries.map((entry) => {
+    // An IPv6 address without a port has colons of its own.
+    const [, host, port] = /^(\[[^\]]+\]|[^:]+)(?::(.*))?$/.exec(entry) ?? [null, entry]
+    const n = port === undefined ? undefined : Number(port)
+    if (n !== undefined && !(Number.isInteger(n) && n > 0 && n <= 65535)) {
+      throw new Error(`DATABASE_REPLICA_HOSTS has a bad port: ${JSON.stringify(entry)}.`)
+    }
+    return defined({ host: host.replace(/^\[|\]$/g, ''), port: n })
+  })
+}
+
 // TYLIX_DB_READ_ONLY=1: every connection this process opens refuses writes
 // (`tylix tinker --read-only`). The Rust and Go servers read it too.
 function readOnlyFromEnv() {
@@ -117,6 +145,8 @@ function readOnlyFromEnv() {
 
 function databaseFromEnv(driver) {
   const poolMax = driver === 'sqlite' ? undefined : poolMaxFromEnv()
+  const queryTimeoutMs = queryTimeoutFromEnv()
+  const replicas = replicasFromEnv()
   switch (driver) {
     case 'sqlite':
       return defined({ filename: env('DATABASE_FILENAME') })
@@ -134,6 +164,8 @@ function databaseFromEnv(driver) {
         database: env('DATABASE_NAME'),
         ssl: toBoolean(env('DATABASE_SSL')),
         poolMax,
+        queryTimeoutMs,
+        replicas,
       })
     case 'mysql':
     case 'mariadb':
@@ -149,6 +181,8 @@ function databaseFromEnv(driver) {
         sslCa: env('DATABASE_SSL_CA'),
         allowPublicKeyRetrieval: toBoolean(env('DATABASE_ALLOW_PUBLIC_KEY_RETRIEVAL')),
         poolMax,
+        queryTimeoutMs,
+        replicas,
       })
     case 'mongodb':
       return defined({

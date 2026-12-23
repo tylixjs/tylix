@@ -17,6 +17,7 @@
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import { errorText } from '../frontend/renderPermissions.js'
 
 export const PAGE_RENDER_PROTOCOL_VERSION = 1
 const MAX_HEADER = 64 * 1024 * 1024
@@ -68,7 +69,7 @@ async function main() {
     ;({ renderPageOnServer } = await import('@tylix/compiler'))
     build = compilerVersion()
   } catch (err) {
-    process.stdout.write(frame({ ready: false, error: String(err?.stack ?? err) }), () => process.exit(1))
+    process.stdout.write(frame({ ready: false, error: errorText(err) }), () => process.exit(1))
     return
   }
   send({ ready: true, version: PAGE_RENDER_PROTOCOL_VERSION, build, ping: true })
@@ -134,7 +135,7 @@ async function main() {
     if (state.cancelled) return
     if (out.rendered) send({ id, done: { status: 200, html: out.rest ?? out.html } })
     else {
-      const failed = { error: String(out.error?.stack ?? out.error), quiet: Boolean(out.quiet) }
+      const failed = { error: errorText(out.error), quiet: Boolean(out.quiet) }
       // A `required` load answered 4xx/5xx, before any part: the backend
       // answers with the app's error page for it (contract/pages/render.md).
       if (out.status) Object.assign(failed, { status: out.status, message: out.message ?? '' })
@@ -149,7 +150,7 @@ async function main() {
     }
     const { id } = header
     if (header.render) {
-      start(id, header.render, body).catch((err) => send({ id, failed: { error: String(err?.stack ?? err), quiet: false } }))
+      start(id, header.render, body).catch((err) => send({ id, failed: { error: errorText(err), quiet: false } }))
       return
     }
     const state = renders.get(id)

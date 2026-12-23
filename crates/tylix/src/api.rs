@@ -255,6 +255,7 @@ impl<T: TsType> ApiArg for Body<T> {
 impl ApiArg for Ctx {}
 impl ApiArg for RequestInfo {}
 impl ApiArg for RawBody {}
+impl ApiArg for crate::Upload {}
 impl ApiArg for HeaderMap {}
 impl ApiArg for Method {}
 impl ApiArg for Uri {}
@@ -343,6 +344,8 @@ pub struct RouteDoc {
     pub signature: Signature,
     /// The permission `.permission()` requires.
     pub permission: Option<String>,
+    /// What `.upload()` accepts.
+    pub upload: Option<Value>,
 }
 
 /// A route waiting for its guards (`.auth()`, `.permission()`), turned
@@ -352,6 +355,7 @@ pub(crate) struct Pending {
     route: axum::routing::MethodRouter,
     auth: bool,
     permissions: Vec<String>,
+    upload: Option<crate::UploadRules>,
 }
 
 /// The app's routes, written as in Node (`/posts/:id`), each describing
@@ -421,6 +425,16 @@ impl<'r> Route<'r> {
         self
     }
 
+    /// Takes files (`multipart/form-data`): the handler gets them as an
+    /// [`crate::Upload`], and the text fields as its body. They are read
+    /// once the route's guards let the request through: `.auth()`, or an
+    /// [`AuthUser`] argument, counts as one.
+    pub fn upload(self, rules: crate::UploadRules) -> Self {
+        self.router.docs[self.index].upload = Some(rules.describe());
+        self.router.pending[self.index].upload = Some(rules);
+        self
+    }
+
     route_method!(get);
     route_method!(post);
     route_method!(put);
@@ -441,12 +455,14 @@ macro_rules! method {
                 pattern: path.to_string(),
                 signature,
                 permission: None,
+                upload: None,
             });
             self.pending.push(Pending {
                 path: path.to_string(),
                 route: axum::routing::$axum(handler),
                 auth: false,
                 permissions: Vec::new(),
+                upload: None,
             });
             let index = self.pending.len() - 1;
             Route { router: self, index }
@@ -467,17 +483,29 @@ impl Router {
 
     /// The routes as the HTTP server takes them, guards applied.
     pub(crate) fn into_http(mut self) -> tylix_http::Router {
-        for p in self.pending.drain(..) {
+        for (p, doc) in self.pending.drain(..).zip(&self.docs) {
             let mut route = p.route;
             // Layers wrap outward: the auth check runs first, then the
-            // permission check, then the handler.
+            // permission check, then the files are read, then the handler
+            // runs.
+            let mut auth = p.auth;
+            if let Some(rules) = p.upload {
+                let rules = std::sync::Arc::new(rules);
+                route = route.route_layer(axum::middleware::from_fn(move |req, next| {
+                    crate::upload::read_upload(req, next, rules.clone())
+                }));
+                auth |= doc.signature.auth;
+                if let Ok(method) = doc.method.parse() {
+                    self.http.reads_multipart(method, &p.path);
+                }
+            }
             for permission in p.permissions.into_iter().rev() {
                 let permission: std::sync::Arc<str> = permission.into();
                 route = route.route_layer(axum::middleware::from_fn(move |req, next| {
                     crate::auth::require_permission(req, next, permission.clone())
                 }));
             }
-            if p.auth {
+            if auth {
                 route = route.route_layer(axum::middleware::from_fn(crate::auth::require_auth));
             }
             self.http.route(&p.path, route);
@@ -502,6 +530,7 @@ impl Router {
                 ..Signature::default()
             },
             permission: None,
+            upload: None,
         });
     }
 
@@ -526,6 +555,9 @@ impl Router {
                 });
                 if let Some(rules) = &d.signature.validation {
                     route["validation"] = rules.clone();
+                }
+                if let Some(rules) = &d.upload {
+                    route["upload"] = rules.clone();
                 }
                 route
             })

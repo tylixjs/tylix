@@ -26,6 +26,19 @@ export async function render({ url, session, load, error }) {
   if (url === '/pid') return { html: String(process.pid), data: {} }
   if (url === '/hang') for (;;) {}
   if (url === '/outside') return { html: JSON.stringify(await load('/elsewhere')), data: {} }
+  if (url === '/sandbox') {
+    const fs = await import('node:fs')
+    const { spawnSync } = await import('node:child_process')
+    const code = (fn) => { try { fn(); return 'allowed' } catch (err) { return err.code } }
+    return { html: [
+      code(() => fs.readFileSync(new URL('../../.env', import.meta.url))),
+      code(() => fs.readFileSync('/proc/' + process.ppid + '/environ')),
+      code(() => fs.writeFileSync(new URL('./x', import.meta.url), '')),
+      code(() => spawnSync('node', ['--version'])),
+      code(() => fs.readFileSync(new URL('../../content/a.md', import.meta.url))),
+    ].join(' '), data: {} }
+  }
+  if (url === '/env') (await import('node:fs')).readFileSync(new URL('../../.env', import.meta.url))
   if (error) return { html: 'error ' + error.status, data: {} }
   const [a, b] = await Promise.all([load('/api/a'), load('/api/b?x=1')])
   return { html: '<p>' + a.data.n + b.data.n + '</p>', head: '<title>t</title>', status: 201,
@@ -57,6 +70,14 @@ func testRenderPoolWith(t *testing.T, build string, tweak func(*renderOptions)) 
 	if err := os.WriteFile(filepath.Join(dir, "dist", "server", "entry-server.js"), []byte(testEntry), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	for name, text := range map[string]string{".env": "APP_KEY=secret", "content/a.md": "# A"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	opts := newRenderOptions(dir, build, func(k string) string {
 		switch k {
 		case "TYLIX_SSR_WORKER":
@@ -72,7 +93,7 @@ func testRenderPoolWith(t *testing.T, build string, tweak func(*renderOptions)) 
 	return p
 }
 
-func testLoad(url string) (int, []byte) {
+func testLoad(_ context.Context, url string) (int, []byte) {
 	switch url {
 	case "/api/a":
 		return 200, []byte(`{"n":1}`)
@@ -109,6 +130,32 @@ func TestRenderPoolRendersWithLoads(t *testing.T) {
 	}
 }
 
+// Page code can't read the app's files, write, or start a process, unless
+// the settings say so.
+func TestRenderPoolPermissions(t *testing.T) {
+	ctx := context.Background()
+	const no = "ERR_ACCESS_DENIED"
+	pages := func(p renderPermissions) *renderPool {
+		return testRenderPoolWith(t, "", func(o *renderOptions) { o.timeout, o.permissions = 10*time.Second, p })
+	}
+	p := pages(renderPermissions{})
+	if major, minor := nodeVersion(p.opts.node); major < 22 || major == 22 && minor < 13 {
+		t.Skip("this Node has no permission model")
+	}
+	if out := p.render(ctx, "/sandbox", nil, nil, testLoad); out.html != strings.Join([]string{no, no, no, no, no}, " ") {
+		t.Fatalf("limited: %+v", out)
+	}
+	if out := p.render(ctx, "/env", nil, nil, testLoad); out.page || !strings.Contains(out.err, "TYLIX_RENDER_ALLOW_READ") {
+		t.Fatalf("the error names the setting: %+v", out)
+	}
+	if out := pages(renderPermissions{allowRead: []string{"content"}}).render(ctx, "/sandbox", nil, nil, testLoad); out.html != strings.Join([]string{no, no, no, no, "allowed"}, " ") {
+		t.Fatalf("content readable: %+v", out)
+	}
+	if out := pages(renderPermissions{off: true}).render(ctx, "/sandbox", nil, nil, testLoad); !strings.HasPrefix(out.html, "allowed ") || !strings.HasSuffix(out.html, " allowed allowed allowed") {
+		t.Fatalf("off: %+v", out)
+	}
+}
+
 func TestRenderPoolFallsBack(t *testing.T) {
 	p := testRenderPool(t, "", 10*time.Second)
 	p.opts.timeout = 300 * time.Millisecond
@@ -140,8 +187,8 @@ func TestRenderedDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(f.RenderedDocument([]Global{{"SSR", "true"}}, "<p>hi</p>", "<style>x</style>"))
-	want := "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script type=\"application/json\" id=\"tylix-globals\">{\"SSR\":true}</script><script>" + GlobalsScript + "</script>\n  <title>Café</title>\n<style>x</style><link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"root\"><p>hi</p></div>\n</body>\n</html>\n"
+	got := string(f.RenderedDocument("<link>", []Global{{"SSR", "true"}}, "<p>hi</p>", "<style>x</style>"))
+	want := "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script type=\"application/json\" id=\"tylix-globals\">{\"SSR\":true}</script><script>" + GlobalsScript + "</script>\n  <title>Café</title>\n<link><style>x</style><link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"root\"><p>hi</p></div>\n</body>\n</html>\n"
 	if got != want {
 		t.Fatalf("rendered document:\n%q\nwant\n%q", got, want)
 	}

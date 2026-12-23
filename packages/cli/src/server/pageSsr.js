@@ -20,7 +20,7 @@
 // the plain document after the head. A page with `required` loads sends
 // nothing before they are in: when one answers 4xx/5xx, the page's answer
 // is that status and the app's error page, as abort(status, message).
-import { HttpError, createResponseEncoder, responseEncoding } from '@tylix/core'
+import { HttpError, createResponseEncoder, responseEncoding, trace } from '@tylix/core'
 import { createInProcessRequest } from '../frontend/session.js'
 import { cachedPage, pageCacheFor, pageCacheHeaders, pageCacheName, watchedLoads } from './pageCache.js'
 
@@ -90,6 +90,10 @@ export function endPage(res, html) {
   res.end(html)
 }
 
+// The render as a span of the request's trace, with its loads below it.
+const render = (renderPageOnServer, options) =>
+  trace('render', () => renderPageOnServer(options), { 'url.path': String(options.url).split('?')[0] })
+
 // serverRender(req, html, { renderPageOnServer, readAsset, write }) -> the
 // document, or once write(piece) was called, what follows the pieces.
 export function createPageSsr(router, { production = false, timeoutMs = renderTimeoutMs() } = {}) {
@@ -122,7 +126,7 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
   // { page, loads } from the render's payload, or null when the render
   // gave none (it failed, or a required load answered an error).
   async function navigationData(req, html, target, { renderPageOnServer, readAsset }) {
-    const result = await renderPageOnServer({
+    const result = await render(renderPageOnServer, {
       html,
       url: target,
       origin: originOf(req),
@@ -147,7 +151,7 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
           write(text)
         }
       : null
-    const result = await renderPageOnServer({
+    const result = await render(renderPageOnServer, {
       html,
       url: req.url,
       origin: originOf(req),
@@ -191,7 +195,7 @@ export function createPageSsr(router, { production = false, timeoutMs = renderTi
     // was answered), so it takes nothing from it.
     const loads = watchedLoads(loaderFor({ secure: req.secure }))
     return cachedPage(rule, name, async () => {
-      const result = await renderPageOnServer({
+      const result = await render(renderPageOnServer, {
         html: source,
         url,
         origin,

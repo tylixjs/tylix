@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tylix_http::render::{LoadFuture, RenderOptions, RenderOutcome, RenderPool};
+use tylix_http::render::{LoadFuture, RenderOptions, RenderOutcome, RenderPermissions, RenderPool};
 
 const ENTRY: &str = r#"
 export async function render({ url, session, load, error }) {
@@ -15,6 +15,19 @@ export async function render({ url, session, load, error }) {
   if (url === '/slow') return new Promise(() => {})
   if (url === '/pid') return { html: String(process.pid), data: {} }
   if (url === '/hang') for (;;) {}
+  if (url === '/sandbox') {
+    const fs = await import('node:fs')
+    const { spawnSync } = await import('node:child_process')
+    const code = (fn) => { try { fn(); return 'allowed' } catch (err) { return err.code } }
+    return { html: [
+      code(() => fs.readFileSync(new URL('../../.env', import.meta.url))),
+      code(() => fs.readFileSync('/proc/' + process.ppid + '/environ')),
+      code(() => fs.writeFileSync(new URL('./x', import.meta.url), '')),
+      code(() => spawnSync('node', ['--version'])),
+      code(() => fs.readFileSync(new URL('../../content/a.md', import.meta.url))),
+    ].join(' '), data: {} }
+  }
+  if (url === '/env') (await import('node:fs')).readFileSync(new URL('../../.env', import.meta.url))
   if (error) return { html: 'error ' + error.status, data: {} }
   const [a, b] = await Promise.all([load('/api/a'), load('/api/b?x=1')])
   return { html: '<p>' + a.data.n + b.data.n + '</p>', head: '<title>t</title>', status: 201,
@@ -40,6 +53,9 @@ fn pool_with(build: Option<&str>, tweak: impl FnOnce(&mut RenderOptions)) -> Opt
     let dir = tempdir::Dir::new();
     std::fs::create_dir_all(dir.0.join("dist/server")).unwrap();
     std::fs::write(dir.0.join("dist/server/entry-server.js"), ENTRY).unwrap();
+    std::fs::create_dir_all(dir.0.join("content")).unwrap();
+    std::fs::write(dir.0.join("content/a.md"), "# A").unwrap();
+    std::fs::write(dir.0.join(".env"), "APP_KEY=secret").unwrap();
     let mut opts = RenderOptions::new(&dir.0, build.map(String::from), |key| match key {
         "TYLIX_SSR_WORKER" => Some(worker.clone()),
         "TYLIX_RENDER_WORKERS" => Some("2".into()),
@@ -112,6 +128,49 @@ async fn renders_with_loads_redirects_and_failures() {
         RenderOutcome::Page { html, .. } => assert_eq!(html, "error 403"),
         other => panic!("error render: {other:?}"),
     }
+}
+
+// Page code can't read the app's files, write, or start a process, unless
+// the settings say so.
+#[tokio::test(flavor = "multi_thread")]
+async fn limits_what_page_code_touches() {
+    const NO: &str = "ERR_ACCESS_DENIED";
+    let pages = |permissions: RenderPermissions| {
+        pool_with(None, |opts| {
+            opts.timeout = Duration::from_secs(10);
+            opts.permissions = permissions;
+        })
+    };
+    let html = |out: RenderOutcome| match out {
+        RenderOutcome::Page { html, .. } => html,
+        other => panic!("{other:?}"),
+    };
+    let Some((pool, _dir)) = pages(RenderPermissions::default()) else {
+        return;
+    };
+    let out = html(pool.render("/sandbox", Value::Null, None, &load).await);
+    assert_eq!(out, [NO; 5].join(" "));
+    match pool.render("/env", Value::Null, None, &load).await {
+        RenderOutcome::Failed { error, .. } => assert!(error.contains("TYLIX_RENDER_ALLOW_READ"), "{error}"),
+        other => panic!("reads .env: {other:?}"),
+    }
+    let (pool, _dir) = pages(RenderPermissions {
+        allow_read: vec!["content".into()],
+        ..Default::default()
+    })
+    .unwrap();
+    let out = html(pool.render("/sandbox", Value::Null, None, &load).await);
+    assert_eq!(out, [NO, NO, NO, NO, "allowed"].join(" "));
+    let (pool, _dir) = pages(RenderPermissions {
+        off: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let out = html(pool.render("/sandbox", Value::Null, None, &load).await);
+    assert!(
+        out.starts_with("allowed ") && out.ends_with(" allowed allowed allowed"),
+        "{out}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

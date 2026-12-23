@@ -10,7 +10,7 @@
 import { ConnectionManager, Model, belongsTo, hasMany, tableColumns, tableForeignKeys } from '@tylix/orm'
 
 // Tables Tylix keeps for itself: reachable with db.all().
-const INTERNAL = new Set(['migrations', 'jobs', 'cache', 'mail_logs', 'auth_sessions', 'auth_events', 'refresh_tokens', 'password_resets', 'passkeys', 'oauth_accounts', 'role_has_permissions', 'role_inherits', 'model_has_roles', 'model_has_permissions'])
+const INTERNAL = new Set(['migrations', 'jobs', 'cache', 'mail_logs', 'auth_sessions', 'auth_events', 'auth_two_factor', 'refresh_tokens', 'password_resets', 'passkeys', 'oauth_accounts', 'role_has_permissions', 'role_inherits', 'model_has_roles', 'model_has_permissions'])
 
 const IRREGULAR = { people: 'person', children: 'child', men: 'man', women: 'woman', mice: 'mouse' }
 

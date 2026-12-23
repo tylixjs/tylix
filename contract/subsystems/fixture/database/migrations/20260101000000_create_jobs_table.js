@@ -7,6 +7,7 @@ export const up = async (schema) => {
     table.integer('attempts')
     table.text('error')
     table.datetime('available_at')
+    table.string('traceparent')
     table.timestamps()
     table.index(['status', 'available_at'])
   })

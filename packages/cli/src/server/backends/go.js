@@ -113,6 +113,8 @@ const go = {
   firstBuildNote: 'go build; the first build downloads the modules',
 
   dir: () => GO_DIR,
+  // Where builds go, in that folder: not watched by `tylix dev`.
+  outputDir: GO_BIN_DIR,
   manifest: goManifest,
   present(baseDir) {
     return existsSync(goManifest(baseDir))

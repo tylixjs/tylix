@@ -21,6 +21,8 @@
 //                       every starter): a URL no page has is a 404 with or
 //                       without SSR (router.strictNotFound), router.redirects
 //                       answer before the document
+//   frontend.links      the page's own scripts and styles are linked in its
+//                       document, and nowhere else
 //   frontend.session    __TYLIX_SESSION__ from the backend's own /api/me
 //   frontend.errors     error statuses on navigations render the document
 //                       with __TYLIX_ERROR__
@@ -216,6 +218,23 @@ function documentResponse(r, ctx, { session, error = null, status = 200, cacheCo
   for (const name of ['x-content-type-options', 'x-frame-options', 'referrer-policy']) check(r.headers[name], `${name} is set`)
 }
 
+// The document links the files of page `id` right before the render's head,
+// and no other page's; with `id` null it links no page's files.
+function linksOf(r, ctx, id) {
+  const { pages } = JSON.parse(fs.readFileSync(path.join(ctx.appDir, '.tylix', 'frontend', 'manifest.json'), 'utf8'))
+  const own = id === null ? '' : pages.find((page) => page.id === id)?.links
+  check(own !== undefined, `the manifest has page "${id}" with links`)
+  if (id !== null) check(own.includes('rel="modulepreload"'), `page "${id}" links its scripts`)
+  const head = r.text.slice(0, r.text.indexOf('</head>'))
+  if (own) {
+    eq(head.split(own).length, 2, 'times the links are in <head>')
+    for (const [, href] of own.matchAll(/ href="([^"]+)"/g)) check(fs.existsSync(path.join(ctx.appDir, 'dist', 'client', href)), `${href} is a built file`)
+  }
+  for (const tag of new Set(pages.flatMap((page) => (page.links ?? '').match(/<link [^>]*>/g) ?? []))) {
+    if (!own.includes(tag)) check(!head.includes(tag), `no link of another page: ${tag}`)
+  }
+}
+
 // The session object a page sees for the signed-in user.
 const signedIn = (ctx) => ({ user: ctx.user })
 
@@ -386,6 +405,12 @@ function cases(ctx) {
       req: { path: '/dashboard', headers: FETCH },
       expect: (r) => check(r.status !== 302, 'not redirected'),
     },
+
+    // -- frontend.links --
+    { id: 'frontend.links.page', req: { path: '/register', headers: NAVIGATE }, expect: (r) => linksOf(r, ctx, 'register') },
+    { id: 'frontend.links.page-with-param', req: { path: '/posts/123', headers: NAVIGATE }, expect: (r) => linksOf(r, ctx, 'posts.$id') },
+    { id: 'frontend.links.unknown-path', req: { path: '/no/such/page', headers: NAVIGATE }, expect: (r) => linksOf(r, ctx, null) },
+    { id: 'frontend.links.error-document', req: { path: '/posts/%E0%A4%A', headers: NAVIGATE }, expect: (r) => linksOf(r, ctx, null) },
 
     // -- frontend.router --
     {

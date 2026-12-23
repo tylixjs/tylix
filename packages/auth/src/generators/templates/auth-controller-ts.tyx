@@ -17,6 +17,7 @@ import { PasswordReset } from "../models/PasswordReset.js";
 import { OAuthAccount } from "../models/OAuthAccount.js";
 import { AuthEvent } from "../models/AuthEvent.js";
 import { Passkey } from "../models/Passkey.js";
+import { TwoFactor } from "../models/TwoFactor.js";
 import {
     createAuth,
     modelAdapter,
@@ -32,6 +33,7 @@ import {
     createActivity,
     createMagicLinks,
     createPasskeys,
+    createTwoFactor,
     createOAuth,
     google,
     github,
@@ -40,7 +42,7 @@ import {
     formPostRedirect,
     OAuthError,
 } from "@tylix/auth";
-import type { Activity, ActivityEvent, Auth, MagicLinks, OAuth, OAuthProfile, OAuthProvider, PasskeyResponse, Passkeys } from "@tylix/auth";
+import type { Activity, ActivityEvent, Auth, MagicLinks, OAuth, OAuthProfile, OAuthProvider, PasskeyResponse, Passkeys, TwoFactorSignIn } from "@tylix/auth";
 import { sendMagicLinkEmail, sendPasswordResetEmail, sendSecurityNotice, sendVerificationEmail } from "../mail/mailer.js";
 import {
     validateRegister,
@@ -155,6 +157,11 @@ function backToLogin(res: TylixResponse, code: string, cookies: string[] = []) {
     redirect(res, `/login?error=${encodeURIComponent(code)}`, cookies);
 }
 
+// The login page's second step, for a sign-in that came by a link or a provider.
+function askForCode(returnTo: string): string {
+    return `/login?two_factor=1&next=${encodeURIComponent(returnTo)}`;
+}
+
 // Accounts created through a provider get a random password nobody
 // knows. "Forgot password" sets a real one if the user wants it.
 function unusablePassword(): string {
@@ -182,6 +189,7 @@ export class AuthController {
     oauth: OAuth;
     activity: Activity;
     magicLinks: MagicLinks;
+    twoFactor: TwoFactorSignIn;
     appUrl: string | undefined;
 
     constructor({ secret, tokenExpiresInSeconds, mailConfig, checkBreachedPasswords = true, appUrl }: AuthControllerOptions) {
@@ -231,6 +239,17 @@ export class AuthController {
 
         this.magicLinks = createMagicLinks({ tokens: this.auth.tokens, store: sharedStore });
 
+        // The second step: codes from an authenticator app.
+        this.twoFactor = createTwoFactor({
+            model: TwoFactor,
+            tokens: this.auth.tokens,
+            sealer: this.auth.sealer,
+            store: sharedStore,
+            // The name people see in their app.
+            issuer: process.env.APP_NAME || new URL(this.appUrl || "http://localhost").hostname,
+            trustProxy: this.auth.options.trustProxy,
+        });
+
         // PKCE, a sealed state cookie and same-site return paths; see
         // createOAuth in @tylix/auth.
         this.oauth = createOAuth({ sealer: this.auth.sealer, trustProxy: this.auth.options.trustProxy });
@@ -242,6 +261,15 @@ export class AuthController {
             breached: this.checkBreachedPasswords,
         });
         return ok ? null : errors;
+    }
+
+    // Someone proved who they are with a password, a link or a provider.
+    // Signs them in, or, when their account has two-factor sign-in, starts
+    // waiting for the code (twoFactorChallenge below).
+    async signIn(req: TylixRequest, user: { id: number; email: string; password: string }, method: string, { persistent = true } = {}) {
+        const cookies = await this.twoFactor.begin(req, user, { method, persistent });
+        if (cookies) return { cookies, twoFactor: true };
+        return { cookies: await this.startSession(req, user, method, { persistent }), twoFactor: false };
     }
 
     // Starts a session for someone who proved who they are, whichever way,
@@ -339,14 +367,16 @@ export class AuthController {
         await loginThrottle.succeed(attempt);
 
         // Old-format or weaker hashes are upgraded while we have the password.
+        let account = user;
         if (needsRehash(user.password)) {
             await User.updatePassword(user.id, req.body.password as string);
+            account = (await User.find(user.id)) ?? user;
         }
 
         // "Remember me" unticked -> the cookies end with the browser session.
-        applyCookies(res, await this.startSession(req, user, "password", { persistent: req.body.remember !== false }));
-
-        return res.json({ user: User.toSafeObject(user) });
+        const { cookies, twoFactor } = await this.signIn(req, account, "password", { persistent: req.body.remember !== false });
+        applyCookies(res, cookies);
+        return res.json(twoFactor ? { twoFactor: true } : { user: User.toSafeObject(user) });
     }
 
     async refresh(req: TylixRequest, res: TylixResponse) {
@@ -630,10 +660,10 @@ export class AuthController {
         // The link reached the inbox, which proves the address.
         await this.claim(found.user);
         const user = (await User.find(found.user.id)) ?? found.user;
-        const cookies = await this.startSession(req, user, "magic-link");
-        if (fromBrowser(req)) return redirect(res, found.returnTo, cookies);
+        const { cookies, twoFactor } = await this.signIn(req, user, "magic-link");
+        if (fromBrowser(req)) return redirect(res, twoFactor ? askForCode(found.returnTo) : found.returnTo, cookies);
         applyCookies(res, cookies);
-        return res.json({ user: User.toSafeObject(user) });
+        return res.json(twoFactor ? { twoFactor: true } : { user: User.toSafeObject(user) });
     }
 
     // --- Passkeys ---------------------------------------------------------
@@ -730,6 +760,97 @@ export class AuthController {
         return res.json({ user: User.toSafeObject(user) });
     }
 
+    // --- Two-factor sign-in -----------------------------------------------
+
+    // GET /api/auth/two-factor: whether the signed-in user has it on.
+    async twoFactorStatus(req: TylixRequest, res: TylixResponse) {
+        return res.json(await this.twoFactor.status(currentUser(req).userId));
+    }
+
+    // POST /api/auth/two-factor { password }: a secret for the authenticator
+    // app. Nothing changes until twoFactorConfirm gets a code from it.
+    async twoFactorSetup(req: TylixRequest, res: TylixResponse) {
+        const limit = await changePasswordLimiter(String(currentUser(req).userId));
+        if (!limit.allowed) return tooMany(res, limit.retryAfterSeconds);
+
+        const user = await User.find(currentUser(req).userId);
+        if (!user || !(await verifyPassword(String(req.body?.password ?? ""), user.password))) {
+            return res.status(422).json({ errors: { password: ["Your current password is incorrect."] } });
+        }
+        const setup = await this.twoFactor.setup(user);
+        if (!setup) return res.status(409).json({ error: "Two-factor sign-in is already on." });
+        res.setHeader("Cache-Control", "no-store");
+        return res.json(setup);
+    }
+
+    // POST /api/auth/two-factor/confirm { code }: turns it on. The recovery
+    // codes are shown this once.
+    async twoFactorConfirm(req: TylixRequest, res: TylixResponse) {
+        const result = await this.twoFactor.confirm(currentUser(req).userId, req.body?.code);
+        if (!result.ok) return this.wrongCode(res, result);
+        await this.twoFactorChanged(req, "two-factor.enabled", "Two-factor sign-in is on", "Signing in to your account now also needs a code from your authenticator app.");
+        res.setHeader("Cache-Control", "no-store");
+        return res.json({ ok: true, recoveryCodes: result.recoveryCodes });
+    }
+
+    // POST /api/auth/two-factor/recovery-codes { code }: new ones; the old stop working.
+    async twoFactorRecoveryCodes(req: TylixRequest, res: TylixResponse) {
+        const result = await this.twoFactor.check(currentUser(req).userId, req.body?.code);
+        if (!result.ok) return this.wrongCode(res, result);
+        const recoveryCodes = await this.twoFactor.newRecoveryCodes(currentUser(req).userId);
+        await this.twoFactorChanged(req, "two-factor.recovery-codes", "New recovery codes were made", "The earlier recovery codes of your account no longer work.");
+        res.setHeader("Cache-Control", "no-store");
+        return res.json({ recoveryCodes });
+    }
+
+    // POST /api/auth/two-factor/disable { code }
+    async twoFactorDisable(req: TylixRequest, res: TylixResponse) {
+        const result = await this.twoFactor.check(currentUser(req).userId, req.body?.code);
+        if (!result.ok) return this.wrongCode(res, result);
+        await this.twoFactor.disable(currentUser(req).userId);
+        await this.twoFactorChanged(req, "two-factor.disabled", "Two-factor sign-in is off", "Signing in to your account no longer needs a code from your authenticator app.");
+        return res.json({ ok: true });
+    }
+
+    // POST /api/auth/two-factor/challenge { code }: the second step of a
+    // sign-in that login, a link or a provider began in this browser.
+    async twoFactorChallenge(req: TylixRequest, res: TylixResponse) {
+        const pending = await this.twoFactor.pending(req);
+        const user = pending ? await User.find(pending.userId as number) : null;
+        if (!pending || !user || !(await pending.matches(user))) {
+            applyCookies(res, this.twoFactor.clearCookies(req));
+            return res.status(400).json({ error: "This sign-in has expired. Log in again.", code: "TWO_FACTOR_EXPIRED" });
+        }
+
+        const result = await this.twoFactor.check(user.id, req.body?.code);
+        if (!result.ok) {
+            const event = await this.activity.record(req, "login.failed", { userId: user.id, method: "two-factor" });
+            if (result.lastTry) {
+                this.notify(user, "Wrong codes for your account", "Someone got past the first step of signing in to your account, then entered several wrong codes. If it wasn't you, change your password.", event);
+            }
+            return this.wrongCode(res, result);
+        }
+
+        if (result.recovery) {
+            const event = await this.activity.record(req, "two-factor.recovery-used", { userId: user.id });
+            this.notify(user, "A recovery code was used", `Someone signed in to your account with a recovery code. ${result.recoveryCodesLeft} left.`, event);
+        }
+        const cookies = await this.startSession(req, user, pending.method, { persistent: pending.persistent });
+        applyCookies(res, [...this.twoFactor.clearCookies(req), ...cookies]);
+        return res.json({ user: User.toSafeObject(user) });
+    }
+
+    wrongCode(res: TylixResponse, result: { retryAfterSeconds?: number }) {
+        if (result.retryAfterSeconds) return tooMany(res, result.retryAfterSeconds, "Too many wrong codes.");
+        return res.status(422).json({ errors: { code: ["This code is wrong or was used already."] } });
+    }
+
+    async twoFactorChanged(req: TylixRequest, type: string, title: string, message: string) {
+        const event = await this.activity.record(req, type, { userId: currentUser(req).userId });
+        const user = await User.find(currentUser(req).userId);
+        if (user) this.notify(user, title, message, event);
+    }
+
     // --- Social sign-in -------------------------------------------------
 
     // Which providers this app offers, for pages that want to hide the
@@ -805,8 +926,8 @@ export class AuthController {
         const { user, error: problem } = await this.userForOAuthProfile(result.profile);
         if (!user) return backToLogin(res, problem!, result.cookies);
 
-        const cookies = await this.startSession(req, user, result.profile.provider);
-        return redirect(res, result.returnTo, [...result.cookies, ...cookies]);
+        const { cookies, twoFactor } = await this.signIn(req, user, result.profile.provider);
+        return redirect(res, twoFactor ? askForCode(result.returnTo) : result.returnTo, [...result.cookies, ...cookies]);
     }
 
     // POST /api/auth/oauth/:provider/callback: Apple answers with a form.

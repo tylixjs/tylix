@@ -17,13 +17,14 @@
 //                     run `<binary> <command>` (contract/describe).
 
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, watch } from 'node:fs'
+import { existsSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HttpError, buildBackendDebugPayload, renderDebugPage } from '@tylix/core'
 import { detectLanguage, loadConfig, loadEnv } from '@tylix/shared'
+import { watchDirectoryTree } from '../../hotReload.js'
 import { readUserConfig, writeBackendConfig } from '../backendConfig.js'
 import { backendDriver } from './index.js'
 
@@ -113,6 +114,8 @@ export function describedRoutes(driver, description) {
     pattern: r.pattern,
     source: driver.name,
     auth: Boolean(r.auth),
+    permissions: r.permission ? r.permission.split(' + ') : [],
+    upload: r.upload ?? undefined,
     body: r.body ?? undefined,
     response: r.response ?? undefined,
     validation: r.validation ?? undefined,
@@ -206,6 +209,11 @@ function waitForHealth(driver, port, child, timeoutMs = 30000) {
     attempt()
   })
 }
+
+// The server leaves a multipart body unread on routes with this middleware
+// (upload() in @tylix/core): the binary reads the files, not Node.
+const UPLOAD_MARK = Symbol.for('tylix.upload')
+export const leaveFiles = Object.assign((req, res, next) => next(), { [UPLOAD_MARK]: true })
 
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer'])
 
@@ -356,19 +364,22 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
     return building
   }
 
+  // Not fs.watch({ recursive: true }): on Linux that watches the build output
+  // as well, thousands of folders, and stops the dev server when the system
+  // allows no more.
   function watchSources() {
     const folder = driver.dir(baseDir)
-    let timer = null
-    watcher = watch(path.join(baseDir, folder), { recursive: true }, (_event, file) => {
-      if (!file) return
-      const rel = String(file)
-      if (!driver.watches(rel)) return
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        log(`  ↻ ${path.join(folder, rel)} changed, rebuilding the ${label} backend...`)
+    const root = path.join(baseDir, folder)
+    watcher = watchDirectoryTree(
+      root,
+      (_last, files) => {
+        const rel = files.map((file) => path.relative(root, file)).filter((file) => driver.watches(file))
+        if (rel.length === 0) return
+        log(`  ↻ ${path.join(folder, rel.at(-1))} changed, rebuilding the ${label} backend...`)
         rebuild().then(() => onRestarted(state))
-      }, 150)
-    })
+      },
+      { log: false, ignore: new Set(['node_modules']), ignorePaths: [path.join(root, driver.outputDir)] },
+    )
   }
 
   // Waits for a build in progress; then the running binary's port, or
@@ -415,16 +426,23 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
     const requestId = res.getHeader?.('x-request-id')
     if (requestId) headers['x-request-id'] = String(requestId)
     let payload = null
-    if (body !== undefined) {
+    const files = req[UPLOAD_MARK]
+    if (body !== undefined && !files) {
       payload = Buffer.from(body ?? '', 'utf8')
       delete headers['content-length']
       if (payload.length > 0 || !['GET', 'HEAD'].includes(req.method)) headers['content-length'] = String(payload.length)
     }
     return new Promise((resolve, reject) => {
+      let answered = false
       const upstream = http.request(
         { host: '127.0.0.1', port: found.port, method: req.method, path: req.url, headers, agent: false },
         (response) => {
           const chunks = []
+          answered = true
+          response.on('error', (err) => {
+            sendProblem(req, res, err.message, renderStatusPage)
+            resolve()
+          })
           response.on('data', (c) => chunks.push(c))
           response.on('end', () => {
             let buffer = Buffer.concat(chunks)
@@ -446,6 +464,7 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
             // An API call: the same payload, with the code, for useApi.
             if (crash) buffer = Buffer.from(JSON.stringify({ ...crash.body, debug: crash.debug }))
             const real = typeof res.writeHead === 'function'
+            if (files && req.complete) res.shouldKeepAlive = files.keepAlive
             res.status?.(response.statusCode)
             res.statusCode = response.statusCode
             for (const [name, value] of Object.entries(response.headers)) {
@@ -469,9 +488,12 @@ export function createBackendSupervisor(driver, baseDir, { log = console.log } =
         },
       )
       upstream.on('error', (err) => {
+        // It may answer (a 401, a 413) and close before it has all the files.
+        if (answered) return
         sendProblem(req, res, err.message, renderStatusPage)
         resolve()
       })
+      if (files) req.on('close', () => req.complete || upstream.destroy())
       if (payload) upstream.end(payload)
       else if (typeof req.pipe === 'function' && !['GET', 'HEAD'].includes(req.method)) req.pipe(upstream)
       else upstream.end()

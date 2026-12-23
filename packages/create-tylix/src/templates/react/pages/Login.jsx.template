@@ -23,12 +23,16 @@ export const meta = { guest: true }
 export default function Login() {
   // Submitting before hydration would reload the page; see useHydrated.
   const hydrated = useHydrated()
-  const { login, expired } = useAuth()
+  const { login, loginWithCode, expired } = useAuth()
   const navigate = useNavigate()
   const [search] = useSearch()
   const next = nextPath(search.next)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  // The second step, for an account with two-factor sign-in. A link or a
+  // provider that did the first step comes here with ?two_factor=1.
+  const [needsCode, setNeedsCode] = useState(search.two_factor !== undefined)
+  const [code, setCode] = useState('')
   const [error, setError] = useState(expired ? 'Your session ended. Log in again.' : '')
   const [submitting, setSubmitting] = useState(false)
 
@@ -45,17 +49,34 @@ export default function Login() {
 
     setSubmitting(true)
     const result = await login(email, password)
-    if (result.ok) {
+    if (result.ok && !result.data.twoFactor) {
       navigate(next, { replace: true })
       return
     }
 
     setSubmitting(false)
-    if (result.status === 401) setError('Invalid email or password.')
+    if (result.ok) setNeedsCode(true)
+    else if (result.status === 401) setError('Invalid email or password.')
     else if (result.status === 403) setError(result.error ?? 'Please verify your email before logging in.')
     else if (result.status === 429) setError('Too many attempts. Wait a minute and try again.')
     else if (result.status === 0) setError('Network error. Check your connection and try again.')
     else setError(result.error ?? 'Could not log in. Try again.')
+  }
+
+  async function submitCode() {
+    if (submitting || !code) return
+    setError('')
+    setSubmitting(true)
+    const result = await loginWithCode(code)
+    if (result.ok) {
+      navigate(next, { replace: true })
+      return
+    }
+    setSubmitting(false)
+    setCode('')
+    setError(result.errors?.code?.[0] ?? result.error ?? 'Could not log in. Try again.')
+    // Ten minutes passed, or the password changed: start over.
+    if (result.status === 400) setNeedsCode(false)
   }
 
   return (
@@ -80,12 +101,15 @@ export default function Login() {
           noValidate
           onSubmit={(event) => {
             event.preventDefault()
-            submit()
+            if (needsCode) submitCode()
+            else submit()
           }}
         >
           <div className="w-full max-w-sm">
             <h1 className="text-2xl font-semibold tracking-tight mb-1">Log in</h1>
-            <p className="text-sm text-muted mb-8">Continue to your dashboard.</p>
+            <p className="text-sm text-muted mb-8">
+              {needsCode ? 'Enter the code from your authenticator app, or a recovery code.' : 'Continue to your dashboard.'}
+            </p>
 
             {error && (
               <div role="alert" aria-live="polite" className="tx-alert tx-alert-error mb-6">
@@ -93,55 +117,79 @@ export default function Login() {
               </div>
             )}
 
-            <OAuthButtons returnTo={next} />
+            {needsCode ? (
+              <>
+                <label htmlFor="code" className="tx-label">Code</label>
+                <input
+                  id="code"
+                  name="code"
+                  type="text"
+                  autoComplete="one-time-code"
+                  autoFocus
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                  className={inputClass}
+                />
+                <button type="submit" disabled={submitting || !hydrated} className="tx-btn tx-btn-primary tx-btn-block">
+                  {submitting ? 'Checking…' : 'Continue'}
+                </button>
+                <button type="button" onClick={() => setNeedsCode(false)} className="text-sm tx-link block mx-auto mt-6">
+                  Log in another way
+                </button>
+              </>
+            ) : (
+              <>
+                <OAuthButtons returnTo={next} />
 
-            <label htmlFor="email" className="tx-label">Email</label>
-            <input
-              id="email"
-              name="email"
-              type="email"
-              autoComplete="email"
-              autoFocus
-              placeholder="you@example.com"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              className={inputClass}
-            />
+                <label htmlFor="email" className="tx-label">Email</label>
+                <input
+                  id="email"
+                  name="email"
+                  type="email"
+                  autoComplete="email"
+                  autoFocus
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  className={inputClass}
+                />
 
-            <label htmlFor="password" className="tx-label">Password</label>
-            <input
-              id="password"
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              placeholder="••••••••"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              className={inputClass}
-            />
+                <label htmlFor="password" className="tx-label">Password</label>
+                <input
+                  id="password"
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  className={inputClass}
+                />
 
-            <div className="flex justify-end -mt-1 mb-4">
-              <Link to="/forgot-password" className="text-sm tx-link">
-                Forgot password?
-              </Link>
-            </div>
+                <div className="flex justify-end -mt-1 mb-4">
+                  <Link to="/forgot-password" className="text-sm tx-link">
+                    Forgot password?
+                  </Link>
+                </div>
 
-            <button
-              type="submit"
-              disabled={submitting || !hydrated}
-              className="tx-btn tx-btn-primary tx-btn-block"
-            >
-              {submitting ? 'Logging in…' : 'Log in'}
-            </button>
+                <button
+                  type="submit"
+                  disabled={submitting || !hydrated}
+                  className="tx-btn tx-btn-primary tx-btn-block"
+                >
+                  {submitting ? 'Logging in…' : 'Log in'}
+                </button>
 
-            <PasskeyButton onSignedIn={() => navigate(next, { replace: true })} />
+                <PasskeyButton onSignedIn={() => navigate(next, { replace: true })} />
 
-            <p className="text-sm text-muted text-center mt-6">
-              Need an account?{' '}
-              <Link to="/register" className="tx-link">
-                Sign up
-              </Link>
-            </p>
+                <p className="text-sm text-muted text-center mt-6">
+                  Need an account?{' '}
+                  <Link to="/register" className="tx-link">
+                    Sign up
+                  </Link>
+                </p>
+              </>
+            )}
           </div>
         </form>
       </div>

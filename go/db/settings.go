@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.tylix.dev/env"
 )
@@ -32,6 +33,20 @@ type Settings struct {
 	SSLCA string
 	// PoolMax is DATABASE_POOL_MAX (default 10; 8 for SQLite files).
 	PoolMax int
+	// NoPrepare is DATABASE_PREPARE=false: PostgreSQL, MySQL and MariaDB
+	// plan each statement again every time it runs. For poolers that don't
+	// support prepared statements.
+	NoPrepare bool
+	// QueryTimeout is DATABASE_QUERY_TIMEOUT_MS (default 0, no limit): the
+	// database stops a statement that runs longer. On MySQL only SELECTs
+	// have one; SQLite has none.
+	QueryTimeout time.Duration
+	// Replicas are DATABASE_REPLICA_HOSTS (comma separated): the hosts (or
+	// host:port) of read replicas, for DB.Replica. The other settings are
+	// the database's.
+	Replicas []string
+	// isReplica is one of them: a connection that takes long is given up.
+	isReplica bool
 	// ReadOnly is TYLIX_DB_READ_ONLY=1 (tylix tinker --read-only): the
 	// database refuses every write on this app's connections. SQLite files
 	// are opened read-only; the others get a read-only session.
@@ -71,6 +86,22 @@ func SettingsFromEnv(e *env.Env, baseDir string) (Settings, error) {
 			return s, newError("DATABASE_POOL_MAX must be a whole number above 0, got %q.", n)
 		}
 		s.PoolMax = v
+	}
+	switch strings.ToLower(get("DATABASE_PREPARE")) {
+	case "false", "0":
+		s.NoPrepare = true
+	}
+	if n := get("DATABASE_QUERY_TIMEOUT_MS"); n != "" {
+		v, err := strconv.Atoi(n)
+		if err != nil || v < 0 {
+			return s, newError("DATABASE_QUERY_TIMEOUT_MS must be a whole number, 0 or more, got %q.", n)
+		}
+		s.QueryTimeout = time.Duration(v) * time.Millisecond
+	}
+	for host := range strings.SplitSeq(get("DATABASE_REPLICA_HOSTS"), ",") {
+		if host = strings.TrimSpace(host); host != "" {
+			s.Replicas = append(s.Replicas, host)
+		}
 	}
 	switch strings.ToLower(get("TYLIX_DB_READ_ONLY")) {
 	case "true", "1":
@@ -161,6 +192,27 @@ func FromEnv(e *env.Env, baseDir string) (*DB, error) {
 
 // Open opens a database. Connections open on first use.
 func Open(s Settings) (*DB, error) {
+	d, err := openOne(s)
+	if err != nil || len(s.Replicas) == 0 || s.Dialect == SQLite {
+		return d, err
+	}
+	replicas, err := s.replicaSettings()
+	if err != nil {
+		return nil, err
+	}
+	var opened []*DB
+	for _, r := range replicas {
+		one, err := openOne(r)
+		if err != nil {
+			return nil, err
+		}
+		opened = append(opened, one)
+	}
+	d.addReplicas(opened)
+	return d, nil
+}
+
+func openOne(s Settings) (*DB, error) {
 	switch {
 	case s.Dialect == SQLite:
 		if s.Filename != ":memory:" {

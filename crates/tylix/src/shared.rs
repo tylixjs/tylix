@@ -20,4 +20,8 @@ pub struct Shared {
     pub permissions: Option<crate::permissions::Permissions>,
     /// PDFs and workbooks, through the Node worker (started on first use).
     pub documents: crate::documents::Renderer,
+    /// The app folder.
+    pub base_dir: std::path::PathBuf,
+    /// Where files stay, made at first use.
+    pub storage: std::sync::OnceLock<Result<crate::storage::Storage, crate::storage::StorageError>>,
 }

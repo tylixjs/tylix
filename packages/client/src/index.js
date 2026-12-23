@@ -4,6 +4,8 @@ export { channel, lazyChannel } from './channel.js'
 export { createRouteClient, buildPath } from './routeClient.js'
 export { httpError, pickErrorPage, notFoundError } from './httpError.js'
 
+export { createLoadCache } from './loadCache.js'
+
 export { createApi, createAuth, resultFromResponse }
 
 // Builds a matching api + auth pair: when the api can't refresh an expired
@@ -51,6 +53,7 @@ export const auth = {
   init: () => getDefault().auth.init(),
   reload: () => getDefault().auth.reload(),
   login: (email, password) => getDefault().auth.login(email, password),
+  loginWithCode: (code) => getDefault().auth.loginWithCode(code),
   register: (details) => getDefault().auth.register(details),
   logout: () => getDefault().auth.logout(),
   forgotPassword: (email) => getDefault().auth.forgotPassword(email),

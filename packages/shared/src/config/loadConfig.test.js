@@ -128,3 +128,30 @@ test("DATABASE_POOL_MAX sizes the connection pool, as on Rust and Go", async () 
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("DATABASE_QUERY_TIMEOUT_MS and DATABASE_REPLICA_HOSTS are read, and checked", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "tylix-config-test-"));
+  const keys = ["DATABASE_DRIVER", "DATABASE_QUERY_TIMEOUT_MS", "DATABASE_REPLICA_HOSTS"];
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.DATABASE_QUERY_TIMEOUT_MS = "5000";
+    process.env.DATABASE_REPLICA_HOSTS = "db2, db3:5433,[::1]:5434";
+    for (const driver of ["mysql", "mariadb", "postgres", "cockroach"]) {
+      process.env.DATABASE_DRIVER = driver;
+      const { database } = await loadConfig(tmpDir);
+      assert.equal(database.queryTimeoutMs, 5000, driver);
+      assert.deepEqual(database.replicas, [{ host: "db2" }, { host: "db3", port: 5433 }, { host: "::1", port: 5434 }], driver);
+    }
+    process.env.DATABASE_REPLICA_HOSTS = "db2:nope";
+    await assert.rejects(loadConfig(tmpDir), /DATABASE_REPLICA_HOSTS has a bad port: "db2:nope"\./);
+    process.env.DATABASE_REPLICA_HOSTS = "";
+    process.env.DATABASE_QUERY_TIMEOUT_MS = "-1";
+    await assert.rejects(loadConfig(tmpDir), /DATABASE_QUERY_TIMEOUT_MS must be a whole number, 0 or more, got "-1"\./);
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

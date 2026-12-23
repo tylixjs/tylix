@@ -63,6 +63,21 @@ async function withCleanEnv(fn) {
   }
 }
 
+test('versionProblem: the tylix crates and the CLI are released together', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-version-'))
+  await fs.mkdir(path.join(dir, 'server'))
+  const git = 'git = "https://github.com/tylixjs/tylix"'
+  const problem = async (dependencies) => {
+    await fs.writeFile(path.join(dir, 'server', 'Cargo.toml'), `[package]\nname = "shop"\n\n[dependencies]\n${dependencies}\n`)
+    return rust.versionProblem(dir, '3.3.0')
+  }
+  assert.equal(await problem(`tylix = { ${git}, tag = "v3.3.0" }\ntylix-pages = { ${git}, tag = "v3.3.0" }`), null)
+  assert.equal(await problem('tylix = { path = "../../tylix/crates/tylix" }'), null)
+  assert.match(await problem(`tylix = { ${git}, tag = "v3.3.0" }\ntylix-pages = { ${git}, tag = "v3.2.0" }`), /^tylix-pages in server\/Cargo\.toml is at 3\.2\.0; @tylix\/cli is 3\.3\.0\. Write tag = "v3\.3\.0"/)
+  assert.match(await problem(`tylix = { ${git}, branch = "main" }`), /follows the branch main/)
+  await fs.rm(dir, { recursive: true, force: true })
+})
+
 test('a worker reads APP_ENV=production from .env and runs the release binary, without building', () =>
   withCleanEnv(async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tylix-worker-'))

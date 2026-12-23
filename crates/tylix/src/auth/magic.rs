@@ -18,7 +18,7 @@ use tylix_http::{Error, JsonBody, RequestInfo, StatusPage, Tone};
 use tylix_mail::Message;
 
 use super::activity::{Visit, sha256_hex};
-use super::controller::{Reply, auth, back_to_login, error, field, invalid, ok, redirect, reply, text, too_many};
+use super::controller::{Reply, auth, back_to_login, error, field, invalid, ok, redirect, text, too_many};
 use super::oauth::safe_redirect_path;
 use super::rules::validate_email_only;
 use super::users::{self, normalize_email};
@@ -209,15 +209,11 @@ pub(super) async fn confirm_magic_link(
         info: &info,
         headers: &headers,
     };
-    let cookies = visit.start_session(&user, "magic-link", true).await?;
+    let sign_in = visit.sign_in(&user, "magic-link", true).await?;
     if from_browser(&headers) {
-        return redirect(&return_to, cookies);
+        return redirect(&sign_in.location(return_to), sign_in.cookies);
     }
-    Ok(reply(
-        StatusCode::OK,
-        Some(json!({ "user": users::safe(&user) })),
-        cookies,
-    ))
+    Ok(sign_in.answer(&user))
 }
 
 /// `AuthController.claim`: an unverified account may have been opened by

@@ -1,4 +1,4 @@
-import { parseCookies, parseQuery } from '@tylix/core'
+import { parseCookies, parseQuery, trace, tracingEnabled } from '@tylix/core'
 import { serializeForScript } from './serverRender.js'
 
 // Server-side session helpers for hosted frontends (React, ...).
@@ -78,7 +78,9 @@ export function createInProcessRequest(router) {
     }
 
     try {
-      await match.handler(fakeReq, fakeRes)
+      const pattern = match.route?.pattern ?? url.split('?')[0]
+      if (tracingEnabled()) await trace(`${upper} ${pattern}`, () => match.handler(fakeReq, fakeRes), { 'http.request.method': upper, 'http.route': pattern })
+      else await match.handler(fakeReq, fakeRes)
     } catch (err) {
       console.error(`[tylix] ${upper} ${url.split('?')[0]} failed in-process:`, err)
       return { status: 500, data: { error: 'Server error' }, headers: responseHeaders }

@@ -11,8 +11,9 @@ typed client) and **G4** (every SQL database, models, validation,
 permissions, more sign-in providers, auth hooks) and **G5** (jobs,
 mail, cache, the store's messages, channels, seeders, the scheduler and
 the document builders) and **G6** (the `make:*` generators, `tylixtest`,
-`go vet` in `tylix check`, deploy templates) are done. Still to come: the
-Tylix Flux site type for deploys, and hosted frontends.
+`go vet` in `tylix check`, deploy templates) are done, and so are hosted
+frontends (React, Vue, Svelte, Angular). Still to come: the Tylix Flux site
+type for deploys.
 `docs/roadmap/BACKENDS.md` tracks every feature.
 
 ```sh
@@ -36,6 +37,8 @@ cd my-app && npm run dev   # builds server/ with go build, rebuilds on save
 | `env` | `.env` files and `.tylix/config.json`, read as Node reads them. G1. |
 | `auth` | Password hashes, keyring, JWTs, refresh hashes, cookies, sealed values, legacy tokens, TOTP and recovery codes, byte-compatible with `@tylix/auth` and `tylix-auth`. Passes `contract/auth/vectors.json` both ways. Works on its own, in any Go program. G0. |
 | `tylixtest` | API tests: requests in-process as any user, on the real database in a transaction rolled back after each test, mail faked, queued jobs readable, a frozen clock. G6. |
+| `storage` | Where uploaded files are kept: a folder, or an S3 bucket (R2, MinIO, Spaces). |
+| `metrics`, `trace` | Counters, gauges and histograms for `/metrics`; spans for an OpenTelemetry collector. |
 | `clock` | The time Tylix reads for data (timestamps, expiry, TTLs, due jobs), which tests can stop. G6. |
 | `ordered` | JSON as JavaScript sees it: objects keep key order, and `Marshal` writes the bytes `JSON.stringify` writes. G0. |
 
@@ -133,6 +136,29 @@ Run with `TYLIX_DESCRIBE=1`, the binary prints its routes and their types
 `app/types/api.d.ts`: each handler's return type is the response, the
 `PostJSON` struct the body.
 
+### File uploads
+
+```go
+tylix.Post(r, "/api/covers", store).Auth().Upload(tylix.UploadRules{
+	MaxBytes: 2 << 20, MaxFiles: 1, Types: []string{"image/png", "image/jpeg"},
+})
+
+func store(c *tylix.Ctx) (*tylix.StoredFile, error) {
+	cover := c.File("cover")
+	if cover == nil {
+		return nil, tylix.Invalid("cover", "Choose an image.")
+	}
+	return cover.Store("covers") // {key, url, size, type}
+}
+```
+
+Files are written to disk as they arrive, after the route's guards passed.
+Their type comes from their bytes; `cover.Name` is only for showing. Text
+fields are the body. They are stored in `public/uploads`, or in a bucket with
+`STORAGE_DRIVER=s3` and `S3_BUCKET`; `c.Storage()` is the storage itself
+(`Put`, `Delete`, `URL`, `SignedURL`). Limits, answers and settings:
+`contract/http/uploads.md`.
+
 ### Models and transactions
 
 ```go
@@ -160,6 +186,15 @@ the way Node's drivers give them (dates as ISO text, JSON parsed). Also:
 with `db.Decode[Post](row)`. Queries slower than `SLOW_QUERY_MS` (200 ms)
 are logged.
 
+- **Prepared statements:** a query seen twice on a connection is prepared
+  (not on SQLite). `DATABASE_PREPARE=false` turns that off; behind a pooler
+  that can't keep them (PgBouncer before 1.21) it turns itself off.
+- **Timeouts:** `DATABASE_QUERY_TIMEOUT_MS` makes the database stop a slow
+  statement (MySQL: `SELECT` only).
+- **Read replicas:** with `DATABASE_REPLICA_HOSTS=db2,db3:5433`,
+  `c.DB().Replica()` reads from one of them. What it reads may be a moment
+  behind.
+
 ### Customizing auth
 
 ```go
@@ -174,6 +209,9 @@ app.Auth().
 A provider of your own is a `tylix.OAuthProvider` with its URLs, scopes
 and a `Profile` function; each is on once `<ID>_CLIENT_ID` and
 `<ID>_CLIENT_SECRET` are set.
+
+Two-factor sign-in (an authenticator app and recovery codes) is on when the
+database has the `auth_two_factor` table, which `tylix make:auth` adds.
 
 ### Documents
 
@@ -235,6 +273,9 @@ jobs are pruned after `QUEUE_KEEP_DONE_DAYS` (7). The defaults come from
 `QUEUE_TRIES`, `QUEUE_BACKOFF`, `QUEUE_TIMEOUT` and `queue` in
 `tylix.config`.
 
+A worker runs one job at a time; `tylix queue:work --concurrency 10` or
+`QUEUE_CONCURRENCY` runs more side by side.
+
 ### Cache, store and channels
 
 ```go
@@ -291,6 +332,20 @@ app.Seeders(func(s *tylix.Seeders) {
 `tylix schedule:work` runs the scheduler. `tylix` finds the binary's
 jobs, channels, seeders and tasks in its `TYLIX_DESCRIBE` output, so these
 commands need nothing else.
+
+### Metrics and tracing
+
+```go
+var sent = metrics.NewCounter("invoices_sent_total", "Invoices sent", "plan")
+sent.Inc("pro")
+
+ctx, span := trace.Start(c.Context(), "fetch rates", "currency", "EUR")
+defer span.End()
+```
+
+`METRICS=true` turns on `/metrics` (`METRICS_TOKEN` guards it), with the names
+Node uses. `OTEL_EXPORTER_OTLP_ENDPOINT` sends a trace of each request, its
+statements and the jobs it queued to an OpenTelemetry collector.
 
 ### Testing
 

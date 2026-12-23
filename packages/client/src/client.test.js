@@ -27,10 +27,16 @@ function fakeServer() {
         if (email !== user.email || password !== 'secret123') {
           return json(401, { error: 'Invalid email or password.' })
         }
+        if (session.twoFactor) return json(200, { twoFactor: true })
         session.access = true
         session.refresh = true
         return json(200, { user })
       }
+      case 'POST /api/auth/two-factor/challenge':
+        if (JSON.parse(init.body).code !== '123456') return json(422, { errors: { code: ['This code is wrong or was used already.'] } })
+        session.access = true
+        session.refresh = true
+        return json(200, { user })
       case 'POST /api/register':
         return json(422, { errors: { email: ['This email is already registered.'] } })
       case 'POST /api/auth/refresh':
@@ -160,6 +166,22 @@ test('a wrong password is a 401 that never triggers a refresh', async () => {
   assert.equal(result.error, 'Invalid email or password.')
   assert.equal(count(server.calls, '/api/auth/refresh'), 0)
   assert.equal(auth.getState().status, 'loading')
+})
+
+test('with two-factor sign-in on, the password logs nobody in until the code does', async () => {
+  const server = fakeServer()
+  server.session.twoFactor = true
+  const { auth } = createClient({ fetch: server.fetch, channel: null })
+  await auth.init()
+
+  const first = await auth.login('ada@example.com', 'secret123')
+  assert.deepEqual([first.ok, first.data], [true, { twoFactor: true }])
+  assert.equal(auth.getState().status, 'guest')
+  const wrong = await auth.loginWithCode('000000')
+  assert.deepEqual([wrong.ok, wrong.errors], [false, { code: ['This code is wrong or was used already.'] }])
+  assert.equal(auth.getState().status, 'guest')
+  assert.equal((await auth.loginWithCode('123456')).ok, true)
+  assert.equal(auth.getState().user.email, 'ada@example.com')
 })
 
 test('logout clears the session and notifies subscribers', async () => {

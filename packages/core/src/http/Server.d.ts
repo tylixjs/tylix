@@ -107,6 +107,9 @@ export interface ServerOptions {
    */
   keepAliveTimeoutMs?: number
 
+  /** How long a request's body may take to arrive, in ms; slower ones get a 408. Default BODY_TIMEOUT_MS, then 60000. */
+  bodyTimeoutMs?: number
+
   /** Request line and headers together, in bytes; bigger gets a 431. Default MAX_HEADER_BYTES, then 16384. */
   maxHeaderBytes?: number
 

@@ -16,6 +16,12 @@ export interface DatabaseConfig {
     user?: string;
     password?: string;
     database?: string;
+    /** DATABASE_POOL_MAX: the most connections the app opens. Default 10. */
+    poolMax?: number;
+    /** DATABASE_QUERY_TIMEOUT_MS: the database stops a statement that runs longer (SELECTs only on MySQL). Default 0, no limit. */
+    queryTimeoutMs?: number;
+    /** DATABASE_REPLICA_HOSTS: the read replicas replica() reads from. */
+    replicas?: Array<{ host: string; port?: number }>;
     url?: string;
     [key: string]: unknown;
 }
@@ -89,6 +95,8 @@ export interface ServerConfig {
     workers: number | 'auto';
     /** MAX_BODY_BYTES. Default 1 MB. */
     maxBodyBytes: number;
+    /** BODY_TIMEOUT_MS: how long a request's body may take to arrive; slower ones get a 408. Default 60000. */
+    bodyTimeoutMs: number;
     /** KEEP_ALIVE_TIMEOUT_MS: idle keep-alive connections close after this; keep it above your load balancer's idle timeout. Default 65000. */
     keepAliveTimeoutMs: number;
     /** MAX_HEADER_BYTES: request line and headers together; bigger gets a 431. Default 16384. */
@@ -207,7 +215,7 @@ export interface UserConfig {
     channels?: Partial<ChannelsConfig>;
     observability?: Partial<ObservabilityConfig>;
     logging?: Partial<LoggingConfig>;
-    /** Defaults for queued jobs; each job may set its own. QUEUE_TRIES, QUEUE_BACKOFF, QUEUE_TIMEOUT, QUEUE_KEEP_DONE_DAYS override. */
+    /** Defaults for queued jobs; each job may set its own. QUEUE_TRIES, QUEUE_BACKOFF, QUEUE_TIMEOUT, QUEUE_KEEP_DONE_DAYS, QUEUE_CONCURRENCY override. */
     queue?: {
         tries?: number;
         backoff?: number | number[] | 'exponential' | ((attempt: number) => number);
@@ -215,6 +223,8 @@ export interface UserConfig {
         timeout?: number;
         /** Finished jobs are deleted after this many days (default 7; 0 keeps them). Failed jobs are kept. */
         keepDoneDays?: number;
+        /** Jobs a worker runs at the same time (default 1). tylix queue:work --concurrency overrides. */
+        concurrency?: number;
     };
     /** Plugin objects, package names, file paths, or [specifier, options]. Falsy entries are skipped. */
     plugins?: unknown[];

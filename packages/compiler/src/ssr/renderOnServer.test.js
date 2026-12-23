@@ -1364,3 +1364,100 @@ template
   assert.equal(out.rendered, true, String(out.error))
   assert.match(out.html, /<section id="posts"><b>5<\/b><i>none<\/i><a href="\/posts\/7">x<\/a><\/section>/)
 })
+
+// ---- one render or two (__tylixServerRender's modes) ----
+
+const Loader = `
+component Loader
+
+props
+  id: number
+
+load
+  post: "/api/posts/{{ id }}"
+
+template
+  <i>{{ post.data ? post.data.title : "none" }}</i>
+`
+
+async function renderWith(source, { components = {}, mode, answers }) {
+  const shared = await renderSharedAssets({ components, capabilitiesDir: capsDir })
+  const { html, page } = await renderPageDocumentParts(source, components, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, assets: shared, props: {},
+  })
+  const calls = []
+  const out = await renderPageOnServer({
+    html,
+    url: '/',
+    mode,
+    readAsset: assetReader({ ...shared, page }),
+    load: async (path) => {
+      calls.push(path)
+      const data = answers[path]
+      return data === undefined ? { status: 404, type: 'application/json', body: '{"error":"Not found"}' } : { status: 200, type: 'application/json', body: JSON.stringify(data) }
+    },
+  })
+  assert.ok(out.rendered, String(out.error?.stack ?? out.error))
+  return { ...out, calls }
+}
+
+const ROWS = { '/api/rows': [{ id: 1, name: 'A', on: true }, { id: 2, name: '<B>', on: false }], '/api/posts/1': { title: 'One' }, '/api/posts/2': { title: 'Two' } }
+const MODE_PAGES = [
+  {
+    name: 'a list from the page\'s own load is rendered once',
+    ends: 'direct',
+    source: `page P\n\nload\n  rows: "/api/rows"\n\ncomputed\n  count() {\n    return this.rows.data.length\n  }\n\ntemplate\n  <main><h1>{{ count }}</h1><ul>{{#each r in rows.data key r.id}}<li class:on="{{ r.on }}">{{ r.name }}{{#if r.on}}<b>on</b>{{#else}}off{{/if}}</li>{{/each}}</ul><input value="{{ count }}" /><select><option value="1" selected="{{ count == 2 }}">x</option></select></main>\n`,
+  },
+  {
+    name: 'components that load for themselves need both renders',
+    ends: 'twice',
+    components: { Loader },
+    source: `page P\n\nload\n  rows: "/api/rows"\n\ntemplate\n  <main>{{#each r in rows.data key r.id}}<Loader id="{{ r.id }}" />{{/each}}</main>\n`,
+  },
+  {
+    name: 'a capability that starts while rendering needs both renders',
+    ends: 'twice',
+    source: `page P\n\nuses Posts\n\ntemplate\n  <main>{{ Posts.loaded ? "loaded" : "waiting" }}</main>\n`,
+  },
+]
+for (const { name, ends, source, components, answers = ROWS } of MODE_PAGES) {
+  test(`server render: ${name}, with the same document as always`, async () => {
+    const answered = { ...answers, '/api/posts': POSTS }
+    const first = await renderWith(source, { components, answers: answered })
+    const again = await renderWith(source, { components, answers: answered })
+    const full = await renderWith(source, { components, answers: answered, mode: 'tracked' })
+    assert.equal(first.mode, ends)
+    assert.equal(again.mode, ends)
+    assert.equal(first.html, full.html)
+    assert.equal(again.html, full.html)
+    // Starting again asks for nothing twice.
+    assert.deepEqual([...first.calls].sort(), [...full.calls].sort())
+  })
+}
+
+test('server render: a page that writes what it already read is rendered with tracking', async () => {
+  const Bump = `\ncomponent Bump\n\nprops\n  box: any\n\ntemplate\n  <i>{{ (box.n = box.n + 1) }}</i>\n`
+  const source = `page P\n\nstate\n  box: { n: 1 }\n\ntemplate\n  <main><b>{{ box.n }}</b><Bump box="{{ box }}" /></main>\n`
+  const auto = await renderWith(source, { components: { Bump }, answers: {} })
+  const full = await renderWith(source, { components: { Bump }, answers: {}, mode: 'tracked' })
+  assert.equal(auto.mode, 'tracked')
+  assert.equal(auto.html, full.html)
+})
+
+test('server render: a timer that throws is logged, not left to end the process', async () => {
+  const source = `page P\n\nstate\n  timer: setTimeout(() => { throw new Error("late") }, 1)\n\ntemplate\n  <main>{{#await new Promise((r) => setTimeout(() => r("done"), 60))}}<i>wait</i>{{#then v}}<b>{{ v }}</b>{{/await}}</main>\n`
+  const { html, page } = await renderPageDocumentParts(source, {}, {
+    stylesheets: [], capabilitiesDir: capsDir, headFile: missing, shellFile: missing, loadingFile: missing, props: {},
+  })
+  const logged = []
+  const out = await renderPageOnServer({
+    html,
+    url: '/',
+    load: apiLoader(),
+    readAsset: (src) => (page && src === ASSETS_PATH + page.file ? page.code : null),
+    logger: { ...console, error: (...args) => logged.push(args.join(' ')) },
+  })
+  assert.equal(out.rendered, true, String(out.error?.stack))
+  assert.match(out.html, /<b>done<\/b>/)
+  assert.ok(logged.some((line) => /a timer failed.*late/.test(line)), logged.join('\n'))
+})

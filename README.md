@@ -388,7 +388,8 @@ GET    /api/auth/verify-email
 GET    /api/me
 ```
 
-Sessions use httpOnly cookies with refresh tokens, stay in sync across
+Users can turn on two-factor sign-in with an authenticator app and recovery
+codes. Sessions use httpOnly cookies with refresh tokens, stay in sync across
 tabs, and survive server rendering. Sign-up and password-reset limits are
 shared by every worker.
 
@@ -555,6 +556,9 @@ npx tylix start --workers auto
   with `METRICS=true`.
 * JSON logs carrying each request's `X-Request-Id`; warnings for slow
   requests and slow queries.
+* `OTEL_EXPORTER_OTLP_ENDPOINT` sends traces to an OpenTelemetry collector.
+* `DATABASE_REPLICA_HOSTS` adds read replicas, `DATABASE_QUERY_TIMEOUT_MS`
+  stops slow statements, and `STORAGE_DRIVER=s3` keeps uploads in a bucket.
 
 Every setting is documented in the generated `.env`, and `tylix doctor`
 shows each value and where it came from.
@@ -648,8 +652,8 @@ func postRoutes(r *tylix.Router) {
 
 Both cover the whole AuthController (password resets, social sign-in,
 permissions), SQLite, MySQL, MariaDB, PostgreSQL and CockroachDB,
-models and validation with the same rules and messages, mail, queues,
-cache, channels, seeders, scheduled tasks, PDF and Excel documents, API
+models and validation with the same rules and messages, file uploads, mail,
+queues, cache, channels, seeders, scheduled tasks, PDF and Excel documents, API
 tests in a rolled-back transaction, and `make:*` generators that write
 Rust or Go. The handlers' types become the typed API client. A Rust or Go
 app's server code is all Rust or Go; only its migrations stay TypeScript
@@ -696,6 +700,7 @@ tylix channels:work
 
 tylix log:tail --level=error
 tylix routes:types
+tylix api:docs
 tylix export
 tylix deploy:init fly
 tylix plugins

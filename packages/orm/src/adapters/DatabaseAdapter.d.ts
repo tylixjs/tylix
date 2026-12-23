@@ -22,6 +22,8 @@ export declare class DatabaseAdapter {
     /** Updates rows matching every field of `where` in one statement; resolves to how many changed. */
     updateWhere(table: string, values: Record<string, unknown>, where: Record<string, unknown>): Promise<number>;
 
+    /** The connections open now, or null when the driver has one or doesn't say. */
+    poolStats(): { used: number; idle: number; max: number } | null;
     /** Resolves when the database answers (SELECT 1, or a ping on MongoDB). */
     ping(): Promise<void>;
 

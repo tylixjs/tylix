@@ -32,6 +32,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(1);
 const MAX_ATTEMPTS: u32 = 10;
 const ATTEMPT_WINDOW: Duration = Duration::from_secs(5 * 60);
 const MAX_FORM_BYTES: usize = 8 * 1024;
+const FORM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const DEFAULT_MESSAGE: &str = "We're making some improvements and will be back shortly.";
 
 /// The site's maintenance settings while it is offline.
@@ -200,8 +201,9 @@ impl Maintenance {
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
-        let raw = axum::body::to_bytes(req.into_body(), MAX_FORM_BYTES)
+        let raw = tokio::time::timeout(FORM_TIMEOUT, axum::body::to_bytes(req.into_body(), MAX_FORM_BYTES))
             .await
+            .unwrap_or_else(|_| Ok(Default::default()))
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
         let json_body = content_type == "application/json";
@@ -240,10 +242,7 @@ impl Maintenance {
             );
         }
         let hash = down.password.clone();
-        let verified =
-            tokio::task::spawn_blocking(move || tylix_auth::password::verify_password(&password, hash.as_deref()))
-                .await
-                .unwrap_or(false);
+        let verified = crate::passwords::verify(password, hash).await.unwrap_or(false);
         if !verified {
             return answer(StatusCode::UNAUTHORIZED, "That password isn't right.");
         }

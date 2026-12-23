@@ -37,7 +37,7 @@ export class PostgresAdapter extends DatabaseAdapter {
     return true
   }
 
-  constructor({ connectionString, host, port, user, password, database, ssl, poolMax, readOnly = false } = {}) {
+  constructor({ connectionString, host, port, user, password, database, ssl, poolMax, readOnly = false, queryTimeoutMs = 0, connectTimeoutMs } = {}) {
     super()
     this.readOnly = Boolean(readOnly)
     this.config = connectionString
@@ -46,6 +46,9 @@ export class PostgresAdapter extends DatabaseAdapter {
     if (ssl !== undefined) this.config.ssl = ssl
     // DATABASE_POOL_MAX; 10 (pg's own default) as on the Rust and Go servers.
     this.config.max = poolMax ?? 10
+    if (connectTimeoutMs) this.config.connectionTimeoutMillis = connectTimeoutMs
+    // DATABASE_QUERY_TIMEOUT_MS: the server stops a statement that runs longer.
+    this.queryTimeoutMs = queryTimeoutMs
     this.pool = null
     // The connection of the transaction the current code runs in, if any.
     // Per async context, so concurrent requests never share a transaction.
@@ -82,7 +85,11 @@ export class PostgresAdapter extends DatabaseAdapter {
     })
     this.pool.on('connect', (client) => {
       Promise.resolve(this.onConnect(client)).catch(() => {})
+      if (this.queryTimeoutMs > 0) client.query(`SET statement_timeout = ${Number(this.queryTimeoutMs)}`).catch(() => {})
     })
+    // An idle connection that breaks (the server restarts) is dropped from
+    // the pool; without a listener it would end the process.
+    this.pool.on('error', () => {})
     try {
       // pg connects lazily, so test it now. A wrong password or a
       // stopped server should fail at startup, not on the first request.
@@ -164,6 +171,12 @@ export class PostgresAdapter extends DatabaseAdapter {
     } finally {
       client.release()
     }
+  }
+
+  poolStats() {
+    if (!this.pool) return null
+    const { totalCount, idleCount } = this.pool
+    return { used: totalCount - idleCount, idle: idleCount, max: this.config.max }
   }
 
   // LISTEN on a connection of its own, outside the pool: onMessage(payload)

@@ -1,8 +1,9 @@
 // Observability for apps: the logger configured from the settings,
 // slow-query warnings and database metrics, and the /health, /ready and
 // /metrics endpoints.
+import { timingSafeEqual } from 'node:crypto'
 import { ConnectionManager, onQuery } from '@tylix/orm'
-import { addReadinessCheck, configureLogging, isDraining, JobRecord, logger, metrics, runReadinessChecks } from '@tylix/core'
+import { addReadinessCheck, configureLogging, isDraining, JobRecord, configureTracing, logger, metrics, recordQuery, runReadinessChecks, tracingFromEnv } from '@tylix/core'
 
 let stopQueryListener = null
 
@@ -21,13 +22,18 @@ export function configureObservability(config) {
     logger.error(`Logging config: ${err.message} Logging to the console only.`)
   }
 
+  const tracing = tracingFromEnv()
+  configureTracing(tracing)
+
   stopQueryListener?.()
   stopQueryListener = null
   const queryDuration = settings.metrics
     ? metrics.histogram('db_query_duration_seconds', 'Database statement duration by driver', [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5])
     : null
-  if (settings.slowQueryMs > 0 || queryDuration) {
-    stopQueryListener = onQuery(({ driver, sql, durationMs, error }) => {
+  if (settings.slowQueryMs > 0 || queryDuration || tracing) {
+    stopQueryListener = onQuery((query) => {
+      const { driver, sql, durationMs, error } = query
+      if (tracing) recordQuery(query)
       queryDuration?.observe(durationMs / 1000, { driver })
       if (settings.slowQueryMs > 0 && durationMs > settings.slowQueryMs && !error) {
         logger.warn('Slow query', { driver, ms: Math.round(durationMs), sql: sql.length > 500 ? `${sql.slice(0, 500)}…` : sql })
@@ -41,6 +47,14 @@ export function configureObservability(config) {
     slowRequestMs: settings.slowRequestMs,
     metrics: settings.metrics ? metrics : null,
   }
+}
+
+// Compared without an early exit, so the time taken says nothing about how
+// much of a guess was right.
+function sameText(given, expected) {
+  const a = Buffer.from(String(given ?? ''))
+  const b = Buffer.from(expected)
+  return a.length === b.length && timingSafeEqual(a, b)
 }
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
@@ -69,8 +83,14 @@ export function registerOperationsRoutes(router, config) {
   if (!config.observability.metrics) return
   const token = config.observability.metricsToken
   const jobsPending = metrics.gauge('tylix_jobs_pending', 'Queued jobs waiting for a worker')
+  const pool = () => ConnectionManager.getAdapter().poolStats?.() ?? null
+  metrics.gauge('db_pool_connections', 'Open database connections by state', () => {
+    const stats = pool()
+    return stats && ['used', 'idle'].map((state) => ({ labels: { state }, value: stats[state] }))
+  })
+  metrics.gauge('db_pool_max', 'The most database connections the pool opens', () => pool()?.max)
   router.get('/metrics', async (req, res) => {
-    const allowed = token ? req.headers.authorization === `Bearer ${token}` : LOOPBACK.has(req.ip)
+    const allowed = token ? sameText(req.headers.authorization, `Bearer ${token}`) : LOOPBACK.has(req.ip)
     if (!allowed) {
       res.status(403).json({
         error: token ? 'Send the METRICS_TOKEN as a bearer token.' : 'Set METRICS_TOKEN to read metrics from another machine.',

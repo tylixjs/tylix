@@ -4,7 +4,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"go.tylix.dev/ordered"
@@ -28,9 +30,9 @@ func toWellFormed(b []byte) []byte {
 }
 
 // readBody reads the body of a request a route matched, once, as readBody
-// in @tylix/core does: 413 over MAX_BODY_BYTES, 400 for invalid JSON. The
-// response is nil when the body was read.
-func (s *server) readBody(r *http.Request, path string) (raw []byte, body any, res *response) {
+// in @tylix/core does: 413 over MAX_BODY_BYTES, 408 past BODY_TIMEOUT_MS, 400
+// for invalid JSON. The response is nil when the body was read.
+func (s *server) readBody(w http.ResponseWriter, r *http.Request, path string) (raw []byte, body any, res *response) {
 	empty := &ordered.Object{}
 	// HTTP/1.1: a request has a body only when it says so.
 	if r.ContentLength == 0 {
@@ -44,7 +46,16 @@ func (s *server) readBody(r *http.Request, path string) (raw []byte, body any, r
 	if r.ContentLength > max {
 		return nil, nil, tooLarge()
 	}
+	// Not every ResponseWriter has deadlines (tests); then there is none.
+	conn := http.NewResponseController(w)
+	timed := s.config.BodyTimeout > 0 && conn.SetReadDeadline(time.Now().Add(s.config.BodyTimeout)) == nil
 	raw, err := io.ReadAll(io.LimitReader(r.Body, max+1))
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return nil, nil, unread(408, "Request body took too long")
+	}
+	if timed {
+		_ = conn.SetReadDeadline(time.Time{})
+	}
 	if err == nil && int64(len(raw)) > max {
 		err = errTooLarge
 	}
@@ -64,8 +75,10 @@ func (s *server) readBody(r *http.Request, path string) (raw []byte, body any, r
 	return raw, parsed, nil
 }
 
-func tooLarge() *response {
-	res := jsonResponse(413, ordered.New("error", "Request body too large"))
+func tooLarge() *response { return unread(413, "Request body too large") }
+
+func unread(status int, message string) *response {
+	res := jsonResponse(status, ordered.New("error", message))
 	// The rest of the body may still be on the wire: don't reuse the
 	// connection.
 	res.header.Set("Connection", "close")

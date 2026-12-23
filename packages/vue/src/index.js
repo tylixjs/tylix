@@ -85,6 +85,7 @@ export function useAuth() {
     loading: computed(() => state.value.status === 'loading'),
     isAuthenticated: computed(() => state.value.status === 'authenticated'),
     login: auth.login,
+    loginWithCode: auth.loginWithCode,
     register: auth.register,
     logout: auth.logout,
     reload: auth.reload,

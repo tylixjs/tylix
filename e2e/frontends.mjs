@@ -16,11 +16,13 @@
 //               hot-reload.mjs     saved files reach the open tab
 //               error-pages.mjs    error boundary, 404/400/500 pages
 //               passkeys.mjs       add, sign in with and remove a passkey
+//               two-factor.mjs     codes from an authenticator app
+//               uploads.mjs        a post's cover image
 //               dev-tools.mjs      native only: tylix check, compile error
 //                                  locations, runtime overlay, DevTools panel
 //   production  tylix build, then tylix start with two workers:
 //               parity.mjs --ssr --existing (the account from the dev run)
-//               passkeys.mjs
+//               passkeys.mjs, two-factor.mjs, uploads.mjs
 //               error-pages.mjs --production
 //
 // With --backend rust or go (hosted frontends only), the app is scaffolded
@@ -261,6 +263,8 @@ async function runFrontend(frontend, index) {
       account = await createAccount(base(devPort), secret)
     }
     if (account && accountWorks) record('dev passkeys', (await check('passkeys.mjs', [base(devPort), account], { log })).ok)
+    if (account && accountWorks) record('dev two-factor', (await check('two-factor.mjs', [base(devPort), account], { log })).ok)
+    if (account && accountWorks) record('dev uploads', (await check('uploads.mjs', [base(devPort), account], { log })).ok)
     record('dev hot reload', (await check('hot-reload.mjs', [appDir, base(devPort)], { log })).ok)
     // --keep: the throwing page and the abort() route file stay, so the
     // production build has them.
@@ -310,6 +314,8 @@ async function runFrontend(frontend, index) {
             else record(`production parity (no account from the ${compiled ? 'API' : 'dev run'})`, false)
           }
           if (account && accountWorks) record('production passkeys', (await check('passkeys.mjs', [base(prodPort), account], { log })).ok)
+          if (account && accountWorks) record('production two-factor', (await check('two-factor.mjs', [base(prodPort), account], { log })).ok)
+          if (account && accountWorks) record('production uploads', (await check('uploads.mjs', [base(prodPort), account], { log })).ok)
           record('production error pages', (await check('error-pages.mjs', [appDir, base(prodPort), '--production'], { log })).ok)
         } finally {
           await prod.stop()

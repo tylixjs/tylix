@@ -65,7 +65,8 @@ func (a *App) OnRegister(hook AuthHook) *App {
 }
 
 // OnLogin runs once a sign-in has checked out (password, passkey, sign-in
-// link or a provider), before the session starts: an error refuses it and
+// link or a provider, and the code when the account has two-factor
+// sign-in), before the session starts: an error refuses it and
 // is the answer. A provider's sign-in goes back to the login page instead,
 // with error=signin_refused.
 func (a *App) OnLogin(hook AuthHook) *App {

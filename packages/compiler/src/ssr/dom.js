@@ -96,7 +96,9 @@ export class Node {
     let copy
     if (this.nodeType === 1) {
       copy = new Element(document, this.localName, this.namespaceURI)
-      for (const [name, value] of this.attrs) copy.attrs.set(name, value)
+      // Shared until one of them changes (ownAttrs).
+      copy.attrs = this.attrs
+      this._ownsAttrs = false
     } else if (this.nodeType === 3) copy = new Text(document, this.data)
     else if (this.nodeType === 8) copy = new Comment(document, this.data)
     else if (this.nodeType === 11) copy = new DocumentFragment(document)
@@ -555,12 +557,15 @@ function createDataset(el) {
   )
 }
 
+const NO_ATTRS = new Map()
+
 export class Element extends Node {
   constructor(document, localName, namespaceURI = HTML_NS) {
     super(document, 1)
     this.localName = localName
     this.namespaceURI = namespaceURI
-    this.attrs = new Map()
+    this.attrs = NO_ATTRS
+    this._ownsAttrs = false
     this._classList = null
     this._style = null
     this._dataset = null
@@ -585,11 +590,19 @@ export class Element extends Node {
   }
 
   setAttribute(name, value) {
-    this.attrs.set(this.attrName(name), String(value))
+    this.ownAttrs().set(this.attrName(name), String(value))
   }
 
   removeAttribute(name) {
-    this.attrs.delete(this.attrName(name))
+    if (this.hasAttribute(name)) this.ownAttrs().delete(this.attrName(name))
+  }
+
+  ownAttrs() {
+    if (!this._ownsAttrs) {
+      this.attrs = new Map(this.attrs)
+      this._ownsAttrs = true
+    }
+    return this.attrs
   }
 
   hasAttribute(name) {
@@ -1064,7 +1077,8 @@ function writeNode(n, out) {
   const el = n
   const tag = el.localName
   const html = el.namespaceURI === HTML_NS
-  const attrs = new Map(el.attrs)
+  let attrs = el.attrs
+  if (html && (tag === 'input' || tag === 'option')) attrs = new Map(attrs)
   if (html && tag === 'input') {
     if (el._value !== undefined) attrs.set('value', el._value)
     if (el._checked !== undefined) {
@@ -1077,7 +1091,7 @@ function writeNode(n, out) {
     else attrs.delete('selected')
   }
   out.html += `<${tag}`
-  for (const [name, value] of attrs) out.html += value === '' ? ` ${name}` : ` ${name}="${escapeAttr(value)}"`
+  if (attrs.size) for (const [name, value] of attrs) out.html += value === '' ? ` ${name}` : ` ${name}="${escapeAttr(value)}"`
   out.html += '>'
 
   // A <textarea> shows its value as its text; the nodes the render gave it

@@ -56,6 +56,10 @@ func routes(r *tylix.Router) {
 	tylix.Post(r, "/api/conformance/posts", done).Permission("posts.create").Untyped()
 	tylix.Delete(r, "/api/conformance/posts/:id", done).Permission("posts.delete").Untyped()
 	tylix.Get(r, "/api/conformance/users", done).Permission("users.view").Untyped()
+	// Read only once the guard let the request in.
+	tylix.Post(r, "/api/conformance/covers", func(c *tylix.Ctx) (*ordered.Object, error) {
+		return ordered.New("files", len(c.Files())), nil
+	}).Permission("posts.create").Upload(tylix.UploadRules{Types: []string{"image/*"}}).Untyped()
 	// In the team named in the path: its grants and the global ones.
 	tylix.Get(r, "/api/conformance/teams/:team/users", func(c *tylix.Ctx) (*ordered.Object, error) {
 		user := c.Permissions().For(c.User().Subject()).Team(c.Param("team"))

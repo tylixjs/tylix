@@ -85,6 +85,53 @@ export declare function createRegistry(): MetricsRegistry
 /** The app's metrics, served at /metrics when METRICS=true. */
 export declare const metrics: MetricsRegistry
 
+export interface TracingSettings {
+  /** Where spans are posted (OTLP/HTTP, JSON). */
+  url: string
+  headers?: Record<string, string>
+  service: string
+  /** Part of the traces that is recorded, 0 to 1. Default 1. */
+  ratio?: number
+  /** Milliseconds between exports. Default 5000. */
+  everyMs?: number
+}
+export type SpanAttributes = Record<string, string | number | boolean | null | undefined>
+export interface Span {
+  name: string
+  readonly traceId: string
+  readonly spanId: string
+  readonly sampled: boolean
+  readonly traceparent: string
+  attributes: SpanAttributes
+  /** Set to mark the span as failed. */
+  error: string | null
+  end(): void
+}
+export interface SpanOptions {
+  /** 1 internal, 2 server, 3 client, 4 producer, 5 consumer (SPAN_KIND). */
+  kind?: number
+  /** A traceparent header to continue. Default: the current span. */
+  parent?: string | null
+  attributes?: SpanAttributes
+}
+export declare const SPAN_KIND: { internal: 1; server: 2; client: 3; producer: 4; consumer: 5 }
+/** The OTEL_* settings, or null when tracing is off. */
+export declare function tracingFromEnv(env?: Record<string, string | undefined>): TracingSettings | null
+/** Starts sending traces with these settings; null stops it. */
+export declare function configureTracing(settings: TracingSettings | null): void
+export declare function tracingEnabled(): boolean
+/** Sends what is waiting. */
+export declare function flushTraces(): Promise<void>
+/** Times fn as a span of the current trace: `await trace('fetch rates', () => fetchRates(), { currency })`. */
+export declare function trace<T>(name: string, fn: () => T | Promise<T>, attributes?: SpanAttributes, options?: SpanOptions): Promise<T>
+/** A span to end() yourself, or null when tracing is off. */
+export declare function startSpan(name: string, options?: SpanOptions): Span | null
+export declare function withSpan<T>(span: Span | null, fn: (...args: any[]) => T, ...args: any[]): T
+export declare function currentSpan(): Span | null
+/** The current span as a `traceparent` header, for calls to other services. */
+export declare function traceparent(): string | null
+export declare function recordQuery(event: { driver: string; sql: string; durationMs: number; error?: unknown }): void
+
 /** A check for /ready: passes by returning, fails by throwing or timing out. Returns a function that removes it. */
 export declare function addReadinessCheck(name: string, check: () => unknown | Promise<unknown>, options?: { timeoutMs?: number }): () => void
 export declare function runReadinessChecks(): Promise<{

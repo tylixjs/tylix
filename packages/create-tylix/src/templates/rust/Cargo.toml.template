@@ -14,7 +14,6 @@ publish = false
 tylix = __TYLIX__
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-base64 = "0.22"
 
 # `tylix test` (cargo test): the tests in src/tests.rs.
 [dev-dependencies]

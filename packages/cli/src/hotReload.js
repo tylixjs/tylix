@@ -93,6 +93,7 @@ export function createSaveTracker({ rootDir = process.cwd(), log = true } = {}) 
  * Options:
  *   debounceMs  - quiet period before changes are flushed (default 150)
  *   ignore      - Set of names to skip (default: node_modules, .git, dist, build)
+ *   ignorePaths - full paths of folders to skip, whatever their name
  *   log         - print saves to the terminal (default true)
  *   extensions  - e.g. ['.tyx', '.ts']; only report files with these extensions
  *   tracker     - a shared createSaveTracker(); one is created if omitted
@@ -106,6 +107,7 @@ export function watchDirectoryTree(
   {
     debounceMs = 150,
     ignore = DEFAULT_IGNORE,
+    ignorePaths = [],
     log = true,
     extensions = null,
     tracker = createSaveTracker({ rootDir, log }),
@@ -188,7 +190,7 @@ export function watchDirectoryTree(
   }
 
   function watchDir(dir) {
-    if (closed || watchers.has(dir) || !fs.existsSync(dir)) return
+    if (closed || watchers.has(dir) || ignorePaths.includes(dir) || !fs.existsSync(dir)) return
 
     let watcher
     try {

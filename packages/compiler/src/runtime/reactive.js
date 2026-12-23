@@ -347,6 +347,10 @@ export function reactive(target) {
 // inside it still track their own reads.
 function track(obj, key) {
   if (!activeEffect || activeEffect.noTrack) return
+  if (activeEffect.once) {
+    onceReads.add(obj)
+    return
+  }
   let depsMap = targetMap.get(obj)
   if (!depsMap) targetMap.set(obj, (depsMap = new Map()))
   let dep = depsMap.get(key)
@@ -355,6 +359,31 @@ function track(obj, key) {
     dep.add(activeEffect)
     activeEffect.deps.push(dep)
   }
+}
+
+// The server's last render of a page (ssr/environment.js): its effects run
+// once and never again, so they subscribe to nothing, which is most of what
+// a long list costs. Only what they read is noted: a write to any of it
+// would have run one again, and `conflict` then says the page must be
+// rendered with tracking after all. Computed values still track.
+let onceReads = null
+let onceEffects = false
+let onceConflict = false
+export const __tylixOnce = {
+  begin() {
+    onceReads = new Set()
+    onceEffects = true
+    onceConflict = false
+  },
+  // Effects made from here on track again; writes are still watched.
+  built() {
+    onceEffects = false
+  },
+  end() {
+    onceReads = null
+    onceEffects = false
+    return onceConflict
+  },
 }
 
 // ---- scheduling ----
@@ -425,6 +454,7 @@ function flushEffects() {
 const byEffectId = (a, b) => a.id - b.id
 
 function trigger(obj, key, type, newLength) {
+  if (onceReads !== null && onceReads.has(obj)) onceConflict = true
   const depsMap = targetMap.get(obj)
   if (!depsMap) return
 
@@ -543,9 +573,11 @@ function disposeOwner(owner) {
 }
 
 function createEffect(fn, detached) {
+  let ran = false
   const wrapped = () => {
     if (!wrapped.active) return
-    cleanup(wrapped)
+    if (ran) cleanup(wrapped)
+    ran = true
     const previousEffect = activeEffect
     const previousInstance = renderingInstance
     const previousBoundary = currentBoundary
@@ -572,6 +604,7 @@ function createEffect(fn, detached) {
   wrapped.cleanups = null
   wrapped.queued = false
   wrapped.noTrack = false
+  wrapped.once = onceEffects && !detached
   if (activeEffect && !detached) activeEffect.children.push(wrapped)
   return wrapped
 }
@@ -863,6 +896,7 @@ export function loadOf(instance, name, url, request, options = false) {
   // The server's second pass: start it, keep the page as it is, and send
   // the answer after the page (the fetch records it).
   const awaitHost = server && stream && typeof __tylixAwaitServer !== 'undefined' ? __tylixAwaitServer : null
+  if (awaitHost) awaitHost.seen = true
   if (awaitHost && awaitHost.pass === 2 && typeof first === 'string') {
     const answered = Promise.resolve(request(first, {})).then(() => {
       if (awaitHost.streaming) awaitHost.dirty.add('$load')
@@ -2876,7 +2910,8 @@ function virtualWindow(start, end, sizeOf, spacerTag) {
     view.addEventListener('resize', later)
     measure()
   }
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(attach)
+  // Nothing scrolls on the server.
+  if (typeof requestAnimationFrame === 'function' && !(typeof __tylixServer !== 'undefined' && __tylixServer)) requestAnimationFrame(attach)
   onCleanup(() => {
     if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
     if (resizes) resizes.disconnect()

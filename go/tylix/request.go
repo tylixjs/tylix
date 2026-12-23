@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+
+	"go.tylix.dev/trace"
 )
 
 // RequestInfo is what the server knows about a request before any handler
@@ -27,6 +29,10 @@ type RequestInfo struct {
 	Secure bool
 	// WantsHTML is a browser navigation that should get a page, not JSON.
 	WantsHTML bool
+	// route is the pattern of the app route that answers, for metrics.
+	route string
+	// span is the request in its trace; nil when tracing is off.
+	span *trace.Span
 }
 
 func newUUID() string {

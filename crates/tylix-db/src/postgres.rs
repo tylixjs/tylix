@@ -21,7 +21,7 @@ use sqlx::{Arguments, Column, Decode, Either, Executor, Postgres, Row as _, Stat
 use uuid::Uuid;
 
 use crate::params::{iso, parse_instant, parse_time, positional, returning_id};
-use crate::{DbError, Row, RunResult};
+use crate::{DatabaseSettings, DbError, Dialect, Row, RunResult};
 
 /// CockroachDB session settings for every pooled connection, as Node's
 /// `CockroachAdapter` sets them: SERIAL ids count 1, 2, 3 from a sequence
@@ -36,25 +36,41 @@ const COCKROACH_SESSION: [&str; 3] = [
 /// A read-only app's session (`TYLIX_DB_READ_ONLY=1`).
 const READ_ONLY_SESSION: &str = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
 
-pub(crate) fn pool(options: &PgConnectOptions, max: u32, cockroach: bool, read_only: bool) -> PgPool {
+/// What every new connection runs first.
+fn session(settings: &DatabaseSettings) -> Vec<String> {
+    let mut session = Vec::new();
+    if settings.dialect == Dialect::Cockroach {
+        session.extend(COCKROACH_SESSION.map(String::from));
+    }
+    if !settings.query_timeout.is_zero() {
+        session.push(format!(
+            "SET statement_timeout = {}",
+            settings.query_timeout.as_millis()
+        ));
+    }
+    if settings.read_only {
+        session.push(READ_ONLY_SESSION.into());
+    }
+    session
+}
+
+pub(crate) fn pool(options: &PgConnectOptions, settings: &DatabaseSettings) -> PgPool {
     // No idle reaping: it needs a background task, and Db::from_env must
     // work before the Tokio runtime starts.
     let mut pool = PgPoolOptions::new()
-        .max_connections(max)
+        .max_connections(settings.max_connections)
+        .acquire_timeout(settings.acquire_timeout())
         .min_connections(0)
         .idle_timeout(None)
         .max_lifetime(None);
-    if cockroach || read_only {
+    let session = session(settings);
+    if !session.is_empty() {
         // A connection whose setup fails is closed, never used.
         pool = pool.after_connect(move |conn, _meta| {
+            let session = session.clone();
             Box::pin(async move {
-                if cockroach {
-                    for statement in COCKROACH_SESSION {
-                        conn.execute(statement).await?;
-                    }
-                }
-                if read_only {
-                    conn.execute(READ_ONLY_SESSION).await?;
+                for statement in &session {
+                    conn.execute(statement.as_str()).await?;
                 }
                 Ok(())
             })
@@ -266,7 +282,7 @@ async fn execute(conn: &mut PgConnection, sql: &str, params: &[Value], fetch: bo
         _ => Vec::new(),
     };
     if types.len() != params.len() {
-        return Err(DbError::query(
+        return Err(DbError::statement(
             format!(
                 "the statement has {} parameter(s) but {} value(s) were given",
                 types.len(),
@@ -277,7 +293,7 @@ async fn execute(conn: &mut PgConnection, sql: &str, params: &[Value], fetch: bo
     }
     let mut args = PgArguments::default();
     for (value, ty) in params.iter().zip(&types) {
-        add_one(&mut args, value, ty).map_err(|e| DbError::query(e.message(), sql))?;
+        add_one(&mut args, value, ty).map_err(|e| DbError::statement(e.message(), sql))?;
     }
     let query = sqlx::query_with(sql, args);
     if fetch {

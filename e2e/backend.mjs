@@ -222,6 +222,10 @@ async function accountFlow(report, base, server, label) {
     const code = await run(process.execPath, [path.join(ROOT, 'e2e', 'passkeys.mjs'), base.replace('127.0.0.1', 'localhost'), `${email}:${password}`])
     check(code === 0, `passkeys failed (see ${LOG})`)
   })
+  await report.step(`${label}: two-factor sign-in in the browser (e2e/two-factor.mjs)`, async () => {
+    const code = await run(process.execPath, [path.join(ROOT, 'e2e', 'two-factor.mjs'), base.replace('127.0.0.1', 'localhost'), `${email}:${password}`])
+    check(code === 0, `two-factor sign-in failed (see ${LOG})`)
+  })
   return jar
 }
 

@@ -74,10 +74,11 @@ test('server: request ids, context in handlers, access log, metrics, slow reques
   const router = new Router()
   router.get('/api/posts/:id', (req, res) => res.json({ id: req.params.id, ctx: currentRequest()?.requestId }))
   router.get('/api/slow', async (req, res) => {
-    await new Promise((r) => setTimeout(r, 30))
+    await new Promise((r) => setTimeout(r, 300))
     res.json({ ok: true })
   })
-  const app = await serve(router, { logger, metrics: registry, accessLog: 'api', slowRequestMs: 20 })
+  // High enough that an ordinary request on a busy machine isn't a slow one.
+  const app = await serve(router, { logger, metrics: registry, accessLog: 'api', slowRequestMs: 250 })
   try {
     const first = await fetch(`${app.base}/api/posts/7`)
     const body = await first.json()

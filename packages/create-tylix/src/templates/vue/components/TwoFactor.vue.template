@@ -1,0 +1,151 @@
+<script setup__LANG__>
+import { onMounted, ref } from 'vue'
+import { twoFactorService } from '../services/two-factor'
+// @if ts
+import type { TwoFactorResult, TwoFactorSetup, TwoFactorStatus } from '../services/two-factor'
+
+type Step = '' | 'password' | 'scan' | 'codes' | 'renew' | 'off'
+// @endif
+
+// Two-factor sign-in for the account: scan a QR code with an authenticator
+// app to turn it on, keep the recovery codes, or turn it off.
+
+// What each step asks for.
+const FORMS = {
+  password: { label: 'Your password', action: 'Continue' },
+  scan: { label: 'Code from the app', action: 'Turn on' },
+  renew: { label: 'Code from the app, or a recovery code', action: 'Make new codes' },
+  off: { label: 'Code from the app, or a recovery code', action: 'Turn off' },
+}
+
+// @if ts
+const status = ref<TwoFactorStatus | null>(null)
+const step = ref<Step>('')
+const setup = ref<TwoFactorSetup | null>(null)
+const codes = ref<string[]>([])
+// @endif
+// @if !ts
+const status = ref(null)
+const step = ref('')
+const setup = ref(null)
+const codes = ref([])
+// @endif
+const value = ref('')
+const error = ref('')
+const busy = ref(false)
+
+async function load() {
+  const result = await twoFactorService.status()
+  if (result.ok) status.value = result.data
+  else error.value = result.error
+}
+
+onMounted(load)
+
+// @if ts
+function go(next: Step) {
+// @endif
+// @if !ts
+function go(next) {
+// @endif
+  step.value = next
+  value.value = ''
+  error.value = ''
+}
+
+// @if ts
+async function run<T>(call: Promise<TwoFactorResult<T>>, done: (data: T) => void) {
+// @endif
+// @if !ts
+async function run(call, done) {
+// @endif
+  busy.value = true
+  error.value = ''
+  const result = await call
+  busy.value = false
+  if (!result.ok) {
+    error.value = result.error
+    return
+  }
+  done(result.data)
+  load()
+}
+
+// @if ts
+function showCodes(made: string[]) {
+// @endif
+// @if !ts
+function showCodes(made) {
+// @endif
+  codes.value = made
+  go('codes')
+}
+
+function submit() {
+  if (busy.value) return
+  if (step.value === 'password') {
+    run(twoFactorService.start(value.value), (made) => {
+      setup.value = made
+      go('scan')
+    })
+  } else if (step.value === 'scan') run(twoFactorService.confirm(value.value), showCodes)
+  else if (step.value === 'renew') run(twoFactorService.newRecoveryCodes(value.value), showCodes)
+  else if (step.value === 'off') run(twoFactorService.disable(value.value), () => go(''))
+}
+</script>
+
+<template>
+  <section class="mb-12" data-testid="two-factor">
+    <div class="flex items-center justify-between gap-4 mb-4">
+      <div>
+        <h2 class="text-xl font-semibold tracking-tight">Two-factor sign-in</h2>
+        <p class="text-sm text-muted mt-1">After your password, a code from an authenticator app.</p>
+      </div>
+      <button v-if="status && step === ''" type="button" class="tx-btn tx-btn-outline tx-btn-sm shrink-0" @click="go(status.enabled ? 'off' : 'password')">
+        {{ status.enabled ? 'Turn off' : 'Turn on' }}
+      </button>
+    </div>
+
+    <p v-if="error" role="alert" class="text-sm text-coral mb-3">{{ error }}</p>
+
+    <p v-if="status && step === ''" class="text-sm text-muted">
+      <template v-if="status.enabled">
+        On. {{ status.recoveryCodesLeft }} recovery codes left.
+        <button type="button" class="tx-link" @click="go('renew')">Make new codes</button>
+      </template>
+      <template v-else>Off.</template>
+    </p>
+
+    <div v-if="step === 'codes'" class="tx-panel p-5">
+      <p class="text-sm mb-4">Save these recovery codes. Each one signs you in once, when you don't have your phone. They aren't shown again.</p>
+      <ul class="grid grid-cols-2 gap-2 max-w-xs font-mono text-sm mb-5" data-testid="recovery-codes">
+        <li v-for="code in codes" :key="code">{{ code }}</li>
+      </ul>
+      <button type="button" class="tx-btn tx-btn-primary tx-btn-sm" @click="go('')">I saved them</button>
+    </div>
+
+    <form v-else-if="step !== ''" class="tx-panel p-5" novalidate @submit.prevent="submit">
+      <div v-if="step === 'scan' && setup" class="mb-5">
+        <p class="text-sm mb-4">Scan this with your authenticator app, then enter the code it shows.</p>
+        <svg :viewBox="`0 0 ${setup.qr.size} ${setup.qr.size}`" role="img" aria-label="QR code for your authenticator app" class="w-44 h-44 bg-white rounded-lg mb-3">
+          <path :d="setup.qr.path" fill="#000" />
+        </svg>
+        <p class="text-xs text-muted">
+          Can't scan it? Enter this key: <code class="break-all" data-testid="two-factor-secret">{{ setup.secret }}</code>
+        </p>
+      </div>
+      <label for="two-factor-value" class="tx-label">{{ FORMS[step].label }}</label>
+      <input
+        id="two-factor-value"
+        v-model="value"
+        :type="step === 'password' ? 'password' : 'text'"
+        :autocomplete="step === 'password' ? 'current-password' : 'one-time-code'"
+        class="tx-input max-w-xs"
+      />
+      <div class="flex gap-3">
+        <button type="submit" :disabled="busy || !value" class="tx-btn tx-btn-primary tx-btn-sm">{{ FORMS[step].action }}</button>
+        <button type="button" class="tx-btn tx-btn-outline tx-btn-sm" @click="go('')">Cancel</button>
+      </div>
+    </form>
+  </section>
+</template>

@@ -25,8 +25,11 @@ node <renderWorker.js> <app>/dist/server/entry-server.js
 ```
 
 The worker's working folder is the app folder. It inherits the backend's
-environment and stderr (render code's `console.log` ends up there; stdout
-is the protocol).
+stderr (render code's `console.log` ends up there; stdout is the protocol)
+and, of its environment, only what isn't secret: `PATH`, `HOME`, `TZ`,
+`LANG`, `LC_*`, the temporary folder, `NODE_ENV`, `PUBLIC_*` and `VITE_*`.
+Both paths are the real ones, with links resolved. Node's permission flags
+come before them ("Permissions" below).
 
 Every message, both ways, is two length-prefixed parts:
 
@@ -97,6 +100,12 @@ message about a render carries it.
   `window.__TYLIX_DATA__=` exactly as Node writes it.
 - `failed.quiet` is true for a render that asked to redirect an error
   page: send the client-rendered document and log nothing.
+- A `load` may come before the page asks for it: the worker remembers which
+  API URLs a page URL loaded last time and asks for them together, so loads
+  that wait for each other in the page don't add up. It remembers URLs only,
+  never answers, and apart for each user until two visitors have loaded the
+  same one. A backend answers these like any other, and an answer that
+  arrives after `done` is ignored by the worker.
 - A `load()` for anything but `/api/...` is answered by the worker itself
   (`{ status: 400, data: { error: "Server rendering can only load /api/
   URLs." } }`), never sent.
@@ -140,10 +149,33 @@ Limits, per render: at most 32 `load` calls (the 33rd and later get
 | `TYLIX_RENDER_TIMEOUT_MS` | `2000` | per render |
 | `TYLIX_RENDER_MAX_RENDERS` | `10000` | renders before a worker is recycled (`0`: never) |
 | `TYLIX_RENDER_MAX_RSS` | none | memory above which a worker is recycled: bytes, or `512M`, `1G` |
+| `TYLIX_RENDER_ALLOW_READ` | none | more files and folders page code may read: comma-separated, relative to the app folder, `*` for all |
+| `TYLIX_RENDER_PERMISSIONS` | on | `off`: page code may do what the backend's user may |
 
 `tylix start` sets `TYLIX_NODE` and `TYLIX_SSR_WORKER` for the binary. A
 backend starts its workers when it starts serving and sends each render to
 the worker with the fewest open renders.
+
+**Permissions.** Page code and the packages it imports run with Node's
+permission model (`--permission`, Node 22.13 and newer; older ones start
+without it). They can't write files, start processes or threads, or load
+native addons, and they can read only:
+
+- the server entry's folder (`dist/server`),
+- the package the worker script is in,
+- every `node_modules` folder Node looks in from those two,
+- linked packages (npm workspaces, `npm link`, pnpm's global store) that the
+  app or one of those packages depends on, but never a folder that holds the
+  app itself.
+
+So a hole in a page or in a package it uses can't read `.env`, `storage/`,
+the database file, or the backend's environment through `/proc`. The network
+is not limited: on Node 25 and newer, which limits it too, the backend adds
+`--allow-net`. The backend asks `node --version` once per process. A render
+that was refused something falls back as any failed one, and the logged
+error's first line names the setting to change. This limits what trusted
+code can do by mistake or through a hole; Node doesn't claim it holds
+against code written to break out.
 
 **Health.** Every 10 s the backend pings each ready worker. The worker
 answers from its event loop, so a render that blocks it (a loop that never
@@ -176,6 +208,7 @@ clients, or `Authorization: Bearer $METRICS_TOKEN`, as on Node) has:
 
 `tylix doctor` checks, for a Rust or Go app with SSR: that Node (`TYLIX_NODE`
 or `node`) is 22 or newer, that the manifest's `serverBuild` matches
-`dist/server`, that a worker starts and loads it, and that the release
+`dist/server`, that a worker starts and loads it (without writes,
+processes, threads and addons, as in production), and that the release
 binary reports the same `serverBuild` (`TYLIX_DESCRIBE=1`,
 `contract/describe`).

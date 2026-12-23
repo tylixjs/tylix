@@ -77,6 +77,20 @@ export async function hostedPageTable(baseDir) {
   return { ...table, pages: table.pages.map((p) => ({ ...p, ...read.get(p.file) })), problems }
 }
 
+// The layouts that show inside the one above them (`meta.nested: true`).
+export async function nestedLayouts(pagesDir, layouts) {
+  const nested = new Set()
+  for (const file of layouts) {
+    const source = await fs.readFile(path.join(pagesDir, file), 'utf8').catch(() => '')
+    try {
+      if (readPageMeta(source)?.nested === true) nested.add(file)
+    } catch {
+      // Not plain data: only the browser knows. Its parent isn't linked.
+    }
+  }
+  return nested
+}
+
 // The path patterns the server protects for these pages: every page whose
 // meta has `auth: true` or `permissions`. ":param" segments match any one
 // segment (contract/frontend/README.md, "protected patterns").
@@ -208,16 +222,17 @@ function literalParser(text, at, name) {
 // pages: { pages, strictNotFound, redirects, protected, problems }.
 //   pages           [{ id, path }] in match order, or null when the app
 //                   routes itself (frontend.router isn't "tylix")
+//   table           hostedPageTable()'s result behind `pages`, or null
 //   strictNotFound  router.strictNotFound: a URL no page has answers 404
 //   redirects       router.redirects, `to` resolved to a path
 //   protected       frontend.protected plus the guarded pages' paths
 // Redirects apply to every hosted app; route IDs in `to` need the pages.
 export async function hostedRouting(baseDir, config, { resolveRedirects } = {}) {
   const own = Array.isArray(config?.frontend?.protected) ? config.frontend.protected : []
-  const out = { pages: null, strictNotFound: false, redirects: [], protected: [...own], problems: [] }
+  const out = { pages: null, table: null, strictNotFound: false, redirects: [], protected: [...own], problems: [] }
   let table = null
   if (usesTylixRouter(config)) {
-    table = await hostedPageTable(baseDir)
+    table = out.table = await hostedPageTable(baseDir)
     out.pages = table.pages.map((p) => ({ id: p.id, path: p.path }))
     out.strictNotFound = config?.router?.strictNotFound === true
     for (const p of protectedPagePaths(table.pages)) if (!out.protected.includes(p)) out.protected.push(p)
@@ -237,13 +252,15 @@ export async function hostedRouting(baseDir, config, { resolveRedirects } = {}) 
 export async function createHostedRouter({ pages, strictNotFound, redirects, protected: patterns }) {
   const { createMatcher, createRedirects } = await import('@tylix/router/match')
   const { isProtectedPath } = await import('./session.js')
-  const matcher = pages ? createMatcher(pages.map((p) => ({ path: p.path }))) : null
+  const matcher = pages ? createMatcher(pages.map((p) => ({ path: p.path, links: p.links }))) : null
   const table = redirects?.length ? createRedirects(redirects) : null
   return {
     protected: patterns ?? [],
     isProtected: (pathname) => isProtectedPath(patterns ?? [], pathname),
     // With strictNotFound: does any page have this (raw) path?
     notFound: (pathname) => Boolean(strictNotFound && matcher && !matcher.match(pathname)),
+    // The <link> tags of the page at this (raw) path.
+    links: (pathname) => matcher?.match(pathname)?.route.links ?? '',
     redirect: (pathname, search) => (table ? table.match(pathname, search) : null),
   }
 }

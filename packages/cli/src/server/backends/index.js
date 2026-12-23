@@ -19,6 +19,9 @@
 //   compileErrors(output)   the errors in output, without progress lines
 //   binary(baseDir, { release })
 //                           the path of the built binary
+//   versionProblem(baseDir, version)
+//                           optional: how the backend's tylix library differs
+//                           from this CLI's version, or null (`tylix doctor`)
 //   testCommand(baseDir, args)
 //                           { cmd, args } that runs the backend's tests
 //   watches(rel)            whether a change to a file in dir() needs a rebuild

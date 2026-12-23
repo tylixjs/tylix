@@ -16,6 +16,22 @@ import { RouteTree } from '@tylix/router/match'
 // as every backend does (contract/router, "Redirects").
 export const RAW_PARAMS = Symbol.for('tylix.rawParams')
 
+const UPLOAD_MARK = Symbol.for('tylix.upload')
+const GUARD_MARKS = [Symbol.for('tylix.requireAuth'), Symbol.for('tylix.permission')]
+
+// upload() reads the files when it runs: behind it, a guard would refuse a
+// request whose files are already on the disk.
+function checkUploadOrder(method, pattern, handlers) {
+  const upload = handlers.findIndex((fn) => fn?.[UPLOAD_MARK])
+  if (upload === -1) return
+  const guard = handlers.slice(upload + 1).some((fn) => GUARD_MARKS.some((mark) => fn?.[mark]))
+  if (guard) {
+    throw new Error(
+      `${method} ${pattern}: upload() comes before the route's guard, so anyone could send files. Register the route in protectedRoutes(), or put the guard first: requireAuth(upload(...), secret).`,
+    )
+  }
+}
+
 function compose(fns) {
   if (fns.length === 1) {
     const [only] = fns
@@ -64,6 +80,7 @@ export class Router {
     if (handlers.length === 0) {
       throw new Error(`Router.${method.toLowerCase()}("${pattern}") needs a handler`)
     }
+    checkUploadOrder(method.toUpperCase(), pattern, handlers)
     const segments = pattern.split('/')
     const keys = segments.filter((segment) => segment.startsWith(':')).map((segment) => segment.slice(1))
     const route = {

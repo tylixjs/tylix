@@ -16,6 +16,7 @@ export interface InjectedAuth {
   loading: Signal<boolean>
   isAuthenticated: Signal<boolean>
   login: Auth['login']
+  loginWithCode: Auth['loginWithCode']
   register: Auth['register']
   logout: Auth['logout']
   reload: Auth['reload']

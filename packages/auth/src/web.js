@@ -41,6 +41,7 @@ export {
 } from './mfa/totp.js'
 
 export { createMagicLinks } from './mfa/magicLink.js'
+export { createTwoFactor } from './mfa/twoFactor.js'
 export { createActivity } from './activity/activity.js'
 export { createPasskeys, verifyPasskeyRegistration, verifyPasskeyLogin } from './mfa/passkeys.js'
 

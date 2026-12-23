@@ -8,7 +8,6 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -26,6 +25,8 @@ import (
 	"go.tylix.dev/ordered"
 	"go.tylix.dev/pages"
 	"go.tylix.dev/router"
+	"go.tylix.dev/storage"
+	"go.tylix.dev/trace"
 )
 
 // DefaultMode is the mode (NODE_ENV) when neither the shell nor .env sets
@@ -289,10 +290,14 @@ type server struct {
 	started      time.Time
 	maintenance  *maintenance
 	load         load
+	recorded     *serverMetrics // nil without METRICS=true
 	log          *slog.Logger
 	targetHeader string
 	services     *services
 	documents    *documents.Renderer
+	baseDir      string
+	storage      func() (storage.Storage, error)
+	sweepTemp    sync.Once
 
 	// A hosted frontend (contract/frontend), whether the app has auth (a
 	// GET /api/me route) and CHANNELS_PORT.
@@ -368,11 +373,13 @@ func (a *App) Handler() (http.Handler, error) {
 	if !cspReady && a.config.CSPMode == CSPEnforce && a.config.CSPStrict == CSPStrictEnforce && a.config.CSP == DefaultCSP {
 		logger.Warn(cspNotReadyWarning)
 	}
-	return &server{
+	s := &server{
 		cspHeaders:      cspHeaders(a.config, pageHashes, cspReady),
 		rules:           rules,
 		services:        a.services,
 		documents:       a.Documents(),
+		baseDir:         a.baseDir,
+		storage:         sync.OnceValues(func() (storage.Storage, error) { return storage.New(a.baseDir, a.env.Get) }),
 		config:          a.config,
 		router:          &a.router,
 		pages:           a.pages,
@@ -386,7 +393,11 @@ func (a *App) Handler() (http.Handler, error) {
 		channelsPortEnv: a.env.Get("CHANNELS_PORT"),
 		renderer:        renderer,
 		pageRenderer:    pageRenderer,
-	}, nil
+	}
+	if a.config.Metrics {
+		s.recorded = newServerMetrics(s)
+	}
+	return s, nil
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -394,6 +405,15 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	info := requestInfo(r, s.rawTarget(r), s.config.TrustProxy)
 
 	defer s.load.add()()
+
+	// The request as a span, part of the caller's trace when it sent a
+	// traceparent; logRequest adds how it ended.
+	if trace.Enabled() && !maintenanceExempt[info.Path] {
+		ctx, span := trace.StartKind(r.Context(), trace.Server, r.Header.Get("Traceparent"), r.Method,
+			"http.request.method", r.Method, "url.path", info.Path, "tylix.request_id", info.ID)
+		defer span.End()
+		info.span, r = span, r.WithContext(ctx)
+	}
 
 	applied := s.rules.Find(r.Method, info.Path)
 	var res *response
@@ -403,17 +423,23 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		res = jsonResponse(403, ordered.New("error", "Cross-site request blocked."))
 	} else if down := s.maintenance.holds(&info, r); down != nil {
 		// "tylix off": the site is offline and this visitor isn't let
-		// through.
+		// through. Its sign-in form has 10 s to arrive.
+		conn := http.NewResponseController(w)
+		timed := r.ContentLength != 0 && conn.SetReadDeadline(time.Now().Add(10*time.Second)) == nil
 		res = s.maintenance.respond(down, &info, r)
+		if timed {
+			_ = conn.SetReadDeadline(time.Time{})
+		}
 	} else if ok, retry := s.allowedByRule(r.Context(), applied, &info); !ok {
 		// A rule's rate limit is used up for this client.
 		res = tooManyRequests(retry)
 	} else if route, params := s.router.match(r.Method, info.Path); route != nil {
+		info.route = route.Pattern
 		if route.raw != nil {
 			s.serveRaw(w, r, &info, route, params, started)
 			return
 		}
-		res = s.runRoute(r, &info, route, params)
+		res = s.runRoute(w, r, &info, route, params)
 	} else {
 		res = s.fallback(&info, r)
 	}
@@ -452,7 +478,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) runRoute(r *http.Request, info *RequestInfo, route *Route, raw [][2]string) (res *response) {
+func (s *server) runRoute(w http.ResponseWriter, r *http.Request, info *RequestInfo, route *Route, raw [][2]string) (res *response) {
 	// A bad % escape in a param is the client's fault: 400, as Node's
 	// URIError.
 	params, err := decodeParams(raw)
@@ -460,13 +486,27 @@ func (s *server) runRoute(r *http.Request, info *RequestInfo, route *Route, raw 
 		return failureResponse(&failure{badRequest: true})
 	}
 	cookies := parseCookies(r)
-	rawBody, body, early := s.readBody(r, info.Path)
-	if early != nil {
-		return early
-	}
 	c := &Ctx{
 		Request: r, Info: *info, params: params, query: parseQuery(info.URL), cookies: cookies,
-		raw: rawBody, body: body, status: 200, header: http.Header{}, srv: s,
+		body: &ordered.Object{}, status: 200, header: http.Header{}, srv: s, writer: w,
+	}
+	if route.upload != nil && r.ContentLength != 0 {
+		_, c.unread = multipartBoundary(r.Header.Get("Content-Type"))
+	}
+	if c.unread {
+		defer func() {
+			c.dropFiles()
+			// A guard answered, and the files are still on the wire. (Not
+			// res.header: a failure's response is made anew.)
+			if c.unread {
+				w.Header().Set("Connection", "close")
+			}
+		}()
+	} else {
+		var early *response
+		if c.raw, c.body, early = s.readBody(w, r, info.Path); early != nil {
+			return early
+		}
 	}
 	defer func() {
 		if p := recover(); p != nil {
@@ -482,6 +522,9 @@ func (s *server) runRoute(r *http.Request, info *RequestInfo, route *Route, raw 
 		}
 	}()
 	value, err := s.router.run(route, c)
+	if c.early != nil {
+		return c.early
+	}
 	if reply, ok := value.(*Reply); ok && err == nil && reply != nil {
 		res = reply.response()
 	} else if invalid := (*ValidationError)(nil); errors.As(err, &invalid) {
@@ -518,6 +561,7 @@ func (s *server) serveRaw(w http.ResponseWriter, r *http.Request, info *RequestI
 		}
 		w.WriteHeader(res.status)
 		_, _ = w.Write(res.body)
+		s.logRequest(info, res.status, time.Since(started))
 		return
 	}
 	s.applySecurityHeaders(info, w.Header())
@@ -798,8 +842,8 @@ func (s *server) renderFailure(info *RequestInfo, r *http.Request, f *failure) *
 // from where the last part ended when it fails.
 // pageLoader is what a page render worker's load calls: the app's own
 // routes, in-process, as the visitor of r, and the shared assets.
-func (s *server) pageLoader(r *http.Request, info *RequestInfo) func(url string) (int, []byte) {
-	return func(url string) (int, []byte) {
+func (s *server) pageLoader(r *http.Request, info *RequestInfo) pageLoad {
+	return func(ctx context.Context, url string) (int, []byte) {
 		if strings.HasPrefix(url, assetsPath) {
 			data, _, err := s.pages.Asset(url, "")
 			if err != nil || data == nil {
@@ -807,7 +851,7 @@ func (s *server) pageLoader(r *http.Request, info *RequestInfo) func(url string)
 			}
 			return 200, data
 		}
-		return s.inProcessGet(r, info, url, pageVisitorHeaders)
+		return s.inProcessGet(ctx, r, info, url, pageVisitorHeaders)
 	}
 }
 
@@ -1159,31 +1203,6 @@ func (s *server) ready(ctx context.Context) *response {
 	return res
 }
 
-// metrics is /metrics (METRICS=true): Prometheus text, for loopback
-// clients or with METRICS_TOKEN as a bearer token, as Node answers it.
-func (s *server) metrics(info *RequestInfo, r *http.Request) *response {
-	var allowed bool
-	if s.config.MetricsToken != "" {
-		allowed = r.Header.Get("Authorization") == "Bearer "+s.config.MetricsToken
-	} else if ip, err := netip.ParseAddr(info.IP); err == nil {
-		allowed = ip.Unmap().IsLoopback()
-	}
-	if !allowed {
-		msg := "Set METRICS_TOKEN to read metrics from another machine."
-		if s.config.MetricsToken != "" {
-			msg = "Send the METRICS_TOKEN as a bearer token."
-		}
-		return jsonResponse(403, ordered.New("error", msg))
-	}
-	body := ""
-	if s.renderer != nil {
-		body = s.renderer.metrics()
-	}
-	res := htmlResponse(200, "text/plain; version=0.0.4; charset=utf-8", []byte(body))
-	res.header.Set("Cache-Control", "no-store")
-	return res
-}
-
 // fallback is everything no app route took: PWA files, pages, /health and
 // /ready, public/ files, then a 404 (the closest _not-found page, the
 // app's 404 page or the built-in one for browsers; JSON for the rest).
@@ -1317,6 +1336,15 @@ func (s *server) fallback(info *RequestInfo, r *http.Request) *response {
 }
 
 func (s *server) logRequest(info *RequestInfo, status int, elapsed time.Duration) {
+	s.recorded.record(info, status, elapsed)
+	if info.route != "" {
+		info.span.SetName(info.Method + " " + info.route)
+		info.span.Set("http.route", info.route)
+	}
+	info.span.Set("http.response.status_code", status)
+	if status >= 500 {
+		info.span.Fail(fmt.Errorf("HTTP %d", status))
+	}
 	ms := elapsed.Milliseconds()
 	if s.config.SlowRequestMS > 0 && ms > s.config.SlowRequestMS {
 		s.log.Warn("Slow request", "method", info.Method, "path", info.Path, "status", status, "ms", ms, "request_id", info.ID)
@@ -1403,6 +1431,7 @@ func (a *App) Serve(ctx context.Context, onListen func(port int)) error {
 	shutdown, cancel := context.WithTimeout(context.Background(), config.ShutdownTimeout)
 	defer cancel()
 	err = srv.Shutdown(shutdown)
+	trace.Flush()
 	_ = a.Documents().Close()
 	if a.renderer != nil {
 		a.renderer.close()

@@ -744,6 +744,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
 
 [[package]]
+name = "futures-macro"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "futures-sink"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -763,6 +774,7 @@ checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
  "futures-io",
+ "futures-macro",
  "futures-sink",
  "futures-task",
  "memchr",
@@ -1922,12 +1934,14 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-streams",
  "web-sys",
 ]
 
@@ -2915,7 +2929,7 @@ dependencies = [
 
 [[package]]
 name = "tylix"
-version = "0.1.0"
+version = "3.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2923,6 +2937,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "hex",
+ "hmac",
  "http-body-util",
  "redis",
  "regex",
@@ -2947,7 +2962,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-auth"
-version = "0.1.0"
+version = "3.2.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2966,14 +2981,16 @@ dependencies = [
 
 [[package]]
 name = "tylix-core"
-version = "0.1.0"
+version = "3.2.0"
 dependencies = [
+ "getrandom 0.3.4",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
 name = "tylix-db"
-version = "0.1.0"
+version = "3.2.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -2988,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-http"
-version = "0.1.0"
+version = "3.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3002,6 +3019,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tokio",
  "tower",
  "tracing",
@@ -3015,7 +3033,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-macros"
-version = "0.1.0"
+version = "3.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3024,7 +3042,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-mail"
-version = "0.1.0"
+version = "3.2.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -3044,7 +3062,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-pages"
-version = "0.1.0"
+version = "3.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3054,7 +3072,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-router"
-version = "0.1.0"
+version = "3.2.0"
 dependencies = [
  "serde_json",
 ]
@@ -3263,6 +3281,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasm-streams"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1ec4f6517c9e11ae630e200b2b65d193279042e28edd4a2cda233e46670bbb"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

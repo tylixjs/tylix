@@ -104,7 +104,14 @@ export function __tylixServerEnvironment(host) {
     const run = () => {
       if (repeat) id.handle = host.setTimeout(run, Math.max(10, ms | 0))
       else timers.delete(id)
-      if (!state.closed) fn(...args)
+      if (state.closed) return
+      // Nobody awaits a timer: an error left alone would end the server's
+      // process, not this render.
+      try {
+        fn(...args)
+      } catch (err) {
+        if (!err || !err.quiet) console.error('Tylix: a timer failed while rendering on the server:', err)
+      }
     }
     id.handle = host.setTimeout(run, Math.max(0, ms | 0))
     timers.add(id)
@@ -372,7 +379,11 @@ function __tylixAwaitHost() {
     results: new Map(), // id -> [phase, value], blocks no longer pending
     dirty: new Set(),
     streaming: false,
+    // Whether the page has any: its effects may then run again after the
+    // page went out.
+    seen: false,
     block(id, start, end) {
+      host.seen = true
       if (host.pass !== 2 || id.includes('.')) return
       start.__await = id
       start.__awaitEnd = end
@@ -401,7 +412,18 @@ function __tylixHeadEnds() {
   return [region.start, region.end]
 }
 
-export async function __tylixServerRender(env, settle) {
+//
+// Two shortcuts, by `mode` (renderOnServer.js picks it, and starts again
+// with the next one after { again: true }):
+//   'direct'   Pass 1 only waits for the page's and its layouts' own loads
+//              and renders nothing; pass 2 follows. That is the page, unless
+//              pass 2 turns out to load something, to start a capability, or
+//              to have an {{#await}} block or a streamed load.
+//   'twice'    Both passes, the second without tracking (__tylixOnce in
+//              runtime/reactive.js), unless the page has such a block.
+//   'tracked'  Both passes, tracking: a page that writes, while it renders,
+//              what it has read.
+export async function __tylixServerRender(env, settle, mode = 'tracked') {
   const def = __tylixServerDef
   if (!def) throw new Error('The page script did not describe a page.')
   __tylixServer = true
@@ -446,16 +468,33 @@ export async function __tylixServerRender(env, settle) {
     err.statusMessage = missed.message
     throw err
   }
-  let disposeFirst = null
-  createRoot((dispose) => {
-    disposeFirst = dispose
-    return def.render(document, first, components)
-  })
-  const firstLayout = def.layout ? await __tylixMountLayout(def.layout, components) : null
-  await settle()
-  disposeFirst()
-  destroyInstance(first)
-  if (firstLayout) firstLayout.dispose()
+  if (mode === 'direct') {
+    const layers = []
+    for (const layer of __tylixLayerDefs(def.layout)) {
+      const instance = layer.create()
+      layers.push(instance)
+      if (typeof instance.__ready !== 'function') continue
+      try {
+        await instance.__ready()
+      } catch (err) {
+        console.error('layout ready failed:', err)
+      }
+    }
+    await settle()
+    destroyInstance(first)
+    for (const instance of layers) destroyInstance(instance)
+  } else {
+    let disposeFirst = null
+    createRoot((dispose) => {
+      disposeFirst = dispose
+      return def.render(document, first, components)
+    })
+    const firstLayout = def.layout ? await __tylixMountLayout(def.layout, components) : null
+    await settle()
+    disposeFirst()
+    destroyInstance(first)
+    if (firstLayout) firstLayout.dispose()
+  }
   if (env.state.redirect) {
     const err = new Error('The page redirected while rendering on the server.')
     err.quiet = true
@@ -474,7 +513,11 @@ export async function __tylixServerRender(env, settle) {
 
   // Pass 2 from here, the page's constructor too (a `load ... stream`
   // starts in it).
-  awaits.pass = 2
+  const direct = mode === 'direct'
+  const once = direct || (mode === 'twice' && !awaits.seen)
+  const loadsBefore = env.state.loadCount
+  if (!direct) awaits.pass = 2
+  if (once) __tylixOnce.begin()
   const instance = def.create()
   document.__count = 0
   __tylixResetIds()
@@ -482,8 +525,18 @@ export async function __tylixServerRender(env, settle) {
   __tylixTryServer = new Map()
   const built = __tylixBuild(def, instance, components)
   __tylixPlace(env.app, built)
+  if (once) __tylixOnce.built()
   const failed = Object.fromEntries(__tylixTryServer)
   __tylixTryServer = null
+  // Whether this pass can't be the page after all.
+  const wrong = () =>
+    (once && awaits.seen) || (direct && (env.state.loadCount !== loadsBefore || Object.keys(__tylixCapabilityStates()).length !== Object.keys(raw).length))
+  const again = () => {
+    __tylixOnce.end()
+    __tylixDiscard(built)
+    return { again: true }
+  }
+  if (wrong()) return again()
   const out = serializeChildren(env.app)
   // The title and head tags (__tylixMountHead in runtime/page.js), after
   // the page's nodes, so their numbering is the browser's.
@@ -491,6 +544,19 @@ export async function __tylixServerRender(env, settle) {
   const head = disposeHead
     ? { title: def.title ? document.title : null, html: def.head ? serializeRange(...__tylixHeadEnds()) : null }
     : null
+  // What the render started may still load something, or write.
+  if (direct) {
+    await settle()
+    if (env.state.redirect) {
+      const err = new Error('The page redirected while rendering on the server.')
+      err.quiet = true
+      throw err
+    }
+  }
+  if (once && (wrong() || __tylixOnce.end())) {
+    if (disposeHead) disposeHead()
+    return again()
+  }
   // From here on a block that renders again is sent again.
   awaits.streaming = true
 

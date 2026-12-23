@@ -7,8 +7,17 @@ state
 action
   async login(email, password) {
     const result = await useApi("/api/login", { method: "POST", body: { email, password } })
+    // With two-factor sign-in on, nobody is logged in until loginWithCode.
+    if result.ok and not result.data.twoFactor {
+      this.user = result.data.user
+    }
+    return result
+  }
+
+  async loginWithCode(code) {
+    const result = await useApi("/api/auth/two-factor/challenge", { method: "POST", body: { code } })
     if result.ok {
-      this.user = result.data
+      this.user = result.data.user
     }
     return result
   }

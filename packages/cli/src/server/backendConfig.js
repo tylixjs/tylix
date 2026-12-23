@@ -38,6 +38,10 @@ const ENV_SETTINGS = [
   ['server.trustProxy', 'TRUST_PROXY'],
   ['server.trustedOrigins', 'TRUSTED_ORIGINS'],
   ['server.maxBodyBytes', 'MAX_BODY_BYTES'],
+  ['server.bodyTimeoutMs', 'BODY_TIMEOUT_MS'],
+  ['server.keepAliveTimeoutMs', 'KEEP_ALIVE_TIMEOUT_MS'],
+  ['server.maxHeaderBytes', 'MAX_HEADER_BYTES'],
+  ['server.maxInFlight', 'MAX_IN_FLIGHT'],
   ['server.csp.mode', 'CSP_MODE'],
   ['server.csp.policy', 'CSP_POLICY'],
   ['server.csp.strict', 'CSP_STRICT'],
@@ -76,6 +80,7 @@ const ENV_SETTINGS = [
   ['queue.backoff', 'QUEUE_BACKOFF'],
   ['queue.timeout', 'QUEUE_TIMEOUT'],
   ['queue.keepDoneDays', 'QUEUE_KEEP_DONE_DAYS'],
+  ['queue.concurrency', 'QUEUE_CONCURRENCY'],
 ]
 
 // Values without a variable, copied as they are (JSON-safe parts only).

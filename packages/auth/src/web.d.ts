@@ -366,6 +366,42 @@ export interface MagicLinks {
 }
 export declare function createMagicLinks(options: { tokens: TokenSigner; store: CounterStore; expiresIn?: number }): MagicLinks
 
+// --- two-factor sign-in ----------------------------------------------------------
+
+/** What a code led to. retryAfterSeconds is set once an account's five tries (per 15 minutes) are used. */
+export interface TwoFactorResult {
+  ok: boolean
+  retryAfterSeconds?: number
+  /** This wrong code was the last one allowed for now. */
+  lastTry?: boolean
+}
+export interface TwoFactorSignIn {
+  status(userId: UserId): Promise<{ enabled: boolean; confirmedAt: string | null; recoveryCodesLeft: number }>
+  /** The secret and its otpauth:// address (for a QR code), or null when two-factor is on already. Off until confirm(). */
+  setup(user: { id: UserId; email: string }): Promise<{ secret: string; uri: string } | null>
+  /** Turns it on with the app's first code. Show recoveryCodes once. */
+  confirm(userId: UserId, code: unknown): Promise<TwoFactorResult & { recoveryCodes?: string[] }>
+  /** Uses up a code from the app, or a recovery code. */
+  check(userId: UserId, code: unknown): Promise<TwoFactorResult & { recovery?: boolean; recoveryCodesLeft?: number }>
+  newRecoveryCodes(userId: UserId): Promise<string[]>
+  disable(userId: UserId): Promise<void>
+  /** The cookies of a sign-in that waits for its code, or null when the user has no two-factor. */
+  begin(request: RequestLike, user: { id: UserId; password?: string }, options: { method: string; persistent?: boolean }): Promise<string[] | null>
+  /** The sign-in this browser began, or null. */
+  pending(request: RequestLike): Promise<{ userId: UserId; method: string; persistent: boolean; matches(user: { password?: string }): Promise<boolean> } | null>
+  clearCookies(request: RequestLike): string[]
+}
+export declare function createTwoFactor(options: {
+  /** A Tylix model on the auth_two_factor table. */
+  model: any
+  tokens: TokenSigner
+  sealer: Sealer
+  store: CounterStore
+  /** The app's name in the authenticator app. */
+  issuer?: string
+  trustProxy?: boolean
+}): TwoFactorSignIn
+
 // --- account activity ------------------------------------------------------------
 
 export interface ActivityEvent {

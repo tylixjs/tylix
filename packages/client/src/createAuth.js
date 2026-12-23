@@ -175,12 +175,19 @@ export function createAuth({
     }
   }
 
+  // An account with two-factor sign-in answers { twoFactor: true }: nobody
+  // is logged in until loginWithCode().
   async function login(email, password) {
-    const result = await api('/api/login', {
-      method: 'POST',
-      body: { email, password },
-    })
-    if (result.ok) {
+    return signedIn(await api('/api/login', { method: 'POST', body: { email, password } }))
+  }
+
+  // The second step: a code from the authenticator app, or a recovery code.
+  async function loginWithCode(code) {
+    return signedIn(await api('/api/auth/two-factor/challenge', { method: 'POST', body: { code } }))
+  }
+
+  function signedIn(result) {
+    if (result.ok && !result.data?.twoFactor) {
       loggedInAt = Date.now()
       authenticated(result.data?.user ?? null)
       initPromise = Promise.resolve()
@@ -242,6 +249,7 @@ export function createAuth({
     init,
     reload,
     login,
+    loginWithCode,
     register,
     logout,
     forgotPassword,

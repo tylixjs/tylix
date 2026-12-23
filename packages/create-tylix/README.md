@@ -45,9 +45,9 @@ loads:
 <PageLoading compact label="Loading posts" />  // one section of a page
 ```
 
-Image uploads (up to 2 MB) work out of the box: `.env` sets
-`MAX_BODY_BYTES=4194304` because base64 makes an upload about a third
-bigger than the image.
+Image uploads work out of the box: `POST /api/uploads` takes one image of up
+to 2 MB (`upload()` on Node, `.upload()` on Rust and Go) and saves it to
+`public/uploads`, or to a bucket with `STORAGE_DRIVER=s3` in `.env`.
 
 ## Rust and Go backends
 

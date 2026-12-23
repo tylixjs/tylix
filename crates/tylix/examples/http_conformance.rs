@@ -12,7 +12,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tylix::{Valid, Validate};
+use tylix::storage::Storage;
+use tylix::{Ctx, StoredFile, Upload, UploadRules, Valid, Validate};
 use tylix_core::Env;
 use tylix_http::prelude::{Error, HttpError, Json, JsonBody, RawBody, abort};
 
@@ -30,6 +31,42 @@ async fn boom() -> Result<(), Error> {
 
 async fn echo(JsonBody(body): JsonBody, RawBody(raw): RawBody) -> Json<Value> {
     Json(json!({ "body": body, "raw": String::from_utf8_lossy(&raw) }))
+}
+
+// Files (contract/http/uploads.md).
+async fn list_files(JsonBody(body): JsonBody, upload: Upload) -> Json<Value> {
+    let files: Vec<Value> = upload
+        .files()
+        .iter()
+        .map(
+            |f| json!({ "field": f.field, "name": f.name, "type": f.content_type, "size": f.size, "sha256": f.sha256 }),
+        )
+        .collect();
+    Json(json!({ "body": body, "files": files }))
+}
+
+async fn nobody(_: axum::extract::Request, _: axum::middleware::Next) -> Error {
+    Error::json(401, json!({ "error": "Not authenticated." }))
+}
+
+async fn store_file(ctx: Ctx, upload: Upload) -> Result<(axum::http::StatusCode, Json<StoredFile>), Error> {
+    let file = upload.file("file").ok_or_else(|| Error::internal("no file"))?;
+    Ok((axum::http::StatusCode::CREATED, Json(file.store(&ctx, "kept").await?)))
+}
+
+async fn store_in_s3(ctx: Ctx, JsonBody(body): JsonBody, upload: Upload) -> Result<Json<Value>, Error> {
+    let s3 = Storage::new(std::path::Path::new("."), |name| match name {
+        "STORAGE_DRIVER" => Some("s3".into()),
+        _ => ctx.env().get(name),
+    })?;
+    let key = body["key"].as_str().unwrap_or_default();
+    let file = upload.file("file").ok_or_else(|| Error::internal("no file"))?;
+    let url = s3.put(key, file.path(), &file.content_type).await?;
+    let signed = s3.signed_url(key, 60)?;
+    let small = s3.put("b.txt", b"bytes".to_vec(), "text/plain").await?;
+    s3.delete("b.txt").await?;
+    s3.delete("b.txt").await?;
+    Ok(Json(json!({ "url": url, "signed": signed, "small": small })))
 }
 
 // router.rules gives it a bodyLimit above MAX_BODY_BYTES (http.rules.*).
@@ -109,6 +146,23 @@ fn main() {
         r.get("/conformance/boom", boom);
         r.post("/api/conformance/echo", echo);
         r.post("/api/conformance/upload", upload);
+        let types = ["image/*", "text/csv", "application/vnd.oasis.opendocument.text"];
+        r.post("/api/conformance/files", list_files)
+            .upload(UploadRules::new().max_bytes(4096).max_files(2).types(types));
+        r.post("/api/conformance/files/any", list_files)
+            .upload(UploadRules::new().max_files(1));
+        r.post("/api/conformance/files/store", store_file)
+            .upload(UploadRules::new());
+        // A guard that lets nobody in: nothing may be read or written.
+        // (contract/auth has one with .auth().)
+        let guarded = "/api/conformance/files/guarded";
+        r.untyped().reads_multipart(axum::http::Method::POST, guarded);
+        r.untyped().route(
+            guarded,
+            axum::routing::post(list_files).route_layer(axum::middleware::from_fn(nobody)),
+        );
+        r.post("/api/conformance/files/s3", store_in_s3)
+            .upload(UploadRules::new());
         r.untyped().post("/api/conformance/signup", signup);
         r.get("/api/conformance/big", big);
         r.get("/api/conformance/small", small);

@@ -2,15 +2,19 @@
 // (contract/frontend/render.md) and reads its hello, for `tylix doctor`:
 // is Node there, does the worker load dist/server, and which build does it
 // report. The worker is ended right after.
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
+import { trialFlags } from './renderPermissions.js'
 
 // Resolves the hello ({ ready, version, build, ... }). Rejects when Node
 // can't be started, or nothing comes back within timeoutMs.
-export function probeRenderWorker({ node = 'node', script, entry, cwd, timeoutMs = 15000 }) {
+export async function probeRenderWorker({ node = 'node', script, entry, cwd, timeoutMs = 15000 }) {
+  const { stdout: version } = await promisify(execFile)(node, ['--version']).catch(() => ({ stdout: '' }))
+  const args = [...trialFlags(version), script, ...(entry ? [entry] : [])]
   return new Promise((resolve, reject) => {
     let child
     try {
-      child = spawn(node, entry ? [script, entry] : [script], { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NODE_ENV: 'production' } })
+      child = spawn(node, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NODE_ENV: 'production' } })
     } catch (err) {
       reject(new Error(`can't start ${node}: ${err.message}`))
       return

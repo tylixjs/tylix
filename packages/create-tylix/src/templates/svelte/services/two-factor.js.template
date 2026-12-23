@@ -1,0 +1,55 @@
+// @if ts
+import type { AuthClient, TwoFactorSetup, TwoFactorStatus } from '@tylix/auth/client'
+// @endif
+
+// Two-factor sign-in: a code from an authenticator app after the password.
+// The server side is AuthController's twoFactor methods.
+
+// @if ts
+export type { TwoFactorSetup, TwoFactorStatus }
+
+export type TwoFactorResult<T> = { ok: true; data: T; error: '' } | { ok: false; data: null; error: string }
+
+// @endif
+// @if ts
+async function attempt<T>(run: (client: AuthClient) => Promise<T>): Promise<TwoFactorResult<T>> {
+// @endif
+// @if !ts
+async function attempt(run) {
+// @endif
+  try {
+    const { createAuthClient } = await import('@tylix/auth/client')
+    const client = createAuthClient()
+    try {
+      return { ok: true, data: await run(client), error: '' }
+    } finally {
+      client.close()
+    }
+  } catch (err) {
+// @if ts
+    const { status, message } = err as { status?: number; message?: string }
+// @endif
+// @if !ts
+    const { status, message } = err
+// @endif
+    return { ok: false, data: null, error: (status && message) || "That didn't work. Check your connection and try again." }
+  }
+}
+
+// Each call resolves to { ok, data, error } and never throws. A code is one
+// from the app; the last two also take a recovery code.
+export const twoFactorService = {
+  status: () => attempt((client) => client.twoFactor()),
+// @if ts
+  start: (password: string) => attempt((client) => client.startTwoFactor(password)),
+  confirm: (code: string) => attempt((client) => client.confirmTwoFactor(code)),
+  newRecoveryCodes: (code: string) => attempt((client) => client.newRecoveryCodes(code)),
+  disable: (code: string) => attempt((client) => client.disableTwoFactor(code)),
+// @endif
+// @if !ts
+  start: (password) => attempt((client) => client.startTwoFactor(password)),
+  confirm: (code) => attempt((client) => client.confirmTwoFactor(code)),
+  newRecoveryCodes: (code) => attempt((client) => client.newRecoveryCodes(code)),
+  disable: (code) => attempt((client) => client.disableTwoFactor(code)),
+// @endif
+}

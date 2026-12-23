@@ -5,17 +5,23 @@ import {
   JobRecord,
   QUEUE_KEEP_DONE_DAYS,
   RECLAIMED_ERROR,
+  SPAN_KIND,
   afterFailure,
+  flushTraces,
   jobOptions,
   logger,
+  onJobDispatched,
   pruneDoneJobs,
   reclaimStaleJobs,
   runWithTimeout,
   startHeartbeat,
+  startSpan,
+  withSpan,
 } from '@tylix/core'
 import { detectLanguage, loadConfig } from '@tylix/shared'
 import { bootstrapDatabase, closeDatabase } from '../bootstrap.js'
 import { configureObservability } from '../server/observability.js'
+import { createWorkLoop } from '../queue/workLoop.js'
 import { openStore } from '../server/store.js'
 import { preparePlugins } from '../server/plugins.js'
 
@@ -42,13 +48,14 @@ async function loadJobHandler(baseDir, jobName) {
 }
 
 // The queue section of tylix.config, with QUEUE_TRIES / QUEUE_BACKOFF /
-// QUEUE_TIMEOUT / QUEUE_KEEP_DONE_DAYS from the environment on top. Each
+// QUEUE_TIMEOUT / QUEUE_KEEP_DONE_DAYS / QUEUE_CONCURRENCY from the environment on top. Each
 // job may override tries, backoff and timeout.
 export function queueDefaults(config = {}, env = process.env) {
   const queue = { ...(config.queue ?? {}) }
   if (env.QUEUE_TRIES) queue.tries = Number(env.QUEUE_TRIES)
   if (env.QUEUE_KEEP_DONE_DAYS) queue.keepDoneDays = Number(env.QUEUE_KEEP_DONE_DAYS)
   if (env.QUEUE_TIMEOUT) queue.timeout = Number(env.QUEUE_TIMEOUT)
+  if (env.QUEUE_CONCURRENCY) queue.concurrency = Number(env.QUEUE_CONCURRENCY)
   if (env.QUEUE_BACKOFF) {
     const raw = env.QUEUE_BACKOFF.trim()
     queue.backoff = raw === 'exponential' ? raw : raw.includes(',') ? raw.split(',').map(Number) : Number(raw)
@@ -107,7 +114,8 @@ async function queueWorkCompiled(baseDir, backend, options) {
   const runs = []
   if (binaryJobs.length) {
     const poll = String(options.pollMs ?? 2000)
-    runs.push(runBinary(baseDir, bin, ['queue:work', '--poll', poll]).then((code) => process.exit(code)))
+    const concurrency = options.concurrency ? ['--concurrency', String(options.concurrency)] : []
+    runs.push(runBinary(baseDir, bin, ['queue:work', '--poll', poll, ...concurrency]).then((code) => process.exit(code)))
   }
   if (jsJobs.length) {
     console.log(`Node worker for app/jobs: ${jsJobs.join(', ')}`)
@@ -116,12 +124,12 @@ async function queueWorkCompiled(baseDir, backend, options) {
   await Promise.all(runs)
 }
 
-export async function queueWork({ pollMs = 2000, batch = 5, only = null, compiled = true } = {}) {
+export async function queueWork({ pollMs = 2000, batch = 5, concurrency = null, only = null, compiled = true } = {}) {
   const baseDir = process.cwd()
   if (compiled && !only) {
     const { backendApp } = await import('../server/backends/compiled.js')
     const backend = await backendApp(baseDir)
-    if (backend) return queueWorkCompiled(baseDir, backend, { pollMs, batch })
+    if (backend) return queueWorkCompiled(baseDir, backend, { pollMs, batch, concurrency })
   }
   console.log('Queue worker starting...')
 
@@ -138,12 +146,31 @@ export async function queueWork({ pollMs = 2000, batch = 5, only = null, compile
     logger.warn('The jobs table has no available_at column, so retries run without backoff. Run "tylix make:queue-retries" then "tylix migrate".')
   }
 
-  console.log(`Queue worker running — polling every ${pollMs / 1000}s for pending jobs...\n`)
+  const atOnce = Math.min(1000, Math.max(1, Math.floor(Number(concurrency ?? defaults.concurrency) || 1)))
+  console.log(`Queue worker running — polling every ${pollMs / 1000}s for pending jobs...${atOnce > 1 ? `\nUp to ${atOnce} jobs at the same time.` : ''}\n`)
 
-  let running = null
-  let stopping = false
-
+  // The job as a span: part of the trace of the request that queued it, when
+  // the jobs table keeps that (the traceparent column).
   async function runJob(job) {
+    const span = startSpan(`job ${job.job}`, {
+      kind: SPAN_KIND.consumer,
+      parent: job.traceparent,
+      attributes: {
+        'messaging.system': 'tylix',
+        'messaging.operation.name': 'process',
+        'messaging.destination.name': job.job,
+        'messaging.message.id': String(job.id),
+        'tylix.job.attempt': Number(job.attempts ?? 0) + 1,
+      },
+    })
+    try {
+      await withSpan(span, runAttempt, job, span)
+    } finally {
+      span?.end()
+    }
+  }
+
+  async function runAttempt(job, span) {
     const startedAt = Date.now()
     const attempt = (job.attempts ?? 0) + 1
     const log = logger.child({ job: job.job, jobId: job.id, attempt })
@@ -183,6 +210,7 @@ export async function queueWork({ pollMs = 2000, batch = 5, only = null, compile
       await JobRecord.update(job.id, { status: 'done', attempts: attempt, error: null })
       log.info(`Job #${job.id} (${job.job}) done in ${Math.round((Date.now() - startedAt) / 1000)}s`)
     } catch (err) {
+      if (span) span.error = String(err?.message ?? err)
       const next = afterFailure(options, attempt, err)
       if (next.retry) {
         await JobRecord.update(job.id, {
@@ -226,37 +254,34 @@ export async function queueWork({ pollMs = 2000, batch = 5, only = null, compile
     }
   }
 
-  async function runBatch() {
-    await maintain().catch((err) => logger.error('Queue maintenance error', { error: err }))
-    const pending = await dueJobs(batch, delays, only)
+  const loop = createWorkLoop({
+    pollMs,
+    batch,
+    concurrency: atOnce,
+    maintain: () => maintain().catch((err) => logger.error('Queue maintenance error', { error: err })),
+    due: (limit) => dueJobs(limit, delays, only),
+    // Only one worker's update changes a pending job, so several workers
+    // never run the same job.
+    claim: async (job) => (await JobRecord.updateWhere({ id: job.id, status: 'pending' }, { status: 'processing' })) === 1,
+    run: runJob,
+    onError: (err) => logger.error('Queue polling error', { error: err }),
+  })
+  // On PostgreSQL a dispatched job is picked up at once.
+  onJobDispatched((name) => {
+    if (!only || only.includes(name)) loop.wake()
+  })
+  const working = loop.start()
 
-    for (const job of pending) {
-      if (stopping) return
-      // Claim it: only one worker's update changes a pending job, so
-      // several workers never run the same job.
-      const claimed = await JobRecord.updateWhere({ id: job.id, status: 'pending' }, { status: 'processing' })
-      if (claimed !== 1) continue
-      await runJob(job)
-    }
-  }
-
-  const timer = setInterval(() => {
-    if (running || stopping) return
-    running = runBatch()
-      .catch((err) => logger.error('Queue polling error', { error: err }))
-      .finally(() => {
-        running = null
-      })
-  }, pollMs)
-
-  // On SIGTERM (a deploy, Ctrl+C): take no new jobs, let the running one
+  // On SIGTERM (a deploy, Ctrl+C): take no new jobs, let the running ones
   // finish, then exit. A second signal exits at once.
+  let stopping = false
   const stop = async (signal) => {
     if (stopping) process.exit(1)
     stopping = true
-    clearInterval(timer)
     console.log(`\n${signal}: finishing the current job, then stopping...`)
-    await running
+    loop.stop()
+    await working
+    await flushTraces()
     process.exit(0)
   }
   process.on('SIGTERM', () => stop('SIGTERM'))

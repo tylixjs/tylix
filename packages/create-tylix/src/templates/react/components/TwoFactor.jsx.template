@@ -1,0 +1,178 @@
+import { useEffect, useState } from 'react'
+import { twoFactorService } from '../services/two-factor'
+// @if ts
+import type { TwoFactorResult, TwoFactorSetup, TwoFactorStatus } from '../services/two-factor'
+
+type Step = '' | 'password' | 'scan' | 'codes' | 'renew' | 'off'
+// @endif
+
+// What each step asks for.
+const FORMS = {
+  password: { label: 'Your password', action: 'Continue' },
+  scan: { label: 'Code from the app', action: 'Turn on' },
+  renew: { label: 'Code from the app, or a recovery code', action: 'Make new codes' },
+  off: { label: 'Code from the app, or a recovery code', action: 'Turn off' },
+}
+
+// Two-factor sign-in for the account: scan a QR code with an authenticator
+// app to turn it on, keep the recovery codes, or turn it off.
+export default function TwoFactor() {
+// @if ts
+  const [status, setStatus] = useState<TwoFactorStatus | null>(null)
+  const [step, setStep] = useState<Step>('')
+  const [setup, setSetup] = useState<TwoFactorSetup | null>(null)
+  const [codes, setCodes] = useState<string[]>([])
+// @endif
+// @if !ts
+  const [status, setStatus] = useState(null)
+  const [step, setStep] = useState('')
+  const [setup, setSetup] = useState(null)
+  const [codes, setCodes] = useState([])
+// @endif
+  const [value, setValue] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function load() {
+    const result = await twoFactorService.status()
+    if (result.ok) setStatus(result.data)
+    else setError(result.error)
+  }
+
+  useEffect(() => {
+    load()
+  }, [])
+
+// @if ts
+  function go(next: Step) {
+// @endif
+// @if !ts
+  function go(next) {
+// @endif
+    setStep(next)
+    setValue('')
+    setError('')
+  }
+
+// @if ts
+  async function run<T>(call: Promise<TwoFactorResult<T>>, done: (data: T) => void) {
+// @endif
+// @if !ts
+  async function run(call, done) {
+// @endif
+    setBusy(true)
+    setError('')
+    const result = await call
+    setBusy(false)
+    if (!result.ok) return setError(result.error)
+    done(result.data)
+    load()
+  }
+
+// @if ts
+  function showCodes(made: string[]) {
+// @endif
+// @if !ts
+  function showCodes(made) {
+// @endif
+    setCodes(made)
+    go('codes')
+  }
+
+  function submit() {
+    if (busy) return
+    if (step === 'password') {
+      run(twoFactorService.start(value), (made) => {
+        setSetup(made)
+        go('scan')
+      })
+    }
+    if (step === 'scan') run(twoFactorService.confirm(value), showCodes)
+    if (step === 'renew') run(twoFactorService.newRecoveryCodes(value), showCodes)
+    if (step === 'off') run(twoFactorService.disable(value), () => go(''))
+  }
+
+  return (
+    <section className="mb-12" data-testid="two-factor">
+      <div className="flex items-center justify-between gap-4 mb-4">
+        <div>
+          <h2 className="text-xl font-semibold tracking-tight">Two-factor sign-in</h2>
+          <p className="text-sm text-muted mt-1">After your password, a code from an authenticator app.</p>
+        </div>
+        {status && step === '' && (
+          <button type="button" onClick={() => go(status.enabled ? 'off' : 'password')} className="tx-btn tx-btn-outline tx-btn-sm shrink-0">
+            {status.enabled ? 'Turn off' : 'Turn on'}
+          </button>
+        )}
+      </div>
+
+      {error && (
+        <p role="alert" className="text-sm text-coral mb-3">
+          {error}
+        </p>
+      )}
+
+      {status && step === '' && (
+        <p className="text-sm text-muted">
+          {status.enabled ? `On. ${status.recoveryCodesLeft} recovery codes left. ` : 'Off.'}
+          {status.enabled && (
+            <button type="button" onClick={() => go('renew')} className="tx-link">
+              Make new codes
+            </button>
+          )}
+        </p>
+      )}
+
+      {step === 'codes' && (
+        <div className="tx-panel p-5">
+          <p className="text-sm mb-4">Save these recovery codes. Each one signs you in once, when you don't have your phone. They aren't shown again.</p>
+          <ul className="grid grid-cols-2 gap-2 max-w-xs font-mono text-sm mb-5" data-testid="recovery-codes">
+            {codes.map((code) => (
+              <li key={code}>{code}</li>
+            ))}
+          </ul>
+          <button type="button" onClick={() => go('')} className="tx-btn tx-btn-primary tx-btn-sm">
+            I saved them
+          </button>
+        </div>
+      )}
+
+      {step !== '' && step !== 'codes' && (
+        <form
+          className="tx-panel p-5"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault()
+            submit()
+          }}
+        >
+          {step === 'scan' && setup && (
+            <div className="mb-5">
+              <p className="text-sm mb-4">Scan this with your authenticator app, then enter the code it shows.</p>
+              <svg viewBox={`0 0 ${setup.qr.size} ${setup.qr.size}`} role="img" aria-label="QR code for your authenticator app" className="w-44 h-44 bg-white rounded-lg mb-3">
+                <path d={setup.qr.path} fill="#000" />
+              </svg>
+              <p className="text-xs text-muted">
+                Can't scan it? Enter this key: <code className="break-all" data-testid="two-factor-secret">{setup.secret}</code>
+              </p>
+            </div>
+          )}
+          <label htmlFor="two-factor-value" className="tx-label">{FORMS[step].label}</label>
+          <input
+            id="two-factor-value"
+            type={step === 'password' ? 'password' : 'text'}
+            autoComplete={step === 'password' ? 'current-password' : 'one-time-code'}
+            autoFocus
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            className="tx-input max-w-xs"
+          />
+          <div className="flex gap-3">
+            <button type="submit" disabled={busy || !value} className="tx-btn tx-btn-primary tx-btn-sm">{FORMS[step].action}</button>
+            <button type="button" onClick={() => go('')} className="tx-btn tx-btn-outline tx-btn-sm">Cancel</button>
+          </div>
+        </form>
+      )}
+    </section>
+  )
+}

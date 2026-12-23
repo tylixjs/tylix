@@ -255,7 +255,7 @@ pub(super) async fn login(
         headers: &headers,
     };
     let account = user.as_ref().map_or(Value::Null, users::id_of);
-    let Some(user) = user.filter(|_| matches) else {
+    let Some(mut user) = user.filter(|_| matches) else {
         state.throttle.fail(&state.store, &email, &info.ip).await?;
         visit.record("login.failed", account, Some("password")).await;
         return error(StatusCode::UNAUTHORIZED, "Invalid email or password.");
@@ -275,15 +275,12 @@ pub(super) async fn login(
     // Old-format or weaker hashes are upgraded while we have the password.
     if stored.as_deref().is_some_and(tylix_auth::password::needs_rehash) {
         users::update_password(&state.db, &id, password).await?;
+        user = users::find(&state.db, &id).await?.unwrap_or(user);
     }
     // "Remember me" unticked: the cookies end with the browser session.
     let persistent = field(&body, "remember") != &Value::Bool(false);
-    let cookies = visit.start_session(&user, "password", persistent).await?;
-    Ok(reply(
-        StatusCode::OK,
-        Some(json!({ "user": users::safe(&user) })),
-        cookies,
-    ))
+    let sign_in = visit.sign_in(&user, "password", persistent).await?;
+    Ok(sign_in.answer(&user))
 }
 
 pub(super) async fn refresh(Extension(shared): Extension<Arc<Shared>>, info: RequestInfo, headers: HeaderMap) -> Reply {
@@ -678,15 +675,17 @@ pub(super) async fn oauth_callback(
         Ok(user) => user,
         Err(code) => return back_to_login(code, clear),
     };
-    let mut cookies = clear;
     let visit = Visit {
         shared: &shared,
         state,
         info: &info,
         headers: &headers,
     };
-    cookies.extend(visit.start_session(&user, provider.id, true).await?);
-    redirect(&result.return_to, cookies)
+    let sign_in = visit.sign_in(&user, provider.id, true).await?;
+    let location = sign_in.location(result.return_to);
+    let mut cookies = clear;
+    cookies.extend(sign_in.cookies);
+    redirect(&location, cookies)
 }
 
 // userForOAuthProfile: the linked account, else the account with the same

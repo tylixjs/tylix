@@ -184,10 +184,10 @@ func nobody(r *http.Request, info *RequestInfo) (*http.Request, *RequestInfo) {
 
 // watchedLoads is a page's load for a kept page, and whether one of its
 // answers was 429 or 5xx: a page with a passing failure in it isn't kept.
-func watchedLoads(load func(url string) (int, []byte)) (func(url string) (int, []byte), *atomic.Bool) {
+func watchedLoads(load pageLoad) (pageLoad, *atomic.Bool) {
 	failed := &atomic.Bool{}
-	return func(url string) (int, []byte) {
-		status, body := load(url)
+	return func(ctx context.Context, url string) (int, []byte) {
+		status, body := load(ctx, url)
 		if status == http.StatusTooManyRequests || status >= 500 {
 			failed.Store(true)
 		}
@@ -219,7 +219,7 @@ func (s *server) keptPage(html []byte, info *RequestInfo, r *http.Request) *resp
 
 // keptDocument is a hosted frontend's document from the page cache, as
 // keptPage: scripts are the globals of a visitor who isn't signed in.
-func (s *server) keptDocument(r *http.Request, info *RequestInfo, session *ordered.Object, scripts []Global) *response {
+func (s *server) keptDocument(r *http.Request, info *RequestInfo, session *ordered.Object, links string, scripts []Global) *response {
 	rule := s.pageCacheRule(r, info)
 	if rule == nil {
 		return nil
@@ -230,15 +230,15 @@ func (s *server) keptDocument(r *http.Request, info *RequestInfo, session *order
 		build = *f.Manifest.ServerBuild
 	}
 	req, call := nobody(r, info)
-	load, failed := watchedLoads(func(url string) (int, []byte) { return s.inProcessGet(req, call, url, nil) })
-	name := pageCacheName(info.URL, s.pageOrigin(r), "", f.Document(scripts), build)
+	load, failed := watchedLoads(func(ctx context.Context, url string) (int, []byte) { return s.inProcessGet(ctx, req, call, url, nil) })
+	name := pageCacheName(info.URL, s.pageOrigin(r), "", f.Document(links, scripts), build)
 	page, hit, ok := s.cachedPage(r.Context(), rule, name, func() (string, bool) {
 		out := s.renderer.render(req.Context(), call.URL, session, nil, load)
 		if !out.page || out.redirect != "" || out.status != http.StatusOK || failed.Load() {
 			return "", false
 		}
 		globals := append(append([]Global{}, scripts...), Global{"SSR", "true"}, Global{"DATA", out.data})
-		return string(f.RenderedDocument(globals, out.html, out.head)), true
+		return string(f.RenderedDocument(links, globals, out.html, out.head)), true
 	})
 	if !ok {
 		return nil

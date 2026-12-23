@@ -13,6 +13,7 @@ import { useAuth } from '@tylix/react'
 import PageLoading from '../components/PageLoading'
 // @endif
 import PasskeyList from '../components/PasskeyList'
+import TwoFactor from '../components/TwoFactor'
 import { RequireAuth } from '@tylix/react'
 import { RedirectToLogin } from '../components/Redirects'
 // @if posts
@@ -50,6 +51,7 @@ function Dashboard() {
       </div>
 
       <PasskeyList />
+      <TwoFactor />
       {/* @if posts */}
 
       <Posts />

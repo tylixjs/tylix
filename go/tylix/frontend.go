@@ -28,6 +28,7 @@ import (
 
 	"go.tylix.dev/ordered"
 	"go.tylix.dev/pages"
+	"go.tylix.dev/trace"
 )
 
 // FrontendDir is where `tylix build` writes the manifest and shell, in the
@@ -83,6 +84,8 @@ type FrontendManifest struct {
 type FrontendPage struct {
 	ID   string `json:"id"`
 	Path string `json:"path"`
+	// Links are <link> tags for the page's own scripts and styles.
+	Links string `json:"links"`
 }
 
 // Frontend is a built hosted frontend: its manifest and shell.
@@ -145,6 +148,19 @@ func (f *Frontend) NotFound(path string) bool {
 	}
 	_, _, ok := f.pages.FindRaw(path)
 	return !ok
+}
+
+// LinksFor are the <link> tags of the page at this (raw) path, "" for none:
+// its files then load with the document, not after the app's first script.
+func (f *Frontend) LinksFor(path string) string {
+	if f.pages == nil {
+		return ""
+	}
+	i, _, ok := f.pages.FindRaw(path)
+	if !ok || i >= len(f.Manifest.Pages) {
+		return ""
+	}
+	return f.Manifest.Pages[i].Links
 }
 
 // FrontendFromDir reads <appDir>/.tylix/frontend: nil, nil when `tylix
@@ -226,18 +242,18 @@ func (f *Frontend) LoginLocation(target string) string {
 	return f.Manifest.Login + "?next=" + EncodeURIComponent(target)
 }
 
-// Document is the shell with scripts after <head ...>, the extra head
-// before </head>, the loading screen after <body ...> and the fallback in
+// Document is the shell with scripts after <head ...>, the page's links
+// ([Frontend.LinksFor]) and the extra head before </head>, the loading screen after <body ...> and the fallback in
 // the outlet (a client-rendered page).
-func (f *Frontend) Document(globals []Global) []byte {
-	return f.assemble(globals, nil)
+func (f *Frontend) Document(links string, globals []Global) []byte {
+	return f.assemble(links, globals, nil)
 }
 
 // RenderedDocument is the document of a server-rendered page: html in the
 // outlet, head before </head> (ahead of the extra head), no loading
 // screen.
-func (f *Frontend) RenderedDocument(globals []Global, html, head string) []byte {
-	return f.assemble(globals, &[2]string{html, head})
+func (f *Frontend) RenderedDocument(links string, globals []Global, html, head string) []byte {
+	return f.assemble(links, globals, &[2]string{html, head})
 }
 
 // Global is one entry of the globals block after <head ...>
@@ -252,7 +268,7 @@ type Global struct {
 // to window.__TYLIX_<NAME>__.
 const GlobalsScript = `(function(){var e=document.getElementById("tylix-globals");if(!e)return;var d=JSON.parse(e.textContent);for(var k in d)window["__TYLIX_"+k+"__"]=d[k]})()`
 
-func (f *Frontend) assemble(globals []Global, rendered *[2]string) []byte {
+func (f *Frontend) assemble(links string, globals []Global, rendered *[2]string) []byte {
 	m, shell := &f.Manifest, f.shell
 	var out bytes.Buffer
 	out.Grow(len(shell) + 8192)
@@ -271,6 +287,7 @@ func (f *Frontend) assemble(globals []Global, rendered *[2]string) []byte {
 		out.WriteString("</script>")
 	}
 	out.Write(shell[m.Head:m.HeadEnd])
+	out.WriteString(links)
 	if rendered != nil {
 		out.WriteString(rendered[1])
 	}
@@ -461,11 +478,11 @@ var (
 // maintenance or compression), as the visitor of r: the forward headers,
 // Accept: application/json. A failure is answered as an API client gets it
 // (JSON); no route is a JSON 404. Set-Cookie is never passed on.
-func (s *server) inProcessGet(r *http.Request, info *RequestInfo, url string, forward []string) (int, []byte) {
+func (s *server) inProcessGet(ctx context.Context, r *http.Request, info *RequestInfo, url string, forward []string) (int, []byte) {
 	path, _, _ := strings.Cut(url, "?")
 	call := *info
 	call.Method, call.Path, call.URL, call.WantsHTML = http.MethodGet, path, url, false
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return http.StatusBadRequest, []byte(`{"error":"Bad request"}`)
 	}
@@ -480,6 +497,9 @@ func (s *server) inProcessGet(r *http.Request, info *RequestInfo, url string, fo
 	if route == nil {
 		return http.StatusNotFound, []byte(`{"error":"Not found"}`)
 	}
+	ctx, span := trace.Start(ctx, "GET "+route.Pattern, "http.request.method", http.MethodGet, "http.route", route.Pattern)
+	defer span.End()
+	req = req.WithContext(ctx)
 	if route.raw != nil {
 		decoded, err := decodeParams(params)
 		if err != nil {
@@ -489,7 +509,7 @@ func (s *server) inProcessGet(r *http.Request, info *RequestInfo, url string, fo
 		route.raw.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), paramsKey{}, decoded)))
 		return rec.Code, rec.Body.Bytes()
 	}
-	res := s.runRoute(req, &call, route, params)
+	res := s.runRoute(nil, req, &call, route, params)
 	if res.failure != nil {
 		res = s.renderFailure(&call, req, res.failure)
 	}
@@ -499,7 +519,7 @@ func (s *server) inProcessGet(r *http.Request, info *RequestInfo, url string, fo
 // pageSession is the visitor's session for a page guard: the app's own
 // GET /api/me, in-process with the request's credentials.
 func (s *server) pageSession(r *http.Request, info *RequestInfo) (pages.SessionState, *ordered.Object) {
-	status, body := s.inProcessGet(r, info, "/api/me", visitorHeaders)
+	status, body := s.inProcessGet(r.Context(), r, info, "/api/me", visitorHeaders)
 	switch status {
 	case http.StatusOK:
 		if user, err := ordered.DecodeObject(body); err == nil && user != nil {
@@ -514,7 +534,7 @@ func (s *server) pageSession(r *http.Request, info *RequestInfo) (pages.SessionS
 // sessionUser runs the app's own GET /api/me in-process with the page
 // request's credentials: its body when it answers 200 with an object.
 func (s *server) sessionUser(r *http.Request, info *RequestInfo) any {
-	status, body := s.inProcessGet(r, info, "/api/me", visitorHeaders)
+	status, body := s.inProcessGet(r.Context(), r, info, "/api/me", visitorHeaders)
 	if status != http.StatusOK {
 		return nil
 	}
@@ -570,6 +590,10 @@ func (s *server) hostedDocument(r *http.Request, info *RequestInfo, errObj *orde
 	// router.strictNotFound: a URL no page has is a 404, whatever the
 	// render says.
 	notFound := errObj == nil && f.NotFound(info.Path)
+	links := ""
+	if errObj == nil {
+		links = f.LinksFor(info.Path)
+	}
 	// The globals block (contract/frontend/README.md, "The globals").
 	scripts := []Global{f.ChannelsPortGlobal(s.channelsPortEnv)}
 	if session != nil {
@@ -582,11 +606,13 @@ func (s *server) hostedDocument(r *http.Request, info *RequestInfo, errObj *orde
 		// The page cache: only a page the server rendered, for a visitor
 		// who isn't signed in.
 		if errObj == nil && !signedIn && !notFound {
-			if res := s.keptDocument(r, info, session, scripts); res != nil {
+			if res := s.keptDocument(r, info, session, links, scripts); res != nil {
 				return res
 			}
 		}
-		load := func(url string) (int, []byte) { return s.inProcessGet(r, info, url, visitorHeaders) }
+		load := func(ctx context.Context, url string) (int, []byte) {
+			return s.inProcessGet(ctx, r, info, url, visitorHeaders)
+		}
 		out := s.renderer.render(r.Context(), info.URL, session, errObj, load)
 		switch {
 		case out.redirect != "" && errObj == nil:
@@ -600,7 +626,7 @@ func (s *server) hostedDocument(r *http.Request, info *RequestInfo, errObj *orde
 			if notFound {
 				status = http.StatusNotFound
 			}
-			res := htmlResponse(status, "text/html; charset=utf-8", f.RenderedDocument(scripts, out.html, out.head))
+			res := htmlResponse(status, "text/html; charset=utf-8", f.RenderedDocument(links, scripts, out.html, out.head))
 			res.header.Set("Cache-Control", "no-store")
 			return res
 		case out.err != "" && !out.quiet:
@@ -611,7 +637,7 @@ func (s *server) hostedDocument(r *http.Request, info *RequestInfo, errObj *orde
 	if notFound {
 		status = http.StatusNotFound
 	}
-	res := htmlResponse(status, "text/html; charset=utf-8", f.Document(scripts))
+	res := htmlResponse(status, "text/html; charset=utf-8", f.Document(links, scripts))
 	res.header.Set("Cache-Control", "no-store")
 	return res
 }

@@ -105,6 +105,7 @@ export function injectAuth() {
   return {
     ...signals,
     login: auth.login,
+    loginWithCode: auth.loginWithCode,
     register: auth.register,
     logout: auth.logout,
     reload: auth.reload,

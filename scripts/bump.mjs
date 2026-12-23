@@ -2,6 +2,7 @@
 // usage: node scripts/bump.mjs minor | patch | major | 0.6.0
 import fs from 'node:fs'
 import path from 'node:path'
+import { setCrateVersion } from './crate-version.mjs'
 
 const arg = process.argv[2]
 if (!arg) throw new Error('usage: node scripts/bump.mjs minor|patch|major|x.y.z')
@@ -37,3 +38,5 @@ for (const d of dirs) {
   fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\n')
   console.log(`${pkg.name}  ${next}`)
 }
+setCrateVersion(next)
+console.log(`crates  ${next}`)

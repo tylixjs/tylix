@@ -12,4 +12,8 @@ export class MariadbAdapter extends MysqlAdapter {
   get driverName() {
     return 'mariadb'
   }
+
+  queryTimeoutLimit(ms) {
+    return `max_statement_time = ${ms / 1000}`
+  }
 }

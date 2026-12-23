@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use sqlx::mysql::{MySqlConnectOptions, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
@@ -30,9 +31,25 @@ pub struct DatabaseSettings {
     /// refuses every write on this app's connections. SQLite files are
     /// opened read-only; the others get a read-only session.
     pub read_only: bool,
+    /// `DATABASE_QUERY_TIMEOUT_MS` (default 0, no limit): the database stops
+    /// a statement that runs longer. On MySQL only `SELECT`s have one;
+    /// SQLite has none.
+    pub query_timeout: Duration,
+    /// `DATABASE_REPLICA_HOSTS` (comma separated `host` or `host:port`):
+    /// the read replicas of [`crate::Db::replica`]. The other settings are
+    /// the database's.
+    pub replicas: Vec<Driver>,
+    /// One of them.
+    pub(crate) is_replica: bool,
 }
 
 impl DatabaseSettings {
+    // How long a statement waits for a connection: sqlx's 30 s, but less
+    // for a replica, where another server can answer.
+    pub(crate) fn acquire_timeout(&self) -> Duration {
+        Duration::from_secs(if self.is_replica { 2 } else { 30 })
+    }
+
     /// `DATABASE_DRIVER` (default `sqlite`; `none` counts as unset) and its
     /// settings. Missing values take `loadConfig`'s defaults: host
     /// `127.0.0.1`, the driver's port, user `root` (MySQL, MariaDB,
@@ -161,13 +178,68 @@ impl DatabaseSettings {
             Driver::Sqlite { .. } => 8,
             _ => 10,
         });
+        let query_timeout = match env.get_non_empty("DATABASE_QUERY_TIMEOUT_MS") {
+            None => Duration::ZERO,
+            Some(n) => Duration::from_millis(n.trim().parse().map_err(|_| {
+                DbError::new(format!(
+                    "DATABASE_QUERY_TIMEOUT_MS must be a whole number, 0 or more, got {n:?}."
+                ))
+            })?),
+        };
+        let hosts = env.get_non_empty("DATABASE_REPLICA_HOSTS").unwrap_or_default();
+        let replicas = hosts
+            .split(',')
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .map(|host| at_host(&driver, host))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect();
         Ok(Self {
+            query_timeout,
+            replicas,
+            is_replica: false,
             dialect,
             driver,
             max_connections,
             read_only: matches!(env.get_non_empty("TYLIX_DB_READ_ONLY").as_deref(), Some("1" | "true")),
         })
     }
+}
+
+/// The same database at another `host` or `host:port`; `None` for SQLite.
+fn at_host(driver: &Driver, entry: &str) -> Result<Option<Driver>, DbError> {
+    let (host, port) = match entry.rsplit_once(':') {
+        // An IPv6 address without a port has colons of its own.
+        Some((host, port)) if !host.contains(':') || host.ends_with(']') => {
+            let port = port
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or_else(|| DbError::new(format!("DATABASE_REPLICA_HOSTS has a bad port: {entry:?}.")))?;
+            (host, Some(port))
+        }
+        _ => (entry, None),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    Ok(match driver {
+        Driver::Sqlite { .. } => None,
+        Driver::Mysql(options) => {
+            let options = options.clone().host(host);
+            Some(Driver::Mysql(match port {
+                Some(port) => options.port(port),
+                None => options,
+            }))
+        }
+        Driver::Postgres(options) => {
+            let options = options.clone().host(host);
+            Some(Driver::Postgres(match port {
+                Some(port) => options.port(port),
+                None => options,
+            }))
+        }
+    })
 }
 
 #[cfg(test)]

@@ -30,14 +30,16 @@ const (
 
 // AuthEvent is one thing that happened to an account: "login.succeeded",
 // "login.failed", "account.registered", "password.changed",
-// "password.reset", "passkey.added", "passkey.removed", "session.revoked"
-// or "sessions.revoked".
+// "password.reset", "passkey.added", "passkey.removed", "session.revoked",
+// "sessions.revoked", "two-factor.enabled", "two-factor.disabled",
+// "two-factor.recovery-codes" (new ones were made) or
+// "two-factor.recovery-used".
 type AuthEvent struct {
 	Type string
 	// UserID is nil for a failed sign-in to an account that doesn't exist.
 	UserID any
 	// Method is how a sign-in was done: "password", "passkey",
-	// "magic-link" or the provider's ID.
+	// "magic-link" or the provider's ID; "two-factor" for a wrong code.
 	Method        string
 	IP, UserAgent string
 }

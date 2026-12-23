@@ -16,6 +16,8 @@ export interface MysqlAdapterOptions {
     serverPublicKey?: string;
     /** Most connections open at once (DATABASE_POOL_MAX). Default 10. */
     poolMax?: number;
+    queryTimeoutMs?: number;
+    connectTimeoutMs?: number;
 }
 
 export declare class MysqlAdapter extends DatabaseAdapter {

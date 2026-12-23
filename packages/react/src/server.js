@@ -2,7 +2,7 @@
 // entry-server file, so react-dom/server never reaches the browser bundle.
 import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
-import { resultFromResponse } from '@tylix/client'
+import { createLoadCache, resultFromResponse } from '@tylix/client'
 import { ServerContext } from './index.js'
 
 // Renders the element `render()` returns, loading the API data its
@@ -29,7 +29,8 @@ export async function renderWithData(render, { session = null, load, maxPasses =
     authState: session?.user
       ? { status: 'authenticated', user: session.user }
       : { status: 'guest', user: null },
-    cache: new Map(),
+    // With what the host already loaded for this page.
+    cache: await createLoadCache(load),
     pending: new Set(),
     status: 200,
     redirect: null,

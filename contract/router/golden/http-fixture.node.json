@@ -242,6 +242,46 @@
     },
     {
       "method": "POST",
+      "path": "/api/conformance/files",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conformance/files/any",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conformance/files/store",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conformance/files/guarded",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conformance/files/s3",
+      "params": [],
+      "auth": false,
+      "permissions": [],
+      "source": "routes"
+    },
+    {
+      "method": "POST",
       "path": "/api/conformance/signup",
       "params": [],
       "auth": false,

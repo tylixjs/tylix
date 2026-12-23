@@ -18,6 +18,7 @@ import (
 	"go.tylix.dev/permissions"
 	"go.tylix.dev/ratelimit"
 	"go.tylix.dev/store"
+	"go.tylix.dev/trace"
 )
 
 // DevAuthSecret is the default secret of a new app. It is public, so
@@ -50,6 +51,10 @@ const DevAuthSecret = "tylix-dev-secret-change-me"
 //	POST /api/auth/passkeys/options, /api/auth/passkeys   adds one
 //	DELETE /api/auth/passkeys/:id            removes one
 //	POST /api/auth/passkey/options, /api/auth/passkey/login   signs in with one
+//	GET  /api/auth/two-factor                whether two-factor sign-in is on
+//	POST /api/auth/two-factor, .../confirm   turns it on
+//	POST /api/auth/two-factor/challenge      the second step of a sign-in: a code
+//	POST /api/auth/two-factor/recovery-codes, .../disable   new recovery codes, off
 //	GET  /api/auth/providers                 which social sign-ins are configured
 //	GET  /api/auth/oauth/:provider           "Continue with Google / GitHub"
 //	GET  /api/auth/oauth/:provider/callback  where the provider sends the user back
@@ -121,6 +126,14 @@ func (a *App) buildServices(logger *slog.Logger) error {
 	}
 	a.services = svc
 	a.ReadinessCheck("database", d.Ping)
+	tracing, err := trace.FromEnv(e.Get)
+	if err != nil {
+		return err
+	}
+	if tracing != nil {
+		trace.Configure(tracing, logger)
+		d.OnQuery(func(q db.QueryEvent) { trace.Query(q.Context, q.Driver, q.SQL, q.Duration, q.Err) })
+	}
 	if a.config.SlowQueryMs > 0 {
 		slow := time.Duration(a.config.SlowQueryMs) * time.Millisecond
 		d.OnQuery(func(q db.QueryEvent) {
@@ -173,6 +186,7 @@ func (a *App) buildServices(logger *slog.Logger) error {
 		magicEmailLimiter:     limiter("magic-link-email", 5, time.Hour),
 		magicUseLimiter:       limiter("magic-link-use", 30, 15*time.Minute),
 		passkeyLimiter:        limiter("passkey-login", 30, 15*time.Minute),
+		twoFactorTries:        ratelimit.NewTries("two-factor", 5, 15*time.Minute),
 		appURL:                strings.TrimRight(cmpOr(appURL, "http://localhost:3000"), "/"),
 		appURLSet:             appURL != "",
 		checkBreached:         checkBreached,
@@ -365,6 +379,12 @@ func authRoutes(r *Router) {
 	Delete(r, "/api/auth/passkeys/:id", authRemovePasskey).Use(RequireAuth)
 	Post(r, "/api/auth/passkey/options", authPasskeyLoginOptions)
 	Post(r, "/api/auth/passkey/login", authPasskeyLogin)
+	Get(r, "/api/auth/two-factor", authTwoFactorStatus).Use(RequireAuth)
+	Post(r, "/api/auth/two-factor", authTwoFactorSetup).Use(RequireAuth)
+	Post(r, "/api/auth/two-factor/confirm", authTwoFactorConfirm).Use(RequireAuth)
+	Post(r, "/api/auth/two-factor/recovery-codes", authTwoFactorRecoveryCodes).Use(RequireAuth)
+	Post(r, "/api/auth/two-factor/disable", authTwoFactorDisable).Use(RequireAuth)
+	Post(r, "/api/auth/two-factor/challenge", authTwoFactorChallenge)
 }
 
 // authState is everything the auth routes share.
@@ -383,7 +403,9 @@ type authState struct {
 	resendIPLimiter, resendEmailLimiter, oauthLimiter,
 	magicIPLimiter, magicEmailLimiter, magicUseLimiter, passkeyLimiter ratelimit.Limiter
 
-	activityWarning sync.Once
+	twoFactorTries *ratelimit.Tries
+
+	activityWarning, twoFactorWarning sync.Once
 
 	// appURL is APP_URL, for the links in emails; appURLSet is whether it
 	// was set (the OAuth callback otherwise uses the request's host, as

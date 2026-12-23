@@ -10,7 +10,7 @@ use sqlx::{Arguments, Column, Decode, Executor, Row as _, Sqlite, SqlitePool, Ty
 
 use crate::{DbError, Row, RunResult};
 
-pub(crate) fn pool(path: &Path, read_only: bool) -> Result<SqlitePool, DbError> {
+pub(crate) fn pool(path: &Path, max: u32, read_only: bool) -> Result<SqlitePool, DbError> {
     let options = if path.as_os_str() == ":memory:" {
         SqliteConnectOptions::from_str("sqlite::memory:").map_err(|e| DbError::new(e.to_string()))?
     } else {
@@ -36,7 +36,8 @@ pub(crate) fn pool(path: &Path, read_only: bool) -> Result<SqlitePool, DbError> 
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
     };
-    let max = if path.as_os_str() == ":memory:" { 1 } else { 8 };
+    // Every connection to ":memory:" is a database of its own.
+    let max = if path.as_os_str() == ":memory:" { 1 } else { max };
     // No idle reaping: it needs a background task, and Db::from_env must
     // work before the Tokio runtime starts.
     Ok(SqlitePoolOptions::new()

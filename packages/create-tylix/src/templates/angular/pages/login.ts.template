@@ -33,10 +33,12 @@ const inputClass =
           </ul>
         </div>
 
-        <form class="tx-auth-form" (ngSubmit)="submit()">
+        <form class="tx-auth-form" (ngSubmit)="needsCode() ? submitCode() : submit()">
           <div class="w-full max-w-sm">
             <h1 class="text-2xl font-semibold tracking-tight mb-1">Log in</h1>
-            <p class="text-sm text-muted mb-8">Continue to your dashboard.</p>
+            <p class="text-sm text-muted mb-8">
+              {{ needsCode() ? 'Enter the code from your authenticator app, or a recovery code.' : 'Continue to your dashboard.' }}
+            </p>
 
             @if (error()) {
               <div role="alert" aria-live="polite" class="tx-alert tx-alert-error mb-6">
@@ -44,31 +46,40 @@ const inputClass =
               </div>
             }
 
-            <app-oauth-buttons [returnTo]="returnTo()" />
+            @if (needsCode()) {
+              <label for="code" class="tx-label">Code</label>
+              <input id="code" name="code" type="text" autocomplete="one-time-code" autofocus [(ngModel)]="code" [readonly]="!hydrated()" [class]="inputClass" />
+              <button type="submit" [disabled]="submitting() || !hydrated()" class="tx-btn tx-btn-primary tx-btn-block">
+                {{ submitting() ? 'Checking…' : 'Continue' }}
+              </button>
+              <button type="button" class="text-sm tx-link block mx-auto mt-6" (click)="needsCode.set(false)">Log in another way</button>
+            } @else {
+              <app-oauth-buttons [returnTo]="returnTo()" />
 
-            <label for="email" class="tx-label">Email</label>
-            <input id="email" name="email" type="email" autocomplete="email" autofocus placeholder="you@example.com" [(ngModel)]="email" [readonly]="!hydrated()" [class]="inputClass" />
+              <label for="email" class="tx-label">Email</label>
+              <input id="email" name="email" type="email" autocomplete="email" autofocus placeholder="you@example.com" [(ngModel)]="email" [readonly]="!hydrated()" [class]="inputClass" />
 
-            <label for="password" class="tx-label">Password</label>
-            <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" [(ngModel)]="password" [readonly]="!hydrated()" [class]="inputClass" />
+              <label for="password" class="tx-label">Password</label>
+              <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" [(ngModel)]="password" [readonly]="!hydrated()" [class]="inputClass" />
 
-            <div class="flex justify-end -mt-1 mb-4">
-              <a href="/forgot-password" class="text-sm tx-link">Forgot password?</a>
-            </div>
+              <div class="flex justify-end -mt-1 mb-4">
+                <a href="/forgot-password" class="text-sm tx-link">Forgot password?</a>
+              </div>
 
-            <button
-              type="submit"
-              [disabled]="submitting() || !hydrated()"
-              class="tx-btn tx-btn-primary tx-btn-block"
-            >
-              {{ submitting() ? 'Logging in…' : 'Log in' }}
-            </button>
+              <button
+                type="submit"
+                [disabled]="submitting() || !hydrated()"
+                class="tx-btn tx-btn-primary tx-btn-block"
+              >
+                {{ submitting() ? 'Logging in…' : 'Log in' }}
+              </button>
 
-            <app-passkey-button (signedIn)="goOn()" />
+              <app-passkey-button (signedIn)="goOn()" />
 
-            <p class="text-sm text-muted text-center mt-6">
-              Need an account? <a href="/register" class="tx-link">Sign up</a>
-            </p>
+              <p class="text-sm text-muted text-center mt-6">
+                Need an account? <a href="/register" class="tx-link">Sign up</a>
+              </p>
+            }
           </div>
         </form>
       </div>
@@ -100,6 +111,10 @@ export default class Login {
   protected readonly password = signal('')
   protected readonly error = signal(this.auth.expired() ? 'Your session ended. Log in again.' : '')
   protected readonly submitting = signal(false)
+  // The second step, for an account with two-factor sign-in. A link or a
+  // provider that did the first step comes here with ?two_factor=1.
+  protected readonly needsCode = signal(this.search()['two_factor'] !== undefined)
+  protected readonly code = signal('')
 
   // The same rules the API checks (app/validators/AuthValidator).
   private validate() {
@@ -118,16 +133,33 @@ export default class Login {
 
     this.submitting.set(true)
     const result = await this.auth.login(this.email(), this.password())
-    if (result.ok) {
+    if (result.ok && !result.data.twoFactor) {
       await this.router.replace(nextPath(this.next()))
       return
     }
 
     this.submitting.set(false)
-    if (result.status === 401) this.error.set('Invalid email or password.')
+    if (result.ok) this.needsCode.set(true)
+    else if (result.status === 401) this.error.set('Invalid email or password.')
     else if (result.status === 403) this.error.set(result.error ?? 'Please verify your email before logging in.')
     else if (result.status === 429) this.error.set('Too many attempts. Wait a minute and try again.')
     else if (result.status === 0) this.error.set('Network error. Check your connection and try again.')
     else this.error.set(result.error ?? 'Could not log in. Try again.')
+  }
+
+  protected async submitCode() {
+    if (this.submitting() || !this.code()) return
+    this.error.set('')
+    this.submitting.set(true)
+    const result = await this.auth.loginWithCode(this.code())
+    if (result.ok) {
+      await this.router.replace(nextPath(this.next()))
+      return
+    }
+    this.submitting.set(false)
+    this.code.set('')
+    this.error.set(result.errors?.['code']?.[0] ?? result.error ?? 'Could not log in. Try again.')
+    // Ten minutes passed, or the password changed: start over.
+    if (result.status === 400) this.needsCode.set(false)
   }
 }

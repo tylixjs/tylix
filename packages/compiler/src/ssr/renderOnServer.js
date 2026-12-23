@@ -134,6 +134,17 @@ const WATCH_VARYING = new vm.Script(
   { filename: 'tylix-varying.js' },
 )
 
+// How each page (its script's file, or the script) can be rendered: the
+// cheapest of MODES that worked so far (__tylixServerRender in
+// environment.js says what they do). They give the same HTML.
+const MODES = ['direct', 'twice', 'tracked']
+const modes = new Map()
+const MAX_PAGES = 1000
+function rememberMode(page, mode) {
+  if (!modes.has(page) && modes.size >= MAX_PAGES) modes.delete(modes.keys().next().value)
+  modes.set(page, mode)
+}
+
 const APP_DIV = '<div id="app"></div>'
 // {{#await}} pieces streamed per render at most; blocks still waiting after
 // that finish in the browser.
@@ -363,6 +374,9 @@ export async function renderPageOnServer({
   // renders: its HTML is then another one each time (`tylix build`'s
   // prerendering asks).
   onVarying = null,
+  // For tests: the first of MODES to try, instead of what this page's
+  // earlier renders found.
+  mode: firstMode = null,
 }) {
   // A bundle page comes as bytes.
   if (typeof html !== 'string') html = Buffer.from(html).toString('utf8')
@@ -391,6 +405,17 @@ export async function renderPageOnServer({
   }
 
   const pending = new Set()
+  // Answers a render that has to start again already got, by path: it gets
+  // the same ones, in the same order.
+  let known = new Map()
+  let taken = new Map()
+  const loadOnce = async (path) => {
+    const queue = known.get(path)
+    const answer = queue && queue.length ? queue.shift() : await load(path)
+    if (!taken.has(path)) taken.set(path, [])
+    taken.get(path).push(answer)
+    return answer
+  }
   const host = {
     url,
     origin,
@@ -400,7 +425,7 @@ export async function renderPageOnServer({
     locale: cookieLocale,
     renderLocale,
     maxLoads,
-    load,
+    load: loadOnce,
     setTimeout: (fn, ms) => {
       const t = setTimeout(() => {
         pending.delete(t)
@@ -417,7 +442,6 @@ export async function renderPageOnServer({
     platform: PLATFORM,
     props: parseProps(page.props),
   }
-  const context = vm.createContext({ __host: host, ...(onVarying ? { __varying: onVarying } : {}) })
   const started = Date.now()
   const left = () => Math.max(1, timeoutMs - (Date.now() - started))
   let env = null
@@ -431,35 +455,56 @@ export async function renderPageOnServer({
       if (code == null) throw new Error(`The asset ${page.src} is missing.`)
       page.code = String(code)
     }
-    BOOT.runInContext(context)
-    env = vm.runInContext('__tylixServerEnvironment(__host)', context)
-    if (onVarying) WATCH_VARYING.runInContext(context)
+    const assets = []
     for (const src of page.assets) {
       const code = await readAsset(src)
       if (code == null) throw new Error(`The asset ${src} is missing.`)
-      scriptFor(String(code), src).runInContext(context, { timeout: left() })
+      assets.push(scriptFor(String(code), src))
     }
-    scriptFor(page.code, page.src ?? 'page.js').runInContext(context, { timeout: left() })
-
-    // Until no fetch is in flight across a turn of the event loop (a
-    // finished load often starts the next one).
-    const settle = async () => {
-      for (;;) {
-        await new Promise((resolve) => setImmediate(resolve))
-        if (env.state.inflight.size === 0) {
-          await new Promise((resolve) => setImmediate(resolve))
-          if (env.state.inflight.size === 0) return
-        }
-        await Promise.allSettled([...env.state.inflight])
-      }
-    }
-    context.__env = env
-    context.__settle = settle
-    const rendering = vm.runInContext('__tylixServerRender(__env, __settle)', context, { timeout: left() })
+    const script = scriptFor(page.code, page.src ?? 'page.js')
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error(`The server render took longer than ${timeoutMs} ms.`)), left())
     })
-    result = await Promise.race([rendering, timeout])
+    timeout.catch(() => {})
+
+    const key = page.src ?? page.code
+    let mode = firstMode ?? modes.get(key) ?? MODES[0]
+    let context
+    for (;;) {
+      context = vm.createContext({ __host: host, ...(onVarying ? { __varying: onVarying } : {}) })
+      BOOT.runInContext(context)
+      const current = (env = vm.runInContext('__tylixServerEnvironment(__host)', context))
+      if (onVarying) WATCH_VARYING.runInContext(context)
+      for (const asset of assets) asset.runInContext(context, { timeout: left() })
+      script.runInContext(context, { timeout: left() })
+
+      // Until no fetch is in flight across a turn of the event loop (a
+      // finished load often starts the next one).
+      const settle = async () => {
+        for (;;) {
+          await new Promise((resolve) => setImmediate(resolve))
+          if (current.state.inflight.size === 0) {
+            await new Promise((resolve) => setImmediate(resolve))
+            if (current.state.inflight.size === 0) return
+          }
+          await Promise.allSettled([...current.state.inflight])
+        }
+      }
+      context.__env = env
+      context.__settle = settle
+      context.__mode = mode
+      const rendering = vm.runInContext('__tylixServerRender(__env, __settle, __mode)', context, { timeout: left() })
+      result = await Promise.race([rendering, timeout])
+      if (!result.again) break
+      // Not a page this mode can render: start over, with the answers it
+      // got, and don't try it for this page again.
+      result = null
+      env.close()
+      mode = MODES[MODES.indexOf(mode) + 1]
+      rememberMode(key, mode)
+      known = taken
+      taken = new Map()
+    }
     clearTimeout(timer)
 
     const payload = {
@@ -501,7 +546,7 @@ export async function renderPageOnServer({
       }
     }
     const rest = html.slice(page.end)
-    return streamed ? { rendered: true, html: out + rest, rest } : { rendered: true, html: out + rest }
+    return { rendered: true, html: out + rest, mode, ...(streamed ? { rest } : {}) }
   } catch (err) {
     const failed = { rendered: false, error: err, quiet: Boolean(err && err.quiet) }
     // A `required` load answered 4xx/5xx (nothing was sent): answer with the

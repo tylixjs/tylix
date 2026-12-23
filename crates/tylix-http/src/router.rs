@@ -15,6 +15,9 @@ pub struct Router {
     /// The paths registered with [`Router::get`] (a hosted frontend's
     /// session needs to know whether `GET /api/me` is there).
     pub(crate) gets: Vec<String>,
+    /// The routes that read a multipart body themselves, as axum writes
+    /// their path.
+    pub(crate) multipart: Vec<(axum::http::Method, String)>,
 }
 
 /// `/posts/:id` as axum writes it (`/posts/{id}`).
@@ -65,9 +68,17 @@ impl Router {
         self.add(path, delete(handler))
     }
 
+    /// Leaves the multipart bodies of a route to it: they are in the
+    /// request's extensions as an [`crate::UnreadBody`].
+    pub fn reads_multipart(&mut self, method: axum::http::Method, path: &str) -> &mut Self {
+        self.multipart.push((method, axum_path(path)));
+        self
+    }
+
     /// Adds every route of `other`.
     pub fn absorb(&mut self, other: Router) -> &mut Self {
         self.gets.extend(other.gets);
+        self.multipart.extend(other.multipart);
         self.merge(other.inner)
     }
 

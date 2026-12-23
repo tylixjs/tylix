@@ -98,6 +98,7 @@ const name = 'Ada Lovelace'
 
 async function fillRegister() {
   await page.goto(`${base}/register`)
+  await formReady('Create account')
   await page.fill('#name', name)
   await page.fill('#email', email)
   await page.fill('#password', password)
@@ -106,7 +107,13 @@ async function fillRegister() {
   await page.getByRole('button', { name: 'Create account' }).click()
 }
 
+// The starters' forms keep their button disabled until the page is
+// interactive: what is typed into a server-rendered form before that can be
+// lost.
+const formReady = (button) => page.locator('button:enabled', { hasText: button }).first().waitFor()
+
 async function logIn() {
+  await formReady('Log in')
   await page.fill('#email', email)
   await page.fill('#password', password)
   await page.getByRole('button', { name: 'Log in' }).click()
@@ -234,6 +241,7 @@ try {
 
   await step('a wrong password shows "Invalid email or password."', async () => {
     await page.goto(`${base}/login`)
+    await formReady('Log in')
     await page.fill('#email', email)
     await page.fill('#password', 'not-the-password')
     await page.getByRole('button', { name: 'Log in' }).click()
@@ -401,7 +409,7 @@ try {
       // The login page has an #email field too: wait for the new page
       // before filling, or the old form may get the text.
       await page.waitForURL('**/forgot-password')
-      await page.getByRole('button', { name: 'Send reset link' }).waitFor()
+      await formReady('Send reset link')
       await page.fill('#email', email)
       await page.getByRole('button', { name: 'Send reset link' }).click()
       await page.getByTestId('reset-sent').waitFor()
@@ -411,6 +419,7 @@ try {
       const link = await linkFromDevMail('Reset')
       await page.goto(`${base}${link}`)
       const newPassword = 'An0ther-secret!'
+      await formReady('Update password')
       await page.fill('#password', newPassword)
       await page.fill('#confirmPassword', newPassword)
       await page.getByRole('button', { name: 'Update password' }).click()
@@ -427,6 +436,7 @@ try {
     await step('a reset link can only be used once', async () => {
       const link = await linkFromDevMail('Reset')
       await page.goto(`${base}${link}`)
+      await formReady('Update password')
       await page.fill('#password', 'Yet-an0ther-one!')
       await page.fill('#confirmPassword', 'Yet-an0ther-one!')
       await page.getByRole('button', { name: 'Update password' }).click()

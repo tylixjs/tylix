@@ -13,6 +13,134 @@ All Tylix packages share one version number and are released together.
   that was opened. A page that built this way needs the missing tag; right
   before the element's closing tag, it renders as it did.
 
+- **On Rust and Go, server-rendered page code runs in a sandbox** (see
+  Security). A page that reads files of the app while it renders, such as
+  `content/`, needs them in `TYLIX_RENDER_ALLOW_READ=content`; one that needs a
+  native addon needs `TYLIX_RENDER_PERMISSIONS=off`. Until then it is rendered
+  in the browser, and the log names the setting.
+
+- **Rust apps now depend on a release, not on the repository's `main`.** New
+  ones get `tag = "vX.Y.Z"`, the version of the npm packages, which the crates
+  now share. In an app you already have, write that tag in place of
+  `branch = "main"` in `server/Cargo.toml`; `tylix doctor` says which.
+
+### Two-factor sign-in
+- **Codes from an authenticator app, with recovery codes**, on Node, Rust and
+  Go, in every starter: a visitor turns it on from the dashboard with a QR code,
+  and from then on a password, a sign-in link or a Google/GitHub/Apple sign-in
+  asks for a code as well. A passkey doesn't: it is two factors already. Each
+  code works once, five wrong ones in 15 minutes lock the step, and every change
+  is mailed and in the activity log. A sign-in begun on one backend can be
+  finished on another.
+- An app you already have needs the table: run `tylix make:auth`, then
+  `tylix migrate`. On Node `make:auth` writes the auth controller and models
+  again, so commit first and put your own changes to them back. Without the
+  table the feature is off.
+- In the browser: `twoFactor()`, `startTwoFactor()`, `confirmTwoFactor()`,
+  `newRecoveryCodes()` and `disableTwoFactor()` in `@tylix/auth/client`, and
+  `loginWithCode()` next to `login()` in React, Vue, Svelte and Angular.
+  `login()` answers `{ twoFactor: true }` when a code is needed.
+
+### File uploads
+- **Routes can take files** (`multipart/form-data`) on Node, Rust and Go. Say
+  what a route accepts with `upload({ maxBytes: '2mb', types: ['image/*'] })`
+  on Node, `.upload(UploadRules::new()...)` on Rust or `.Upload(...)` on Go,
+  and store what arrives with `file.store('images')`.
+- Files go to disk as they arrive, never into memory, and only after the
+  route's sign-in and permission checks passed. A file's type comes from its
+  bytes, so a web page renamed to `cover.png` is refused.
+- **Storage:** `public/uploads`, or an S3 bucket (R2, MinIO and Spaces too)
+  with `STORAGE_DRIVER=s3`. The same settings work on every backend.
+- **The starters send images as files**, not as base64 text in JSON. New apps
+  therefore have `MAX_BODY_BYTES` at 1 MB. An app you already have keeps
+  working as it is.
+- On Node, `upload()` placed before a sign-in or permission check stops the
+  app at startup with a message, since it would read files from anyone.
+
+### API documents
+- **`tylix api:docs` writes `openapi.json`**, an OpenAPI 3.1 document of the
+  app's API, from the same routes and types as the typed client, on Node, Rust
+  and Go. `--check` fails CI when the file is out of date.
+- The typed client knows upload routes: their body is `FormData`.
+
+### Performance
+- **React, Vue, Svelte and Angular: a page's own scripts and styles start
+  loading with the document**, instead of after the app's first script has run,
+  and a server-rendered page is never shown without its styles. For apps with
+  Tylix's router, on every backend.
+- **React, Vue, Svelte and Angular: loads that wait for each other start
+  together on the server.** The server remembers which API URLs a page asked
+  for last time (never the answers) and asks for them at once the next time.
+  A React page no longer renders again for every round of loads it already
+  has.
+- **Server-rendered `.tyx` pages take about half the time.** A page was
+  rendered twice for every visitor: once to find what it loads, once for its
+  HTML. When the first turns out to be enough it is now the only one, and the
+  HTML is made without tracking what each expression reads. A list of 100
+  rows went from 20 to 10 ms, 1,000 rows from 181 to 88 ms. A page whose
+  components load data of their own, or that uses a capability, is still
+  rendered twice. The HTML is the same, byte for byte.
+- **Go: prepared statements.** A query seen twice on a connection is prepared
+  on PostgreSQL, CockroachDB, MySQL and MariaDB: a join went from 1.2 to
+  0.26 ms. `DATABASE_PREPARE=false` turns it off, and it turns itself off
+  with a warning behind a pooler that can't keep them, such as PgBouncer
+  before 1.21.
+- **Rust: password hashing leaves room for other requests.** Only as many
+  hashes run at once as there are CPUs; the rest wait their turn.
+- **Queue workers run several jobs at once** with
+  `tylix queue:work --concurrency 10` or `QUEUE_CONCURRENCY` (default 1), on
+  Node, Rust and Go. They go on without a pause while jobs remain, and on
+  PostgreSQL a new job starts at once instead of at the next poll.
+- **Rust: `DATABASE_POOL_MAX` works for SQLite too.** It was always 8.
+- **Read replicas.** List them in `DATABASE_REPLICA_HOSTS=db2,db3:5433` and
+  wrap the reads that may be a moment behind: `replica(() => Post.all())` on
+  Node, `db.replica()` on Rust, `db.Replica()` on Go. One that can't be
+  reached rests for 10 seconds, and with none left the database itself
+  answers. PostgreSQL, CockroachDB, MySQL and MariaDB.
+
+### Monitoring
+- **`/metrics` on Rust and Go has what Node's has** (`METRICS=true`): requests
+  and their time by route, statements and their time, memory, uptime and
+  waiting jobs, under the same names. New on all three:
+  `http_requests_in_flight`, `db_pool_connections` and `db_pool_max`. Add your
+  own with `go.tylix.dev/metrics` or `tylix::core::metrics`.
+- **Tracing with OpenTelemetry on Node, Rust and Go.** Set
+  `OTEL_EXPORTER_OTLP_ENDPOINT` and each request, server render, database
+  statement and job is sent to your collector (Jaeger, Tempo, Honeycomb,
+  Datadog, ...) as one trace, whichever backends it crosses. A caller's
+  `traceparent` is continued. `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_HEADERS`
+  and `OTEL_TRACES_SAMPLER_ARG` work as usual. Statements are sent without
+  their values. Time work of your own with `trace()` (Node), `trace::span`
+  (Rust) or `trace.Start` (Go). To tie a job to the request that queued it in
+  an app you already have, run `tylix make:queue-tracing && tylix migrate`.
+- **Rust logs slow queries**, as Node and Go do (`SLOW_QUERY_MS`, default 200).
+
+### Security
+- **Rust and Go: page code can't touch the server.** The Node workers that
+  render pages can't write files, start processes or load native addons, and
+  can read only the page code and its packages: not `.env`, not `storage/`, not
+  the database file. Needs Node 22.13 or newer.
+- **Slow clients can't hold a connection.** A request body must arrive within
+  `BODY_TIMEOUT_MS` (`server.bodyTimeoutMs`, default 60000) on every backend,
+  or the answer is 408. The Rust server also gives the headers 10 seconds.
+- **Fixed: `server.keepAliveTimeoutMs`, `maxHeaderBytes` and `maxInFlight` in
+  `tylix.config.js` did nothing on Rust and Go.** Only their environment
+  variables did.
+- **`DATABASE_QUERY_TIMEOUT_MS`** makes the database stop a statement that
+  runs longer, on Node, Rust and Go. MySQL applies it to `SELECT` only;
+  migrations and SQLite are left alone.
+- **Fixed: a PostgreSQL connection that broke while idle stopped the Node
+  process**, as when the database restarts. It is replaced now.
+- **`METRICS_TOKEN` is compared in constant time.**
+- **Fixed: a timer that failed during a server render could stop the Node
+  process.** A virtual list next to an `{{#await}}` block was enough. The error
+  is logged now, and the virtual list no longer measures itself on the server.
+
+### Fixed
+- **`tylix dev` on Rust and Go no longer watches the build output.** Cargo's
+  `target` has thousands of folders, enough to reach the system's limit on
+  watched files, which then stopped the dev server.
+
 ### Editors
 - **`@tylix/language-server` knows types and the whole app.** Members of any
   expression complete with their types, loop variables included. There is

@@ -2,6 +2,7 @@ page Dashboard
 
 import CreatePostForm from "./components/CreatePostForm"
 import PasskeyList from "./components/PasskeyList"
+import TwoFactor from "./components/TwoFactor"
 import { IconUser, IconDocument, IconDatabase, IconFolder } from "tylix-icons"
 
 title "Dashboard"
@@ -132,6 +133,8 @@ template
     </div>
 
     <PasskeyList />
+
+    <TwoFactor />
 
     <div class="flex items-center justify-between mb-5">
       <div>

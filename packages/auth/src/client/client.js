@@ -11,6 +11,8 @@
 
 import { createPasskey, usePasskey } from './passkeys.js'
 export { passkeysSupported } from './passkeys.js'
+import { qrCode } from './qr.js'
+export { qrCode }
 
 export function createAuthClient({ baseUrl = '', basePath = '/api/auth', fetch: fetchImpl = globalThis.fetch?.bind(globalThis), onSignOut } = {}) {
   let refreshing = null
@@ -23,7 +25,7 @@ export function createAuthClient({ baseUrl = '', basePath = '/api/auth', fetch: 
   })
 
   const url = (path) => `${baseUrl}${basePath}${path}`
-  const authPaths = new Set(['/refresh', '/logout', '/logout-all', '/passkey/options', '/passkey/login', '/magic-link'].map((p) => `${basePath}${p}`))
+  const authPaths = new Set(['/refresh', '/logout', '/logout-all', '/passkey/options', '/passkey/login', '/magic-link', '/two-factor/challenge'].map((p) => `${basePath}${p}`))
 
   function refresh() {
     refreshing ??= fetchImpl(url('/refresh'), { method: 'POST', credentials: 'include' })
@@ -61,7 +63,7 @@ export function createAuthClient({ baseUrl = '', basePath = '/api/auth', fetch: 
     const answer = await response.json().catch(() => ({}))
     if (response.ok) return answer
     const message = answer.error ?? Object.values(answer.errors ?? {}).flat()[0] ?? `The server answered ${response.status}.`
-    throw Object.assign(new Error(message), { status: response.status, errors: answer.errors })
+    throw Object.assign(new Error(message), { status: response.status, code: answer.code, errors: answer.errors })
   }
 
   return {
@@ -94,6 +96,33 @@ export function createAuthClient({ baseUrl = '', basePath = '/api/auth', fetch: 
     },
     async removePasskey(id) {
       return (await authFetch(url(`/passkeys/${encodeURIComponent(id)}`), { method: 'DELETE' })).ok
+    },
+    // Two-factor sign-in, in a Tylix app. `code` is one from the
+    // authenticator app, or a recovery code.
+    /** { enabled, confirmedAt, recoveryCodesLeft } */
+    async twoFactor() {
+      const response = await authFetch(url('/two-factor'))
+      if (!response.ok) throw Object.assign(new Error(`The server answered ${response.status}.`), { status: response.status })
+      return response.json()
+    },
+    /** { secret, uri, qr }: draw qr as an SVG path. Off until confirmTwoFactor(). */
+    async startTwoFactor(password) {
+      const setup = await post('/two-factor', { password })
+      return { ...setup, qr: qrCode(setup.uri) }
+    },
+    /** Turns it on. Resolves the recovery codes, to show once. */
+    async confirmTwoFactor(code) {
+      return (await post('/two-factor/confirm', { code })).recoveryCodes
+    },
+    async newRecoveryCodes(code) {
+      return (await post('/two-factor/recovery-codes', { code })).recoveryCodes
+    },
+    async disableTwoFactor(code) {
+      await post('/two-factor/disable', { code })
+    },
+    /** The second step of a sign-in that answered { twoFactor: true }. */
+    async finishSignIn(code) {
+      return (await post('/two-factor/challenge', { code })).user
     },
     /** Mails a link that signs in. Resolves the same whether or not the address is registered. */
     async sendSignInLink(email, { returnTo } = {}) {

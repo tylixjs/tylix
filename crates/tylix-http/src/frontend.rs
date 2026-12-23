@@ -86,6 +86,9 @@ pub struct PageRef {
     #[serde(default)]
     pub id: Option<String>,
     pub path: String,
+    /// `<link>` tags for the page's own scripts and styles.
+    #[serde(default)]
+    pub links: String,
 }
 
 /// A redirect in the manifest (contract/router, "Redirects").
@@ -215,25 +218,33 @@ impl Frontend {
         self.manifest.strict_not_found && self.pages.as_ref().is_some_and(|pages| pages.find_raw(path).is_none())
     }
 
+    /// The `<link>` tags of the page at this (raw) path, `""` for none: its
+    /// files then load with the document, not after the app's first script.
+    pub fn links_for(&self, path: &str) -> &str {
+        let found = self.pages.as_ref().and_then(|pages| pages.find_raw(path));
+        let page = found.and_then(|(index, _)| self.manifest.pages.as_ref()?.get(index));
+        page.map_or("", |page| page.links.as_str())
+    }
+
     /// Where a guest asking for `target` (path and query) is sent.
     pub fn login_location(&self, target: &str) -> String {
         format!("{}?next={}", self.manifest.login, encode_uri_component(target))
     }
 
     /// The document: the shell with `scripts` after `<head ...>`, the
-    /// extra head before `</head>`, the loading screen after `<body ...>`
+    /// page's `links` and the extra head before `</head>`, the loading screen after `<body ...>`
     /// and the fallback in the outlet (a client-rendered page).
-    pub fn document(&self, globals: &[(&str, String)]) -> Vec<u8> {
-        self.assemble(globals, None)
+    pub fn document(&self, links: &str, globals: &[(&str, String)]) -> Vec<u8> {
+        self.assemble(links, globals, None)
     }
 
     /// The document of a server-rendered page: `html` in the outlet,
     /// `head` before `</head>` (ahead of the extra head), no loading screen.
-    pub fn rendered_document(&self, globals: &[(&str, String)], html: &str, head: &str) -> Vec<u8> {
-        self.assemble(globals, Some((html, head)))
+    pub fn rendered_document(&self, links: &str, globals: &[(&str, String)], html: &str, head: &str) -> Vec<u8> {
+        self.assemble(links, globals, Some((html, head)))
     }
 
-    fn assemble(&self, globals: &[(&str, String)], rendered: Option<(&str, &str)>) -> Vec<u8> {
+    fn assemble(&self, links: &str, globals: &[(&str, String)], rendered: Option<(&str, &str)>) -> Vec<u8> {
         let m = &self.manifest;
         let shell = &self.shell;
         let mut out = Vec::with_capacity(shell.len() + 8192);
@@ -254,6 +265,7 @@ impl Frontend {
             out.extend_from_slice(b"</script>");
         }
         out.extend_from_slice(&shell[m.head..m.head_end]);
+        out.extend_from_slice(links.as_bytes());
         if let Some((_, head)) = rendered {
             out.extend_from_slice(head.as_bytes());
         }
@@ -432,7 +444,7 @@ mod tests {
     #[test]
     fn builds_the_document_at_the_offsets() {
         let f = Frontend::new(&manifest(json!({})), SHELL.as_bytes().to_vec()).unwrap();
-        let html = String::from_utf8(f.document(&[("A", "1".into()), ("B", "{\"b\":2}".into())])).unwrap();
+        let html = String::from_utf8(f.document("", &[("A", "1".into()), ("B", "{\"b\":2}".into())])).unwrap();
         assert_eq!(
             html,
             format!(
@@ -444,7 +456,7 @@ mod tests {
             SHELL.as_bytes().to_vec(),
         )
         .unwrap();
-        let html = String::from_utf8(angular.document(&[])).unwrap();
+        let html = String::from_utf8(angular.document("", &[])).unwrap();
         assert!(html.contains("<div id=\"root\"><app-root></app-root></div>"));
         assert!(html.contains("<head lang=\"x\">\n  <title>"));
     }
@@ -452,12 +464,17 @@ mod tests {
     #[test]
     fn a_rendered_document_has_the_markup_and_head_and_no_loading_screen() {
         let f = Frontend::new(&manifest(json!({})), SHELL.as_bytes().to_vec()).unwrap();
-        let html =
-            String::from_utf8(f.rendered_document(&[("SSR", "true".into())], "<p>hi</p>", "<style>x</style>")).unwrap();
+        let html = String::from_utf8(f.rendered_document(
+            "<link>",
+            &[("SSR", "true".into())],
+            "<p>hi</p>",
+            "<style>x</style>",
+        ))
+        .unwrap();
         assert_eq!(
             html,
             format!(
-                "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script type=\"application/json\" id=\"tylix-globals\">{{\"SSR\":true}}</script><script>{GLOBALS_SCRIPT}</script>\n  <title>Café</title>\n<style>x</style><link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"root\"><p>hi</p></div>\n</body>\n</html>\n"
+                "<!DOCTYPE html>\n<html>\n<head lang=\"x\"><script type=\"application/json\" id=\"tylix-globals\">{{\"SSR\":true}}</script><script>{GLOBALS_SCRIPT}</script>\n  <title>Café</title>\n<link><style>x</style><link rel=\"manifest\">\n</head>\n<body class=\"a\">\n  <div id=\"root\"><p>hi</p></div>\n</body>\n</html>\n"
             )
         );
     }

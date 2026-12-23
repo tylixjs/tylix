@@ -18,6 +18,7 @@ import (
 	"go.tylix.dev/db"
 	"go.tylix.dev/env"
 	"go.tylix.dev/ordered"
+	"go.tylix.dev/trace"
 )
 
 // The queue's housekeeping, as @tylix/core's queue/maintenance.js: a
@@ -125,21 +126,34 @@ func parseBackoff(v any) (Backoff, bool) {
 	return Backoff{}, false
 }
 
+func setting(e *env.Env, configKey, envKey string) (any, bool) {
+	if v := strings.TrimSpace(e.Get(envKey)); v != "" {
+		return v, true
+	}
+	if c := e.Config(); c != nil {
+		return c.Get("queue." + configKey)
+	}
+	return nil, false
+}
+
+// ConcurrencyFromEnv is how many jobs a worker runs at the same time:
+// QUEUE_CONCURRENCY, else queue.concurrency in tylix.config, else 1.
+func ConcurrencyFromEnv(e *env.Env) int {
+	if v, ok := setting(e, "concurrency", "QUEUE_CONCURRENCY"); ok {
+		if n, ok := nonNegative(v); ok && n >= 1 {
+			return int(min(n, 1000))
+		}
+	}
+	return 1
+}
+
 // OptionsFromEnv is queueDefaults: the queue section of tylix.config
 // (tries, backoff, maxBackoff, timeout, keepDoneDays), with QUEUE_TRIES,
 // QUEUE_BACKOFF ("exponential", "30" or "10,60,300"), QUEUE_TIMEOUT and
 // QUEUE_KEEP_DONE_DAYS on top.
 func OptionsFromEnv(e *env.Env) Options {
 	o := DefaultOptions()
-	setting := func(configKey, envKey string) (any, bool) {
-		if v := strings.TrimSpace(e.Get(envKey)); v != "" {
-			return v, true
-		}
-		if c := e.Config(); c != nil {
-			return c.Get("queue." + configKey)
-		}
-		return nil, false
-	}
+	setting := func(configKey, envKey string) (any, bool) { return setting(e, configKey, envKey) }
 	if v, ok := setting("tries", "QUEUE_TRIES"); ok {
 		if n, ok := nonNegative(v); ok {
 			o.Tries = max(1, int(math.Floor(n)))
@@ -343,8 +357,11 @@ type Worker struct {
 	Jobs *Registry
 	// Poll is how often to look for jobs (default 2 s).
 	Poll time.Duration
-	// Batch is how many due jobs to take per poll (default 5).
+	// Batch is how many due jobs to read at a time (default 5, or
+	// Concurrency when that is more).
 	Batch int
+	// Concurrency is how many jobs run at the same time (default 1).
+	Concurrency int
 	// Defaults apply to jobs that don't set their own (OptionsFromEnv).
 	Defaults Options
 	Log      *slog.Logger
@@ -533,6 +550,12 @@ func (w *Worker) runJob(ctx context.Context, row db.Row, delays bool) error {
 	job.Payload = payload
 	what := fmt.Sprintf("Job #%s (%s)", idText(id), name)
 	jobs := func() *db.Query { return w.DB.Table("jobs").Where("id", id) }
+	// The job as a span: part of the trace of the request that queued it,
+	// when the jobs table keeps that (the traceparent column).
+	parent, _ := row.String("traceparent")
+	ctx, span := trace.StartKind(ctx, trace.Consumer, parent, "job "+name, "messaging.system", "tylix",
+		"messaging.operation.name", "process", "messaging.destination.name", name, "messaging.message.id", idText(id), "tylix.job.attempt", job.Attempt)
+	defer span.End()
 	// Jobs rows are written even when the worker is stopping.
 	write := context.WithoutCancel(ctx)
 
@@ -582,6 +605,7 @@ func (w *Worker) runJob(ctx context.Context, row db.Row, delays bool) error {
 		err = attempt(write, entry.handler, job, o.Timeout)
 	}
 	stopBeat()
+	span.Fail(err)
 	if err == nil {
 		if _, err := jobs().TouchUpdate(write, ordered.New("status", "done", "attempts", job.Attempt, "error", nil)); err != nil {
 			return err
@@ -633,15 +657,20 @@ func (w *Worker) callFailed(ctx context.Context, entry *Entry, job *Job, err err
 	entry.failed(ctx, job, err)
 }
 
-// Run polls until ctx is done; the running job finishes first. It
-// returns an error only when the jobs table can't be read at start.
+// Run works until ctx is done; the running jobs finish first. It returns
+// an error only when the jobs table can't be read at start.
+//
+// While there are jobs it takes the next ones at once. With none left it
+// looks again after Poll, or as soon as one is dispatched on PostgreSQL
+// (LISTEN/NOTIFY).
 func (w *Worker) Run(ctx context.Context) error {
 	if w.Poll <= 0 {
 		w.Poll = 2 * time.Second
 	}
-	if w.Batch <= 0 {
-		w.Batch = 5
+	if w.Concurrency <= 0 {
+		w.Concurrency = 1
 	}
+	w.Batch = max(w.Batch, 5, w.Concurrency)
 	if w.Defaults.Tries == 0 {
 		w.Defaults = DefaultOptions()
 	}
@@ -656,38 +685,94 @@ func (w *Worker) Run(ctx context.Context) error {
 	if !delays {
 		w.log().Warn(`The jobs table has no available_at column, so retries run without backoff. Run "tylix make:queue-retries" then "tylix migrate".`)
 	}
+	wake := make(chan struct{}, 1)
+	if w.DB.CanListen() {
+		go w.listen(ctx, wake)
+	}
 	work := context.WithoutCancel(ctx)
+	slots := make(chan struct{}, w.Concurrency)
+	var running sync.WaitGroup
+	defer running.Wait()
 	tick := time.NewTicker(w.Poll)
 	defer tick.Stop()
 	for {
+		for w.batch(ctx, work, delays, slots, &running) {
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
+		case <-wake:
 		}
-		w.maintain(work)
-		batch, err := w.due(work, delays)
+	}
+}
+
+// batch starts the jobs that are due, each once a slot is free, and says
+// whether there may be more.
+func (w *Worker) batch(ctx, work context.Context, delays bool, slots chan struct{}, running *sync.WaitGroup) bool {
+	// No use in looking before there is room for one more.
+	select {
+	case <-ctx.Done():
+		return false
+	case slots <- struct{}{}:
+		<-slots
+	}
+	w.maintain(work)
+	jobs, err := w.due(work, delays)
+	if err != nil {
+		w.log().Error("Queue polling error: " + err.Error())
+		return false
+	}
+	more := len(jobs) > 0
+	for _, row := range jobs {
+		select {
+		case <-ctx.Done():
+			return false
+		case slots <- struct{}{}:
+		}
+		if ctx.Err() != nil {
+			<-slots
+			return false
+		}
+		// Claim it: only one worker's update changes a pending job. Not
+		// before it can start, so it never waits while it counts as running.
+		id, _ := row.Get("id")
+		n, err := w.DB.Table("jobs").Where("id", id).Where("status", "pending").TouchUpdate(work, ordered.New("status", "processing"))
 		if err != nil {
-			w.log().Error("Queue polling error: " + err.Error())
+			w.log().Error("Queue error: " + err.Error())
+			more = false // the database is in trouble: wait for the next poll
+		}
+		if err != nil || n != 1 {
+			<-slots
 			continue
 		}
-		for _, row := range batch {
-			if ctx.Err() != nil {
-				return nil
-			}
-			id, _ := row.Get("id")
-			// Claim it: only one worker's update changes a pending job.
-			n, err := w.DB.Table("jobs").Where("id", id).Where("status", "pending").TouchUpdate(work, ordered.New("status", "processing"))
-			if err != nil {
-				w.log().Error("Queue error: " + err.Error())
-				continue
-			}
-			if n != 1 {
-				continue
-			}
+		running.Go(func() {
+			defer func() { <-slots }()
 			if err := w.runJob(ctx, row, delays); err != nil {
 				w.log().Error("Queue error: " + err.Error())
 			}
+		})
+	}
+	return more
+}
+
+// listen wakes the worker when a job of its own is dispatched. Polling goes
+// on as before, so a lost connection only means a job waits for it.
+func (w *Worker) listen(ctx context.Context, wake chan<- struct{}) {
+	for wait := time.Second; ; wait = min(2*wait, 30*time.Second) {
+		_ = w.DB.Listen(ctx, notifyChannel, func() { wait = time.Second }, func(job string) {
+			if w.Jobs.entry(job) == nil {
+				return
+			}
+			select {
+			case wake <- struct{}{}:
+			default: // it is about to look anyway
+			}
+		})
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
 		}
 	}
 }

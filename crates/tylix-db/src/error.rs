@@ -7,6 +7,7 @@ use std::fmt;
 pub struct DbError {
     message: String,
     sql: Option<String>,
+    lost: bool,
 }
 
 impl DbError {
@@ -14,13 +15,15 @@ impl DbError {
         Self {
             message: message.into(),
             sql: None,
+            lost: false,
         }
     }
 
-    pub(crate) fn query(err: impl fmt::Display, sql: &str) -> Self {
+    pub(crate) fn query(err: sqlx::Error, sql: &str) -> Self {
         Self {
             message: err.to_string(),
             sql: Some(sql.to_string()),
+            lost: is_connection_error(&err),
         }
     }
 
@@ -31,6 +34,20 @@ impl DbError {
     /// The SQL that failed, when a statement did.
     pub fn sql(&self) -> Option<&str> {
         self.sql.as_deref()
+    }
+
+    /// A statement refused before the driver ran it.
+    pub(crate) fn statement(message: impl Into<String>, sql: &str) -> Self {
+        Self {
+            sql: Some(sql.to_string()),
+            ..Self::new(message)
+        }
+    }
+
+    /// The connection failed rather than the statement: another server may
+    /// answer it.
+    pub(crate) fn connection_lost(&self) -> bool {
+        self.lost
     }
 
     /// A unique index refused the row (two sign-ups with one email).
@@ -45,6 +62,19 @@ impl DbError {
         m.contains("no such table")
             || (m.contains("table") && m.contains("doesn't exist"))
             || (m.contains("relation") && m.contains("does not exist"))
+    }
+}
+
+fn is_connection_error(err: &sqlx::Error) -> bool {
+    use sqlx::Error::{Database, Io, PoolClosed, PoolTimedOut, Protocol, Tls, WorkerCrashed};
+    match err {
+        Io(_) | Tls(_) | Protocol(_) | PoolTimedOut | PoolClosed | WorkerCrashed => true,
+        // Shutting down, starting up, too many connections, connection
+        // exceptions (MySQL's too).
+        Database(e) => e
+            .code()
+            .is_some_and(|code| code.starts_with("57P0") || code.starts_with("08") || code == "53300"),
+        _ => false,
     }
 }
 

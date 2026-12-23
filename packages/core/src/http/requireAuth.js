@@ -3,6 +3,7 @@ import { verifyTylixAccessToken, ACCESS_TOKEN_COOKIE } from "@tylix/auth";
 // Shared across packages (Symbol.for), so `tylix dev` can print a lock next
 // to every guarded route without importing anything from here.
 const AUTH_MARK = Symbol.for("tylix.requireAuth");
+const UPLOAD_MARK = Symbol.for("tylix.upload");
 
 /**
  * Wraps a route handler so it only runs if the request carries a valid
@@ -18,6 +19,9 @@ const AUTH_MARK = Symbol.for("tylix.requireAuth");
  * sessions, a token whose session was ended (logout, "sign out
  * everywhere", password reset) is refused immediately.
  *
+ * It can also wrap middleware, which keeps its own next():
+ *   router.post('/api/covers', requireAuth(upload(), secret), handler)
+ *
  * options.hydrate(payload, req) is optional. It runs after the token is
  * verified and can add fields to req.user (for example a team id):
  *   - return an object  -> its fields are merged into req.user
@@ -27,7 +31,7 @@ const AUTH_MARK = Symbol.for("tylix.requireAuth");
 export function requireAuth(handler, secret, options = {}) {
     const { hydrate } = options;
 
-    const guarded = async (req, res) => {
+    const guarded = async (req, res, next) => {
         const cookieToken = req.cookies?.[ACCESS_TOKEN_COOKIE];
 
         const authHeader = req.headers?.authorization || "";
@@ -70,9 +74,11 @@ export function requireAuth(handler, secret, options = {}) {
             }
         }
 
-        return handler(req, res);
+        return handler(req, res, next);
     };
 
     guarded[AUTH_MARK] = true;
+    // The server leaves the body of an upload route to upload().
+    if (handler?.[UPLOAD_MARK]) guarded[UPLOAD_MARK] = handler[UPLOAD_MARK];
     return guarded;
 }

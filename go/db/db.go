@@ -85,6 +85,8 @@ func (d Dialect) HasReturning() bool { return !d.IsMySQL() }
 type Error struct {
 	Message string
 	SQL     string
+	// lost is a failed connection rather than a failed statement.
+	lost bool
 }
 
 func (e *Error) Error() string { return "Database error: " + e.Message }
@@ -122,6 +124,11 @@ type DB struct {
 	dialect  Dialect
 	readOnly bool
 
+	// replica is what Replica returns (nil: no replicas); primary is set on
+	// it.
+	replica *DB
+	primary *DB
+
 	mu      sync.RWMutex
 	onQuery []func(QueryEvent)
 }
@@ -156,6 +163,7 @@ type driver interface {
 	runner
 	// begin starts a transaction on a connection of its own.
 	begin(ctx context.Context) (tx, error)
+	stats() PoolStats
 	close() error
 }
 
@@ -169,6 +177,8 @@ type tx interface {
 // QueryEvent is one statement the database ran (onQuery in @tylix/orm):
 // for slow-query logs and metrics.
 type QueryEvent struct {
+	// Context is the context the statement ran with.
+	Context context.Context
 	// Driver is the DATABASE_DRIVER name (sqlite, mysql, ...).
 	Driver   string
 	SQL      string
@@ -191,20 +201,29 @@ func timed[T any](d *DB, ctx context.Context, query string, f func(runner) (T, e
 	if t := txFrom(ctx, d); t != nil {
 		target = t
 	}
-	d.mu.RLock()
-	listeners := d.onQuery
-	d.mu.RUnlock()
+	root := d.root()
+	root.mu.RLock()
+	listeners := root.onQuery
+	root.mu.RUnlock()
 	if len(listeners) == 0 {
 		return f(target)
 	}
 	start := time.Now()
 	out, err := f(target)
-	event := QueryEvent{Driver: d.dialect.Name(), SQL: query, Duration: time.Since(start), Err: err}
+	event := QueryEvent{Context: ctx, Driver: d.dialect.Name(), SQL: query, Duration: time.Since(start), Err: err}
 	for _, fn := range listeners {
 		fn(event)
 	}
 	return out, err
 }
+
+// PoolStats is the connections a DB has open.
+type PoolStats struct {
+	InUse, Idle, Max int
+}
+
+// Pool is the connections open now, for metrics.
+func (d *DB) Pool() PoolStats { return d.conn.stats() }
 
 // ReadOnly is whether the database was opened read-only
 // (TYLIX_DB_READ_ONLY=1): every write fails.
@@ -355,12 +374,17 @@ func (d *DB) Columns(ctx context.Context, table string) ([]string, error) {
 }
 
 // Close closes every connection.
-func (d *DB) Close() error { return d.conn.close() }
+func (d *DB) Close() error {
+	if d.replica != nil {
+		_ = d.replica.conn.close()
+	}
+	return d.conn.close()
+}
 
 type txKey struct{ db *DB }
 
 func txFrom(ctx context.Context, d *DB) tx {
-	t, _ := ctx.Value(txKey{d}).(tx)
+	t, _ := ctx.Value(txKey{d.root()}).(tx)
 	return t
 }
 
@@ -384,7 +408,7 @@ func (d *DB) Transaction(ctx context.Context, fn func(ctx context.Context) error
 			_ = t.rollback()
 		}
 	}()
-	if err := fn(context.WithValue(ctx, txKey{d}, t)); err != nil {
+	if err := fn(context.WithValue(ctx, txKey{d.root()}, t)); err != nil {
 		done = true
 		_ = t.rollback()
 		return err
@@ -417,7 +441,7 @@ func (d *DB) Begin(ctx context.Context) (context.Context, func(commit bool) erro
 		})
 		return err
 	}
-	return context.WithValue(ctx, txKey{d}, t), end, nil
+	return context.WithValue(ctx, txKey{d.root()}, t), end, nil
 }
 
 // InTransaction is whether ctx runs inside one of d's transactions.

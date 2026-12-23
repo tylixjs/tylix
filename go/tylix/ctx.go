@@ -28,6 +28,12 @@ type Ctx struct {
 	header  http.Header
 	srv     *server
 	user    *AuthUser
+	// An upload (Route.Upload): its files, whether the body is still to be
+	// read, where its deadline is set, and the answer when it was refused.
+	files  []*UploadedFile
+	unread bool
+	writer http.ResponseWriter
+	early  *response
 	// ctx replaces the request's context: in a transaction, and in a job,
 	// seeder or task (which have no Request).
 	ctx context.Context

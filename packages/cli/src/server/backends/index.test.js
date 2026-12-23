@@ -6,7 +6,7 @@ import path from 'node:path'
 import { BACKENDS, backendDriver, compiledDrivers } from './index.js'
 import { backendHttpError, createBackendSupervisor, describedRoutes, missingFromBackend, parseDescription } from './compiled.js'
 
-const DRIVER_KEYS = ['name', 'label', 'toolchainName', 'buildCommand', 'releaseBuildCommand', 'firstBuildNote', 'dir', 'manifest', 'present', 'toolchain', 'toolchainVersion', 'build', 'compileErrors', 'binary', 'testCommand', 'watches', 'hints']
+const DRIVER_KEYS = ['name', 'label', 'toolchainName', 'buildCommand', 'releaseBuildCommand', 'firstBuildNote', 'dir', 'outputDir', 'manifest', 'present', 'toolchain', 'toolchainVersion', 'build', 'compileErrors', 'binary', 'testCommand', 'watches', 'hints']
 
 test('node has no driver; every other backend has one with the whole interface', () => {
   assert.equal(backendDriver('node'), null)
@@ -33,7 +33,7 @@ test('a description must be version 1 with a routes list', () => {
 test('described routes carry the driver name as their source', () => {
   const validation = [{ field: 'title', rules: [{ rule: 'required' }] }]
   const [route, plain] = describedRoutes({ name: 'go' }, { routes: [{ method: 'POST', pattern: '/api/posts', auth: 1, body: 'NewPost', response: null, validation }, { method: 'GET', pattern: '/api/posts', auth: false, body: null, response: null }] })
-  assert.deepEqual(route, { method: 'POST', pattern: '/api/posts', source: 'go', auth: true, body: 'NewPost', response: undefined, validation })
+  assert.deepEqual(route, { method: 'POST', pattern: '/api/posts', source: 'go', auth: true, permissions: [], upload: undefined, body: 'NewPost', response: undefined, validation })
   assert.equal(plain.validation, undefined)
 })
 
@@ -66,6 +66,43 @@ test("a binary's JSON error on a page request becomes the HttpError abort() thro
   assert.deepEqual(down.headers, { 'retry-after': '120', 'set-cookie': ['a=1'] })
 })
 
+// Cargo's target/ has thousands of folders, and the system limits how many
+// can be watched.
+test('a saved source file rebuilds the backend, build output is not watched', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-backend-watch-'))
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}')
+  for (const folder of ['src/routes', 'target/debug']) fs.mkdirSync(path.join(dir, 'server', folder), { recursive: true })
+  let builds = 0
+  const backend = createBackendSupervisor(
+    {
+      name: 'fake',
+      label: 'Fake',
+      dir: () => 'server',
+      outputDir: 'target',
+      build: async () => (builds++, { ok: false, output: 'broken' }),
+      compileErrors: (output) => output,
+      watches: (rel) => rel.endsWith('.rs'),
+    },
+    dir,
+    { log: () => {} },
+  )
+  const settled = () => new Promise((r) => setTimeout(r, 500))
+  try {
+    await backend.start()
+    assert.equal(builds, 1)
+    fs.writeFileSync(path.join(dir, 'server/target/debug/made.rs'), 'x')
+    fs.writeFileSync(path.join(dir, 'server/src/notes.txt'), 'x')
+    await settled()
+    assert.equal(builds, 1)
+    fs.writeFileSync(path.join(dir, 'server/src/routes/posts.rs'), 'x')
+    await settled()
+    assert.equal(builds, 2)
+  } finally {
+    await backend.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // Saving a file and stopping tylix dev before the rebuild was done left the
 // new binary running with nobody to stop it.
 test('a rebuild that ends after close() does not start the backend', async () => {
@@ -96,6 +133,7 @@ if (process.env.TYLIX_DESCRIBE) {
         name: 'fake',
         label: 'Fake',
         dir: () => 'server',
+        outputDir: 'target',
         build: async () => ({ ok: true, output: '' }),
         // Asked twice per build: to describe the routes, then to start it.
         binary: async () => {

@@ -15,6 +15,10 @@ state
   remember: false
   error: ""
   submitting: false
+  // The second step, for an account with two-factor sign-in.
+  needsCode: false
+  code: ""
+  next: "/dashboard"
   perks: [
     "Manage your posts from one dashboard",
     "Upload cover images for every post",
@@ -79,8 +83,12 @@ action
       const result = await Auth.login(this.email, this.password)
 
       if result.ok {
-        succeeded = true
-        window.location.href = "/dashboard"
+        if result.data.twoFactor {
+          this.needsCode = true
+        } else {
+          succeeded = true
+          window.location.href = this.next
+        }
       } else {
         this.error = this.messageFor(result)
       }
@@ -93,10 +101,45 @@ action
     }
   }
 
+  async submitCode() {
+    if this.submitting or not this.code {
+      return null
+    }
+    this.submitting = true
+    this.error = ""
+    const result = await Auth.loginWithCode(this.code)
+    if result.ok {
+      window.location.href = this.next
+      return null
+    }
+    this.submitting = false
+    this.code = ""
+    this.error = result.status is 422 ? this.messageFor(result) : result.error ?? "Could not log in. Try again."
+    // Ten minutes passed, or the password changed: start over.
+    if result.status is 400 {
+      this.needsCode = false
+    }
+  }
+
+  usePassword() {
+    this.needsCode = false
+    this.error = ""
+  }
+
 onMount
   {
     if Auth.user {
       window.location.href = "/dashboard"
+    }
+    // A link or a provider that did the first step comes here with
+    // ?two_factor=1 and where to go next (a path on this site only).
+    const query = new URLSearchParams(window.location.search)
+    if query.has("two_factor") {
+      this.needsCode = true
+      const next = query.get("next") ?? ""
+      if /^\/(?![/\\])/.test(next) {
+        this.next = next
+      }
     }
   }
 
@@ -121,7 +164,7 @@ template
       <div class="tx-auth-form">
         <div class="w-full max-w-sm">
           <h1 class="text-2xl font-semibold tracking-tight mb-1">Log in</h1>
-          <p class="text-sm text-muted mb-8">Continue to your dashboard.</p>
+          <p class="text-sm text-muted mb-8">{{ needsCode ? 'Enter the code from your authenticator app, or a recovery code.' : 'Continue to your dashboard.' }}</p>
 
 {{#if error}}
           <div role="alert" aria-live="polite" class="tx-alert tx-alert-error mb-6">
@@ -129,6 +172,23 @@ template
           </div>
 {{/if}}
 
+{{#if needsCode}}
+          <label for="code" class="tx-label">Code</label>
+          <input
+            id="code"
+            name="code"
+            type="text"
+            autocomplete="one-time-code"
+            value="{{ code }}"
+            oninput="{{ setField('code', event.target.value) }}"
+            onkeydown="{{ event.key is 'Enter' and submitCode() }}"
+            class="tx-input"
+          />
+          <button type="button" onclick="{{ submitCode() }}" disabled="{{ submitting }}" class="tx-btn tx-btn-primary tx-btn-block">
+            {{ submitting ? 'Checking…' : 'Continue' }}
+          </button>
+          <button type="button" onclick="{{ usePassword() }}" class="text-sm tx-link block mx-auto mt-6">Log in another way</button>
+{{#else}}
           <OAuthButtons returnTo="{{ '/dashboard' }}" />
 
           <label for="email" class="tx-label">Email</label>
@@ -184,6 +244,7 @@ template
           <p class="text-sm text-muted text-center mt-6">
             Need an account? <a href="/register" class="tx-link">Sign up</a>
           </p>
+{{/if}}
         </div>
       </div>
     </div>

@@ -56,7 +56,13 @@ export interface Auth {
   init(): Promise<void>
   /** Asks the server who is logged in, e.g. after signing in with a passkey. Tells other tabs about a new session. */
   reload(): Promise<void>
-  login(email: string, password: string): Promise<ApiResult<{ user: TylixUser }>>
+  /**
+   * With two-factor sign-in on, data is { twoFactor: true } without a user:
+   * ask for a code and call loginWithCode().
+   */
+  login(email: string, password: string): Promise<ApiResult<{ user: TylixUser; twoFactor?: boolean }>>
+  /** The second step: a code from the authenticator app, or a recovery code. */
+  loginWithCode(code: string): Promise<ApiResult<{ user: TylixUser }>>
   register(details: RegisterDetails): Promise<ApiResult<{ user: TylixUser; message: string }>>
   logout(): Promise<ApiResult<null>>
   forgotPassword(email: string): Promise<ApiResult<{ ok: boolean; message: string }>>
@@ -80,6 +86,13 @@ export const auth: Auth
 
 /** The ApiResult for an HTTP status and parsed JSON body, as api() builds it. */
 export function resultFromResponse<T = any>(status: number, data: T): ApiResult<T>
+
+/**
+ * For server rendering: the results of a render's loads by URL, with the
+ * ones the host started ahead of the render already in it. It holds only
+ * what the page asked for.
+ */
+export function createLoadCache(load?: (url: string) => Promise<{ status: number; data: any }>): Promise<Map<string, ApiResult<any>>>
 
 /**
  * Renews the session with the same single shared refresh api() uses, for

@@ -14,7 +14,7 @@ export async function writePublicPostRoutes(config) {
   const ext = isTs ? 'ts' : 'js'
 
   const source = isTs
-    ? `import type { Router } from '@tylix/core'
+    ? `import { upload, type Router } from '@tylix/core'
 import { PostController } from '../controllers/PostController.js'
 import { UploadController } from '../controllers/UploadController.js'
 
@@ -30,10 +30,13 @@ export async function publicRoutes(router: Router) {
 export async function protectedRoutes(router: Router) {
   const uploads = new UploadController()
 
-  router.post('/api/uploads', (req, res) => uploads.store(req, res))
+  // One image in the form field "image", checked by its bytes.
+  const image = upload({ maxBytes: '2mb', maxFiles: 1, types: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] })
+  router.post('/api/uploads', image, (req, res) => uploads.store(req, res))
 }
 `
-    : `import { PostController } from '../controllers/PostController.js'
+    : `import { upload } from '@tylix/core'
+import { PostController } from '../controllers/PostController.js'
 import { UploadController } from '../controllers/UploadController.js'
 
 // Public routes: no login needed.
@@ -48,7 +51,9 @@ export async function publicRoutes(router) {
 export async function protectedRoutes(router) {
   const uploads = new UploadController()
 
-  router.post('/api/uploads', (req, res) => uploads.store(req, res))
+  // One image in the form field "image", checked by its bytes.
+  const image = upload({ maxBytes: '2mb', maxFiles: 1, types: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] })
+  router.post('/api/uploads', image, (req, res) => uploads.store(req, res))
 }
 `
 

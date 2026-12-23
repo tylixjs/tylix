@@ -106,6 +106,7 @@ export function useAuth() {
     loading: state.status === 'loading',
     isAuthenticated: state.status === 'authenticated',
     login: auth.login,
+    loginWithCode: auth.loginWithCode,
     register: auth.register,
     logout: auth.logout,
     reload: auth.reload,

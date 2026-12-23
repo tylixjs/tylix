@@ -56,24 +56,8 @@ export const postUrls = {
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024
 
-// @if ts
-function readAsDataUrl(file: File): Promise<string> {
-// @endif
-// @if !ts
-function readAsDataUrl(file) {
-// @endif
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
-}
-
-// Saves one image to public/uploads. Returns { url } to send as
-// cover_image, or { error } to show. The image travels as base64 JSON,
-// about a third bigger than the file, so MAX_BODY_BYTES in .env must be
-// above ~3 MB (new projects use 4 MB).
+// Uploads one image. Returns { url } to send as cover_image, or { error }
+// to show.
 // @if ts
 async function uploadImage(file: File): Promise<UploadResult> {
 // @endif
@@ -83,19 +67,16 @@ async function uploadImage(file) {
   if (!IMAGE_TYPES.includes(file.type)) return { error: 'Use a PNG, JPEG, WebP or GIF image.' }
   if (file.size > MAX_IMAGE_BYTES) return { error: 'Image must be 2 MB or smaller.' }
 
-  const data = await readAsDataUrl(file).catch(() => null)
-  if (data === null) return { error: "Couldn't read that image." }
-
+  const form = new FormData()
+  form.append('image', file)
 // @if ts
-  const result = await api.post<{ url: string }>('/api/uploads', { data })
+  const result = await api.post<{ url: string }>('/api/uploads', form)
 // @endif
 // @if !ts
-  const result = await api.post('/api/uploads', { data })
+  const result = await api.post('/api/uploads', form)
 // @endif
   if (result.ok && result.data) return { url: result.data.url }
-  if (result.status === 413) {
-    return { error: 'The server refused an image this size. Set MAX_BODY_BYTES=4194304 in .env and restart.' }
-  }
+  if (result.status === 413) return { error: 'The server refused an image this size.' }
   return { error: result.error ?? "Couldn't upload that image." }
 }
 

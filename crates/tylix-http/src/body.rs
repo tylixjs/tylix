@@ -1,5 +1,9 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use axum::body::{Body, Bytes};
-use axum::extract::{FromRequestParts, Request, State};
+use axum::extract::{FromRequestParts, MatchedPath, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
@@ -40,6 +44,50 @@ impl<S: Send + Sync> FromRequestParts<S> for JsonBody {
     }
 }
 
+/// A multipart body the server left alone, for a route that reads it itself
+/// once its guards let the request through ([`crate::Router::reads_multipart`]).
+#[derive(Clone)]
+pub struct UnreadBody(Arc<Unread>);
+
+struct Unread {
+    body: Mutex<Option<Body>>,
+    finished: AtomicBool,
+    limits: BodyLimits,
+}
+
+/// What the server would have held the body to.
+#[derive(Debug, Clone, Copy)]
+pub struct BodyLimits {
+    /// `MAX_BODY_BYTES`.
+    pub max_body_bytes: usize,
+    /// A matching `router.rules` `bodyLimit`.
+    pub rule: Option<u64>,
+    /// `BODY_TIMEOUT_MS`.
+    pub timeout: Duration,
+}
+
+impl UnreadBody {
+    /// The body, the first time.
+    pub fn take(&self) -> Option<Body> {
+        self.0.body.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Says that it was read to its end, so the connection can be used
+    /// again.
+    pub fn finished(&self) {
+        self.0.finished.store(true, Ordering::Relaxed);
+    }
+
+    pub fn limits(&self) -> BodyLimits {
+        self.0.limits
+    }
+}
+
+fn is_multipart(content_type: &str) -> bool {
+    let kind = content_type.split(';').next().unwrap_or_default();
+    kind.trim().eq_ignore_ascii_case("multipart/form-data")
+}
+
 fn is_json(content_type: &str) -> bool {
     let t = content_type
         .split(';')
@@ -63,7 +111,11 @@ fn error(status: StatusCode, message: &str) -> Response {
 }
 
 fn too_large() -> Response {
-    let mut res = error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large");
+    unread(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large")
+}
+
+fn unread(status: StatusCode, message: &str) -> Response {
+    let mut res = error(status, message);
     // The rest of the body may still be on the wire: don't reuse the
     // connection.
     res.headers_mut()
@@ -72,7 +124,8 @@ fn too_large() -> Response {
 }
 
 /// Reads the body of a request a route matched, once, as `readBody` in
-/// `@tylix/core` does: `413` over MAX_BODY_BYTES, `400` for invalid JSON.
+/// `@tylix/core` does: `413` over MAX_BODY_BYTES, `408` past BODY_TIMEOUT_MS, `400` for
+/// invalid JSON.
 pub(crate) async fn read_body(State(shared): State<Shared>, req: Request, next: Next) -> Response {
     let (mut parts, body) = req.into_parts();
     if !has_body(&parts.headers) {
@@ -81,11 +134,40 @@ pub(crate) async fn read_body(State(shared): State<Shared>, req: Request, next: 
         return next.run(Request::from_parts(parts, Body::empty())).await;
     }
     // router.rules' bodyLimit for this route, else MAX_BODY_BYTES.
-    let max = shared
-        .rules
-        .find(parts.method.as_str(), parts.uri.path())
-        .body_limit
-        .map_or(shared.config.max_body_bytes, |n| n as usize);
+    let rule = shared.rules.find(parts.method.as_str(), parts.uri.path()).body_limit;
+    let max = rule.map_or(shared.config.max_body_bytes, |n| n as usize);
+    let limit = Duration::from_millis(shared.config.body_timeout_ms);
+    let content_type = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let reads_it = is_multipart(content_type)
+        && parts.extensions.get::<MatchedPath>().is_some_and(|path| {
+            let route = (parts.method.clone(), path.as_str().to_owned());
+            shared.multipart_routes.contains(&route)
+        });
+    if reads_it {
+        let unread = UnreadBody(Arc::new(Unread {
+            body: Mutex::new(Some(body)),
+            finished: AtomicBool::new(false),
+            limits: BodyLimits {
+                max_body_bytes: shared.config.max_body_bytes,
+                rule,
+                timeout: limit,
+            },
+        }));
+        parts.extensions.insert(unread.clone());
+        parts.extensions.insert(RawBody::default());
+        parts.extensions.insert(JsonBody(json!({})));
+        let mut res = next.run(Request::from_parts(parts, Body::empty())).await;
+        // A guard answered, and the files are still on the wire.
+        if !unread.0.finished.load(Ordering::Relaxed) {
+            res.headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
+        }
+        return res;
+    }
     let declared = parts
         .headers
         .get(header::CONTENT_LENGTH)
@@ -93,16 +175,14 @@ pub(crate) async fn read_body(State(shared): State<Shared>, req: Request, next: 
     if declared.is_some_and(|n| n > max as u64) {
         return too_large();
     }
-    let bytes = match Limited::new(body, max).collect().await {
+    let Ok(read) = tokio::time::timeout(limit, Limited::new(body, max).collect()).await else {
+        return unread(StatusCode::REQUEST_TIMEOUT, "Request body took too long");
+    };
+    let bytes = match read {
         Ok(collected) => collected.to_bytes(),
         Err(err) if err.downcast_ref::<LengthLimitError>().is_some() => return too_large(),
         Err(err) => return error(StatusCode::BAD_REQUEST, &err.to_string()),
     };
-    let content_type = parts
-        .headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
     let parsed = if bytes.is_empty() || !is_json(content_type) {
         json!({})
     } else {

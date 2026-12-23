@@ -18,8 +18,10 @@ export interface AuthGeneratorResults {
   oauthAccountMigration: string
   passkeyMigration: string
   authEventMigration: string
+  twoFactorMigration: string
   oauthAccountModel?: string
   passkeyModel?: string
+  twoFactorModel?: string
   authEventModel?: string
   magicLinkMail?: string
   securityNoticeMail?: string

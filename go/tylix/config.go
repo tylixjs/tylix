@@ -43,6 +43,9 @@ type ServerConfig struct {
 	TrustProxy bool
 	// MaxBodyBytes is MAX_BODY_BYTES (default 1 MB).
 	MaxBodyBytes int64
+	// BodyTimeout is BODY_TIMEOUT_MS (default 60 s): how long a request's
+	// body may take to arrive; slower ones get a 408.
+	BodyTimeout time.Duration
 	// MaxHeaderBytes is MAX_HEADER_BYTES (default 16 KB): request line and
 	// headers together; bigger gets a 431.
 	MaxHeaderBytes int
@@ -149,6 +152,7 @@ func ConfigFromEnv(e *env.Env) ServerConfig {
 		TrustProxy:       e.IsTrue("TRUST_PROXY"),
 		MaxBodyBytes:     1 << 20,
 		MaxHeaderBytes:   16 << 10,
+		BodyTimeout:      time.Minute,
 		KeepAliveTimeout: 65 * time.Second,
 		ShutdownTimeout:  10 * time.Second,
 		TrustedOrigins:   map[string]bool{},
@@ -173,6 +177,7 @@ func ConfigFromEnv(e *env.Env) ServerConfig {
 		c.MaxInFlight = n
 	}
 	for key, value := range map[string]*time.Duration{
+		"BODY_TIMEOUT_MS":       &c.BodyTimeout,
 		"KEEP_ALIVE_TIMEOUT_MS": &c.KeepAliveTimeout,
 		"SHUTDOWN_DELAY_MS":     &c.ShutdownDelay,
 		"SHUTDOWN_TIMEOUT_MS":   &c.ShutdownTimeout,

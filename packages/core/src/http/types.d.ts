@@ -10,6 +10,10 @@ export interface TylixRequest extends IncomingMessage {
   /** The body exactly as sent, as text ("" without one). */
   rawBody: string
   user?: Record<string, unknown>
+  /** The files of a route with upload(). */
+  files: UploadedFile[]
+  /** The first file of a form field, or null. */
+  file(field: string): UploadedFile | null
 }
 
 export interface TylixResponse extends ServerResponse {

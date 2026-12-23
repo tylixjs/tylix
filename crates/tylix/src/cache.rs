@@ -170,11 +170,11 @@ impl Cache {
                 let cache = self.clone();
                 let owned = name.to_string();
                 let previous = hit.clone();
-                tokio::spawn(async move {
+                tokio::spawn(tylix_core::trace::carry(async move {
                     if let Err(err) = cache.refresh(&owned, ttl_seconds, stale, compute, Some(previous)).await {
                         tracing::warn!(key = %owned, error = %err, "The cache could not refresh a value");
                     }
-                });
+                }));
             }
             return serde_json::from_value(hit).map_err(|e| CacheError(format!("{name}: {e}")));
         }

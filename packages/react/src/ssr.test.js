@@ -157,3 +157,19 @@ test('the browser hydrates server HTML with its data: no refetch, no mismatch', 
   assert.deepEqual(browserFetches, [], 'no request repeated in the browser')
   assert.deepEqual(Object.keys(globalThis.__TYLIX_DATA__), [], 'embedded data is used once')
 })
+
+test('what the host loaded ahead of the render is there in the first pass', async () => {
+  const urls = ['/api/posts', '/api/posts/1/comments', '/api/unused', '/api/fails']
+  const claimed = []
+  const early = Object.assign(async (url) => (claimed.push(url), load(url)), {
+    started: () => urls,
+    peek: (url) => (url === '/api/fails' ? Promise.reject(new Error('down')) : load(url)),
+  })
+  let passes = 0
+  const out = await renderWithData(() => (passes++, h(Page)), { load: early })
+  assert.equal(passes, 1)
+  assert.match(out.html, /<em>Nice<\/em>/)
+  // Only what the page asked for is claimed and sent to the browser.
+  assert.deepEqual(Object.keys(out.data), ['/api/posts', '/api/posts/1/comments'])
+  assert.deepEqual(claimed, ['/api/posts', '/api/posts/1/comments'])
+})

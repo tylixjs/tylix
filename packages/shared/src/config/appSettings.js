@@ -201,6 +201,13 @@ export function resolveAppSettings(userConfig = {}, sources = {}) {
       fallback: 65_000,
       type: 'positiveInteger',
     }),
+    // How long a request's body may take to arrive; slower gets a 408.
+    bodyTimeoutMs: setting(sources, 'server.bodyTimeoutMs', {
+      env: 'BODY_TIMEOUT_MS',
+      fileValue: server.bodyTimeoutMs,
+      fallback: 60_000,
+      type: 'positiveInteger',
+    }),
     // Request line and headers together; bigger gets a 431.
     maxHeaderBytes: setting(sources, 'server.maxHeaderBytes', {
       env: 'MAX_HEADER_BYTES',

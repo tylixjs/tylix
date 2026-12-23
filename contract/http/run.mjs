@@ -30,6 +30,8 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BACKENDS, selectBackends, wanted } from '../lib/backends.mjs'
+import { collector, collectorEnv } from '../lib/collector.mjs'
+import { fakeS3, s3Env } from '../lib/s3.mjs'
 import { workerEnvironmentProblems } from '../lib/workers.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -43,6 +45,78 @@ const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : n
 const HTML = { accept: 'text/html,application/xhtml+xml' }
 const NAV = { accept: 'text/html', 'sec-fetch-dest': 'document', 'sec-fetch-mode': 'navigate' }
 const JSON_ACCEPT = { accept: 'application/json' }
+
+// A multipart body, byte for byte: [name, value] or [name, bytes, filename, type].
+function multipart(parts, { boundary = 'x-conformance', end = `--${boundary}--\r\n` } = {}) {
+  const chunks = []
+  for (const [name, value, filename, type] of parts) {
+    const file = filename === undefined ? '' : `; filename="${filename}"`
+    chunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"${file}\r\n${type ? `Content-Type: ${type}\r\n` : ''}\r\n`), Buffer.from(value), Buffer.from('\r\n'))
+  }
+  return { headers: { 'content-type': `multipart/form-data; boundary=${boundary}` }, body: Buffer.concat([...chunks, Buffer.from(end)]) }
+}
+
+const PNG = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.from('conformance\r\n--x-conf'.repeat(40), 'latin1')])
+const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
+
+function uploadCases() {
+  const file = (field, bytes, name, type) => ({ field, name, type, size: Buffer.byteLength(bytes), sha256: digest(bytes) })
+  const one = (id, parts, expect, { path: urlPath = '/api/conformance/files', ...options } = {}) => ({
+    id: `http.upload.${id}`,
+    req: { method: 'POST', path: urlPath, ...multipart(parts, options) },
+    expect: typeof expect === 'function' ? expect : (r) => json(r, 200, expect),
+  })
+  const refused = (field, message) => (r) => json(r, 422, { errors: { [field]: [message] } })
+  const invalid = (r) => {
+    json(r, 400, { error: 'Invalid form data' })
+    eq(r.headers.connection, 'close', 'connection')
+  }
+  const tooLarge = (r) => {
+    json(r, 413, { error: 'Request body too large' })
+    eq(r.headers.connection, 'close', 'connection')
+  }
+  const odt = 'application/vnd.oasis.opendocument.text'
+  // The type a file gets, on the route that takes any one file.
+  const type = (id, bytes, claimed, expected) => {
+    const data = Buffer.from(bytes, 'latin1')
+    return one(`type.${id}`, [['f', data, 'f', claimed]], { body: {}, files: [file('f', data, 'f', expected)] }, { path: '/api/conformance/files/any' })
+  }
+  return [
+    one('files-and-fields', [['title', 'old'], ['title', 'Zoë\r\n--x'], ['a', PNG, 'C:\\pics\\é.png', 'text/html'], ['empty', '', '', 'application/octet-stream'], ['b', 'a,b', 'b.csv', 'text/csv; charset=utf-8']], {
+      body: { title: 'Zoë\r\n--x' },
+      files: [file('a', PNG, 'é.png', 'image/png'), file('b', 'a,b', 'b.csv', 'text/csv')],
+    }),
+    one('chunked', [['a', PNG, 'a.png']], { body: {}, files: [file('a', PNG, 'a.png', 'image/png')] }),
+    one('nothing', [], { body: {}, files: [] }),
+    one('quoted-boundary', [['t', 'x']], { body: { t: 'x' }, files: [] }, { boundary: "a+b'c" }),
+    one('too-big', [['a', Buffer.concat([PNG, Buffer.alloc(4000)]), 'a.png'], ['b', 'a,b', 'b.csv', 'text/csv']], refused('a', 'The file must be 4 KB or smaller.')),
+    one('type', [['a', '<script>', 'a.csv', 'text/csv'], ['b', 'MZ', 'b.png', 'image/png']], (r) => json(r, 422, { errors: { a: ["This type of file isn't allowed."], b: ["This type of file isn't allowed."] } })),
+    one('wrong-type-and-too-big', [['a', Buffer.alloc(5000, 'x'), 'a.txt', 'text/plain']], refused('a', "This type of file isn't allowed.")),
+    one('too-many', [['a', PNG, 'a.png'], ['b', PNG, 'b.png'], ['c', PNG, 'c.png'], ['c', PNG, 'd.png']], refused('c', 'At most 2 files can be uploaded.')),
+    one('only-one', [['a', 'x', 'a'], ['b', 'x', 'b']], refused('b', 'Only one file can be uploaded.'), { path: '/api/conformance/files/any' }),
+    one('fields-too-large', [['t', 'x'.repeat(1500)], ['u', 'x'.repeat(1500)]], tooLarge),
+    one('body-too-large', [['t', PNG, 'a.png'], ['a', Buffer.alloc(12000), 'a']], tooLarge),
+    one('ends-early', [['a', PNG, 'a.png']], invalid, { end: '' }),
+    one('no-name', [['b', 'x']], invalid, { end: '--x-conformance\r\nX-Other: 1\r\n\r\nx\r\n--x-conformance--\r\n' }),
+    { id: 'http.upload.no-boundary', req: { method: 'POST', path: '/api/conformance/files', headers: { 'content-type': 'multipart/form-data' }, body: 'x' }, expect: invalid },
+    { id: 'http.upload.json', req: { method: 'POST', path: '/api/conformance/files', headers: { 'content-type': 'application/json' }, body: '{"a":1}' }, expect: (r) => json(r, 200, { body: { a: 1 }, files: [] }) },
+    // A route without upload() reads it as any other body.
+    { id: 'http.upload.other-route', req: { method: 'POST', path: '/api/conformance/echo', ...multipart([['t', 'x']]) }, expect: (r) => json(r, 200, { body: {}, raw: multipart([['t', 'x']]).body.toString() }) },
+    type('jpeg', '\xff\xd8\xff\xe0', 'image/png', 'image/jpeg'),
+    type('webp', 'RIFF\x04\0\0\0WEBPVP8 ', '', 'image/webp'),
+    type('avif', '\0\0\0\x20ftypavif', '', 'image/avif'),
+    type('mp4', '\0\0\0\x20ftypisom', '', 'video/mp4'),
+    type('pdf', '%PDF-1.7', 'text/plain', 'application/pdf'),
+    type('zip', 'PK\x03\x04', 'text/plain', 'application/zip'),
+    type('zip-as-odt', 'PK\x03\x04', odt, odt),
+    type('text-as-odt', 'hello', odt, 'application/octet-stream'),
+    type('text-as-png', 'hello', 'image/png', 'application/octet-stream'),
+    type('html', '\xef\xbb\xbf\n<!-- a -->\n<!DOCTYPE html><p>', 'text/plain', 'text/html'),
+    type('svg', '<?xml version="1.0"?><!-- <a> --><SVG onload="x">', 'image/png', 'image/svg+xml'),
+    type('xml', '<?xml version="1.0"?><note>', 'Application/XML', 'application/xml'),
+    type('none', 'hello', '', 'application/octet-stream'),
+  ]
+}
 
 let counter = 0
 
@@ -792,6 +866,9 @@ const CASES = [
     req: { method: 'POST', path: '/api/nope', headers: { 'content-type': 'application/json' }, body: 'x'.repeat(3000) },
     expect: (r) => json(r, 404, { error: 'Not found' }),
   },
+
+  // Files (contract/http/uploads.md).
+  ...uploadCases(),
 
   // Validated bodies: one schema, written as Node rules, Rust's
   // #[derive(Validate)] and Go's validate tags, must answer alike.
@@ -1798,14 +1875,30 @@ async function runCases(target, cases = CASES) {
   return { results, failed }
 }
 
+async function tracedRender(t, traces) {
+  const traceId = (targetNumber += 1).toString(16).padStart(32, 'b')
+  await send(t.base, { path: '/rendered', headers: { ...NAV, traceparent: `00-${traceId}-00f067aa0ba902b7-01` } })
+  const spans = () => traces.spans.filter((s) => s.traceId === traceId)
+  for (let i = 0; i < 60 && !spans().some((s) => s.kind === 2); i++) await pause(50)
+  const [request] = spans().filter((s) => s.kind === 2)
+  check(request, `no request span in ${JSON.stringify(spans().map((s) => s.name))}`)
+  eq([request.service, request.parentSpanId, request.attributes['http.response.status_code']], [t.label, '00f067aa0ba902b7', 200], 'the request')
+  const renders = spans().filter((s) => s.name === 'render')
+  eq(renders.map((s) => [s.parentSpanId, s.attributes['url.path']]), [[request.spanId, '/rendered']], 'one render, in the request')
+  const loads = spans().filter((s) => s.parentSpanId === renders[0].spanId)
+  eq(loads.map((s) => [s.name, s.attributes['http.route']]).sort(), ['big', 'small'].map((n) => [`GET /api/conformance/${n}`, `/api/conformance/${n}`]), 'the loads, in the render')
+}
+let targetNumber = 0
+
 // ---- Limits and shutdown ---------------------------------------------------
 // On servers of their own: one request at a time (MAX_IN_FLIGHT=1), and
-// SHUTDOWN_DELAY_MS so /ready can be asked while they drain, and a short
-// KEEP_ALIVE_TIMEOUT_MS so idle connections close within the run. The
+// SHUTDOWN_DELAY_MS so /ready can be asked while they drain, and short
+// KEEP_ALIVE_TIMEOUT_MS and BODY_TIMEOUT_MS so idle connections and slow
+// bodies end within the run. The
 // optional header settings are on too, behind a trusted proxy. The steps
 // depend on each other, so they run in order and the last one stops the
 // server.
-const LOAD_ENV = { MAX_IN_FLIGHT: '1', SHUTDOWN_DELAY_MS: '800', KEEP_ALIVE_TIMEOUT_MS: '1000', TRUST_PROXY: 'true', HSTS_PRELOAD: 'true', CSP_TRUSTED_TYPES: 'true' }
+const LOAD_ENV = { MAX_IN_FLIGHT: '1', SHUTDOWN_DELAY_MS: '800', KEEP_ALIVE_TIMEOUT_MS: '1000', BODY_TIMEOUT_MS: '1500', TRUST_PROXY: 'true', HSTS_PRELOAD: 'true', CSP_TRUSTED_TYPES: 'true', METRICS: 'true', METRICS_TOKEN: 'metrics-secret' }
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const LOAD_STEPS = [
@@ -1856,6 +1949,169 @@ const LOAD_STEPS = [
       } finally {
         socket.destroy()
       }
+    },
+  ],
+  [
+    'http.limits.slow-body',
+    async (t) => {
+      const { hostname, port } = new URL(t.base)
+      // The body in two pieces, `wait` ms apart.
+      const post = async (wait) => {
+        const socket = net.connect(Number(port), hostname)
+        let received = ''
+        socket.on('data', (chunk) => (received += chunk))
+        socket.on('error', () => {})
+        const body = JSON.stringify({ slow: true })
+        socket.write(`POST /api/conformance/echo HTTP/1.1\r\nHost: ${hostname}:${port}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body.slice(0, 4)}`)
+        await pause(wait)
+        if (!received) socket.write(body.slice(4))
+        for (let i = 0; i < 50 && !received.includes('}'); i++) await pause(20)
+        socket.destroy()
+        return received
+      }
+      const fine = await post(400)
+      const slow = await post(2200)
+      check(fine.startsWith('HTTP/1.1 200'), `a body in two pieces: ${fine.split('\r\n')[0]}`)
+      check(slow.startsWith('HTTP/1.1 408'), `a slow body: ${slow.split('\r\n')[0] || 'no answer'}`)
+      check(slow.includes('{"error":"Request body took too long"}'), slow)
+      check(/\r\nconnection: close\r\n/i.test(slow), 'the connection closes')
+    },
+  ],
+  [
+    'http.upload.stored',
+    async (t) => {
+      const post = (urlPath, parts) => send(t.base, { method: 'POST', path: urlPath, ...multipart(parts) })
+      const kept = async (bytes, name, type, extension) => {
+        const res = await post('/api/conformance/files/store', [['file', bytes, name, type]])
+        eq(res.status, 201, 'status')
+        const stored = JSON.parse(res.body.toString())
+        check(new RegExp(`^kept/[0-9a-f]{32}\\${extension}$`).test(stored.key), `key ${stored.key}`)
+        eq(stored.url, `/uploads/${stored.key}`, 'url')
+        eq(stored.size, Buffer.byteLength(bytes), 'size')
+        return send(t.base, { path: stored.url })
+      }
+      const image = await kept(PNG, '../../evil.html', 'text/html', '.png')
+      eq(image.status, 200, 'the stored file')
+      eq(image.headers['content-type'], 'image/png', 'content-type')
+      check(image.body.equals(PNG), 'the stored bytes')
+      // Markup never becomes a page of the site.
+      const markup = await kept('<script>alert(1)</script>', 'a.html', 'text/html', '.bin')
+      eq(markup.headers['content-type'], 'application/octet-stream', 'content-type of stored markup')
+    },
+  ],
+  [
+    'http.upload.big',
+    async (t) => {
+      // Above every buffer on the way, and over one timeout window.
+      const bytes = crypto.randomBytes(5 * 1024 * 1024 + 3)
+      const res = await send(t.base, { method: 'POST', path: '/api/conformance/files/any', ...multipart([['f', bytes, 'f']]) })
+      eq(JSON.parse(res.body.toString()).files?.[0]?.sha256, digest(bytes), 'sha256')
+    },
+  ],
+  [
+    'http.upload.guarded',
+    async (t) => {
+      // Only the headers and the start of the body: the answer can't wait
+      // for the rest.
+      const { hostname, port } = new URL(t.base)
+      const socket = net.connect(Number(port), hostname)
+      let received = ''
+      socket.on('data', (chunk) => (received += chunk))
+      socket.on('error', () => {})
+      socket.write(`POST /api/conformance/files/guarded HTTP/1.1\r\nHost: ${hostname}:${port}\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 5000000\r\n\r\n--b\r\n`)
+      for (let i = 0; i < 50 && !received.includes('}'); i++) await pause(20)
+      socket.destroy()
+      check(received.startsWith('HTTP/1.1 401'), received.split('\r\n')[0] || 'no answer')
+      check(received.includes('{"error":"Not authenticated."}'), received)
+      check(/\r\nconnection: close\r\n/i.test(received), 'the connection closes')
+    },
+  ],
+  [
+    'http.upload.slow',
+    async (t) => {
+      const { hostname, port } = new URL(t.base)
+      const socket = net.connect(Number(port), hostname)
+      let received = ''
+      socket.on('data', (chunk) => (received += chunk))
+      socket.on('error', () => {})
+      const { headers, body } = multipart([['f', 'x'.repeat(3000), 'f.txt', 'text/plain']])
+      socket.write(`POST /api/conformance/files/any HTTP/1.1\r\nHost: ${hostname}:${port}\r\nContent-Type: ${headers['content-type']}\r\nContent-Length: ${body.length}\r\n\r\n`)
+      socket.write(body.subarray(0, 2000))
+      for (let i = 0; i < 150 && !received.includes('}'); i++) await pause(20)
+      socket.destroy()
+      check(received.startsWith('HTTP/1.1 408'), received.split('\r\n')[0] || 'no answer')
+      check(received.includes('{"error":"Request body took too long"}'), received)
+    },
+  ],
+  [
+    'http.upload.s3',
+    async (t) => {
+      const key = `${t.label}/retry me/é+(1).txt`
+      const at = `/files/${t.label}/retry%20me/%C3%A9%2B%281%29.txt`
+      const res = await send(t.base, { method: 'POST', path: '/api/conformance/files/s3', ...multipart([['key', key], ['file', 'hello', 'f.txt', 'text/plain']]) })
+      const origin = `http://127.0.0.1:${s3.port}`
+      const { url, signed, small } = JSON.parse(res.body.toString())
+      eq(url, `${origin}${at}`, `url (${res.body})`)
+      eq(small, `${origin}/files/b.txt`, 'small')
+      const stored = s3.objects.get(at)
+      eq(stored?.type, 'text/plain', 'content-type')
+      eq(stored?.body.toString(), 'hello', 'body')
+      check(!s3.objects.has('/files/b.txt'), 'deleted')
+      eq(s3.requests.filter((r) => r.includes(at)).join(), `PUT ${at} 503,PUT ${at} 200`, 'requests')
+      const link = await fetch(signed)
+      eq([link.status, await link.text()].join(), '200,hello', 'the signed link')
+      eq((await fetch(signed.replace('Expires=60', 'Expires=61'))).status, 403, 'a changed link')
+    },
+  ],
+  [
+    'http.upload.nothing-left',
+    async (t) => {
+      // A client that goes away in the middle of a file.
+      const { hostname, port } = new URL(t.base)
+      const socket = net.connect(Number(port), hostname)
+      socket.on('error', () => {})
+      socket.write(`POST /api/conformance/files/any HTTP/1.1\r\nHost: ${hostname}:${port}\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 5000\r\n\r\n--b\r\nContent-Disposition: form-data; name="f"; filename="f"\r\n\r\n${'x'.repeat(2000)}`)
+      await pause(150)
+      socket.destroy()
+      // The other servers under test use the folder too.
+      const tmp = path.join(dir, 'storage', 'tmp')
+      let left = []
+      for (let i = 0; i < 100; i++) {
+        left = fs.readdirSync(tmp)
+        if (left.length === 0) return
+        await pause(50)
+      }
+      check(false, `left in storage/tmp: ${left}`)
+    },
+  ],
+  [
+    'http.metrics',
+    async (t) => {
+      const scrape = (headers = { authorization: 'Bearer metrics-secret' }) => send(t.base, { path: '/metrics', headers })
+      json(await scrape({}), 403, { error: 'Send the METRICS_TOKEN as a bearer token.' })
+      json(await scrape({ authorization: 'Bearer metrics-secreT' }), 403, { error: 'Send the METRICS_TOKEN as a bearer token.' })
+      await send(t.base, { path: '/api/conformance/small' })
+      await send(t.base, { path: '/api/no-such-route/1' })
+      await send(t.base, { path: '/api/no-such-route/2' })
+      await pause(50)
+      const res = await scrape()
+      eq(res.status, 200, 'status')
+      eq(res.headers['content-type'], 'text/plain; version=0.0.4; charset=utf-8', 'content-type')
+      eq(res.headers['cache-control'], 'no-store', 'cache-control')
+      const lines = res.body.toString().split('\n')
+      const has = (pattern) => check(lines.some((line) => pattern.test(line)), `no line matches ${pattern}`)
+      has(/^# TYPE http_requests_total counter$/)
+      has(/^http_requests_total\{method="GET",route="\/api\/conformance\/small",status="200"\} [1-9]\d*$/)
+      has(/^http_requests_total\{method="GET",route="not_found",status="404"\} [2-9]\d*$/)
+      has(/^# TYPE http_request_duration_seconds histogram$/)
+      has(/^http_request_duration_seconds_bucket\{method="GET",route="\/api\/conformance\/small",le="0.005"\} \d+$/)
+      has(/^http_request_duration_seconds_bucket\{method="GET",route="\/api\/conformance\/small",le="\+Inf"\} [1-9]\d*$/)
+      has(/^http_request_duration_seconds_count\{method="GET",route="\/api\/conformance\/small"\} [1-9]\d*$/)
+      has(/^http_requests_in_flight 1$/) // this one
+      has(/^http_requests_shed 0$/)
+      has(/^process_resident_memory_bytes [1-9]\d+$/)
+      has(/^process_uptime_seconds \d+$/)
+      check(!lines.some((line) => line.includes('no-such-route')), 'a path that is no route has no series of its own')
     },
   ],
   [
@@ -1927,6 +2183,8 @@ const backends = selectBackends(only, { module: 'http', variants: Object.keys(BA
 const dir = process.env.TYLIX_HTTP_DIR ?? fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-http-'))
 const targets = []
 let exitCode = 0
+let traces = null
+let s3 = null
 // --part app or --part ssr runs one half on its own.
 const part = option('--part')
 try {
@@ -1992,6 +2250,8 @@ try {
 
   if (part !== 'ssr') {
     console.log('Limits and shutdown')
+    s3 = await fakeS3()
+    Object.assign(LOAD_ENV, s3Env(s3.port))
     const limited = [startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: dir, port: await freePort(), env: LOAD_ENV })]
     for (const backend of backends) {
       if (wanted(only, backend.name)) limited.push(startServer(backend.name, backend.fixture('http'), ['--app', dir], { cwd: dir, port: await freePort(), env: LOAD_ENV }))
@@ -2015,18 +2275,20 @@ try {
     targets.length = 0
     const ssrDir = path.join(dir, 'ssr')
     console.log('Server rendering (ssr: true)')
+    traces = await collector()
+    const traced = (label) => ({ ...collectorEnv(traces.port), OTEL_SERVICE_NAME: label })
     prepareSsr(ssrDir)
-    targets.push(startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: ssrDir, port: await freePort() }))
+    targets.push(startServer('node', process.execPath, [path.join(root, 'packages', 'cli', 'src', 'index.js'), 'start'], { cwd: ssrDir, port: await freePort(), env: traced('node') }))
     for (const backend of backends) {
       const fromDisk = wanted(only, backend.name)
       const fromPack = wanted(only, `${backend.name}-pack`)
       if (!fromDisk && !fromPack) continue
       const bin = backend.fixture('http')
-      if (fromDisk) targets.push(startServer(backend.name, bin, ['--app', ssrDir], { cwd: ssrDir, port: await freePort() }))
+      if (fromDisk) targets.push(startServer(backend.name, bin, ['--app', ssrDir], { cwd: ssrDir, port: await freePort(), env: traced(backend.name) }))
       if (fromPack) {
         const pack = path.join(ssrDir, `${backend.name}.pack`)
         backend.pack(ssrDir, pack)
-        targets.push(startServer(`${backend.name}-pack`, bin, ['--app', ssrDir, '--pack', pack], { cwd: ssrDir, port: await freePort() }))
+        targets.push(startServer(`${backend.name}-pack`, bin, ['--app', ssrDir, '--pack', pack], { cwd: ssrDir, port: await freePort(), env: traced(`${backend.name}-pack`) }))
       }
     }
     for (const t of targets) await waitUntilUp(t.base, t.child, t.label)
@@ -2041,6 +2303,16 @@ try {
       const problems = workerEnvironmentProblems(t.child.pid, [ENV.AUTH_SECRET])
       console.log(`${problems.length === 0 ? '✔' : '✘'} ${t.label}'s render workers have no secrets${problems.map((p) => `\n      ${p}`).join('')}`)
       if (problems.length > 0) exitCode = 1
+    }
+    // ssr.traced: a render and the page's API calls are part of the request.
+    for (const t of targets) {
+      try {
+        await tracedRender(t, traces)
+        console.log(`✔ ${t.label} traces a render and its loads`)
+      } catch (err) {
+        exitCode = 1
+        console.log(`✘ ${t.label} traces a render and its loads: ${err instanceof Failed ? err.message : err.stack}`)
+      }
     }
     const ssrNode = ssrRuns.find((r) => r.target.label === 'node')
     for (const r of ssrRuns) {
@@ -2065,6 +2337,8 @@ try {
   exitCode = 1
 } finally {
   for (const t of targets) t.child.kill('SIGTERM')
+  traces?.close()
+  s3?.close()
   if (flag('--keep') || process.env.TYLIX_HTTP_DIR) console.log(`Kept ${dir}`)
   else fs.rmSync(dir, { recursive: true, force: true })
 }

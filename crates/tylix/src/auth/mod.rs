@@ -23,6 +23,10 @@
 //! | `GET /api/auth/passkeys`, `DELETE /api/auth/passkeys/:id` | the user's passkeys |
 //! | `POST /api/auth/passkeys/options`, `POST /api/auth/passkeys` | adds one |
 //! | `POST /api/auth/passkey/options`, `POST /api/auth/passkey/login` | signs in with one |
+//! | `GET /api/auth/two-factor` | whether two-factor sign-in is on |
+//! | `POST /api/auth/two-factor`, `.../confirm` | turns it on |
+//! | `POST /api/auth/two-factor/challenge` | the second step of a sign-in: a code |
+//! | `POST /api/auth/two-factor/recovery-codes`, `.../disable` | new recovery codes, off |
 //! | `GET /api/auth/providers` | which social sign-ins are configured |
 //! | `GET /api/auth/oauth/:provider`, `.../callback` | "Continue with Google / GitHub", an OpenID Connect issuer, Apple |
 //!
@@ -49,6 +53,7 @@ mod passkeys;
 mod password_resets;
 pub mod rules;
 pub mod sessions;
+mod two_factor;
 pub mod users;
 
 use std::sync::Arc;
@@ -63,7 +68,7 @@ use serde_json::{Map, Value, json};
 use tylix_auth::{TokenError, VerifyOptions};
 use tylix_db::Db;
 
-use crate::ratelimit::{Limiter, LoginThrottle};
+use crate::ratelimit::{Limiter, LoginThrottle, Tries};
 use crate::shared::Shared;
 use crate::store::Store;
 pub use activity::AuthEvent;
@@ -96,6 +101,7 @@ pub struct AuthState {
     pub(crate) magic_email_limiter: Limiter,
     pub(crate) magic_use_limiter: Limiter,
     pub(crate) passkey_limiter: Limiter,
+    pub(crate) two_factor_tries: Tries,
     pub(crate) event_hooks: EventHooks,
     /// APP_URL (or app.url), for the links in emails.
     pub(crate) app_url: String,
@@ -151,6 +157,7 @@ impl AuthState {
             magic_email_limiter: Limiter::new("magic-link-email", 5, 3_600_000),
             magic_use_limiter: Limiter::new("magic-link-use", 30, 15 * 60_000),
             passkey_limiter: Limiter::new("passkey-login", 30, 15 * 60_000),
+            two_factor_tries: Tries::new("two-factor", 5, 15 * 60_000),
             event_hooks: parts.event_hooks,
             app_url,
             app_url_set: app_url_raw.is_some(),
@@ -167,6 +174,7 @@ pub(crate) fn routes(r: &mut Router) {
     use controller::*;
     use magic::{confirm_magic_link, magic_link, show_magic_link};
     use passkeys::*;
+    use two_factor::{challenge, confirm, disable, new_recovery_codes, setup, status};
     let http = r.untyped();
     http.post("/api/register", register)
         .post("/api/login", login)
@@ -194,7 +202,13 @@ pub(crate) fn routes(r: &mut Router) {
         .post("/api/auth/passkeys", add_passkey)
         .delete("/api/auth/passkeys/:id", remove_passkey)
         .post("/api/auth/passkey/options", passkey_login_options)
-        .post("/api/auth/passkey/login", passkey_login);
+        .post("/api/auth/passkey/login", passkey_login)
+        .get("/api/auth/two-factor", status)
+        .post("/api/auth/two-factor", setup)
+        .post("/api/auth/two-factor/confirm", confirm)
+        .post("/api/auth/two-factor/recovery-codes", new_recovery_codes)
+        .post("/api/auth/two-factor/disable", disable)
+        .post("/api/auth/two-factor/challenge", challenge);
     for (method, pattern, auth) in [
         ("POST", "/api/register", false),
         ("POST", "/api/login", false),
@@ -223,6 +237,12 @@ pub(crate) fn routes(r: &mut Router) {
         ("DELETE", "/api/auth/passkeys/:id", true),
         ("POST", "/api/auth/passkey/options", false),
         ("POST", "/api/auth/passkey/login", false),
+        ("GET", "/api/auth/two-factor", true),
+        ("POST", "/api/auth/two-factor", true),
+        ("POST", "/api/auth/two-factor/confirm", true),
+        ("POST", "/api/auth/two-factor/recovery-codes", true),
+        ("POST", "/api/auth/two-factor/disable", true),
+        ("POST", "/api/auth/two-factor/challenge", false),
     ] {
         r.document(method, pattern, auth);
     }

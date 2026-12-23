@@ -45,19 +45,12 @@ pub(crate) fn text<'a>(user: &'a Row, field: &str) -> &'a str {
     user.get(field).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// scrypt is slow on purpose (~32 MiB, tens of ms): never on the async
-/// executor.
 pub(crate) async fn hash_password(password: String) -> Result<String, Error> {
-    tokio::task::spawn_blocking(move || tylix_auth::password::hash_password(&password))
-        .await
-        .map_err(|e| Error::internal(e.to_string()))?
-        .map_err(|e| Error::internal(e.to_string()))
+    tylix_http::passwords::hash(password).await
 }
 
 pub(crate) async fn verify_password(password: String, stored: Option<String>) -> Result<bool, Error> {
-    tokio::task::spawn_blocking(move || tylix_auth::password::verify_password(&password, stored.as_deref()))
-        .await
-        .map_err(|e| Error::internal(e.to_string()))
+    tylix_http::passwords::verify(password, stored).await
 }
 
 /// `User.create()` and the generated UserObserver's `created` hook, which

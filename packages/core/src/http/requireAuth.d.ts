@@ -9,6 +9,7 @@ export interface RequireAuthOptions {
 }
 
 export declare function requireAuth(
+  /** The handler, or middleware such as `upload()`. */
   handler: Handler,
   secret: string,
   options?: RequireAuthOptions,

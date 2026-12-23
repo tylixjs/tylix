@@ -32,6 +32,73 @@ export function errorDocumentUrl(url) {
   }
 }
 
+// ---- loads a page is known to need ----
+//
+// A page's API loads start when its components ask for them, so one that
+// depends on another waits for it, and React and Svelte render again after
+// each. This remembers which URLs a page URL asked for last time and starts
+// all of them together, before the page renders. Only the list is kept,
+// never an answer: every render loads for its own visitor.
+//
+// URLs a signed-in visitor's page asked for can be theirs alone
+// (/api/teams/7), so they are started again only for that visitor, until
+// a second one asks for the same.
+const MAX_PAGES = 500
+const MAX_LOADS = 16
+const MAX_URL = 1000
+
+function visitorOf(session) {
+  if (!session?.user) return 'guest'
+  const id = session.user.id ?? session.user.user?.id
+  return id === undefined || id === null ? null : `user ${id}`
+}
+
+export function createLoadMemory({ maxPages = MAX_PAGES } = {}) {
+  // page URL -> Map(API URL -> the visitor who asked, or true for several)
+  const pages = new Map()
+  return {
+    expected(page, visitor) {
+      if (visitor === null) return []
+      return [...(pages.get(page) ?? [])].filter(([, who]) => who === true || who === visitor).map(([url]) => url)
+    },
+    learn(page, visitor, asked) {
+      if (visitor === null || page.length > MAX_URL) return
+      const before = pages.get(page)
+      pages.delete(page) // the least recently used goes first
+      const urls = [...asked].filter((url) => url.startsWith('/api/') && url.length <= MAX_URL).slice(0, MAX_LOADS)
+      if (!urls.length) return
+      pages.set(page, new Map(urls.map((url) => [url, before?.has(url) && before.get(url) !== visitor ? true : visitor])))
+      if (pages.size > maxPages) pages.delete(pages.keys().next().value)
+    },
+  }
+}
+
+// load() with the expected URLs under way. A page that asks for one gets the
+// load that is running, once; asking again loads again. For React and
+// Svelte (createLoadCache in @tylix/client):
+//   load.started()   the URLs under way that nobody asked for yet
+//   load.peek(url)   the answer to one, without asking for it
+function withExpected(load, urls) {
+  const started = new Map()
+  const asked = new Set()
+  for (const url of urls) {
+    const answer = Promise.resolve().then(() => load(url))
+    answer.catch(() => {}) // reported to whoever asks for it
+    started.set(url, answer)
+  }
+  const early = (url) => {
+    asked.add(String(url))
+    const answer = started.get(url)
+    started.delete(url)
+    return answer ?? load(url)
+  }
+  early.started = () => [...started.keys()]
+  early.peek = (url) => started.get(url)
+  return { load: early, asked }
+}
+
+const loadMemory = createLoadMemory()
+
 // Calls the server entry's render({ url, session, load, error? }).
 // Resolves one of:
 //   { redirect }                                   send a 302 there
@@ -41,7 +108,18 @@ export function errorDocumentUrl(url) {
 // An error page never redirects (a guard on the failed URL): the browser
 // renders it from the embedded error instead, so that counts as a quiet
 // failure.
-export async function runServerRender(render, { url, session, load, error = null }) {
+export async function runServerRender(render, { url, session, load, error = null, memory = loadMemory }) {
+  if (load && !error) {
+    const visitor = visitorOf(session)
+    const early = withExpected(load, memory.expected(url, visitor))
+    const out = await renderOnce(render, { url, session, load: early.load, error })
+    if (!out.error) memory.learn(url, visitor, early.asked)
+    return out
+  }
+  return renderOnce(render, { url, session, load, error })
+}
+
+async function renderOnce(render, { url, session, load, error }) {
   try {
     const out = await render(error ? { url, session, load, error } : { url, session, load })
     if (out?.redirect && !error) return { redirect: out.redirect }

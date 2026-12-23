@@ -33,12 +33,15 @@ const LIST_LIMIT: u64 = 50;
 pub struct AuthEvent {
     /// `login.succeeded`, `login.failed`, `account.registered`,
     /// `password.changed`, `password.reset`, `passkey.added`,
-    /// `passkey.removed`, `session.revoked` or `sessions.revoked`.
+    /// `passkey.removed`, `session.revoked`, `sessions.revoked`,
+    /// `two-factor.enabled`, `two-factor.disabled`,
+    /// `two-factor.recovery-codes` (new ones were made) or
+    /// `two-factor.recovery-used`.
     pub kind: &'static str,
     /// `Null` for a failed sign-in to an account that doesn't exist.
     pub user_id: Value,
     /// How a sign-in was done: `password`, `passkey`, `magic-link` or the
-    /// provider's id.
+    /// provider's id; `two-factor` for a wrong code.
     pub method: Option<String>,
     pub ip: String,
     pub user_agent: Option<String>,
@@ -221,7 +224,7 @@ impl Visit<'_> {
 
     /// `sendSecurityNotice`: SecurityNoticeMail (view security-notice), sent
     /// after the answer.
-    pub fn notify(&self, user: &Row, title: &'static str, message: &'static str, event: &AuthEvent) {
+    pub fn notify(&self, user: &Row, title: &str, message: &str, event: &AuthEvent) {
         let known = |v: &str| {
             if v.is_empty() {
                 "unknown".to_string()

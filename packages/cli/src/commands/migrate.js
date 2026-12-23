@@ -79,7 +79,7 @@ function labelled(file, direction, err) {
 
 async function withDatabase(fn) {
   const cwd = process.cwd()
-  const adapter = await bootstrapDatabase(cwd)
+  const adapter = await bootstrapDatabase(cwd, { limits: false })
   try {
     const schema = createSchema(adapter)
     await setupTable(adapter, schema)
@@ -193,7 +193,7 @@ export async function migrateRefresh({ force = false, seed: withSeed = false } =
 export async function migrateFresh({ force = false, seed: withSeed = false } = {}) {
   guardProduction(force, 'migrate:fresh')
   const cwd = process.cwd()
-  const adapter = await bootstrapDatabase(cwd)
+  const adapter = await bootstrapDatabase(cwd, { limits: false })
   try {
     const schema = createSchema(adapter)
     const tables = await adapter.listTables()

@@ -9,6 +9,7 @@ export declare const OBSERVER_EVENTS: readonly ["creating", "created", "updating
 /** A model's observers, its parents' first. */
 export declare function observersOf(model: Function): Array<Record<string, unknown>>;
 export * from "./adapters/AdapterFactory.js";
+export * from "./adapters/replicas.js";
 export * from "./adapters/MysqlAdapter.js";
 export * from "./adapters/MongoAdapter.js";
 export * from "./adapters/CockroachAdapter.js";

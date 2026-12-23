@@ -32,14 +32,17 @@ export function crateName(projectName) {
 }
 
 // The tylix crates from this checkout when create-tylix runs from it (or
-// TYLIX_LOCAL=1), else from the repository: they are not on crates.io yet.
-function dependency(crate) {
+// TYLIX_LOCAL=1), else from the repository at this version's tag: the npm
+// packages and the crates are released together and have one version
+// (scripts/release.mjs publishes only once the tag is there).
+async function dependency(crate) {
   const local = process.env.TYLIX_LOCAL === '1' || process.env.TYLIX_RUST_PATH
   if (local) {
     const dir = process.env.TYLIX_RUST_PATH ?? MONOREPO_CRATES
     return `{ path = ${JSON.stringify(path.join(dir, crate))} }`
   }
-  return `{ git = "${REPOSITORY}", branch = "main" }`
+  const { version } = JSON.parse(await fs.readFile(path.resolve(__dirname, '..', '..', 'package.json'), 'utf8'))
+  return `{ git = "${REPOSITORY}", tag = "v${version}" }`
 }
 
 // server/: the app's API in Rust (backend: "rust" in tylix.config). It
@@ -54,8 +57,8 @@ export async function writeRustBackend(config) {
 
   const manifest = (await fs.readFile(path.join(TEMPLATES, 'Cargo.toml.template'), 'utf8'))
     .replace('__CRATE__', crateName(config.projectName))
-    .replace('__TYLIX__', dependency('tylix'))
-    .replace('__TYLIX_PAGES__', dependency('tylix-pages'))
+    .replace('__TYLIX__', await dependency('tylix'))
+    .replace('__TYLIX_PAGES__', await dependency('tylix-pages'))
   await fs.writeFile(path.join(serverDir, 'Cargo.toml'), manifest)
   for (const file of FILES) {
     await fs.copyFile(path.join(TEMPLATES, file), path.join(serverDir, file))

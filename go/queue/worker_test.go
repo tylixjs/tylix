@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -174,4 +175,95 @@ func TestWorker(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Short jobs don't wait for the next poll, and Concurrency of them run at
+// the same time.
+func TestWorkerKeepsGoing(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	d := jobsDB(t)
+	var mu sync.Mutex
+	running, most, ran := 0, 0, map[string]int{}
+	reg := NewRegistry()
+	reg.Register("Quick", func(_ context.Context, job *Job) error {
+		mu.Lock()
+		running++
+		most = max(most, running)
+		ran[idText(job.ID)]++
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		running--
+		mu.Unlock()
+		return nil
+	})
+	const jobs = 40
+	var last any
+	for range jobs {
+		row, err := Dispatch(ctx, d, "Quick", nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last, _ = row.Get("id")
+	}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	done := make(chan error, 2)
+	for range 2 {
+		// One look at the start, and none for an hour after the last job.
+		w := &Worker{DB: d, Jobs: reg, Poll: time.Hour, Concurrency: 4, Log: quiet}
+		go func() { done <- w.Run(ctx) }()
+	}
+	waitRow(t, d, last)
+	stop()
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(ran) != jobs || most < 2 || most > 8 {
+		t.Errorf("%d of %d jobs ran, %d at once", len(ran), jobs, most)
+	}
+	for id, n := range ran {
+		if n != 1 {
+			t.Errorf("job %s ran %d times", id, n)
+		}
+	}
+}
+
+func TestDispatchWakesTheWorkerOnPostgres(t *testing.T) {
+	url := os.Getenv("TYLIX_TEST_POSTGRES")
+	if url == "" {
+		t.Skip("TYLIX_TEST_POSTGRES isn't set")
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	d, err := db.OpenURL(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	for _, sql := range []string{
+		`DROP TABLE IF EXISTS jobs`,
+		`CREATE TABLE jobs (id SERIAL PRIMARY KEY, job TEXT, payload TEXT, status TEXT, attempts INTEGER, error TEXT, available_at TIMESTAMP, created_at TIMESTAMP, updated_at TIMESTAMP)`,
+	} {
+		if _, err := d.Run(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { _, _ = d.Run(context.Background(), `DROP TABLE jobs`) }()
+	reg := NewRegistry()
+	reg.Register("Quick", func(context.Context, *Job) error { return nil })
+	w := &Worker{DB: d, Jobs: reg, Poll: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+	time.Sleep(500 * time.Millisecond) // it listens, and found nothing
+	row, err := Dispatch(ctx, d, "Quick", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := row.Get("id")
+	waitRow(t, d, id)
+	stop()
+	<-done
 }

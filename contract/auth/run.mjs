@@ -28,6 +28,10 @@
 //                  authenticator.mjs), recent activity and the mails about
 //                  it, an OpenID Connect provider (provider.mjs), Apple's
 //                  form post; and across backends in auth.mixed
+//   auth.mfa       two-factor sign-in: turning it on, the second step after
+//                  a password, a link and a provider (not a passkey), codes
+//                  that work once, recovery codes, five tries, turning it
+//                  off; and across backends in auth.mixed
 //   auth.permissions
 //                  routes behind permissions (the fixture's app/routes/
 //                  conformance.js): default and assigned roles,
@@ -111,7 +115,7 @@ const ENV = {
   TZ: 'UTC',
 }
 
-const { createTokenSigner, sha256Hex, signToken } = await import(pathToFileURL(path.join(root, 'packages', 'auth', 'src', 'index.js')).href)
+const { createTokenSigner, generateTotp, sha256Hex, signToken } = await import(pathToFileURL(path.join(root, 'packages', 'auth', 'src', 'index.js')).href)
 const { createAdapter } = await import(pathToFileURL(path.join(root, 'packages', 'orm', 'src', 'index.js')).href)
 const { prepareBackendConfig } = await import(pathToFileURL(path.join(root, 'packages', 'cli', 'src', 'server', 'backends', 'compiled.js')).href)
 const signer = createTokenSigner({ secret: ENV.AUTH_SECRET })
@@ -224,12 +228,15 @@ async function verifyToken(user) {
 
 // ---- Normalized transcripts ------------------------------------------------
 
-const TIME_KEYS = new Set(['created_at', 'updated_at', 'email_verified_at', 'createdAt', 'lastUsedAt', 'expiresAt', 'at'])
+const TIME_KEYS = new Set(['confirmedAt', 'created_at', 'updated_at', 'email_verified_at', 'createdAt', 'lastUsedAt', 'expiresAt', 'at'])
 function normalizeValue(value, label, key) {
+  if (key === 'recoveryCodes') return value.map((code) => code.replace(/[A-Z0-9]/g, 'A'))
   if (Array.isArray(value)) return value.map((v) => normalizeValue(v, label))
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeValue(v, label, k)]))
   if (key && TIME_KEYS.has(key) && typeof value === 'string') return '<time>'
   if (key === 'challenge') return '<challenge>'
+  if (key === 'secret') return '<secret>'
+  if (key === 'uri') return value.replace(/secret=[^&]+/, 'secret=<secret>').replace(label, 'X')
   if (key === 'id') return typeof value === 'number' ? '<id>' : '<sid>'
   if (typeof value === 'string') return value.replaceAll(`${label}.`, 'X.').replace(/in \d+ seconds/, 'in N seconds')
   return value
@@ -247,7 +254,7 @@ function normalize(r, label) {
   }
   const cookies = r.cookies.map((c) =>
     c
-      .replace(/^((?:__Host-)?auth\.(?:oauth|passkey|device))=[^;]+/, (m, name) => (m.endsWith('=') ? m : `${name}=<sealed>`))
+      .replace(/^((?:__Host-)?auth\.(?:oauth|passkey|device|two-factor))=[^;]+/, (m, name) => (m.endsWith('=') ? m : `${name}=<sealed>`))
       .replace(/^tylix_access_token=[^;]+/, (m) => (m.endsWith('=') ? m : 'tylix_access_token=<token>'))
       .replace(/^tylix_refresh_token=[^;]+/, (m) => (m.endsWith('=') ? m : 'tylix_refresh_token=<refresh>'))
       .replace(/^(tylix_refresh_token=<refresh>; Max-Age=)\d+/, '$1<age>'),
@@ -279,6 +286,12 @@ function recorder(target) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// Tries are counted per quarter of an hour. Steps that use them up wait
+// for the next one when this one is about to end.
+async function roomInWindow(ms = 5000) {
+  const left = 15 * 60_000 - (Date.now() % (15 * 60_000))
+  if (left < ms) await sleep(left + 50)
+}
 
 // auth.core and auth.sessions, against one backend.
 // The servers share one store and, from here, one client IP, so the
@@ -424,6 +437,7 @@ async function scenario(target, db) {
   })
 
   // Throttle: five failures for one account from one address, then 429.
+  await roomInWindow()
   const locked = `${L}.locked@example.com`
   for (let i = 1; i <= 5; i++) {
     await step(`auth.core.throttle-failure-${i}`, login({ email: locked, password: 'wrong password' }), (r) => json(r, 401))
@@ -580,6 +594,19 @@ async function scenario(target, db) {
   const allowed = (r) => json(r, 200, { ok: true })
   await step('auth.permissions.no-session', { method: 'POST', path: '/api/conformance/posts' }, (r) => json(r, 401, { error: 'Not authenticated.' }))
   await step('auth.permissions.default-role', as(annJar, 'POST', '/api/conformance/posts'), allowed)
+  // Files are read once the route's guards let the request in.
+  const cover = (jar, bytes) => ({
+    method: 'POST',
+    path: '/api/conformance/covers',
+    headers: { ...(jar ? cookieHeader(jar) : {}), 'content-type': 'multipart/form-data; boundary=b', connection: 'keep-alive' },
+    body: `--b\r\nContent-Disposition: form-data; name="cover"; filename="a.gif"\r\n\r\n${bytes}\r\n--b--\r\n`,
+  })
+  await step('auth.permissions.upload-no-session', cover(null, 'GIF89a'), (r) => {
+    json(r, 401, { error: 'Not authenticated.' })
+    eq(r.headers.connection, 'close', 'connection')
+  })
+  await step('auth.permissions.upload', cover(annJar, 'GIF89a'), (r) => json(r, 200, { files: 1 }))
+  await step('auth.permissions.upload-refused', cover(annJar, 'text'), (r) => json(r, 422, { errors: { cover: ["This type of file isn't allowed."] } }))
   await step('auth.permissions.missing', as(annJar, 'DELETE', '/api/conformance/posts/1'), denied('posts.delete'))
   await step('auth.permissions.wildcard', as(roleJar, 'DELETE', '/api/conformance/posts/1'), allowed)
   await step('auth.permissions.team-only', as(annJar, 'GET', '/api/conformance/users'), denied('users.view'))
@@ -645,6 +672,7 @@ async function scenario(target, db) {
   })
 
   await signins({ step, L, db, register, login, location, clearsState })
+  await secondStep({ step, L, db, register, login, location })
   return { transcript, ...counts() }
 }
 
@@ -934,6 +962,178 @@ async function waitForMail(db, to, subject, before) {
   return ''
 }
 
+// ---- auth.mfa --------------------------------------------------------------
+
+const TWO_FACTOR_CLEARED = '__Host-auth.two-factor=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; Secure; SameSite=Lax'
+// The app's code `steps` half minutes from now (the server takes -1 to 1).
+const totp = (secret, steps = 0) => generateTotp(secret ?? 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', { time: Date.now() + steps * 30_000 })
+// Every code may be used again, and the five tries are back.
+async function resetTwoFactor(db, userId) {
+  await db.run('UPDATE auth_two_factor SET last_step = 0 WHERE user_id = ?', [userId])
+  const key = ['mysql', 'mariadb'].includes(ENV.DATABASE_DRIVER) ? '`key`' : '"key"'
+  await db.run(`DELETE FROM tylix_store WHERE ${key} LIKE '%rl:two-factor:%'`)
+}
+const wrongCode = (r) => json(r, 422, { errors: { code: ['This code is wrong or was used already.'] } })
+const needsCode = (r) => {
+  json(r, 200, { twoFactor: true })
+  waiting(r)
+}
+// The only cookie: it proves the first step, and is no session.
+function waiting(r, before = 0) {
+  eq(r.cookies.length, before + 1, 'cookies')
+  check(/^__Host-auth\.two-factor=[\w-]+\.[\w-]+\.[\w-]+; Max-Age=600; Path=\/; HttpOnly; Secure; SameSite=Lax$/.test(r.cookies[before]), `cookie ${r.cookies[before]}`)
+}
+
+async function secondStep({ step, L, db, register, login, location }) {
+  await resetRouteLimits(db)
+  const email = `${L}.mia@example.com`
+  const password = 'correct horse battery'
+  const post = (path, headers, body = {}) => ({ method: 'POST', path: `/api/auth/two-factor${path}`, headers: { 'user-agent': 'Device A', ...headers }, body })
+  const jarOf = (r) => cookieHeader(keep({}, r ?? { cookies: [] }))
+  const mia = (await step('auth.mfa.register', register({ name: 'Mia', email, password }), (r) => json(r, 201)))?.json?.user ?? { id: 0 }
+  await db.run('UPDATE users SET email_verified_at = created_at WHERE id = ?', [mia.id])
+  const enter = (id, expect, body = {}) => step(id, login({ email, password, ...body }, { 'user-agent': 'Device A' }), expect)
+  const signedIn = (r) => {
+    json(r, 200)
+    safeUser(r.json.user, { email, verified: true })
+  }
+  const me = jarOf(await enter('auth.mfa.login-without', signedIn))
+  const status = (id, expected) => step(id, { path: '/api/auth/two-factor', headers: me }, (r) => {
+    json(r, 200)
+    eq([r.json.enabled, r.json.recoveryCodesLeft], expected, 'status')
+    eq(Object.keys(r.json), ['enabled', 'confirmedAt', 'recoveryCodesLeft'], 'fields')
+    check(expected[0] ? ISO.test(r.json.confirmedAt) : r.json.confirmedAt === null, `confirmedAt ${r.json.confirmedAt}`)
+  })
+
+  // Turning it on.
+  await step('auth.mfa.status-anonymous', { path: '/api/auth/two-factor' }, (r) => json(r, 401))
+  await step('auth.mfa.setup-anonymous', post('', {}, { password }), (r) => json(r, 401))
+  await status('auth.mfa.status-off', [false, 0])
+  await step('auth.mfa.confirm-nothing', post('/confirm', me, { code: '123456' }), wrongCode)
+  const badPassword = (r) => json(r, 422, { errors: { password: ['Your current password is incorrect.'] } })
+  await step('auth.mfa.setup-wrong-password', post('', me, { password: 'not the password' }), badPassword)
+  await step('auth.mfa.setup-no-password', post('', me), badPassword)
+  const old = (await step('auth.mfa.setup', post('', me, { password }), (r) => json(r, 200)))?.json?.secret
+  const secret = (await step('auth.mfa.setup-again', post('', me, { password }), (r) => {
+    json(r, 200)
+    check(/^[A-Z2-7]{32}$/.test(r.json.secret) && r.json.secret !== old, `secret ${r.json.secret}`)
+    eq(r.json.uri, `otpauth://totp/Auth%20Conformance:${encodeURIComponent(email)}?secret=${r.json.secret}&issuer=Auth+Conformance&algorithm=SHA1&digits=6&period=30`, 'uri')
+    eq(r.headers['cache-control'], 'no-store', 'cache-control')
+  }))?.json?.secret
+  await step('auth.mfa.secret-sealed', { path: '/api/auth/providers' }, async () => {
+    const rows = await db.all('SELECT * FROM auth_two_factor WHERE user_id = ?', [mia.id])
+    eq(rows.length, 1, 'rows')
+    check(rows[0].secret.startsWith('v1.') && !JSON.stringify(rows).includes(secret), 'the secret is stored sealed')
+  })
+  await enter('auth.mfa.login-not-confirmed', signedIn)
+  await step('auth.mfa.confirm-old-secret', post('/confirm', me, { code: await totp(old) }), wrongCode)
+  let codes = (await step('auth.mfa.confirm', post('/confirm', me, { code: await totp(secret, -1) }), (r) => {
+    json(r, 200)
+    eq([r.json.ok, r.json.recoveryCodes.length], [true, 10], 'recovery codes')
+    check(r.json.recoveryCodes.every((c) => /^[A-HJKMNP-Z2-9]{5}-[A-HJKMNP-Z2-9]{5}$/.test(c)), r.json.recoveryCodes.join())
+  }))?.json?.recoveryCodes ?? []
+  await step('auth.mfa.on-mail', { path: '/api/auth/providers' }, () => waitForMail(db, email, 'Two-factor sign-in is on', 0))
+  await step('auth.mfa.setup-on-already', post('', me, { password }), (r) => json(r, 409, { error: 'Two-factor sign-in is already on.' }))
+  await status('auth.mfa.status-on', [true, 10])
+
+  // A password alone is no longer enough.
+  const expired = (r) => {
+    json(r, 400, { error: 'This sign-in has expired. Log in again.', code: 'TWO_FACTOR_EXPIRED' })
+    eq(r.cookies, [TWO_FACTOR_CLEARED], 'cookies')
+  }
+  const inside = (persistent = true) => (r) => {
+    signedIn(r)
+    eq(r.cookies[0], TWO_FACTOR_CLEARED, 'the first step is used up')
+    sessionCookies({ cookies: r.cookies.slice(1) }, { persistent })
+  }
+  const half = jarOf(await enter('auth.mfa.login', needsCode))
+  await step('auth.mfa.no-session-yet', { path: '/api/me', headers: half }, (r) => json(r, 401))
+  await step('auth.mfa.no-refresh-yet', { method: 'POST', path: '/api/auth/refresh', headers: half }, (r) => json(r, 401))
+  await step('auth.mfa.challenge-no-first-step', post('/challenge', {}, { code: await totp(secret) }), expired)
+  const forged = await signer.sign({ uid: mia.id, m: 'password', p: true }, { type: 'magic-link', expiresIn: '10m' })
+  await step('auth.mfa.challenge-other-token', post('/challenge', { cookie: `__Host-auth.two-factor=${forged}` }, { code: await totp(secret) }), expired)
+  await step('auth.mfa.challenge-wrong', post('/challenge', half, { code: 'nope' }), wrongCode)
+  await step('auth.mfa.challenge-no-code', post('/challenge', half), wrongCode)
+  await step('auth.mfa.challenge-used-at-confirm', post('/challenge', half, { code: await totp(secret, -1) }), wrongCode)
+  const code = await totp(secret)
+  const session = await step('auth.mfa.challenge', post('/challenge', half, { code: `${code.slice(0, 3)} ${code.slice(3)}` }), inside())
+  await step('auth.mfa.signed-in', { path: '/api/me', headers: jarOf(session) }, (r) => json(r, 200))
+  await step('auth.mfa.challenge-replayed', post('/challenge', half, { code }), wrongCode)
+  const brief = jarOf(await enter('auth.mfa.login-not-remembered', needsCode, { remember: false }))
+  await step('auth.mfa.challenge-not-remembered', post('/challenge', brief, { code: await totp(secret, 1) }), inside(false))
+  await resetTwoFactor(db, mia.id)
+
+  // A changed password ends the sign-ins that were waiting.
+  const { password: hash } = (await db.get('SELECT password FROM users WHERE id = ?', [mia.id])) ?? {}
+  await db.run('UPDATE users SET password = ? WHERE id = ?', ['changed', mia.id])
+  await step('auth.mfa.challenge-password-changed', post('/challenge', half, { code: await totp(secret) }), expired)
+  await db.run('UPDATE users SET password = ? WHERE id = ?', [hash, mia.id])
+
+  // A link and a provider prove one step too; a passkey is both.
+  const byLink = await step('auth.mfa.link', { method: 'POST', path: `/api/auth/magic-link/confirm?token=${await signer.sign({ uid: mia.id, eh: (await sha256Hex(`magic-link:${email}`)).slice(0, 32), r: '/settings?tab=2' }, { type: 'magic-link', expiresIn: '15m' })}`, headers: html, body: '' }, (r) => {
+    location(r, '/login?two_factor=1&next=%2Fsettings%3Ftab%3D2')
+    waiting(r)
+  })
+  await step('auth.mfa.link-challenge', post('/challenge', jarOf(byLink), { code: await totp(secret) }), inside())
+  await step('auth.mfa.link-code', { method: 'POST', path: '/api/auth/magic-link/confirm', body: { token: await magicToken(mia, email) } }, needsCode)
+  const consent = await step('auth.mfa.oidc-start', { path: '/api/auth/oauth/oidc?returnTo=/posts' }, (r) => eq(r.status, 302, 'status'))
+  const back = consent ? provider.answer(consent.headers.location, { sub: `${L}-mia`, email, email_verified: true, name: 'Mia' }) : ''
+  await step('auth.mfa.oidc', { path: `/api/auth/oauth/oidc/callback?${back}`, headers: jarOf(consent) }, (r) => {
+    location(r, '/login?two_factor=1&next=%2Fposts')
+    waiting(r, 1)
+  })
+  const key = device()
+  const jar = keep({}, session ?? { cookies: [] })
+  const creation = await step('auth.mfa.passkey-options', { method: 'POST', path: '/api/auth/passkeys/options', headers: cookieHeader(jar) }, (r) => json(r, 200))
+  if (creation) keep(jar, creation)
+  const credential = creation ? key.create(creation.json.publicKey) : {}
+  await step('auth.mfa.passkey-add', { method: 'POST', path: '/api/auth/passkeys', headers: cookieHeader(jar), body: { credential } }, (r) => json(r, 201))
+  const asked = await step('auth.mfa.passkey-challenge', { method: 'POST', path: '/api/auth/passkey/options' }, (r) => json(r, 200))
+  await step('auth.mfa.passkey-login', { method: 'POST', path: '/api/auth/passkey/login', headers: { 'user-agent': 'Device A', ...jarOf(asked) }, body: { credential: asked ? key.get(asked.json.publicKey) : {} } }, signedIn)
+
+  // Recovery codes.
+  const typed = (codes[2] ?? '').toLowerCase().replace('-', ' ')
+  await step('auth.mfa.recovery', post('/challenge', half, { code: typed }), inside())
+  await step('auth.mfa.recovery-mail', { path: '/api/auth/providers' }, async () => check((await waitForMail(db, email, 'A recovery code was used', 0)).includes('9 left.'), 'how many are left'))
+  await step('auth.mfa.recovery-once', post('/challenge', half, { code: typed }), wrongCode)
+  await status('auth.mfa.status-one-used', [true, 9])
+  await step('auth.mfa.new-codes-wrong', post('/recovery-codes', me, { code: '000' }), wrongCode)
+  const lost = codes[5]
+  codes = (await step('auth.mfa.new-codes', post('/recovery-codes', me, { code: await totp(secret, 1) }), (r) => {
+    json(r, 200)
+    eq(r.json.recoveryCodes.length, 10, 'recovery codes')
+  }))?.json?.recoveryCodes ?? []
+  await step('auth.mfa.old-codes-stop', post('/challenge', half, { code: lost }), wrongCode)
+
+  // Five tries, counted for the account.
+  await resetTwoFactor(db, mia.id)
+  await roomInWindow()
+  for (let i = 1; i <= 5; i++) await step(`auth.mfa.guess-${i}`, post(i % 2 ? '/challenge' : '/disable', i % 2 ? half : me, { code: 'AAAAA-AAAAA' }), wrongCode)
+  await step('auth.mfa.guess-blocked', post('/challenge', half, { code: await totp(secret) }), (r) => {
+    eq(r.status, 429, 'status')
+    check(/^Too many wrong codes\. Try again in \d+ seconds\.$/.test(r.json.error) && Number(r.headers['retry-after']) > 0, r.text)
+  })
+  await step('auth.mfa.guess-mail', { path: '/api/auth/providers' }, () => waitForMail(db, email, 'Wrong codes for your account', 0))
+  await resetTwoFactor(db, mia.id)
+
+  // Off again.
+  await step('auth.mfa.disable', post('/disable', me, { code: codes[0] }), (r) => json(r, 200, { ok: true }))
+  await status('auth.mfa.status-off-again', [false, 0])
+  await enter('auth.mfa.login-off-again', signedIn)
+  await step('auth.mfa.challenge-off', post('/challenge', half, { code: codes[1] }), wrongCode)
+  await step('auth.mfa.activity', { path: '/api/auth/activity', headers: me }, (r) => {
+    json(r, 200)
+    const events = r.json.events.map((e) => (e.method ? `${e.type}:${e.method}` : e.type))
+    eq(events.filter((e) => e.startsWith('two-factor')), ['two-factor.disabled', 'two-factor.recovery-codes', 'two-factor.recovery-used', 'two-factor.enabled'], 'events')
+    eq([events[0], events.filter((e) => e === 'login.succeeded:password').length], ['login.failed:two-factor', 6], 'sign-ins')
+  })
+  // An app that hasn't migrated yet signs people in as before.
+  await db.run('ALTER TABLE auth_two_factor RENAME TO auth_two_factor_away')
+  await enter('auth.mfa.login-no-table', signedIn)
+  await status('auth.mfa.status-no-table', [false, 0])
+  await db.run('ALTER TABLE auth_two_factor_away RENAME TO auth_two_factor')
+}
+
 // auth.mixed: Node and one other backend on the same people. Every address
 // carries the backend's name, so several backends share one database.
 async function mixed(node, other, db) {
@@ -1060,7 +1260,33 @@ async function mixed(node, other, db) {
     await step(`auth.mixed.oidc-callback-${at}`, there, { path: `/api/auth/oauth/oidc/callback?${back}`, headers: cookieHeader(started ? keep({}, started) : {}) }, (r) => eq(r.headers.location, '/dashboard', 'location'))
   }
 
+  // Two-factor sign-in begun on one server and finished on the other.
+  for (const [here, there] of [[node, other], [other, node]]) {
+    const at = `begun-on-${here.label}`
+    const post = (path, headers, body) => ({ method: 'POST', path, headers, body })
+    const cat = { email: `cat-${here.label}-${there.label}@example.com`, password: 'correct horse battery' }
+    const made = await step(`auth.mixed.mfa-register-${at}`, here, { method: 'POST', path: '/api/register', body: { name: 'Cat', ...cat } }, (r) => json(r, 201))
+    await db.run('UPDATE users SET email_verified_at = created_at WHERE id = ?', [made?.json?.user?.id ?? 0])
+    const jar = (r) => cookieHeader(keep({}, r ?? { cookies: [] }))
+    const me = jar(await step(`auth.mixed.mfa-login-${at}`, here, post('/api/login', {}, cat), (r) => json(r, 200)))
+    const secret = (await step(`auth.mixed.mfa-setup-${at}`, here, post('/api/auth/two-factor', me, { password: cat.password }), (r) => json(r, 200)))?.json?.secret
+    const codes = (await step(`auth.mixed.mfa-confirm-${at}`, there, post('/api/auth/two-factor/confirm', me, { code: await totp(secret, -1) }), (r) => json(r, 200)))?.json?.recoveryCodes ?? []
+    const half = jar(await step(`auth.mixed.mfa-first-step-${at}`, here, post('/api/login', {}, cat), needsCode))
+    await roomInWindow()
+    const code = await totp(secret)
+    await step(`auth.mixed.mfa-second-step-${at}`, there, post('/api/auth/two-factor/challenge', half, { code }), (r) => json(r, 200))
+    await step(`auth.mixed.mfa-code-once-${at}`, here, post('/api/auth/two-factor/challenge', half, { code }), wrongCode)
+    await step(`auth.mixed.mfa-recovery-${at}`, here, post('/api/auth/two-factor/challenge', half, { code: codes[0] ?? '' }), (r) => json(r, 200))
+    await step(`auth.mixed.mfa-recovery-once-${at}`, there, post('/api/auth/two-factor/challenge', half, { code: codes[0] ?? '' }), wrongCode)
+    // One count of wrong codes: the last success cleared it, one more since.
+    for (const [n, target] of [here, there, here, there].entries()) {
+      await step(`auth.mixed.mfa-guess-${n}-${at}`, target, post('/api/auth/two-factor/challenge', half, { code: 'nope' }), wrongCode)
+    }
+    await step(`auth.mixed.mfa-blocked-${at}`, there, post('/api/auth/two-factor/challenge', half, { code: codes[1] ?? '' }), (r) => eq(r.status, 429, 'status'))
+  }
+
   // One throttle: failures on either server count together.
+  await roomInWindow()
   const dee = { email: addr('dee'), password: 'wrong password' }
   for (const [i, target] of [node, node, node, other, other].entries()) {
     await step(`auth.mixed.throttle-failure-${i + 1}`, target, { method: 'POST', path: '/api/login', body: dee }, (r) => json(r, 401))
@@ -1254,7 +1480,7 @@ async function runOn(driver) {
     for (const t of targets) {
       const result = await scenario(t, db)
       results.push({ target: t, ...result })
-      console.log(`${result.failed === 0 ? '✔' : '✘'} ${t.label}: ${result.passed}/${result.passed + result.failed} auth.core + auth.sessions + auth.password + auth.extras + auth.permissions + auth.pages + auth.signin steps`)
+      console.log(`${result.failed === 0 ? '✔' : '✘'} ${t.label}: ${result.passed}/${result.passed + result.failed} auth.core + auth.sessions + auth.password + auth.extras + auth.permissions + auth.pages + auth.signin + auth.mfa steps`)
       if (result.failed > 0) ok = false
     }
 

@@ -11,6 +11,8 @@ const AUTH_MARK = Symbol.for('tylix.requireAuth')
 const PERMISSION_MARK = Symbol.for('tylix.permission')
 // Set by @tylix/core's validated(schema) to the schema it checks.
 const VALIDATION_MARK = Symbol.for('tylix.validation')
+// Set by @tylix/core's upload() to its rules: { maxBytes, maxFiles, types }.
+const UPLOAD_MARK = Symbol.for('tylix.upload')
 const VERBS = ['get', 'post', 'put', 'patch', 'delete']
 
 // The body rules of validated(schema), as every backend describes them
@@ -18,6 +20,12 @@ const VERBS = ['get', 'post', 'put', 'patch', 'delete']
 function validationOf(handlers) {
   const marked = handlers.find((handler) => typeof handler === 'function' && handler[VALIDATION_MARK])
   return marked ? describeRules(marked[VALIDATION_MARK]) : undefined
+}
+
+// (The dev proxy to a Rust or Go backend marks its routes without rules.)
+function uploadOf(handlers) {
+  const rules = handlers.find((handler) => typeof handler === 'function' && handler[UPLOAD_MARK])?.[UPLOAD_MARK]
+  return typeof rules === 'object' ? rules : undefined
 }
 
 function isGuarded(handlers) {
@@ -118,6 +126,7 @@ export function createRouteRecorder(router) {
       auth: isGuarded(handlers),
       permissions: requiredPermissions(handlers),
       validation: validationOf(handlers),
+      upload: uploadOf(handlers),
       source,
     })
   }

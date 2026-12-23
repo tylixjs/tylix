@@ -65,6 +65,16 @@ impl Ctx {
         }
     }
 
+    /// Where the app keeps files: `public/uploads`, or a bucket
+    /// (`STORAGE_DRIVER`, contract/http/uploads.md).
+    pub fn storage(&self) -> Result<&crate::storage::Storage, Error> {
+        self.shared
+            .storage
+            .get_or_init(|| crate::storage::Storage::new(&self.shared.base_dir, |name| self.shared.env.get(name)))
+            .as_ref()
+            .map_err(|e| Error::internal(e.to_string()))
+    }
+
     /// The app cache (in the store, shared with Node).
     pub fn cache(&self) -> Result<&crate::cache::Cache, Error> {
         self.shared

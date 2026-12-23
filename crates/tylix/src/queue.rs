@@ -33,12 +33,13 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tylix_core::Env;
+use tokio::sync::{Notify, OnceCell, Semaphore, watch};
+use tokio::task::JoinSet;
 use tylix_core::time::{iso_from_ms, now_iso, now_ms};
+use tylix_core::{Env, trace};
 use tylix_db::{Db, DbError, Direction, Row, as_i64, row};
 
 use crate::shared::Shared;
@@ -52,6 +53,10 @@ const MAINTENANCE_BATCH: u64 = 1000;
 /// The error a job reclaimed from a stopped worker carries (Node's
 /// `RECLAIMED_ERROR`).
 pub const RECLAIMED_ERROR: &str = "The worker stopped while running this job (no heartbeat for 5 minutes).";
+
+/// Announces a new job on PostgreSQL; the payload is the job's name. Node
+/// and Go use the same channel.
+const NOTIFY_CHANNEL: &str = "tylix_jobs";
 
 /// How long before a dispatched job may run.
 #[derive(Debug, Clone, Copy, Default)]
@@ -69,12 +74,56 @@ impl Delay {
 /// `dispatch(job, payload, { delay })`: a pending row in `jobs`. Returns
 /// the row.
 pub async fn dispatch(db: &Db, job: &str, payload: Value, delay: Delay) -> Result<Row, DbError> {
+    if !trace::enabled() {
+        return store(db, job, payload, delay, None).await;
+    }
+    let span = trace::Span::start_as(trace::Kind::Producer, None, format!("dispatch {job}"));
+    span.set("messaging.system", "tylix");
+    span.set("messaging.operation.name", "send");
+    span.set("messaging.destination.name", job);
+    let row = span
+        .scope(async {
+            let parent = if stores_trace(db).await {
+                trace::traceparent()
+            } else {
+                None
+            };
+            store(db, job, payload, delay, parent).await
+        })
+        .await;
+    if let Err(err) = &row {
+        span.fail(err);
+    }
+    span.end();
+    row
+}
+
+/// Whether the jobs table has the `traceparent` column (`tylix
+/// make:queue-tracing`), which ties a job to the request that queued it.
+/// Asked once: an app has one jobs table.
+async fn stores_trace(db: &Db) -> bool {
+    static KNOWN: OnceCell<bool> = OnceCell::const_new();
+    KNOWN
+        .get_or_try_init(|| async {
+            db.columns("jobs")
+                .await
+                .map(|columns| columns.iter().any(|c| c == "traceparent"))
+        })
+        .await
+        .copied()
+        .unwrap_or(false)
+}
+
+async fn store(db: &Db, job: &str, payload: Value, delay: Delay, parent: Option<String>) -> Result<Row, DbError> {
     let mut values = row! {
         "job" => job,
         "payload" => payload.to_string(),
         "status" => "pending",
         "attempts" => 0,
     };
+    if let Some(parent) = parent {
+        values.insert("traceparent".into(), parent.into());
+    }
     // Only set when delayed, so a jobs table made before retries (no
     // available_at column) keeps working for jobs that run at once.
     if delay.0 > 0 {
@@ -83,13 +132,25 @@ pub async fn dispatch(db: &Db, job: &str, payload: Value, delay: Delay) -> Resul
             Value::from(iso_from_ms(now_ms() + delay.0 as i64 * 1000)),
         );
     }
-    db.table("jobs").create(values).await.map_err(|err| {
+    let row = db.table("jobs").create(values).await.map_err(|err| {
         if delay.0 > 0 && err.message().contains("available_at") {
             DbError::new("dispatch with a delay needs the available_at column on the jobs table. Run \"tylix make:queue-retries\" then \"tylix migrate\".")
         } else {
             err
         }
-    })
+    })?;
+    if delay.0 == 0 && db.can_listen() {
+        // Waiting workers look at once (Node's and Go's too). In a
+        // transaction it is sent when that commits. The job is stored either
+        // way: a worker that hears nothing finds it at its next poll.
+        let _ = db
+            .get(
+                "SELECT CAST(pg_notify(?, ?) AS TEXT) AS sent",
+                &[Value::from(NOTIFY_CHANNEL), Value::from(job)],
+            )
+            .await;
+    }
+    Ok(row)
 }
 
 /// Wait between attempts.
@@ -321,7 +382,19 @@ pub(crate) struct Worker {
     pub jobs: Arc<Jobs>,
     pub shared: Arc<Shared>,
     pub poll: Duration,
+    /// How many due jobs to read at a time.
     pub batch: u64,
+    /// How many run at the same time.
+    pub concurrency: usize,
+}
+
+/// How many jobs a worker runs at the same time: `QUEUE_CONCURRENCY` (or
+/// `queue.concurrency` in `tylix.config`), else 1.
+pub(crate) fn concurrency_from_env(env: &Env) -> usize {
+    env.get_non_empty("QUEUE_CONCURRENCY")
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|n| *n >= 1.0)
+        .map_or(1, |n| n.min(1000.0) as usize)
 }
 
 fn random_fraction() -> f64 {
@@ -462,11 +535,35 @@ impl Worker {
         }
     }
 
+    // The job as a span: part of the trace of the request that queued it,
+    // when the jobs table keeps that (the traceparent column).
     async fn run_job(&self, row: Row, defaults: &JobOptions, delays: bool) -> Result<(), DbError> {
-        let db = self.db()?.clone();
         let id = row.get("id").cloned().unwrap_or(Value::Null);
         let name = row.get("job").and_then(Value::as_str).unwrap_or_default().to_string();
         let attempt = row.get("attempts").and_then(as_i64).unwrap_or(0) as u32 + 1;
+        let parent = row.get("traceparent").and_then(Value::as_str);
+        let span = trace::Span::start_as(trace::Kind::Consumer, parent, format!("job {name}"));
+        span.set("messaging.system", "tylix");
+        span.set("messaging.operation.name", "process");
+        span.set("messaging.destination.name", name.as_str());
+        span.set("messaging.message.id", crate::auth::sessions::js_string(&id));
+        span.set("tylix.job.attempt", attempt);
+        let result = span
+            .scope(self.run_attempt(row, (id, name, attempt), defaults, delays, &span))
+            .await;
+        span.end();
+        result
+    }
+
+    async fn run_attempt(
+        &self,
+        row: Row,
+        (id, name, attempt): (Value, String, u32),
+        defaults: &JobOptions,
+        delays: bool,
+        span: &trace::Span,
+    ) -> Result<(), DbError> {
+        let db = self.db()?.clone();
         let options = self.jobs.options(&name, defaults);
         let entry = &self.jobs.entries[&name];
         let started = std::time::Instant::now();
@@ -547,7 +644,7 @@ impl Worker {
                     }
                 } else {
                     // A panic is a failed attempt, not a dead worker.
-                    match tokio::spawn(work).await {
+                    match tokio::spawn(trace::carry(work)).await {
                         Ok(result) => result,
                         Err(err) => Err(JobError::from(format!("the job panicked: {err}"))),
                     }
@@ -555,6 +652,9 @@ impl Worker {
             }
         };
         heartbeat.abort();
+        if let Err(err) = &outcome {
+            span.fail(&err.message);
+        }
         match outcome {
             Ok(()) => {
                 jobs()
@@ -595,8 +695,31 @@ impl Worker {
         Ok(())
     }
 
-    /// Polls until SIGINT/SIGTERM; the running job finishes first.
+    /// Works until SIGINT/SIGTERM; the running jobs finish first.
+    ///
+    /// While there are jobs it takes the next ones at once. With none left
+    /// it looks again after `poll`, or as soon as one is dispatched on
+    /// PostgreSQL (`LISTEN`/`NOTIFY`).
     pub(crate) async fn run(self) -> Result<(), DbError> {
+        println!(
+            "Queue worker running ({} job type(s): {}) — polling every {}s for pending jobs...",
+            self.jobs.names().len(),
+            self.jobs.names().join(", "),
+            self.poll.as_secs_f64()
+        );
+        if self.concurrency > 1 {
+            println!("Up to {} jobs at the same time.", self.concurrency);
+        }
+        let (stop, stopping) = watch::channel(false);
+        tokio::spawn(async move {
+            crate::app::shutdown_signal().await;
+            println!("\nFinishing the current job, then stopping...");
+            let _ = stop.send(true);
+        });
+        self.work(stopping).await
+    }
+
+    async fn work(self, mut stopping: watch::Receiver<bool>) -> Result<(), DbError> {
         let db = self.db()?.clone();
         let delays = db.columns("jobs").await?.iter().any(|c| c == "available_at");
         if !delays {
@@ -605,21 +728,6 @@ impl Worker {
             );
         }
         let defaults = JobOptions::from_env(&self.shared.env);
-        println!(
-            "Queue worker running ({} job type(s): {}) — polling every {}s for pending jobs...",
-            self.jobs.names().len(),
-            self.jobs.names().join(", "),
-            self.poll.as_secs_f64()
-        );
-        let stopping = Arc::new(AtomicBool::new(false));
-        {
-            let stopping = stopping.clone();
-            tokio::spawn(async move {
-                crate::app::shutdown_signal().await;
-                println!("\nFinishing the current job, then stopping...");
-                stopping.store(true, Ordering::SeqCst);
-            });
-        }
         let keep_done_days = self
             .shared
             .env
@@ -628,23 +736,37 @@ impl Worker {
             .filter(|n| *n >= 0.0)
             .unwrap_or(KEEP_DONE_DAYS);
         let (mut last_reclaim, mut last_prune) = (0, 0);
+        let wake = Arc::new(Notify::new());
+        let listener = db.can_listen().then(|| {
+            let names = self.jobs.names().iter().map(ToString::to_string).collect();
+            tokio::spawn(listen(db.clone(), names, wake.clone()))
+        });
+        let slots = Arc::new(Semaphore::new(self.concurrency));
+        let mut running = JoinSet::new();
         let mut tick = tokio::time::interval(self.poll);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        while !stopping.load(Ordering::SeqCst) {
-            tick.tick().await;
-            self.maintain(&mut last_reclaim, &mut last_prune, keep_done_days).await;
-            let batch = match self.due(delays).await {
-                Ok(batch) => batch,
-                Err(err) => {
-                    tracing::error!("Queue polling error: {err}");
-                    continue;
-                }
-            };
+        let this = Arc::new(self);
+        'work: while !*stopping.borrow() {
+            // No use in looking before there is room for one more.
+            tokio::select! {
+                room = slots.acquire() => drop(room),
+                _ = stopping.wait_for(|stop| *stop) => break 'work,
+            }
+            while running.try_join_next().is_some() {}
+            this.maintain(&mut last_reclaim, &mut last_prune, keep_done_days).await;
+            let batch = this.due(delays).await.unwrap_or_else(|err| {
+                tracing::error!("Queue polling error: {err}");
+                Vec::new()
+            });
+            let mut more = !batch.is_empty();
             for row in batch {
-                if stopping.load(Ordering::SeqCst) {
-                    break;
-                }
+                let slot = tokio::select! {
+                    slot = slots.clone().acquire_owned() => slot,
+                    _ = stopping.wait_for(|stop| *stop) => break 'work,
+                };
                 // Claim it: only one worker's update changes a pending job.
+                // Not before it can start, so it never waits while it counts
+                // as running.
                 let claimed = db
                     .table("jobs")
                     .where_eq("id", row.get("id").cloned().unwrap_or(Value::Null))
@@ -653,16 +775,53 @@ impl Worker {
                     .await;
                 match claimed {
                     Ok(1) => {
-                        if let Err(err) = self.run_job(row, &defaults, delays).await {
-                            tracing::error!("Queue error: {err}");
-                        }
+                        let (this, defaults) = (this.clone(), defaults.clone());
+                        running.spawn(async move {
+                            let _slot = slot;
+                            if let Err(err) = this.run_job(row, &defaults, delays).await {
+                                tracing::error!("Queue error: {err}");
+                            }
+                        });
                     }
                     Ok(_) => {}
-                    Err(err) => tracing::error!("Queue error: {err}"),
+                    Err(err) => {
+                        tracing::error!("Queue error: {err}");
+                        more = false; // the database is in trouble: wait for the next poll
+                    }
+                }
+            }
+            if more {
+                continue;
+            }
+            tokio::select! {
+                _ = tick.tick() => {}
+                () = wake.notified() => {}
+                _ = stopping.wait_for(|stop| *stop) => {}
+            }
+        }
+        if let Some(listener) = listener {
+            listener.abort();
+        }
+        while running.join_next().await.is_some() {}
+        Ok(())
+    }
+}
+
+/// Wakes the worker when a job of its own is dispatched. Polling goes on as
+/// before, so a lost connection only means a job waits for it.
+async fn listen(db: Db, names: Vec<String>, wake: Arc<Notify>) {
+    let mut wait = Duration::from_secs(1);
+    loop {
+        if let Ok(mut listener) = db.listen(NOTIFY_CHANNEL).await {
+            wait = Duration::from_secs(1);
+            while let Some(job) = listener.next().await {
+                if names.contains(&job) {
+                    wake.notify_one();
                 }
             }
         }
-        Ok(())
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(30));
     }
 }
 

@@ -162,18 +162,18 @@ func authConfirmMagicLink(c *Ctx) (any, error) {
 	} else if fresh != nil {
 		user = fresh
 	}
-	if err := st.runLoginHooks(c, user); err != nil {
-		return nil, err
-	}
-	cookies, err := st.startSession(c, user, "magic-link", true)
+	cookies, waiting, err := st.signIn(c, user, "magic-link", true)
 	if err != nil {
 		return nil, err
 	}
 	if fromBrowser(c.Request) {
+		if waiting {
+			returnTo = askForCode(returnTo)
+		}
 		return oauthRedirect(c, returnTo, cookies)
 	}
 	setCookies(c, cookies)
-	return ordered.New("user", safeUser(user)), nil
+	return signedInAnswer(user, waiting), nil
 }
 
 // claim is AuthController.claim: an unverified account may have been

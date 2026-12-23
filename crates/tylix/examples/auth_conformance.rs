@@ -23,6 +23,10 @@ async fn team_users(ctx: Ctx, user: AuthUser, Path(team): Path<String>) -> Resul
     Ok(done().await)
 }
 
+async fn cover(upload: Upload) -> Response {
+    Json(json!({ "files": upload.files().len() })).into_response()
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let app_dir = match (args.next().as_deref(), args.next()) {
@@ -44,6 +48,10 @@ fn main() {
             r.post("/api/conformance/posts", done).permission("posts.create");
             r.delete("/api/conformance/posts/:id", done).permission("posts.delete");
             r.get("/api/conformance/users", done).permission("users.view");
+            // Read only once the guard let the request in.
+            r.post("/api/conformance/covers", cover)
+                .permission("posts.create")
+                .upload(UploadRules::new().types(["image/*"]));
             r.get("/api/conformance/teams/:team/users", team_users).auth();
         })
         .run();

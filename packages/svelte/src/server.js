@@ -1,7 +1,7 @@
 // Server-side rendering for Tylix Svelte apps. Imported only by the app's
 // entry-server file, so the server renderer never reaches the browser.
 import { render } from 'svelte/server'
-import { resultFromResponse } from '@tylix/client'
+import { createLoadCache, resultFromResponse } from '@tylix/client'
 import { serverContextKey } from './index.js'
 
 // Renders the `App` component for one request, loading the API data its
@@ -24,7 +24,8 @@ export async function renderWithData(App, { url = '/', session = null, load, pro
       ? { status: 'authenticated', user: session.user }
       : { status: 'guest', user: null },
     route: { path: location.pathname, search: location.search, query: location.searchParams },
-    cache: new Map(),
+    // With what the host already loaded for this page.
+    cache: await createLoadCache(load),
     pending: new Set(),
     status: 200,
     redirect: null,

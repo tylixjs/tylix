@@ -1,4 +1,5 @@
 const DEFAULT_MAX_BYTES = 1024 * 1024 // 1 MB
+const DEFAULT_TIMEOUT_MS = 60_000
 
 function isJson(contentType) {
   const type = String(contentType).split(';')[0].trim().toLowerCase()
@@ -21,9 +22,10 @@ function httpError(message, status) {
  * which would change the text and break webhook signature checks.
  *
  * Bodies larger than `maxBytes` (default 1 MB) are rejected with an error
- * whose `status` is 413. Invalid JSON is rejected with status 400.
+ * whose `status` is 413, and ones that take longer than `timeoutMs`
+ * (default 60 s) to arrive with 408. Invalid JSON is rejected with status 400.
  */
-export function readBody(req, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
+export function readBody(req, { maxBytes = DEFAULT_MAX_BYTES, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let size = 0
@@ -36,8 +38,17 @@ export function readBody(req, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
       return reject(httpError('Request body too large', 413))
     }
 
+    // A client may not hold the request open by sending its body slowly.
+    let tooSlow = false
+    const timer = setTimeout(() => {
+      tooSlow = true
+      chunks.length = 0
+      if (!tooLarge) reject(httpError('Request body took too long', 408))
+    }, timeoutMs)
+    req.once('close', () => clearTimeout(timer))
+
     req.on('data', (chunk) => {
-      if (tooLarge) return // keep draining, stop buffering
+      if (tooLarge || tooSlow) return // keep draining, stop buffering
       const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
       size += buf.length
       if (size > maxBytes) {
@@ -50,7 +61,8 @@ export function readBody(req, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
     })
 
     req.on('end', () => {
-      if (tooLarge) return
+      clearTimeout(timer)
+      if (tooLarge || tooSlow) return
       const raw = Buffer.concat(chunks).toString('utf8')
 
       if (!raw) return resolve({ raw: '', body: {} })
@@ -66,7 +78,10 @@ export function readBody(req, { maxBytes = DEFAULT_MAX_BYTES } = {}) {
       }
     })
 
-    req.on('error', reject)
+    req.on('error', (err) => {
+      clearTimeout(timer)
+      reject(err)
+    })
   })
 }
 

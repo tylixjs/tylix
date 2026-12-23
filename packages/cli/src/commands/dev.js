@@ -588,6 +588,7 @@ async function runServer({ port } = {}) {
     trustProxy: settings.trustProxy,
     debug: app.config.app.debug,
     maxBodyBytes: settings.maxBodyBytes,
+    bodyTimeoutMs: settings.bodyTimeoutMs,
     keepAliveTimeoutMs: settings.keepAliveTimeoutMs,
     maxHeaderBytes: settings.maxHeaderBytes,
     maxInFlight: settings.maxInFlight,

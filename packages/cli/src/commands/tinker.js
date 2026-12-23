@@ -380,11 +380,11 @@ export async function tinker({ evalCode = null, file = null, ...options } = {}) 
 
   context.migrate = writes('migrate()', async () => {
     // migrate() opens a connection of its own and closes it.
-    const adapter = ConnectionManager.getAdapter()
+    const putBack = ConnectionManager.keep()
     try {
       return await migrate()
     } finally {
-      ConnectionManager.setAdapter(adapter)
+      putBack()
     }
   })
   context.cache = readOnly
@@ -443,11 +443,11 @@ export async function tinker({ evalCode = null, file = null, ...options } = {}) 
     // A compiled backend's seeders are in server/: "tylix db:seed" runs them.
     if (compiled) {
       const { dbSeed } = await import('./dbSeed.js')
-      const adapter = ConnectionManager.getAdapter()
+      const putBack = ConnectionManager.keep()
       try {
         return await dbSeed()
       } finally {
-        ConnectionManager.setAdapter(adapter) // it opens and closes its own
+        putBack() // it opens and closes its own
       }
     }
     const seederPath = path.join(

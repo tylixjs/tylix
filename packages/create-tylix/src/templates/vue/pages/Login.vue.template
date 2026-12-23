@@ -24,12 +24,16 @@ const perks = [
 
 const route = useRoute()
 const router = useRouter()
-const { login, expired } = useAuth()
+const { login, loginWithCode, expired } = useAuth()
 
 const email = ref('')
 const password = ref('')
 const error = ref(expired.value ? 'Your session ended. Log in again.' : '')
 const submitting = ref(false)
+// The second step, for an account with two-factor sign-in. A link or a
+// provider that did the first step comes here with ?two_factor=1.
+const needsCode = ref(route.query.two_factor !== undefined)
+const code = ref('')
 
 // The same rules the API checks (app/validators/AuthValidator).
 function validate() {
@@ -43,17 +47,34 @@ async function submit() {
 
   submitting.value = true
   const result = await login(email.value, password.value)
-  if (result.ok) {
+  if (result.ok && !result.data.twoFactor) {
     await router.replace(nextPath(route.query.next))
     return
   }
 
   submitting.value = false
-  if (result.status === 401) error.value = 'Invalid email or password.'
+  if (result.ok) needsCode.value = true
+  else if (result.status === 401) error.value = 'Invalid email or password.'
   else if (result.status === 403) error.value = result.error ?? 'Please verify your email before logging in.'
   else if (result.status === 429) error.value = 'Too many attempts. Wait a minute and try again.'
   else if (result.status === 0) error.value = 'Network error. Check your connection and try again.'
   else error.value = result.error ?? 'Could not log in. Try again.'
+}
+
+async function submitCode() {
+  if (submitting.value || !code.value) return
+  error.value = ''
+  submitting.value = true
+  const result = await loginWithCode(code.value)
+  if (result.ok) {
+    await router.replace(nextPath(route.query.next))
+    return
+  }
+  submitting.value = false
+  code.value = ''
+  error.value = result.errors?.code?.[0] ?? result.error ?? 'Could not log in. Try again.'
+  // Ten minutes passed, or the password changed: start over.
+  if (result.status === 400) needsCode.value = false
 }
 
 // Submitting before hydration would reload the page; see useHydrated.
@@ -75,40 +96,52 @@ const hydrated = useHydrated()
         </ul>
       </div>
 
-      <form class="tx-auth-form" novalidate @submit.prevent="submit">
+      <form class="tx-auth-form" novalidate @submit.prevent="needsCode ? submitCode() : submit()">
         <div class="w-full max-w-sm">
           <h1 class="text-2xl font-semibold tracking-tight mb-1">Log in</h1>
-          <p class="text-sm text-muted mb-8">Continue to your dashboard.</p>
+          <p class="text-sm text-muted mb-8">
+            {{ needsCode ? 'Enter the code from your authenticator app, or a recovery code.' : 'Continue to your dashboard.' }}
+          </p>
 
           <div v-if="error" role="alert" aria-live="polite" class="tx-alert tx-alert-error mb-6">
             <p class="text-sm">{{ error }}</p>
           </div>
 
-          <OAuthButtons :return-to="nextPath(route.query.next)" />
+          <template v-if="needsCode">
+            <label for="code" class="tx-label">Code</label>
+            <input id="code" v-model="code" name="code" type="text" autocomplete="one-time-code" autofocus :class="inputClass" />
+            <button type="submit" :disabled="submitting || !hydrated" class="tx-btn tx-btn-primary tx-btn-block">
+              {{ submitting ? 'Checking…' : 'Continue' }}
+            </button>
+            <button type="button" class="text-sm tx-link block mx-auto mt-6" @click="needsCode = false">Log in another way</button>
+          </template>
+          <template v-else>
+            <OAuthButtons :return-to="nextPath(route.query.next)" />
 
-          <label for="email" class="tx-label">Email</label>
-          <input id="email" v-model="email" name="email" type="email" autocomplete="email" autofocus placeholder="you@example.com" :class="inputClass" />
+            <label for="email" class="tx-label">Email</label>
+            <input id="email" v-model="email" name="email" type="email" autocomplete="email" autofocus placeholder="you@example.com" :class="inputClass" />
 
-          <label for="password" class="tx-label">Password</label>
-          <input id="password" v-model="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" :class="inputClass" />
+            <label for="password" class="tx-label">Password</label>
+            <input id="password" v-model="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" :class="inputClass" />
 
-          <div class="flex justify-end -mt-1 mb-4">
-            <RouterLink to="/forgot-password" class="text-sm tx-link">Forgot password?</RouterLink>
-          </div>
+            <div class="flex justify-end -mt-1 mb-4">
+              <RouterLink to="/forgot-password" class="text-sm tx-link">Forgot password?</RouterLink>
+            </div>
 
-          <button
-            type="submit"
-            :disabled="submitting || !hydrated"
-            class="tx-btn tx-btn-primary tx-btn-block"
-          >
-            {{ submitting ? 'Logging in…' : 'Log in' }}
-          </button>
+            <button
+              type="submit"
+              :disabled="submitting || !hydrated"
+              class="tx-btn tx-btn-primary tx-btn-block"
+            >
+              {{ submitting ? 'Logging in…' : 'Log in' }}
+            </button>
 
-          <PasskeyButton @signed-in="router.replace(nextPath(route.query.next))" />
+            <PasskeyButton @signed-in="router.replace(nextPath(route.query.next))" />
 
-          <p class="text-sm text-muted text-center mt-6">
-            Need an account? <RouterLink to="/register" class="tx-link">Sign up</RouterLink>
-          </p>
+            <p class="text-sm text-muted text-center mt-6">
+              Need an account? <RouterLink to="/register" class="tx-link">Sign up</RouterLink>
+            </p>
+          </template>
         </div>
       </form>
     </div>

@@ -27,7 +27,7 @@ import (
 // database, and values are written the way the ORM writes them (ISO
 // times, JSON as text, booleans as 1/true), so this checks that a row
 // reads as it does in Node.
-func databases(t *testing.T) map[string]*DB {
+func databases(t testing.TB) map[string]*DB {
 	t.Helper()
 	out := map[string]*DB{}
 	sqlite, err := OpenSQLite(":memory:")

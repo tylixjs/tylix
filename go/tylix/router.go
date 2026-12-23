@@ -42,6 +42,8 @@ type Route struct {
 	auth         bool
 	permissions  []string
 	untyped      bool
+
+	upload *UploadRules // what a route with Upload accepts
 }
 
 // Next runs the rest of a middleware chain: the next middleware, and in
@@ -89,6 +91,13 @@ func (r *Router) run(route *Route, c *Ctx) (any, error) {
 		}
 		index = i
 		if i == len(chain) {
+			// The guards let it through: now its files are read.
+			if c.unread {
+				if c.early = c.srv.readUpload(c, route.upload); c.early != nil {
+					return nil, nil
+				}
+				c.unread = false
+			}
 			return route.handle(c)
 		}
 		return chain[i](c, func() (any, error) { return dispatch(i + 1) })

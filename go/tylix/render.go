@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"go.tylix.dev/ordered"
+	"go.tylix.dev/trace"
 )
 
 // RenderProtocolVersion is the render worker protocol this server speaks.
@@ -87,6 +88,8 @@ type renderOptions struct {
 	maxRSS      int64         // TYLIX_RENDER_MAX_RSS in bytes (default 0, never)
 	pingEvery   time.Duration // how often each worker is pinged (10 s)
 	pingTimeout time.Duration // a worker that doesn't answer this fast is replaced (5 s)
+
+	permissions renderPermissions
 }
 
 // parseSize reads TYLIX_RENDER_MAX_RSS: bytes, or a number with K, M or G
@@ -157,6 +160,7 @@ func newRenderOptions(dir, build string, get func(string) string) renderOptions 
 		buildLabel: "a different dist/server than this server's build: run `tylix build` again and deploy both",
 		build:      build, workers: workers, timeout: time.Duration(timeout) * time.Millisecond, env: env,
 		maxRenders: maxRenders, maxRSS: maxRSS, pingEvery: 10 * time.Second, pingTimeout: 5 * time.Second,
+		permissions: newRenderPermissions(get),
 	}
 }
 
@@ -276,7 +280,16 @@ func startRenderWorker(o *renderOptions) (*renderWorker, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(o.node, script, o.entry)
+	// Their real paths: under Node's permissions a link on the way to them
+	// (a `current` release) can't be followed.
+	script, entry := realPath(script), realPath(o.entry)
+	// The .tyx page worker is sent its pages and reads none.
+	reads := entry
+	if o.workerPath == PageRenderWorkerPath {
+		reads = ""
+	}
+	args := append(o.permissions.args(o.node, o.dir, script, reads), script, entry)
+	cmd := exec.Command(o.node, args...)
 	cmd.Dir = o.dir
 	cmd.Env = o.env
 	cmd.Stderr = os.Stderr
@@ -831,12 +844,29 @@ type loadAnswer struct {
 	body   []byte
 }
 
+// pageLoad answers a page's API call while it renders: a status and a body.
+type pageLoad func(ctx context.Context, url string) (int, []byte)
+
+// renderSpan is a render as a span of the request's trace, with its loads
+// below it. The loads don't end with the render's timeout.
+func renderSpan(ctx context.Context, url string, load pageLoad) (context.Context, func(string) (int, []byte), func(renderOutcome)) {
+	path, _, _ := strings.Cut(url, "?")
+	ctx, span := trace.Start(ctx, "render", "url.path", path)
+	return ctx, func(url string) (int, []byte) { return load(ctx, url) }, func(out renderOutcome) {
+		if out.err != "" && !out.quiet {
+			span.Fail(errors.New(out.err))
+		}
+		span.End()
+	}
+}
+
 // render renders url for session (the page's __TYLIX_SESSION__, or nil),
 // or the error document for errObj. load answers the page's API calls.
-func (p *renderPool) render(ctx context.Context, url string, session, errObj *ordered.Object, load func(url string) (int, []byte)) (out renderOutcome) {
+func (p *renderPool) render(ctx context.Context, url string, session, errObj *ordered.Object, pageLoad pageLoad) (out renderOutcome) {
 	p.startMonitor()
 	started := time.Now()
-	defer func() { p.record(out, time.Since(started)) }()
+	ctx, load, end := renderSpan(ctx, url, pageLoad)
+	defer func() { end(out); p.record(out, time.Since(started)) }()
 	ctx, cancel := context.WithTimeout(ctx, p.opts.timeout)
 	defer cancel()
 	var sessionValue, errValue any
@@ -866,10 +896,11 @@ func (p *renderPool) render(ctx context.Context, url string, session, errObj *or
 // in document where it goes on after that part). Only a worker that sent no
 // part (an older one) gives the whole document. onPart is called on the
 // render's goroutine, before renderPage returns.
-func (p *renderPool) renderPage(ctx context.Context, url, origin, userAgent, language, locale string, document []byte, load func(url string) (int, []byte), onPart func(head []byte, resume int)) (out renderOutcome) {
+func (p *renderPool) renderPage(ctx context.Context, url, origin, userAgent, language, locale string, document []byte, pageLoad pageLoad, onPart func(head []byte, resume int)) (out renderOutcome) {
 	p.startMonitor()
 	started := time.Now()
-	defer func() { p.record(out, time.Since(started)) }()
+	ctx, load, end := renderSpan(ctx, url, pageLoad)
+	defer func() { end(out); p.record(out, time.Since(started)) }()
 	ctx, cancel := context.WithTimeout(ctx, p.opts.timeout)
 	defer cancel()
 	request := ordered.New("url", url, "origin", origin, "userAgent", userAgent, "language", language, "locale", locale, "stream", onPart != nil)

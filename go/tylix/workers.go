@@ -17,6 +17,7 @@ import (
 	"go.tylix.dev/db"
 	"go.tylix.dev/queue"
 	"go.tylix.dev/store"
+	"go.tylix.dev/trace"
 )
 
 // Job is one attempt of a queued job, as its handler gets it: the job
@@ -321,6 +322,7 @@ func signalContext() (context.Context, context.CancelFunc) {
 
 // runCommand runs a binary command and returns the exit code.
 func (a *App) runCommand(name string, args []string) int {
+	defer trace.Flush()
 	fail := func(err error) int {
 		fmt.Fprintln(os.Stderr, "✘", err)
 		return 1
@@ -340,15 +342,26 @@ func (a *App) runCommand(name string, args []string) int {
 				poll = max(n, 50)
 			}
 		}
+		concurrency := queue.ConcurrencyFromEnv(a.env)
+		if v, ok := optionValue(args, "--concurrency"); ok {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return fail(fmt.Errorf("--concurrency must be a whole number above 0, got %q", v))
+			}
+			concurrency = min(n, 1000)
+		}
 		names := a.jobs.reg.Names()
 		fmt.Printf("Queue worker running (%d job type(s): %s) — polling every %ss for pending jobs...\n", len(names), strings.Join(names, ", "), strconv.FormatFloat(float64(poll)/1000, 'f', -1, 64))
+		if concurrency > 1 {
+			fmt.Printf("Up to %d jobs at the same time.\n", concurrency)
+		}
 		ctx, stop := signalContext()
 		defer stop()
 		go func() {
 			<-ctx.Done()
 			fmt.Println("\nFinishing the current job, then stopping...")
 		}()
-		w := &queue.Worker{DB: a.services.db, Jobs: a.jobs.reg, Poll: time.Duration(poll) * time.Millisecond, Batch: 5, Defaults: queue.OptionsFromEnv(a.env), Log: logger}
+		w := &queue.Worker{Concurrency: concurrency, DB: a.services.db, Jobs: a.jobs.reg, Poll: time.Duration(poll) * time.Millisecond, Batch: 5, Defaults: queue.OptionsFromEnv(a.env), Log: logger}
 		if err := w.Run(ctx); err != nil {
 			return fail(err)
 		}

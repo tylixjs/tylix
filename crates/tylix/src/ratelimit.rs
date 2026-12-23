@@ -119,6 +119,40 @@ impl HashedLimiter {
     }
 }
 
+/// How often something may be guessed for one account, from wherever the
+/// guesses come: `createRateLimiter` in `@tylix/auth`, on the same keys.
+/// Reset it after a right answer.
+#[derive(Debug, Clone)]
+pub struct Tries(HashedLimiter);
+
+impl Tries {
+    pub fn new(name: &str, max: i64, window_ms: i64) -> Self {
+        Self(HashedLimiter {
+            name: name.into(),
+            max,
+            window_ms,
+        })
+    }
+
+    /// Counts a try. The second value is whether it was the last one
+    /// allowed for now.
+    pub async fn take(&self, store: &Store, identifier: &str) -> Result<(Verdict, bool), StoreError> {
+        let (key, retry) = self.0.slot(identifier);
+        let count = store.increment(&key, 1, Some(self.0.window_ms)).await?;
+        let allowed = count <= self.0.max;
+        let verdict = Verdict {
+            allowed,
+            retry_after_seconds: if allowed { 0 } else { retry },
+        };
+        Ok((verdict, count == self.0.max))
+    }
+
+    /// Gives the account its tries back.
+    pub async fn reset(&self, store: &Store, identifier: &str) -> Result<(), StoreError> {
+        self.0.reset(store, identifier).await
+    }
+}
+
 /// Brute-force protection for logins that can't be turned into a way to
 /// lock someone else out: 5 failures per account+IP in 15 minutes, 50 per
 /// account and 100 per IP in an hour.
@@ -209,6 +243,19 @@ mod tests {
         assert!(throttle.check(&store, "ann@x.io", "5.6.7.8").await.unwrap().allowed);
         throttle.succeed(&store, "ann@x.io", "1.2.3.4").await.unwrap();
         assert!(throttle.check(&store, "ann@x.io", "1.2.3.4").await.unwrap().allowed);
+    }
+
+    #[tokio::test]
+    async fn tries_run_out_and_come_back() {
+        let store = Store::memory("t:");
+        let tries = Tries::new("two-factor", 2, 60_000);
+        assert!(!tries.take(&store, "7").await.unwrap().1);
+        let (second, last) = tries.take(&store, "7").await.unwrap();
+        assert!(second.allowed && last);
+        let (third, last) = tries.take(&store, "7").await.unwrap();
+        assert!(!third.allowed && !last && third.retry_after_seconds > 0);
+        tries.reset(&store, "7").await.unwrap();
+        assert!(tries.take(&store, "7").await.unwrap().0.allowed);
     }
 
     #[tokio::test]

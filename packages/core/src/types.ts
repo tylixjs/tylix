@@ -13,6 +13,10 @@ export interface TylixRequest extends IncomingMessage {
     query: Record<string, string>;
     cookies: Record<string, string>;
     body: unknown;
+    /** The files of a route with upload(), else []. */
+    files?: import("./http/upload.js").UploadedFile[];
+    /** The first file of a form field, or null (routes with upload()). */
+    file?(field: string): import("./http/upload.js").UploadedFile | null;
     /** Set by requireAuth() from the verified token's payload. */
     user?: AuthTokenPayload;
 }

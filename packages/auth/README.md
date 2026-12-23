@@ -346,9 +346,16 @@ Apple. Others are one row in the controller's `OAUTH_PROVIDERS` table.
 `AuthSession` model and migration, and an `AuthController` built on
 `createAuth` with these routes: register, login, refresh, logout,
 logout-all, sessions, activity, change-password, verify-email,
-resend-verification, forgot-password, reset-password, magic-link, passkeys
-and social sign-in. `requireAuth` (every `.auth()` route)
+resend-verification, forgot-password, reset-password, magic-link, passkeys,
+social sign-in and two-factor sign-in. `requireAuth` (every `.auth()` route)
 rejects tokens whose session has ended.
+
+Two-factor sign-in needs the `auth_two_factor` table, which `make:auth` adds;
+without it the feature is off. The starters have a dashboard panel to turn it
+on and a code step at login. In your own pages: `twoFactor()`,
+`startTwoFactor()`, `confirmTwoFactor()`, `newRecoveryCodes()` and
+`disableTwoFactor()` from `@tylix/auth/client`, and `login()` answers
+`{ twoFactor: true }` when `loginWithCode()` must follow.
 
 ### Upgrading from 1.4
 

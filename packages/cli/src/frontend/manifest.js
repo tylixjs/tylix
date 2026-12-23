@@ -150,17 +150,18 @@ export async function readFrontendManifest(baseDir) {
 // (contract/frontend/README.md, "Building the document"):
 //   outlet       what replaces <!--ssr-outlet--> (rendered markup, or the
 //                fallback)
+//   links        the page's own <link> tags (pageLinks.js)
 //   renderHead   head markup from a server render
 //   extraHead    tags before </head> (PWA)
 //   loadingScreen  markup after <body ...>, or null
 //   globals      [NAME, JSON] for the globals block after <head ...>
 //                (session.js), in order
-export function assembleDocument(shell, positions, { outlet = '', renderHead = '', extraHead = '', loadingScreen = null, globals = [] }) {
+export function assembleDocument(shell, positions, { outlet = '', links = '', renderHead = '', extraHead = '', loadingScreen = null, globals = [] }) {
   const bytes = Buffer.isBuffer(shell) ? shell : Buffer.from(shell)
   const insertions = []
   const at = (offset, text) => insertions.push({ offset: offset ?? 0, text })
   at(positions.head, globals.length ? globalsTags(globals) : '')
-  at(positions.headEnd, renderHead + (extraHead ? `${extraHead}\n` : ''))
+  at(positions.headEnd, links + renderHead + (extraHead ? `${extraHead}\n` : ''))
   if (loadingScreen) at(positions.body, `\n  ${loadingScreen}`)
   const parts = []
   let from = 0

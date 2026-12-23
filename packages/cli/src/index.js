@@ -25,6 +25,7 @@ const makeJob = lazy('./commands/makeBackend.js', 'makeJob')
 const makeObserver = lazy('./commands/makeBackend.js', 'makeObserver')
 const makeTrait = lazy('./commands/makeBackend.js', 'makeTrait')
 const makeQueueRetries = lazy('./commands/makeBackend.js', 'makeQueueRetries')
+const makeQueueTracing = lazy('./commands/makeBackend.js', 'makeQueueTracing')
 const makeQueueIndex = lazy('./commands/makeBackend.js', 'makeQueueIndex')
 const scheduleWork = lazy('./commands/scheduleWork.js', 'scheduleWork')
 const channelsWork = lazy('./commands/channelsWork.js', 'channelsWork')
@@ -66,6 +67,7 @@ const logClear = lazy('./commands/logs.js', 'logClear')
 const listPlugins = lazy('./commands/plugins.js', 'listPlugins')
 const runPluginCommand = lazy('./commands/plugins.js', 'runPluginCommand')
 const routesTypes = lazy('./commands/routesTypes.js', 'routesTypes')
+const apiDocs = lazy('./commands/apiDocs.js', 'apiDocs')
 const routesList = lazy('./commands/routes.js', 'routes')
 const routerCompat = lazy('./commands/routerCompat.js', 'routerCompat')
 const routerUpgrade = lazy('./commands/routerCompat.js', 'upgrade')
@@ -209,7 +211,7 @@ async function main() {
   }
 
   // The route table: pages and API routes (contract/router/manifest.md).
-  const routeCommands = { routes: routesList, 'routes:check': routesCheck, 'routes:explain': routesExplain, 'routes:graph': routesGraph, 'routes:export': routesExport, 'router:compat': routerCompat, upgrade: routerUpgrade }
+  const routeCommands = { routes: routesList, 'routes:check': routesCheck, 'routes:explain': routesExplain, 'routes:graph': routesGraph, 'routes:export': routesExport, 'api:docs': apiDocs, 'router:compat': routerCompat, upgrade: routerUpgrade }
   if (Object.hasOwn(routeCommands, command)) {
     try {
       await routeCommands[command](rest)
@@ -378,7 +380,8 @@ async function main() {
   }
 
   if (command === 'queue:work') {
-    // --only A,B: run just these jobs (a dedicated worker); --poll <ms>.
+    // --only A,B: run just these jobs (a dedicated worker); --poll <ms>;
+    // --concurrency <n>: jobs at the same time.
     const value = (name) => {
       const i = rest.findIndex((a) => a === name || a.startsWith(`${name}=`))
       if (i === -1) return undefined
@@ -386,7 +389,13 @@ async function main() {
     }
     const only = value('--only')
     const poll = Number(value('--poll'))
+    const concurrency = value('--concurrency')
+    if (concurrency !== undefined && !/^[1-9]\d*$/.test(concurrency)) {
+      console.error(`✘ --concurrency must be a whole number above 0, got "${concurrency}".`)
+      process.exit(1)
+    }
     await queueWork({
+      ...(concurrency ? { concurrency: Number(concurrency) } : {}),
       ...(only ? { only: only.split(',').map((s) => s.trim()).filter(Boolean) } : {}),
       ...(poll > 0 ? { pollMs: poll } : {}),
     })
@@ -418,6 +427,11 @@ async function main() {
 
   if (command === 'make:queue-retries') {
     await makeQueueRetries()
+    return
+  }
+
+  if (command === 'make:queue-tracing') {
+    await makeQueueTracing()
     return
   }
 
@@ -590,7 +604,7 @@ async function main() {
     console.error(`Unknown command: ${command}`)
     if (pluginCommands.length) console.error(`Plugin commands: ${pluginCommands.join(', ')}`)
     console.error(
-      `Available commands: dev, build, start, check, off, on, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, icons, make:icon, make:error-page, make:redirect, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, queue:prune, make:queue-retries, make:queue-index, channels:work, log:tail, log:clear, routes, routes:check, routes:explain, routes:graph, routes:export, routes:types, router:compat, upgrade, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, test, ${Object.keys(COMMANDS).join(', ')}`,
+      `Available commands: dev, build, start, check, off, on, migrate, migrate:status, migrate:rollback, migrate:reset, migrate:refresh, migrate:fresh, db:seed, make:auth, make:permissions, make:pwa, permission:create-role, permission:create-permission, permission:assign, permission:revoke, permission:show, permission:sync, make:page, make:capability, make:component, make:validator, make:service, make:job, make:observer, make:trait, make:mail, make:pdf, make:export, make:api, make:channel, icons, make:icon, make:error-page, make:redirect, field:add, field:remove, schedule:work, queue:work, queue:failed, queue:retry, queue:flush, queue:prune, make:queue-retries, make:queue-tracing, make:queue-index, channels:work, log:tail, log:clear, routes, routes:check, routes:explain, routes:graph, routes:export, routes:types, api:docs, router:compat, upgrade, export, deploy:init, plugins, tinker, doctor, remove:feature, list:features, test, ${Object.keys(COMMANDS).join(', ')}`,
     )
     process.exit(1)
   }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -44,12 +45,27 @@ func openMySQL(s Settings) (*DB, error) {
 		return nil, err
 	}
 	cfg.TLS = tlsConfig
+	if s.isReplica {
+		cfg.Timeout = replicaConnectTimeout
+	}
 	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
 		return nil, newError("%v", err)
 	}
+	var session []string
+	if ms := s.QueryTimeout.Milliseconds(); ms > 0 {
+		if s.Dialect == MariaDB {
+			session = append(session, "SET SESSION max_statement_time = "+strconv.FormatFloat(float64(ms)/1000, 'f', -1, 64))
+		} else {
+			// MySQL has a limit for SELECT only.
+			session = append(session, fmt.Sprintf("SET SESSION max_execution_time = %d", ms))
+		}
+	}
 	if s.ReadOnly {
-		connector = readOnlyConnector{connector}
+		session = append(session, "SET SESSION TRANSACTION READ ONLY")
+	}
+	if len(session) > 0 {
+		connector = sessionConnector{connector, session}
 	}
 	pool := sql.OpenDB(connector)
 	size := 10
@@ -61,14 +77,17 @@ func openMySQL(s Settings) (*DB, error) {
 	// Servers close idle connections (wait_timeout, 8 hours by default);
 	// renew them well before that.
 	pool.SetConnMaxIdleTime(5 * time.Minute)
-	return &DB{conn: &mysqlPool{pool: pool}, dialect: s.Dialect, readOnly: s.ReadOnly}, nil
+	return &DB{conn: &mysqlPool{pool: pool, statements: newMySQLStatements(pool, !s.NoPrepare)}, dialect: s.Dialect, readOnly: s.ReadOnly}, nil
 }
 
-// readOnlyConnector makes every new connection's session read-only. One
+// sessionConnector sets up every new connection's session. A connection
 // whose setup fails is closed, never used.
-type readOnlyConnector struct{ sqldriver.Connector }
+type sessionConnector struct {
+	sqldriver.Connector
+	statements []string
+}
 
-func (c readOnlyConnector) Connect(ctx context.Context) (sqldriver.Conn, error) {
+func (c sessionConnector) Connect(ctx context.Context) (sqldriver.Conn, error) {
 	conn, err := c.Connector.Connect(ctx)
 	if err != nil {
 		return nil, err
@@ -76,11 +95,13 @@ func (c readOnlyConnector) Connect(ctx context.Context) (sqldriver.Conn, error) 
 	exec, ok := conn.(sqldriver.ExecerContext)
 	if !ok {
 		_ = conn.Close()
-		return nil, errors.New("db: the MySQL driver can't set up a read-only session")
+		return nil, errors.New("db: the MySQL driver can't set up a session")
 	}
-	if _, err := exec.ExecContext(ctx, "SET SESSION TRANSACTION READ ONLY", nil); err != nil {
-		_ = conn.Close()
-		return nil, err
+	for _, statement := range c.statements {
+		if _, err := exec.ExecContext(ctx, statement, nil); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
 	}
 	return conn, nil
 }
@@ -111,14 +132,68 @@ type queryer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-type mysqlPool struct{ pool *sql.DB }
+type mysqlPool struct {
+	pool       *sql.DB
+	statements *mysqlStatements
+}
+
+// mysqlStatements are the pool's prepared statements, by their SQL.
+// database/sql prepares each on the connections it is used on. Without
+// them, a query with values is prepared, run and closed every time: three
+// messages to the server instead of one.
+type mysqlStatements struct {
+	pool *sql.DB
+	mu   sync.Mutex
+	lru  *lru[*sql.Stmt] // nil: turned off
+}
+
+func newMySQLStatements(pool *sql.DB, on bool) *mysqlStatements {
+	s := &mysqlStatements{pool: pool}
+	if on {
+		s.lru = newLRU[*sql.Stmt](maxStatements)
+	}
+	return s
+}
+
+// get is the prepared statement for query, or nil to run it as it is.
+func (s *mysqlStatements) get(ctx context.Context, query string, params []any) *sql.Stmt {
+	// Without values there is nothing to prepare: it is sent as text.
+	if s.lru == nil || len(params) == 0 || !preparable(query) {
+		return nil
+	}
+	s.mu.Lock()
+	entry, seen, out := s.lru.use(query)
+	stmt, prepared := entry.stmt, entry.prepared
+	s.mu.Unlock()
+	if out != nil && out.prepared {
+		// Closed once the queries still using it are done.
+		_ = out.stmt.Close()
+	}
+	if prepared || !seen {
+		return stmt
+	}
+	stmt, err := s.pool.PrepareContext(ctx, query)
+	if err != nil {
+		return nil // running it gives the error
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now, ok := s.lru.items[query]; ok && !now.Value.(*lruEntry[*sql.Stmt]).prepared {
+		e := now.Value.(*lruEntry[*sql.Stmt])
+		e.stmt, e.prepared = stmt, true
+		return stmt
+	}
+	// Another request prepared it meanwhile, or it is already forgotten.
+	_ = stmt.Close()
+	return nil
+}
 
 func (p *mysqlPool) query(ctx context.Context, query string, params []any, limit int) ([]Row, error) {
-	return mysqlQuery(ctx, p.pool, query, params, limit)
+	return mysqlQuery(ctx, mysqlQueryer{q: p.pool, stmt: p.statements.get(ctx, query, params)}, query, params, limit)
 }
 
 func (p *mysqlPool) run(ctx context.Context, query string, params []any) (Result, error) {
-	return mysqlRun(ctx, p.pool, query, params)
+	return mysqlRun(ctx, mysqlQueryer{q: p.pool, stmt: p.statements.get(ctx, query, params)}, query, params)
 }
 
 func (p *mysqlPool) begin(ctx context.Context) (tx, error) {
@@ -126,19 +201,80 @@ func (p *mysqlPool) begin(ctx context.Context) (tx, error) {
 	if err != nil {
 		return nil, mysqlError(err, "BEGIN")
 	}
-	return &mysqlTx{tx: t}, nil
+	return &mysqlTx{tx: t, statements: p.statements}, nil
+}
+
+func (p *mysqlPool) stats() PoolStats {
+	s := p.pool.Stats()
+	return PoolStats{InUse: s.InUse, Idle: s.Idle, Max: s.MaxOpenConnections}
 }
 
 func (p *mysqlPool) close() error { return p.pool.Close() }
 
-type mysqlTx struct{ tx *sql.Tx }
+type mysqlTx struct {
+	tx         *sql.Tx
+	statements *mysqlStatements
+}
+
+// queryer uses a statement that is already prepared. It prepares none:
+// that takes a connection of its own, and with every connection in a
+// transaction that waits for one, none would get further.
+func (t *mysqlTx) queryer(ctx context.Context, query string, params []any) queryer {
+	if stmt := t.statements.ready(query, params); stmt != nil {
+		return mysqlQueryer{q: t.tx, stmt: t.tx.StmtContext(ctx, stmt)}
+	}
+	return t.tx
+}
+
+func (s *mysqlStatements) ready(query string, params []any) *sql.Stmt {
+	if s.lru == nil || len(params) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e, ok := s.lru.items[query]; ok {
+		s.lru.order.MoveToFront(e)
+		return e.Value.(*lruEntry[*sql.Stmt]).stmt
+	}
+	return nil
+}
+
+// mysqlQueryer runs a query with its prepared statement, if it has one.
+type mysqlQueryer struct {
+	q    queryer
+	stmt *sql.Stmt
+}
+
+// closedStatement is database/sql's error, checked before anything is
+// sent: another request's statement took this one's place in the meantime.
+func closedStatement(err error) bool {
+	return err != nil && err.Error() == "sql: statement is closed"
+}
+
+func (m mysqlQueryer) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if m.stmt != nil {
+		if rows, err := m.stmt.QueryContext(ctx, args...); !closedStatement(err) {
+			return rows, err
+		}
+	}
+	return m.q.QueryContext(ctx, query, args...)
+}
+
+func (m mysqlQueryer) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if m.stmt != nil {
+		if res, err := m.stmt.ExecContext(ctx, args...); !closedStatement(err) {
+			return res, err
+		}
+	}
+	return m.q.ExecContext(ctx, query, args...)
+}
 
 func (t *mysqlTx) query(ctx context.Context, query string, params []any, limit int) ([]Row, error) {
-	return mysqlQuery(ctx, t.tx, query, params, limit)
+	return mysqlQuery(ctx, t.queryer(ctx, query, params), query, params, limit)
 }
 
 func (t *mysqlTx) run(ctx context.Context, query string, params []any) (Result, error) {
-	return mysqlRun(ctx, t.tx, query, params)
+	return mysqlRun(ctx, t.queryer(ctx, query, params), query, params)
 }
 
 func (t *mysqlTx) commit(context.Context) error {
@@ -160,7 +296,7 @@ func mysqlError(err error, query string) error {
 	if errors.As(err, &e) {
 		return err
 	}
-	return &Error{Message: err.Error(), SQL: query}
+	return &Error{Message: err.Error(), SQL: query, lost: isConnectionError(err)}
 }
 
 // mysqlParams: ISO UTC times as DATETIME text (toMysqlDateTime).

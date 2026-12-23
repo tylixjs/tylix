@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execSync } from 'node:child_process'
+import { crateVersions, setCrateVersion } from './crate-version.mjs'
 
 const VERSION = process.argv[2]
 const MODE = process.argv[3] // bump | dry | publish
@@ -85,7 +86,8 @@ if (MODE === 'bump') {
     fs.writeFileSync(p.file, JSON.stringify(p.json, null, 2) + '\n')
   }
   rewritePins()
-  console.log(`bumped ${names.size} packages to ${VERSION}`)
+  setCrateVersion(VERSION)
+  console.log(`bumped ${names.size} packages and the Rust crates to ${VERSION}`)
   process.exit(0)
 }
 
@@ -111,9 +113,31 @@ for (const { file, block } of findPinFiles()) {
     }
   }
 }
+for (const [where, version] of crateVersions()) {
+  if (version !== VERSION) problems.push(`${where} is ${version}, expected ${VERSION}`)
+}
 if (problems.length) {
   console.error('Not ready to release. Run the bump step first:\n  ' + problems.join('\n  '))
   process.exit(1)
+}
+
+// create-tylix X.Y.Z gives a new Rust app the crates at the tag vX.Y.Z, so
+// the tag has to be on GitHub before the packages are on npm.
+const TAG = `v${VERSION}`
+const tagged = (() => {
+  try {
+    return execSync(`git ls-remote --tags origin refs/tags/${TAG}`, { stdio: 'pipe' }).toString().trim() !== ''
+  } catch {
+    return false
+  }
+})()
+if (!tagged) {
+  const message = `The tag ${TAG} is not on origin: apps made with --backend rust depend on it.\n  git tag ${TAG} && git push origin ${TAG}`
+  if (MODE === 'publish') {
+    console.error(message)
+    process.exit(1)
+  }
+  console.warn(`WARNING: ${message}`)
 }
 
 // ------------------------------------------------------------ publish order

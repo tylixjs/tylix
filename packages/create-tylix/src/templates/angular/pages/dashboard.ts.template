@@ -2,6 +2,7 @@ import { Component } from '@angular/core'
 import { IconMail, IconServer, IconShieldCheck } from 'tylix-icons/angular'
 import { injectAuth, injectHydrated } from '@tylix/angular/core'
 import { PasskeyList } from '../components/passkey-list'
+import { TwoFactor } from '../components/two-factor'
 // @if posts
 import { inject, signal } from '@angular/core'
 import { FormsModule } from '@angular/forms'
@@ -18,11 +19,11 @@ const cardClass = 'tx-panel p-5'
 @Component({
   selector: 'app-dashboard',
   // @if posts
-  imports: [FormsModule, IconMail, IconServer, IconShieldCheck, PageLoading, PasskeyList],
+  imports: [FormsModule, IconMail, IconServer, IconShieldCheck, PageLoading, PasskeyList, TwoFactor],
   providers: [MyPostsStore],
   // @endif
   // @if !posts
-  imports: [IconMail, IconServer, IconShieldCheck, PasskeyList],
+  imports: [IconMail, IconServer, IconShieldCheck, PasskeyList, TwoFactor],
   // @endif
   template: `
     <div class="max-w-6xl mx-auto px-6 py-12">
@@ -48,6 +49,7 @@ const cardClass = 'tx-panel p-5'
       </div>
 
       <app-passkey-list />
+      <app-two-factor />
       <!-- @if posts -->
 
       <section>

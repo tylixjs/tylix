@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
-use axum::middleware::{Next, from_fn_with_state};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use futures_util::{FutureExt, StreamExt};
 use serde_json::{Map, Value, json};
+use subtle::ConstantTimeEq;
 use tylix_core::{AppConfig, Env, describe_status};
 use tylix_pages::{Assets, Bundle, Pack, Props};
 
@@ -26,6 +27,9 @@ use crate::connections::{self, Timeouts};
 use crate::error::{Failure, failure_response};
 use crate::frontend::{Frontend, serialize_for_script};
 use crate::maintenance::{MAINTENANCE_FILE, Maintenance};
+use tylix_core::trace;
+
+use crate::metrics::{HttpMetrics, MatchedRoute, note_route, set_gauges};
 use crate::page_cache::{self, PageCacheFn, PageCompute, cache_name, cached_page, may_cache, visitor_locale, watched};
 use crate::render::{LoadFuture, PagePart, RenderOptions, RenderOutcome, RenderPool};
 use crate::request::{RequestInfo, request_host, request_info};
@@ -52,6 +56,7 @@ pub type DocumentFn =
 
 type CheckFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 type Check = Arc<dyn Fn() -> CheckFuture + Send + Sync>;
+type MetricsSource = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 type CounterFuture = Pin<Box<dyn Future<Output = Result<i64, String>> + Send>>;
 /// A counter every worker and server shares (the app's store): adds 1 to
 /// `key`, which expires after `ttl_ms`, and returns the new count.
@@ -67,6 +72,8 @@ pub(crate) struct Inner {
     // .tylix/config.json, and the requests counted against them.
     pub(crate) rules: tylix_router::RouteRules,
     rule_counts: RuleCounts,
+    // The routes that read their multipart bodies themselves.
+    pub(crate) multipart_routes: std::collections::HashSet<(axum::http::Method, String)>,
     // Set when the store is shared: rules count through it instead.
     rule_counter: Option<SharedCounter>,
     // The app's cache, for rendered pages (crate::page_cache).
@@ -91,6 +98,10 @@ pub(crate) struct Inner {
     started: Instant,
     maintenance: Maintenance,
     load: Load,
+    // METRICS=true: what requests are counted in, and what sets the gauges
+    // that others keep (App::metrics_source).
+    metrics: Option<HttpMetrics>,
+    metrics_sources: Vec<MetricsSource>,
 }
 
 /// How long a client is asked to wait when the server is overloaded.
@@ -142,13 +153,21 @@ struct Streamed;
 struct LogOnEnd {
     shared: Shared,
     info: RequestInfo,
+    route: Option<MatchedRoute>,
+    span: trace::Span,
     status: StatusCode,
     started: Instant,
 }
 
 impl Drop for LogOnEnd {
     fn drop(&mut self) {
-        self.shared.log_request(&self.info, self.status, self.started.elapsed());
+        self.shared.finished(
+            &self.info,
+            self.route.as_ref(),
+            &self.span,
+            self.status,
+            self.started.elapsed(),
+        );
     }
 }
 
@@ -185,6 +204,7 @@ pub struct App {
     router: Router,
     pages: Option<Bundle>,
     assets: Assets,
+    metrics_sources: Vec<MetricsSource>,
     checks: Vec<(String, Check)>,
     rule_counter: Option<SharedCounter>,
     page_cache: Option<PageCacheFn>,
@@ -383,7 +403,7 @@ impl Inner {
         // Its own task: the render goes on while the top is being sent.
         let rendering = tokio::spawn({
             let (renderer, url, document) = (renderer.clone(), info.url.clone(), document.clone());
-            async move {
+            trace::carry(async move {
                 renderer
                     .render_page(
                         &url,
@@ -394,7 +414,7 @@ impl Inner {
                         Some(part_tx),
                     )
                     .await
-            }
+            })
         });
         let (request_id, path) = (info.id.clone(), info.path.clone());
         // What follows the top: the rendered rest, or the plain document
@@ -947,12 +967,12 @@ impl Inner {
 
     // /metrics (METRICS=true): Prometheus text, for loopback clients or
     // with METRICS_TOKEN as a bearer token, as Node answers it.
-    fn metrics(&self, info: &RequestInfo, headers: &HeaderMap) -> Response {
+    async fn metrics(&self, info: &RequestInfo, headers: &HeaderMap) -> Response {
         let allowed = match &self.config.metrics_token {
             Some(token) => headers
                 .get(header::AUTHORIZATION)
                 .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v == format!("Bearer {token}")),
+                .is_some_and(|v| v.as_bytes().ct_eq(format!("Bearer {token}").as_bytes()).into()),
             None => info
                 .ip
                 .parse::<std::net::IpAddr>()
@@ -966,7 +986,19 @@ impl Inner {
             };
             return json_response(StatusCode::FORBIDDEN, json!({ "error": error }));
         }
-        let body = self.renderer.as_ref().map(|r| r.metrics()).unwrap_or_default();
+        futures_util::future::join_all(self.metrics_sources.iter().map(|source| async move {
+            let _ = tokio::time::timeout(Duration::from_secs(2), source()).await;
+        }))
+        .await;
+        set_gauges(
+            self.started.elapsed(),
+            self.load.in_flight.load(Ordering::Relaxed),
+            self.load.shed.load(Ordering::Relaxed),
+        );
+        let mut body = tylix_core::metrics::DEFAULT.render();
+        if let Some(renderer) = &self.renderer {
+            body += &renderer.metrics();
+        }
         let mut res = html_response(
             StatusCode::OK,
             "text/plain; version=0.0.4; charset=utf-8",
@@ -1073,7 +1105,7 @@ impl Inner {
                 return self.ready().await;
             }
             if info.path == "/metrics" && self.config.metrics {
-                return self.metrics(info, headers);
+                return self.metrics(info, headers).await;
             }
             if let Some(res) = self
                 .static_files
@@ -1197,6 +1229,30 @@ impl Inner {
         res
     }
 
+    // Metrics and the access log, once a request is answered.
+    fn finished(
+        &self,
+        info: &RequestInfo,
+        route: Option<&MatchedRoute>,
+        span: &trace::Span,
+        status: StatusCode,
+        elapsed: Duration,
+    ) {
+        if let Some(route) = route.and_then(MatchedRoute::get) {
+            span.set_name(format!("{} {route}", info.method));
+            span.set("http.route", route);
+        }
+        span.set("http.response.status_code", status.as_u16());
+        if status.is_server_error() {
+            span.fail(format_args!("HTTP {}", status.as_u16()));
+        }
+        span.end();
+        if let Some(metrics) = &self.metrics {
+            metrics.record(&info.method, route, status, elapsed);
+        }
+        self.log_request(info, status, elapsed);
+    }
+
     fn log_request(&self, info: &RequestInfo, status: StatusCode, elapsed: Duration) {
         let ms = elapsed.as_millis() as u64;
         if self.config.slow_request_ms > 0 && ms > self.config.slow_request_ms {
@@ -1217,11 +1273,38 @@ impl Inner {
     }
 }
 
-async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) -> Response {
+// The request as a span, part of the caller's trace when it sent a
+// `traceparent`; `finished` adds how it ended.
+async fn pipeline(State(shared): State<Shared>, req: Request, next: Next) -> Response {
     let started = Instant::now();
-    let req_version = req.version();
     let info = request_info(&req, shared.config.trust_proxy);
+    let span = if !trace::enabled() || matches!(info.path.as_str(), "/health" | "/ready" | "/metrics") {
+        trace::Span::default()
+    } else {
+        let parent = req.headers().get("traceparent").and_then(|v| v.to_str().ok());
+        let span = trace::Span::start_as(trace::Kind::Server, parent, info.method.to_string());
+        span.set("http.request.method", info.method.as_str());
+        span.set("url.path", info.path.as_str());
+        span.set("tylix.request_id", info.id.as_str());
+        span
+    };
+    span.clone().scope(answer(shared, req, next, info, started, span)).await
+}
+
+async fn answer(
+    shared: Shared,
+    mut req: Request,
+    next: Next,
+    info: RequestInfo,
+    started: Instant,
+    span: trace::Span,
+) -> Response {
+    let req_version = req.version();
     req.extensions_mut().insert(info.clone());
+    let route = (shared.metrics.is_some() || trace::enabled()).then(MatchedRoute::default);
+    if let Some(route) = &route {
+        req.extensions_mut().insert(route.clone());
+    }
     let request_headers = req.headers().clone();
     let counted = {
         shared.load.in_flight.fetch_add(1, Ordering::Relaxed);
@@ -1268,6 +1351,8 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
             )),
         }
     };
+    // The answer is made anew below; a body still on the wire stays unread.
+    let closes = res.headers().get(header::CONNECTION).cloned();
     if let Some(failure) = res.extensions_mut().remove::<Failure>() {
         // A hosted frontend shows errors on browser navigations with its
         // own error page (its document with the error embedded).
@@ -1302,6 +1387,9 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
             Some(res) => res,
             None => shared.render_failure(&info, failure),
         };
+        if let Some(closes) = closes {
+            res.headers_mut().insert(header::CONNECTION, closes);
+        }
     }
     shared.apply_security_headers(&info, res.headers_mut());
     if shared.load.draining.load(Ordering::Relaxed) && req_version == axum::http::Version::HTTP_11 {
@@ -1328,6 +1416,8 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
         let guard = LogOnEnd {
             shared: shared.clone(),
             info,
+            route,
+            span,
             status: parts.status,
             started,
         };
@@ -1337,7 +1427,7 @@ async fn pipeline(State(shared): State<Shared>, mut req: Request, next: Next) ->
         });
         return Response::from_parts(parts, Body::from_stream(body));
     }
-    shared.log_request(&info, res.status(), started.elapsed());
+    shared.finished(&info, route.as_ref(), &span, res.status(), started.elapsed());
     res
 }
 
@@ -1424,7 +1514,18 @@ async fn in_process_get(
         ..info.clone()
     };
     req.extensions_mut().insert(call.clone());
-    let mut res = in_process.router.clone().oneshot(req).await.ok()?;
+    let span = trace::Span::start(format!("GET {}", call.path));
+    span.set("http.request.method", "GET");
+    let route = MatchedRoute::default();
+    if trace::enabled() {
+        req.extensions_mut().insert(route.clone());
+    }
+    let mut res = span.scope(in_process.router.clone().oneshot(req)).await.ok()?;
+    if let Some(route) = route.get() {
+        span.set_name(format!("GET {route}"));
+        span.set("http.route", route);
+    }
+    span.end();
     if let Some(failure) = res.extensions_mut().remove::<Failure>() {
         res = Shared(in_process.shared.upgrade()?).render_failure(&call, failure);
     }
@@ -1530,6 +1631,10 @@ fn hosted_document(
             // router.strictNotFound: a URL no page has is a 404, whatever
             // the render says.
             let not_found = req.error.is_none() && frontend.not_found(&req.info.path);
+            let links = match req.error {
+                Some(_) => String::new(),
+                None => frontend.links_for(&req.info.path).to_owned(),
+            };
             // The globals block (contract/frontend/README.md, "The globals").
             let mut scripts = vec![frontend.channels_port_global(channels_port_env.as_deref())];
             if let Some(session) = &session {
@@ -1549,7 +1654,7 @@ fn hosted_document(
                     && let Some((rule, cache)) = server.page_cache_for(&req.info, &req.headers)
                 {
                     let (origin, _) = server.page_visitor(&req.headers);
-                    let source = frontend.document(&scripts);
+                    let source = frontend.document(&links, &scripts);
                     let build = manifest.server_build.as_deref().unwrap_or("");
                     let name = cache_name(&req.info.url, &origin, "", &source, build);
                     let (in_process, info) = (in_process.clone(), nobody(&req.info));
@@ -1563,8 +1668,9 @@ fn hosted_document(
                         })
                     });
                     let (renderer, url) = (renderer.clone(), req.info.url.clone());
-                    let (frontend, session, mut scripts) = (
+                    let (frontend, links, session, mut scripts) = (
                         frontend.clone(),
+                        links.clone(),
                         session.clone().unwrap_or(Value::Null),
                         scripts.clone(),
                     );
@@ -1578,7 +1684,7 @@ fn hosted_document(
                             } if !failed.load(Ordering::Relaxed) => {
                                 scripts.push(("SSR", "true".to_string()));
                                 scripts.push(("DATA", data));
-                                String::from_utf8(frontend.rendered_document(&scripts, &html, &head)).ok()
+                                String::from_utf8(frontend.rendered_document(&links, &scripts, &html, &head)).ok()
                             }
                             _ => None,
                         }
@@ -1633,7 +1739,7 @@ fn hosted_document(
                         let mut res = html_response(
                             status,
                             "text/html; charset=utf-8",
-                            frontend.rendered_document(&scripts, &html, &head),
+                            frontend.rendered_document(&links, &scripts, &html, &head),
                         );
                         res.headers_mut()
                             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -1650,7 +1756,7 @@ fn hosted_document(
             } else {
                 StatusCode::OK
             };
-            let mut res = html_response(status, "text/html; charset=utf-8", frontend.document(&scripts));
+            let mut res = html_response(status, "text/html; charset=utf-8", frontend.document(&links, &scripts));
             res.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             Some(res)
@@ -1738,6 +1844,7 @@ impl App {
             pages: None,
             assets: Assets::none(),
             checks: Vec::new(),
+            metrics_sources: Vec::new(),
             rule_counter: None,
             page_cache: None,
             document: None,
@@ -1870,6 +1977,20 @@ impl App {
     {
         let check: Check = Arc::new(move || Box::pin(check()) as CheckFuture);
         self.checks.push((name.to_string(), check));
+        self
+    }
+
+    /// Runs before `/metrics` is answered, to set gauges
+    /// ([`tylix_core::metrics`]) that are read rather than kept, such as a
+    /// queue's length. Given 2 s.
+    pub fn metrics_source<F, Fut>(mut self, source: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.metrics_sources.push(Arc::new(move || {
+            Box::pin(source()) as Pin<Box<dyn Future<Output = ()> + Send>>
+        }));
         self
     }
 
@@ -2038,9 +2159,12 @@ impl App {
         let csp_headers = crate::csp::csp_headers(&self.config, &page_hashes, csp_ready);
         let shared = Shared(Arc::new(Inner {
             csp_headers,
+            metrics: self.config.metrics.then(HttpMetrics::new),
+            metrics_sources: self.metrics_sources,
             config: self.config,
             rules,
             rule_counts: RuleCounts::default(),
+            multipart_routes: self.router.multipart.into_iter().collect(),
             rule_counter: self.rule_counter,
             page_cache: self.page_cache,
             pages: self.pages,
@@ -2074,12 +2198,14 @@ impl App {
                 }
             }
         };
-        let mut router = self
+        let mut routes = self
             .router
             .inner
-            .route_layer(from_fn_with_state(shared.clone(), read_body))
-            .fallback(fallback.clone())
-            .method_not_allowed_fallback(fallback);
+            .route_layer(from_fn_with_state(shared.clone(), read_body));
+        if shared.metrics.is_some() || trace::enabled() {
+            routes = routes.route_layer(from_fn(note_route));
+        }
+        let mut router = routes.fallback(fallback.clone()).method_not_allowed_fallback(fallback);
         for layer in self.layers {
             router = layer(router);
         }

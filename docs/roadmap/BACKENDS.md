@@ -164,18 +164,16 @@ are §3.
 | Forgot / reset password (+ mail) | ✓ | ✓ | ✓ G2 (ahead of G4) | J4 |
 | OAuth Google, GitHub (PKCE, state; a flow started on one backend finishes on another) | ✓ | ✓ | ✓ G2 (ahead of G4) | J4 |
 | OAuth Discord, GitLab, Microsoft, custom `oauthProvider` | ✓ (library) | ✗ B1 | ✓ G4 (`App.OAuth(tylix.Discord(), tylix.GitLab(url), tylix.Microsoft(tenant), tylix.OAuthProvider{...})`; Google and GitHub stay the default list) | J4 |
-| 2FA endpoints (enable, confirm, challenge, disable, recovery) | ✗ (primitives only) | ✗ | ✗ | ✗ |
+| 2FA endpoints (status, start, confirm, sign in with a code, new recovery codes, disable) | ✓ 2026-12-23 | ✓ 2026-12-23 | ✓ 2026-12-23 | J4 |
 | Same-origin write check, `safeRedirectPath` for `?next=` | ✓ | ✓ | ✓ G1 (write check), ✓ G2 (`safeRedirectPath`) | J1 |
 | Cookies: names, paths, HttpOnly, SameSite=Lax, Secure in production | ✓ | ✓ | ✓ G2 | J2 |
 | Auth mail views (`resources/mail` verify, reset) | ✓ | ✓ | ✓ G2 | J5 |
 | Welcome job after register | ✓ | ✓ | ✓ G2 (dispatch), G5 (worker) | J5 |
 
-**2FA is missing everywhere**, Node included: `@tylix/auth` has the
-primitives, but the generated `AuthController` has no 2FA routes. Per the
-contract-first rule, it lands in Node first with a contract module
-(`auth.mfa`), then Rust (B1), then Go and Java (G4/J4). The deployer has
-its own step-up code; extract that into the framework rather than writing
-a second version.
+**2FA** is in `contract/auth` for Node, Rust and Go, sign-ins that start on
+one backend and finish on another included. Java follows the same cases
+(J4). The deployer still has its own step-up code; it can move to the
+framework's.
 
 ### 2.3 `make:auth` and the auth pages
 
@@ -316,7 +314,7 @@ backend) is in RFC 0002, "Commands". In short:
 | `check` reports backend compile errors | ✓ B1 (2026-12-09: `cargo check --all-targets`, errors with file and line, `--no-backend` skips it) | ✓ G6 (`go vet`, `--no-backend` skips it) | `javac` (J3) |
 | `list:features` | ✓ routes from `describe`, grouped by resource (B0, 2026-12-08) | B0 | B0 |
 | Refused with a hint | `make:controller/validator/model/observer/trait`, `field:add/remove`, `remove:feature` | ✓ refused | refused | refused |
-| New | `tylix test` (§5.10), `tylix api:docs` (§5.3); not `tylix render:serve`: F3's render worker runs over stdio like D1's, started by the binary | | | |
+| New | `tylix test` (§5.10), `tylix api:docs` (§5.3) (✓ 2026-12-23); not `tylix render:serve`: F3's render worker runs over stdio like D1's, started by the binary | | | |
 
 ---
 
@@ -344,12 +342,12 @@ backend) is in RFC 0002, "Commands". In short:
 | Graceful shutdown (finish open requests) | ✓ | ✓ | ✓ G1 | J1 |
 | `--workers` (cluster) | ✓ | n/a (multi-threaded) | n/a | n/a |
 | Keep-alive outlasting the load balancer | ✓ | ✓ | ✓ G1 | J1 |
-| Uploads (multipart) | ✗ | ✗ | ✗ | ✗ |
+| Uploads (multipart), storage (local, S3) | ✓ 2026-12-23 | ✓ 2026-12-23 | ✓ 2026-12-23 | J1 |
 | Feature discovery (`app/Features`, route files) | ✓ | n/a (routes are code) | n/a | n/a (annotation processor) |
 
-Route groups and uploads are missing in Node too. They land Node-first
-with contract cases, then on each backend (proposed in ROADMAP Phase 3
-and Phase 5 "File storage").
+Route groups are missing in Node too. They land Node-first with contract
+cases, then on each backend (proposed in ROADMAP Phase 3). Uploads are
+specified in `contract/http/uploads.md`.
 
 ### 5.2 Validation (`@tylix/shared/validation`)
 
@@ -383,7 +381,7 @@ tags, answering alike.
 |---|---|---|---|---|
 | Typed client `app/types/api.d.ts` (`.tyx`) | ✓ | ✓ (`TYLIX_DESCRIBE`) | ✓ G3 (handler return types, `PostJSON`/`PutJSON`/`PatchJSON` bodies) | J3 |
 | Typed client `app/views/api.generated.ts` (hosted frontends) | ✓ | ✓ F2 (2026-12-09: `tylix build` and `routes:types` from `describe`) | ✓ F2 (same) | F1 |
-| OpenAPI 3.1 document (`tylix api:docs`) | ✗ ROADMAP Phase 3 | from `describe` | from `describe` | from `describe` |
+| OpenAPI 3.1 document (`tylix api:docs`) | ✓ 2026-12-23 | ✓ (from `describe`) | ✓ (from `describe`) | from `describe` |
 
 One generator from the `describe` JSON produces OpenAPI for every
 backend, so it never needs a per-language implementation.
@@ -407,7 +405,7 @@ backend, so it never needs a per-language implementation.
 | Transactions, explicit (`transaction(fn)`: commit, rollback on throw) | ✓ | per-request only ✗ B1 | ✓ G4 (`c.Transaction`, `db.Transaction`; a nested call joins the outer one) | J4 |
 | Nested transactions (savepoints) | ✗ | ✗ | ✗ | ✗ |
 | Observers (`observe`), traits | ✓ | n/a (writes from Rust don't fire Node observers; documented) | n/a | n/a |
-| Query instrumentation (slow-query log, query count) | ✓ | ✗ B1 | ✓ G4 (`SLOW_QUERY_MS`, `DB.OnQuery`) | J4 |
+| Query instrumentation (slow-query log, query count) | ✓ | ✓ 2026-12-23 | ✓ G4 (`SLOW_QUERY_MS`, `DB.OnQuery`) | J4 |
 | `ensureDatabaseExists` | ✓ (CLI) | via CLI | via CLI | via CLI |
 | Migrations, schema builder | ✓ (Node runs them for every backend) | same | same | same |
 | Models generated from the schema DSL | Phase 2 | S1 | S1 | S1 |
@@ -468,10 +466,10 @@ didn't.
 | Request ids | ✓ | ✓ | ✓ G1 | J1 |
 | Log channels, levels, `storage/logs` files and line format | ✓ | stdout only ✗ B1 | levels, stdout only ✗ G1 (with B1) | J1 |
 | Access log | ✓ | ✓ | ✓ G1 | J1 |
-| `/metrics` (Prometheus text, `METRICS=true`) and custom metrics API | ✓ | SSR metrics only (F3); HTTP, database and custom ✗ B1 | SSR metrics only (F3); the rest ✗ G1 (with B1) | J1 |
+| `/metrics` (Prometheus text, `METRICS=true`) and custom metrics API | ✓ | ✓ 2026-12-23 (`tylix::core::metrics`) | ✓ 2026-12-23 (`go.tylix.dev/metrics`) | J1 |
 | Debug page and payload (`APP_DEBUG`) | ✓ | message only ✗ B1 | message only ✗ G1 (with B1) | J1 |
 | Compile errors in the dev overlay | n/a | ✓ | ✓ G3 (`go build` output) | J3 (`javac` output) |
-| OpenTelemetry tracing | ✗ ROADMAP | ✗ | ✗ | ✗ |
+| OpenTelemetry tracing | ✓ 2026-12-23 | ✓ 2026-12-23 | ✓ 2026-12-23 | ✗ |
 
 ### 5.9 Pages, PWA, frontends
 
@@ -535,8 +533,8 @@ are any. Rust and Go starters have `tylix test` as `package.json`'s
 
 | Item | Node | Rust | Go | Java |
 |---|---|---|---|---|
-| Registry | npm | crates.io (today: git dependency) ✗ P7 | Go modules: `go.tylix.dev`, tags `go/vX.Y.Z` | Maven Central `dev.tylix:*` (needs the `tylix.dev` domain verified with Sonatype) |
-| Lockstep version with the CLI | ✓ | ✗ P7 (git dependency) | G6 | J6 |
+| Registry | npm | git tag `vX.Y.Z` (3.3); `cargo package --workspace` passes, crates.io itself ✗ P7 | Go modules: `go.tylix.dev`, tags `go/vX.Y.Z` | Maven Central `dev.tylix:*` (needs the `tylix.dev` domain verified with Sonatype) |
+| Lockstep version with the CLI | ✓ | ✓ 3.3 (`release.mjs bump` sets both, `tylix doctor` compares) | G6 | J6 |
 | Audit in CI | `npm audit` | `cargo audit`, `cargo deny`: not in CI yet ✗ B1 (found 2026-12-08) | `govulncheck` | OWASP dependency-check |
 | Lint / format | eslint, prettier | clippy, rustfmt | `go vet`, staticcheck, gofmt | Error Prone, google-java-format |
 | SBOM, signed artifacts | ROADMAP Phase 7 | same | same | same |

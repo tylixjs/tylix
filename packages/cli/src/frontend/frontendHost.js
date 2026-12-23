@@ -25,10 +25,11 @@ function withDevtoolsHook(html) {
   const at = html.indexOf('<head>')
   return devtoolsHookTag && at !== -1 ? html.slice(0, at + 6) + devtoolsHookTag + html.slice(at + 6) : html
 }
+import { pageLinks } from './pageLinks.js'
 import { assembleDocument, documentScriptHashes, frontendSettings, readFrontendManifest, shellPositions, SSR_OUTLET, writeFrontendManifest } from './manifest.js'
 import { channelsPortGlobal, httpErrorGlobal, serverRenderGlobals, sessionGlobal } from './session.js'
 import { errorDocumentUrl, runServerRender } from './serverRender.js'
-import { createHostedRouter, hostedRouting, usesTylixRouter } from './hostedPages.js'
+import { createHostedRouter, hostedRouting, nestedLayouts, usesTylixRouter } from './hostedPages.js'
 import { writeRouterTypes } from './routerTypes.js'
 import { resolveRedirects } from '../server/pageRoutes.js'
 import { cachedPage, pageCacheFor, pageCacheHeaders, pageCacheName, watchedLoads } from '../server/pageCache.js'
@@ -105,7 +106,7 @@ function ssrEnabled(config, adapter) {
 // passed to the render and put in the page, so the app shows its error
 // page; the response status is the error's, whatever the render says.
 // `loadingScreen` is the loading screen's markup, or null for none.
-async function renderDocument(shell, positions, { render, url, session, load, onRenderError, fallback = '', channelsPort, extraHead = '', loadingScreen = null, error = null, notFound = false }) {
+async function renderDocument(shell, positions, { render, url, session, load, onRenderError, fallback = '', channelsPort, extraHead = '', loadingScreen = null, links = '', error = null, notFound = false }) {
   let outlet = fallback
   let renderHead = ''
   let data = null
@@ -133,6 +134,7 @@ async function renderDocument(shell, positions, { render, url, session, load, on
   if (rendered) globals.push(...serverRenderGlobals(data))
   const html = assembleDocument(shell, positions, {
     outlet,
+    links,
     renderHead,
     // PWA tags and such, from the server.
     extraHead,
@@ -555,13 +557,14 @@ async function createProductionHost(baseDir, { config, adapter, extraHead = '' }
       return true
     },
     async serveHtml(req, res, { session = null, load, anonymousLoad = null, notFound = false } = {}) {
+      const links = (await routing).links(String(req.url).split('?')[0])
       // The page cache: only a page the server rendered, for a visitor who
       // isn't signed in.
       const rule = render && !notFound && !session?.user && anonymousLoad ? pageCacheFor(req) : null
       if (rule) {
         const host = req.headers?.host
         const url = req.url
-        const plain = await renderDocument(shell, positions, { ...options, render: null, url, session })
+        const plain = await renderDocument(shell, positions, { ...options, links, render: null, url, session })
         const name = pageCacheName({
           url,
           origin: host ? `${req.secure ? 'https' : 'http'}://${host}` : 'http://localhost',
@@ -570,7 +573,7 @@ async function createProductionHost(baseDir, { config, adapter, extraHead = '' }
         })
         const loads = watchedLoads(anonymousLoad)
         const kept = await cachedPage(rule, name, async () => {
-          const result = await renderDocument(shell, positions, { ...options, url, session, load: loads.load })
+          const result = await renderDocument(shell, positions, { ...options, links, url, session, load: loads.load })
           return result.rendered && result.status === 200 && loads.complete() ? String(result.html) : null
         })
         if (kept) {
@@ -581,7 +584,7 @@ async function createProductionHost(baseDir, { config, adapter, extraHead = '' }
           return
         }
       }
-      sendDocument(res, await renderDocument(shell, positions, { ...options, url: req.url, session, load, notFound }))
+      sendDocument(res, await renderDocument(shell, positions, { ...options, links, url: req.url, session, load, notFound }))
     },
     routing: () => routing,
     async renderErrorDocument(req, { error, session = null, load } = {}) {
@@ -653,12 +656,22 @@ export async function buildFrontend(baseDir, { driver, config, extraHead = '' })
   if (errors.length) throw new Error(`The frontend's routes have mistakes:\n  ${errors.map((p) => p.message).join('\n  ')}`)
   const pageTypes = await writeRouterTypes(baseDir, config)
   if (pageTypes.changed.length) console.log(`✔ Page types updated: ${pageTypes.changed.join(', ')}`)
+  const output = [client].flat().flatMap((built) => built.output ?? [])
+  if (routing.table) {
+    const pagesDir = path.join(resolveViewsDir(baseDir), 'pages')
+    const { layouts } = routing.table
+    const linksOf = pageLinks(output, { pagesDir, base: viteConfig.base, layouts, nested: await nestedLayouts(pagesDir, layouts) })
+    routing.pages = routing.table.pages.map((page) => {
+      const links = linksOf(page.file)
+      return { id: page.id, path: page.path, ...(links ? { links } : {}) }
+    })
+  }
   // What every backend serves the document from (contract/frontend).
   const manifest = await writeFrontendManifest(baseDir, {
     clientDir: outDir,
     serverDir: serverOutDir,
     settings: { ...frontendSettings(baseDir, config, adapter, { extraHead }), ...routing },
   })
-  const pageSizes = hostedPageSizes([client].flat().flatMap((built) => built.output ?? []), baseDir)
+  const pageSizes = hostedPageSizes(output, baseDir)
   return { outDir, serverOutDir, manifest, pageSizes, label: adapter.label ?? driver }
 }

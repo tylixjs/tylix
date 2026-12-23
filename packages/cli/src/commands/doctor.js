@@ -350,6 +350,13 @@ export async function doctor() {
       if (!present) throw new Error(`backend is "${compiled.name}" but ${manifest} is missing`)
       return `${manifest} (${compiled.label} backend)`
     })
+    if (present && compiled.versionProblem) {
+      await check(`${compiled.label} library`, async () => {
+        const { version } = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf-8'))
+        const problem = await compiled.versionProblem(baseDir, version)
+        return problem ? warn(problem) : `matches @tylix/cli ${version}`
+      })
+    }
     // Doctor doesn't compile: it asks the binary last built, which
     // "tylix dev" (debug) or "tylix build" (release) made.
     if (present) {

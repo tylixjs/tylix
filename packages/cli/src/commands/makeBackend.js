@@ -103,30 +103,40 @@ export const down = async (schema${ts ? ': Schema' : ''}) => {
 // Jobs tables made before 2.0 have no available_at column, so retries
 // can't wait between attempts. This writes the migration that adds it.
 export async function makeQueueRetries() {
+  await addJobsColumn('available_at', 'datetime', 'When a queued job may run next: dispatch(..., { delay }) and retry backoff.')
+}
+
+// make:queue-tracing: the column that ties a job to the request that queued
+// it, for apps that send traces (OTEL_EXPORTER_OTLP_ENDPOINT).
+export async function makeQueueTracing() {
+  await addJobsColumn('traceparent', 'string', 'The trace of the request that queued a job.')
+}
+
+async function addJobsColumn(column, type, comment) {
   const { baseDir, ts, ext } = await project()
   const dir = path.join(baseDir, 'database', 'migrations')
   const existing = await fs.readdir(dir).catch(() => [])
-  if (existing.some((f) => /_add_available_at_to_jobs_table\./.test(f))) {
-    console.log('✔ The available_at migration already exists. Run "tylix migrate".')
+  if (existing.some((f) => f.includes(`_add_${column}_to_jobs_table.`))) {
+    console.log(`✔ The ${column} migration already exists. Run "tylix migrate".`)
     return
   }
   // UTC, like every other generated migration, so they sort in order.
   const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)
-  const file = path.join(dir, `${stamp}_add_available_at_to_jobs_table.${ext}`)
+  const file = path.join(dir, `${stamp}_add_${column}_to_jobs_table.${ext}`)
   const types = ts ? "import type { Schema, AlterTableBuilder } from '@tylix/shared'\n\n" : ''
   await writeNew(
     baseDir,
     file,
-    `${types}// When a queued job may run next: dispatch(..., { delay }) and retry backoff.
+    `${types}// ${comment}
 export const up = async (schema${ts ? ': Schema' : ''}) => {
   await schema.alterTable('jobs', (table${ts ? ': AlterTableBuilder' : ''}) => {
-    table.datetime('available_at')
+    table.${type}('${column}')
   })
 }
 
 export const down = async (schema${ts ? ': Schema' : ''}) => {
   await schema.alterTable('jobs', (table${ts ? ': AlterTableBuilder' : ''}) => {
-    table.dropColumn('available_at')
+    table.dropColumn('${column}')
   })
 }
 `,

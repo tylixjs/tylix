@@ -318,6 +318,13 @@ func (a *App) Describe() *ordered.Object {
 		if route.validation != nil && !route.untyped && route.raw == nil {
 			entry.Set("validation", validate.Describe(route.validation))
 		}
+		if route.upload != nil {
+			types := []any{}
+			for _, t := range route.upload.Types {
+				types = append(types, t)
+			}
+			entry.Set("upload", ordered.New("maxBytes", route.upload.MaxBytes, "maxFiles", route.upload.MaxFiles, "types", types))
+		}
 		routes = append(routes, entry)
 	}
 	jobs, chans, seeders, schedule := a.describeLists()

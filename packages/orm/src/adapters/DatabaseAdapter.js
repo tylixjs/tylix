@@ -57,6 +57,12 @@ export class DatabaseAdapter {
     return Number(result?.changes ?? result?.rowCount ?? result?.affectedRows ?? 0)
   }
 
+  // The connections open now, for /metrics: { used, idle, max }, or null
+  // when the driver has one connection (SQLite) or doesn't say.
+  poolStats() {
+    return null
+  }
+
   // Resolves when the database answers; used by /ready.
   async ping() {
     await this.get('SELECT 1')

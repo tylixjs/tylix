@@ -30,12 +30,15 @@ export function toMysqlDateTime(value) {
 }
 
 export class MysqlAdapter extends DatabaseAdapter {
-  constructor({ host, port, user, password, database, ssl, sslCa, allowPublicKeyRetrieval, serverPublicKey, poolMax, readOnly = false } = {}) {
+  constructor({ host, port, user, password, database, ssl, sslCa, allowPublicKeyRetrieval, serverPublicKey, poolMax, readOnly = false, queryTimeoutMs = 0, connectTimeoutMs } = {}) {
     super()
     this.readOnly = Boolean(readOnly)
     this.config = { host, port, user, password, database, ssl, sslCa, allowPublicKeyRetrieval, serverPublicKey }
     // DATABASE_POOL_MAX; 10 as on the Rust and Go servers.
     this.poolMax = poolMax ?? 10
+    this.connectTimeoutMs = connectTimeoutMs
+    // DATABASE_QUERY_TIMEOUT_MS: the server stops a statement that runs longer.
+    this.queryTimeoutMs = queryTimeoutMs
     this.connection = null
   }
 
@@ -53,10 +56,17 @@ export class MysqlAdapter extends DatabaseAdapter {
       ...(await mysqlConnectionOptions(this.config)),
       waitForConnections: true,
       connectionLimit: this.poolMax,
+      ...(this.connectTimeoutMs ? { connectTimeout: this.connectTimeoutMs } : {}),
       queueLimit: 0,
       enableKeepAlive: true,
       keepAliveInitialDelay: 10000,
     })
+    if (this.queryTimeoutMs > 0) {
+      const limit = this.queryTimeoutLimit(Number(this.queryTimeoutMs))
+      this.connection.on('connection', (conn) => {
+        conn.query(`SET SESSION ${limit}`, () => {})
+      })
+    }
     if (this.readOnly) {
       // A connection runs its commands in order, so this comes before
       // anything the app sends on it. One that can't be made read-only is
@@ -79,6 +89,18 @@ export class MysqlAdapter extends DatabaseAdapter {
       throw error
     }
     return this
+  }
+
+  // MySQL has a limit for SELECT only.
+  queryTimeoutLimit(ms) {
+    return `max_execution_time = ${ms}`
+  }
+
+  poolStats() {
+    // mysql2 counts them, but has no public way to ask.
+    const { _allConnections: all, _freeConnections: free } = this.connection?.pool ?? {}
+    if (!all || !free) return null
+    return { used: all.length - free.length, idle: free.length, max: this.poolMax }
   }
 
   async close() {
