@@ -36,6 +36,18 @@ function restore() {
   originals.clear()
 }
 
+// The open tab reloads itself when a file is saved. On a busy machine that
+// can land on top of a navigation and abort it: then go again.
+async function open(url) {
+  try {
+    await page.goto(url)
+  } catch (err) {
+    if (!/ERR_ABORTED|interrupted by another navigation/.test(err.message)) throw err
+    await page.waitForLoadState()
+    await page.goto(url)
+  }
+}
+
 const cli = path.join(appDir, 'node_modules', '@tylix', 'cli', 'src', 'index.js')
 const browser = await launchBrowser()
 const page = await browser.newPage()
@@ -60,10 +72,12 @@ try {
 
   await report.step('component compile error names the component file:line:col', async () => {
     edit('app/pages/components/Hero.tyx', '{{#if loggedIn}}', '{{#if loggedIn and }}')
-    await sleep(300)
-    await page.goto(`${base}/`)
-    const text = await page.textContent('body')
-    if (!/app\/pages\/components\/Hero\.tyx:\d+:\d+/.test(text)) throw new Error(text.slice(0, 400))
+    await open(`${base}/`)
+    // Opened before the server saw the change, the page reloads itself
+    // into the error.
+    await waitFor(async () => /app\/pages\/components\/Hero\.tyx:\d+:\d+/.test(await page.textContent('body')), {
+      what: 'the compile error of Hero.tyx',
+    })
     if ((await page.locator('mark.frame-hit').count()) !== 1) throw new Error('no underlined span')
     if (!(await page.locator('a[href^="vscode://file/"]').count())) throw new Error('no editor link')
   })
@@ -78,15 +92,17 @@ try {
 
   await report.step('a page script error is placed on its line', async () => {
     edit('app/pages/posts/Index.tyx', '    const q = this.query.trim().toLowerCase()', '    const q = = this.query')
-    await sleep(300)
-    await page.goto(`${base}/posts`)
-    const text = await page.textContent('body')
-    const pos = /app\/pages\/posts\/Index\.tyx:(\d+):(\d+)/.exec(text)
-    if (!pos) throw new Error(text.slice(0, 400))
-    const lines = originals.get(path.join(appDir, 'app/pages/posts/Index.tyx')).split('\n')
-    const expected = lines.findIndex((l) => l.includes('const q = this.query')) + 1
-    if (Number(pos[1]) !== expected) throw new Error(`line ${pos[1]}, expected ${expected}`)
-    restore()
+    try {
+      await open(`${base}/posts`)
+      const pos = await waitFor(async () => /app\/pages\/posts\/Index\.tyx:(\d+):(\d+)/.exec(await page.textContent('body')), {
+        what: 'the compile error of posts/Index.tyx',
+      })
+      const lines = originals.get(path.join(appDir, 'app/pages/posts/Index.tyx')).split('\n')
+      const expected = lines.findIndex((l) => l.includes('const q = this.query')) + 1
+      if (Number(pos[1]) !== expected) throw new Error(`line ${pos[1]}, expected ${expected}`)
+    } finally {
+      restore()
+    }
   })
 
   await report.step('runtime errors show the overlay', async () => {
