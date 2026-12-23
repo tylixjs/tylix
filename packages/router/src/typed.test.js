@@ -120,7 +120,8 @@ test('React: hydration keeps what was typed, in the fields and in the state', as
     const router = createRouter({ pages: table() })
     await router.ready()
     root = hydrateRoot(env.window.document.getElementById('root'), app(router))
-    await wait(80)
+    // React hydrates when it gets to it: up to half a second on a busy machine.
+    for (const start = Date.now(); !(state.email && state.terms) && Date.now() - start < 5000; ) await wait(10)
     assert.deepEqual(state, { email: 'ada@example.com', terms: true })
     assert.equal(env.window.document.getElementById('email').value, 'ada@example.com')
     assert.equal(env.window.document.getElementById('terms').checked, true)

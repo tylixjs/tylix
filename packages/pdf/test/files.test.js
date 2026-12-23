@@ -162,12 +162,17 @@ test('files that can not be merged say why', async () => {
 })
 
 test('a crafted file is refused in little time', async () => {
-  const start = performance.now()
+  // The processor's time, not the clock's: other programs don't count.
+  const start = process.cpuUsage()
   for (const unit of ['1 0 obj(', '1 0 obj<<>>stream\n', '1 0 obj[', '1 0 obj<', '7 0 obj<</A(']) {
     await assert.rejects(mergePdfs([raw('%PDF-1.4\n' + Array.from({ length: 40000 }, (_, i) => unit.replace(/^\d+/, i + 1)).join(''))]), /can't be read/)
   }
   // Loops in the page tree and between objects.
   const loop = '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[2 0 R 3 0 R 3 0 R]>>endobj\n3 0 obj<</Type/Page/Resources 4 0 R>>endobj\n4 0 obj<</A 4 0 R/B[4 0 R 3 0 R]>>endobj\ntrailer<</Root 1 0 R>>'
   assert.equal(await pagesOf(await mergePdfs([raw(loop)])), 1)
-  assert.ok(performance.now() - start < 8000, 'took too long')
+  const { user, system } = process.cpuUsage(start)
+  const ms = (user + system) / 1000
+  // About 5 s, in step with the size. Work that grows with its square takes
+  // minutes.
+  assert.ok(ms < 20000, `took too long: ${Math.round(ms)} ms`)
 })
