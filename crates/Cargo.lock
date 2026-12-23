@@ -2929,7 +2929,7 @@ dependencies = [
 
 [[package]]
 name = "tylix"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2962,7 +2962,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-auth"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2981,7 +2981,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-core"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "getrandom 0.3.4",
  "serde_json",
@@ -2990,7 +2990,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-db"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -3005,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-http"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3033,7 +3033,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-macros"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3042,7 +3042,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-mail"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -3062,7 +3062,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-pages"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3072,7 +3072,7 @@ dependencies = [
 
 [[package]]
 name = "tylix-router"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "serde_json",
 ]

@@ -2,7 +2,7 @@
 
 All Tylix packages share one version number and are released together.
 
-## Unreleased
+## 3.3.0
 
 ### Upgrading
 - **A block that is never closed is now an error.** The compiler let the
@@ -195,6 +195,8 @@ All Tylix packages share one version number and are released together.
   `tylix.format.markup` picks one for every file. The result is parsed and
   compared with the original first, and a file that would change meaning is
   left alone.
+- **VS Code extension 2.9.0:** misspelt fields of props, and the `array` type
+  (see Upgrading and Fixed).
 - **VS Code extension 2.7.0:** types, references, warnings and API routes,
   HTML and CSS completion in `template` and `style`, a Tylix view, and
   commands for the CLI. Themes and highlighting are unchanged.

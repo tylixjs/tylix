@@ -1,6 +1,6 @@
 {
   "name": "@tylix/language-server",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Language server for Tylix .tyx files: diagnostics, completion with types, hover, references, rename, quick fixes and the app's API routes, for any LSP editor.",
   "license": "MIT",
   "author": "Mbiyrukzz",
@@ -46,8 +46,8 @@
     "test": "node --test src/*.test.js"
   },
   "dependencies": {
-    "@tylix/compiler": "^3.2.0",
-    "@tylix/router": "^3.2.0",
+    "@tylix/compiler": "^3.3.0",
+    "@tylix/router": "^3.3.0",
     "vscode-languageserver": "^10.1.2",
     "vscode-languageserver-textdocument": "^1.0.16"
   }

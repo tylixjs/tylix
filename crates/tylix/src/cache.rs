@@ -343,11 +343,16 @@ mod tests {
             })
             .await
         });
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-        assert!(
-            store.get("cache-lock:stats").await.unwrap().is_some(),
-            "locked while computing"
-        );
+        // The first task takes the lock when it gets to run.
+        let mut locked = false;
+        for _ in 0..1000 {
+            locked = store.get("cache-lock:stats").await.unwrap().is_some();
+            if locked {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(locked, "locked while computing");
         let c2 = calls.clone();
         let got: String = two
             .remember("stats", Some(60), || async move {

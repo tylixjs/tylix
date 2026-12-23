@@ -1,6 +1,6 @@
 {
   "name": "@tylix/cli",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "The Tylix command line: dev server, production server with workers, builds, migrations with rollbacks, generators, queue and channel workers, typed API client, static export, deployment adapters, plugins, logs, tinker and doctor.",
   "license": "MIT",
   "author": "Mbiyrukzz",
@@ -58,15 +58,15 @@
     "test": "node --test \"src/**/*.test.js\""
   },
   "dependencies": {
-    "@tylix/auth": "^3.2.0",
-    "@tylix/compiler": "^3.2.0",
-    "@tylix/core": "^3.2.0",
-    "@tylix/generator": "^3.2.0",
-    "@tylix/mail": "^3.2.0",
-    "@tylix/orm": "^3.2.0",
-    "@tylix/pwa": "^3.2.0",
-    "@tylix/router": "^3.2.0",
-    "@tylix/shared": "^3.2.0",
+    "@tylix/auth": "^3.3.0",
+    "@tylix/compiler": "^3.3.0",
+    "@tylix/core": "^3.3.0",
+    "@tylix/generator": "^3.3.0",
+    "@tylix/mail": "^3.3.0",
+    "@tylix/orm": "^3.3.0",
+    "@tylix/pwa": "^3.3.0",
+    "@tylix/router": "^3.3.0",
+    "@tylix/shared": "^3.3.0",
     "jsdom": "^29.1.1"
   }
 }

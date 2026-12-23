@@ -25,10 +25,11 @@ async function withDatabase(fn) {
 test('slow queries are logged with their SQL; fast ones are not', async () => {
   const lines = []
   await withDatabase(async (db) => {
-    configureObservability(settings({ slowQueryMs: 1 }))
+    // Far above SELECT 1 on a busy machine, far below the other one.
+    configureObservability(settings({ slowQueryMs: 60 }))
     logger.configure({ stream: { write: (text) => lines.push(text) }, buffer: false })
     await db.get('SELECT 1')
-    await db.get("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 200000) SELECT count(*) FROM n")
+    await db.get("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1000000) SELECT count(*) FROM n")
   })
   configureObservability(settings())
   logger.configure({ stream: process.stdout, errorStream: process.stderr, buffer: true })

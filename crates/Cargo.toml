@@ -7,7 +7,7 @@ members = ["tylix-auth", "tylix-core", "tylix-router", "tylix-pages", "tylix-htt
 [workspace.package]
 # The npm packages' version: scripts/release.mjs and bump.mjs set it here, in
 # the tylix-* dependencies below and in Cargo.lock.
-version = "3.2.0"
+version = "3.3.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -51,14 +51,14 @@ regex = "1"
 sha1 = "0.10"
 # Passkey and ID token signatures. Already there through rustls.
 ring = "0.17"
-tylix-core = { path = "tylix-core", version = "=3.2.0" }
-tylix-router = { path = "tylix-router", version = "=3.2.0" }
-tylix-pages = { path = "tylix-pages", version = "=3.2.0" }
-tylix-http = { path = "tylix-http", version = "=3.2.0" }
-tylix-auth = { path = "tylix-auth", version = "=3.2.0" }
-tylix-db = { path = "tylix-db", version = "=3.2.0" }
-tylix-macros = { path = "tylix-macros", version = "=3.2.0" }
-tylix-mail = { path = "tylix-mail", version = "=3.2.0" }
+tylix-core = { path = "tylix-core", version = "=3.3.0" }
+tylix-router = { path = "tylix-router", version = "=3.3.0" }
+tylix-pages = { path = "tylix-pages", version = "=3.3.0" }
+tylix-http = { path = "tylix-http", version = "=3.3.0" }
+tylix-auth = { path = "tylix-auth", version = "=3.3.0" }
+tylix-db = { path = "tylix-db", version = "=3.3.0" }
+tylix-macros = { path = "tylix-macros", version = "=3.3.0" }
+tylix-mail = { path = "tylix-mail", version = "=3.3.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
