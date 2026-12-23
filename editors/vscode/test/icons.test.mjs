@@ -46,6 +46,30 @@ test('common folders get their kind, with the dot and __name__ forms', () => {
   assert.equal(theme.folderNames._components, undefined)
 })
 
+test('folders of other languages: their own mark, or the kind they are', () => {
+  const expect = {
+    go: 'go', rust: 'rust', 'src-tauri': 'rust', '.cargo': 'rust', python: 'python', '.venv': 'python', venv: 'python',
+    java: 'java', '.gradle': 'java', kotlin: 'kotlin', php: 'php', laravel: 'php', ruby: 'ruby', csharp: 'dotnet', swift: 'swift',
+    dart: 'dart', elixir: 'elixir', c: 'c', cpp: 'cpp', zig: 'zig', haskell: 'functional', lua: 'lua', react: 'react', angular: 'angular',
+    // What tools make or keep.
+    __pycache__: 'temp', '.pytest_cache': 'temp', '.dart_tool': 'temp', obj: 'build', _build: 'build', '.angular': 'build', target: 'build',
+    'meta-inf': 'config', properties: 'config', initializers: 'config', drawable: 'assets', mipmap: 'icons', androidtest: 'tests',
+    include: 'types', carthage: 'packages', viewmodels: 'models', testresults: 'tests', macos: 'frontend',
+    // Polish and Czech, not Perl and C#.
+    pl: undefined, cs: undefined,
+  }
+  for (const [name, kind] of Object.entries(expect)) assert.equal(theme.folderNames[name], kind && `folder-${kind}`, name)
+})
+
+test('files of other languages have their language’s icon', () => {
+  const extensions = { py: 'python', java: 'java', gradle: 'java', kt: 'kotlin', php: 'php', rb: 'ruby', cs: 'dotnet', swift: 'swift', dart: 'dart', exs: 'elixir', c: 'c', h: 'c', cpp: 'cpp', hs: 'functional', scala: 'functional', lua: 'lua', jl: 'julia', r: 'rlang', zig: 'zig', sol: 'solidity', wasm: 'wasm' }
+  for (const [ext, kind] of Object.entries(extensions)) assert.equal(theme.fileExtensions[ext], `lang-${kind}`, ext)
+  const names = { 'pyproject.toml': 'python', 'pom.xml': 'java', 'composer.json': 'php', Gemfile: 'ruby', 'pubspec.yaml': 'dart', 'CMakeLists.txt': 'cpp' }
+  for (const [name, kind] of Object.entries(names)) assert.equal(theme.fileNames[name], `lang-${kind}`, name)
+  // The stacks Tylix runs on keep their logos.
+  assert.deepEqual(['go', 'rs', 'vue', 'svelte', 'jsx', 'ts'].map((e) => theme.fileExtensions[e]), ['go', 'rust', 'vue', 'svelte', 'react', 'ts'])
+})
+
 test('every kind has a glyph and a colour of its own', () => {
   const colors = new Map()
   for (const [kind, { color, glyph, names }] of Object.entries(FOLDER_KINDS)) {

@@ -17,4 +17,14 @@ function readCheck(stdout) {
   return null
 }
 
-module.exports = { FIELDS, NAME, readCheck }
+// The backend's part of what `tylix check` found: errors in .rs and .go
+// files, and a failure without a place (a manifest cargo can't read) at the
+// manifest. An older `tylix` has no --backend and answers for the whole app.
+function backendErrors(found) {
+  const manifests = { 'cargo check': 'server/Cargo.toml', 'go vet': 'server/go.mod' }
+  return found
+    .map((d) => (d.file ? d : { ...d, file: manifests[d.origin] ?? null, line: 1, column: 1 }))
+    .filter((d) => /\.(rs|go)$|(^|[\\/])(Cargo\.toml|go\.mod)$/.test(d.file ?? ''))
+}
+
+module.exports = { FIELDS, NAME, backendErrors, readCheck }

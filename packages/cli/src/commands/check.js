@@ -1,4 +1,4 @@
-// tylix check [paths...] [--typecheck | --no-typecheck] [--no-backend] [--format=pretty|json|github]
+// tylix check [paths...] [--typecheck | --no-typecheck] [--no-backend | --backend] [--format=pretty|json|github]
 //
 // Parses (and, in TypeScript projects, typechecks) every .tyx file
 // under app/ -- pages, components, layouts and capabilities -- and
@@ -6,7 +6,7 @@
 // nothing declares and a component tag no component has are warnings, the
 // same as in the editor: they compile, and show nothing. With a compiled
 // backend (Rust: cargo check, Go: go vet), it runs that on server/ too,
-// unless paths or --no-backend are given. Exits 1 when anything is wrong,
+// unless paths or --no-backend are given; --backend runs only that. Exits 1 when anything is wrong,
 // so it can gate CI.
 //
 //   --format=github  prints GitHub Actions annotations, so errors show
@@ -279,6 +279,9 @@ function escapeGithub(text) {
   return String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
 }
 
+// What runCheck gives for no files (--backend).
+const NOTHING = { files: [], errorCount: 0, checked: 0, routeWarnings: [], routeErrors: [], settings: {}, i18n: { error: null, gaps: [] } }
+
 export async function check(args = []) {
   const baseDir = process.cwd()
   const formatArg = args.find((a) => a.startsWith('--format='))
@@ -295,9 +298,10 @@ export async function check(args = []) {
   const paths = args.filter((a) => !a.startsWith('--'))
 
   const { formatDiagnostic } = await import('@tylix/compiler')
-  const result = await runCheck({ baseDir, paths, typecheck })
+  const backendOnly = args.includes('--backend')
+  const result = backendOnly ? NOTHING : await runCheck({ baseDir, paths, typecheck })
   const rel = (file) => path.relative(baseDir, file) || file
-  const lint = paths.length === 0 && !args.includes('--no-backend') ? await runBackendLint({ baseDir }) : null
+  const lint = backendOnly || (paths.length === 0 && !args.includes('--no-backend')) ? await runBackendLint({ baseDir }) : null
   // A failure with no file:line (a module that can't be fetched) still counts.
   const lintProblems = lint ? (lint.diagnostics.length || (lint.ok ? 0 : 1)) : 0
 
@@ -374,7 +378,9 @@ export async function check(args = []) {
     const warned = result.files.reduce((n, f) => n + (f.warnings?.length ?? 0), 0)
     const also = warned ? `, ${warned} warning(s)` : ''
     const tyxProblems = result.errorCount - (result.i18n.error ? 1 : 0) - result.routeErrors.length
-    if (tyxProblems === 0) {
+    if (backendOnly) {
+      if (!lint) console.log('No Rust or Go backend here: nothing to check.')
+    } else if (tyxProblems === 0) {
       console.log(`${result.i18n.error ? '\n' : ''}✔ ${result.checked} .tyx file(s) ${what}, no problems${also}.`)
     } else {
       console.log(

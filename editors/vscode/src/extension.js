@@ -5,6 +5,7 @@
 const path = require('node:path')
 const vscode = require('vscode')
 const { LanguageClient, TransportKind } = require('vscode-languageclient/node')
+const { createBackend } = require('./backend.js')
 const { createCommands } = require('./commands.js')
 const { createEmbedded } = require('./embedded.js')
 const { createExplorer } = require('./explorer.js')
@@ -73,7 +74,8 @@ async function activate(context) {
   }
 
   const explorer = createExplorer(context, loadGraph)
-  const { indexProject } = createCommands(context, { client: () => client, loadGraph })
+  const backend = createBackend(context, { log: (text) => client?.outputChannel.appendLine(text) })
+  const { indexProject } = createCommands(context, { client: () => client, loadGraph, backend })
   const configs = vscode.workspace.createFileSystemWatcher(CONFIG)
   context.subscriptions.push(
     vscode.commands.registerCommand('tylix.restartServer', () => restart().then(explorer.refresh)),

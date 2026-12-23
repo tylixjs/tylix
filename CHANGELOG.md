@@ -39,6 +39,15 @@ All Tylix packages share one version number and are released together.
 - **VS Code extension 2.7.0:** types, references, warnings and API routes,
   HTML and CSS completion in `template` and `style`, a Tylix view, and
   commands for the CLI. Themes and highlighting are unchanged.
+- **Errors of a Rust or Go backend in VS Code**, when one of its files is
+  opened or saved, from `cargo check` or `go vet`. They stay off where
+  rust-analyzer or the Go extension is installed; `tylix.diagnostics.backend`
+  changes that. `tylix check --backend` is the same check in a terminal.
+- **Folder and file icons for other languages** in the Tylix Icons theme: 26 languages
+  and frameworks have a folder of their own (Go, Rust, Python, Java, Kotlin,
+  PHP, Ruby, C#, Swift, Dart, C, C++ and more), and the folders their tools
+  make, such as `__pycache__`, `obj`, `_build` and `META-INF`, have an icon.
+  Their files do too: `.py`, `.java`, `.php`, `.rb`, `.cs`, `pom.xml` and more.
 - **Fixed in the VS Code extension:** TypeScript was missing from the package,
   so a TypeScript app without its own `@tylix/compiler`, or in an untrusted
   folder, showed "Cannot find module 'typescript'" on every valid page.

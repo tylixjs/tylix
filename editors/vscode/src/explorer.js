@@ -56,7 +56,7 @@ function languageNodes() {
     .filter(({ language, status }) => language.stack || status.state !== 'missing')
     .map(({ language, status }) => ({
       label: language.name,
-      description: TEXT[status.state](status),
+      description: TEXT[status.state](status, language),
       icon: status.state === 'missing' ? 'circle-outline' : 'check',
       command: status.extension ? { command: 'extension.open', title: 'Show extension', arguments: [status.extension] } : undefined,
     }))

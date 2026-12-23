@@ -93,8 +93,9 @@ const luminance = (hex) => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
+const inkOn = (color) => (luminance(color) > 0.45 ? '#2B2B2B' : '#FFFFFF')
 const glyphOn = (color, glyph, open) => {
-  const ink = luminance(color) > 0.45 ? '#2B2B2B' : '#FFFFFF'
+  const ink = inkOn(color)
   const body = GLYPHS[glyph].replaceAll('currentColor', ink)
   return open
     ? `<g transform="translate(6.3 7) scale(0.6)">${body}</g>`
@@ -147,6 +148,34 @@ for (const [name, file] of Object.entries(LOGO_FILES)) {
   } else {
     icon(name, logo(inner))
   }
+}
+
+// ------------------------------------------------- other languages
+// The files of a language, with the colour and mark of its folder
+// (FOLDER_KINDS): on a tile like the badges above.
+const LANGUAGE_FILES = {
+  python: { extensions: ['py', 'pyi', 'pyw', 'pyx', 'ipynb'], names: ['requirements.txt', 'pyproject.toml', 'Pipfile', 'Pipfile.lock', 'poetry.lock', 'uv.lock', 'setup.py', 'setup.cfg', 'tox.ini', 'pytest.ini', '.python-version'] },
+  java: { extensions: ['java', 'class', 'jar', 'war', 'jsp', 'groovy', 'gradle'], names: ['pom.xml', 'gradlew', 'gradlew.bat', 'gradle.properties', 'build.gradle.kts', 'settings.gradle.kts', 'mvnw', 'mvnw.cmd', 'AndroidManifest.xml'] },
+  kotlin: { extensions: ['kt', 'kts'], names: [] },
+  php: { extensions: ['php', 'phtml', 'phar'], names: ['composer.json', 'composer.lock', 'artisan', 'phpunit.xml', 'phpunit.xml.dist', 'phpstan.neon', 'php.ini'] },
+  ruby: { extensions: ['rb', 'erb', 'rake', 'gemspec', 'ru'], names: ['Gemfile', 'Gemfile.lock', 'Rakefile', 'Podfile', 'Podfile.lock', '.ruby-version', '.rubocop.yml'] },
+  dotnet: { extensions: ['cs', 'csx', 'csproj', 'sln', 'slnx', 'cshtml', 'razor', 'vb', 'vbproj', 'nupkg'], names: ['global.json', 'nuget.config', 'appsettings.json', 'appsettings.Development.json', 'Directory.Build.props'] },
+  swift: { extensions: ['swift', 'xib', 'storyboard'], names: ['Package.swift', 'Package.resolved'] },
+  dart: { extensions: ['dart'], names: ['pubspec.yaml', 'pubspec.lock', 'analysis_options.yaml'] },
+  elixir: { extensions: ['ex', 'exs', 'eex', 'heex', 'leex', 'erl', 'hrl', 'gleam'], names: ['mix.lock', 'rebar.config', 'gleam.toml'] },
+  c: { extensions: ['c', 'h', 'm', 'mm'], names: [] },
+  cpp: { extensions: ['cpp', 'cc', 'cxx', 'c++', 'hpp', 'hh', 'hxx', 'h++', 'ino', 'cu', 'cmake'], names: ['CMakeLists.txt', 'conanfile.txt', 'vcpkg.json', '.clang-format', '.clang-tidy'] },
+  functional: { extensions: ['hs', 'lhs', 'cabal', 'scala', 'sc', 'sbt', 'clj', 'cljs', 'cljc', 'edn', 'ml', 'mli', 'fs', 'fsi', 'fsx', 'fsproj', 'elm', 'purs', 'lisp', 'scm', 'rkt'], names: ['stack.yaml', 'elm.json'] },
+  lua: { extensions: ['lua', 'luau', 'rockspec'], names: ['.luarc.json'] },
+  julia: { extensions: ['jl'], names: [] },
+  rlang: { extensions: ['r', 'rmd', 'rproj', 'rds'], names: ['.Rprofile', 'renv.lock'] },
+  zig: { extensions: ['zig', 'zon'], names: [] },
+  solidity: { extensions: ['sol', 'vy'], names: ['foundry.toml'] },
+  wasm: { extensions: ['wasm', 'wat'], names: [] },
+}
+for (const kind of Object.keys(LANGUAGE_FILES)) {
+  const { color, glyph } = FOLDER_KINDS[kind]
+  icon(`lang-${kind}`, svg(`<rect x="1" y="1.5" width="14" height="13" rx="2.5" fill="${color}"/><g transform="translate(3.4 3.4) scale(0.92)">${GLYPHS[glyph].replaceAll('currentColor', inkOn(color))}</g>`))
 }
 
 for (const [name, text] of Object.entries(icons)) write(path.join(THEME, `${name}.svg`), text)
@@ -223,6 +252,15 @@ const fileNames = {
   'compose.yaml': 'docker',
   '.gitignore': 'git',
   '.gitattributes': 'git',
+}
+
+for (const [kind, { extensions, names }] of Object.entries(LANGUAGE_FILES)) {
+  for (const [map, keys] of [[fileExtensions, extensions], [fileNames, names]]) {
+    for (const key of keys) {
+      if (map[key]) throw new Error(`"${key}" is ${map[key]} already, not lang-${kind}`)
+      map[key] = `lang-${kind}`
+    }
+  }
 }
 
 // Light themes: every association whose icon has a light twin.

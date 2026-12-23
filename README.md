@@ -717,6 +717,8 @@ there are any. In TypeScript projects it typechecks too (`--typecheck` /
 component tag no component has are warnings: they show nothing when the
 page runs, and don't fail the check. `--format=json` is for scripts, and
 `--format=github` prints annotations that show up on pull requests.
+With a Rust or Go backend it also runs `cargo check` or `go vet`
+(`--no-backend` leaves that out, `--backend` runs only that).
 `tylix build` runs the same check, without those warnings.
 
 ---

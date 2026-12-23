@@ -87,6 +87,28 @@ test('runBackendLint: nothing to lint without a compiled backend', async () => {
   }
 })
 
+test('--backend checks only the compiled backend', async () => {
+  const dir = await project({
+    'tylix.config.js': 'export default { backend: "go" }\n',
+    'app/pages/Broken.tyx': 'page Broken\n\ntemplate\n  <div>\n',
+  })
+  const cli = (...args) => spawnSync(process.execPath, [CLI, 'check', ...args], { cwd: dir, encoding: 'utf8' })
+  try {
+    const none = cli('--backend')
+    assert.deepEqual([none.status, none.stdout], [0, 'No Rust or Go backend here: nothing to check.\n'])
+    if (spawnSync('go', ['version']).status !== 0) return
+    await fs.mkdir(path.join(dir, 'server'))
+    await fs.writeFile(path.join(dir, 'server/go.mod'), 'module app\n\ngo 1.21\n')
+    await fs.writeFile(path.join(dir, 'server/go.sum'), '')
+    await fs.writeFile(path.join(dir, 'server/main.go'), 'package main\n\nfunc main() {\n\tmissing()\n}\n')
+    const broken = cli('--backend', '--format=json')
+    assert.equal(broken.status, 1)
+    assert.deepEqual(JSON.parse(broken.stdout).map((d) => [d.file, d.line, d.column, d.message]), [['server/main.go', 4, 2, 'undefined: missing']])
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('runCheck reports translation keys the default locale lacks, and gaps', async () => {
   const dir = await project({
     'app/lang/en.json': JSON.stringify({ posts: { title: 'Posts', count: { one: '{count} post', other: '{count} posts' } } }),

@@ -7,7 +7,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 function findVsCode() {
@@ -27,7 +27,10 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-vscode-'))
 const app = path.join(tmp, 'app-under-test')
 const files = {
   'package.json': '{"type":"module"}',
-  'tylix.config.js': 'export default {}\n',
+  'tylix.config.js': 'export default { backend: "go" }\n',
+  'server/go.mod': 'module app\n\ngo 1.21\n',
+  'server/go.sum': '',
+  'server/main.go': 'package main\n\nfunc main() {\n\tmissing()\n}\n',
   'app/routes/posts.js': 'export default (router) => {\n  router.get("/api/posts", (req, res) => res.json([]))\n}\n',
   'app/pages/components/Card.tyx': 'component Card\n\nprops\n  title: string\n\ntemplate\n  <b>{{ title }}</b>\n',
   'app/pages/Index.tyx':
@@ -37,6 +40,13 @@ for (const [rel, text] of Object.entries(files)) {
   fs.mkdirSync(path.dirname(path.join(app, rel)), { recursive: true })
   fs.writeFileSync(path.join(app, rel), text)
 }
+
+// The app's own `tylix`: this repository's.
+const PACKAGES = path.resolve(HERE, '..', '..', '..', '..', 'packages')
+fs.mkdirSync(path.join(app, 'node_modules', '@tylix'), { recursive: true })
+fs.mkdirSync(path.join(app, 'node_modules', '.bin'))
+for (const name of fs.readdirSync(PACKAGES)) fs.symlinkSync(path.join(PACKAGES, name), path.join(app, 'node_modules', '@tylix', name), 'junction')
+fs.writeFileSync(path.join(app, 'node_modules', '.bin', 'tylix'), `#!/bin/sh\nexec "${process.execPath}" "${path.join(PACKAGES, 'cli', 'src', 'index.js')}" "$@"\n`, { mode: 0o755 })
 
 const args = [
   app,
@@ -49,8 +59,9 @@ const args = [
 ]
 // Started from a terminal inside VS Code, its variables would reach the
 // window that is already open.
+const hasGo = process.platform !== 'win32' && spawnSync('go', ['version']).status === 0
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('VSCODE_') && k !== 'ELECTRON_RUN_AS_NODE'))
-const child = spawn(findVsCode(), args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+const child = spawn(findVsCode(), args, { env: { ...env, TYLIX_TEST_GO: hasGo ? '1' : '' }, stdio: ['ignore', 'pipe', 'pipe'] })
 let output = ''
 for (const stream of [child.stdout, child.stderr]) stream.on('data', (d) => (output += d))
 const timer = setTimeout(() => child.kill(), 60_000)

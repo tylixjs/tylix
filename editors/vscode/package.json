@@ -109,6 +109,21 @@
           "default": true,
           "description": "Warn about names in a template that nothing declares, and component tags that no component has."
         },
+        "tylix.diagnostics.backend": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "enumDescriptions": [
+            "When rust-analyzer or the Go extension isn't installed.",
+            "Also next to those extensions, which then show the same errors.",
+            "Never."
+          ],
+          "default": "auto",
+          "description": "Show the errors of a Rust or Go backend when one of its files is opened or saved (cargo check, go vet)."
+        },
         "tylix.embeddedLanguages.enabled": {
           "type": "boolean",
           "default": true,

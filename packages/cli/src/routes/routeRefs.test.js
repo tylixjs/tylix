@@ -100,9 +100,10 @@ const code = ${'`'}navigate('no.9') ${'$'}{href('yes.1')} ${'$'}{fn({ a: "}" }, 
 const quotes = /["'${'`'}]/g
 navigate('yes.3')
 const half = a / b; navigate('yes.4') // it's
+some((m) => /it's/.test(m)); quote(${'`'}"${'$'}{v.replace(/"/g, '""')}"${'`'}); navigate('yes.6')
 const url = 'https://x.dev'; navigate('yes.5')
 `
-  assert.deepEqual(ids(source, 'a.js'), ['yes.1', 'yes.2', 'yes.3', 'yes.4', 'yes.5'])
+  assert.deepEqual(ids(source, 'a.js'), ['yes.1', 'yes.2', 'yes.3', 'yes.4', 'yes.6', 'yes.5'])
 })
 
 test('findRouteRefs: calls around the text of JSX are still found', () => {
@@ -162,4 +163,51 @@ navigate('yes.1')
 `
   assert.deepEqual(ids(vue, 'a.vue').sort(), ['yes.1', 'yes.2', 'yes.3', 'yes.4'])
   assert.deepEqual(ids(`<script>\n  const s = 'href("no.1")'\n</script>\n<a href="{href('yes.1')}">it's</a>\n`, 'a.svelte'), ['yes.1'])
+})
+
+test('findRouteRefs: sample code in the text of JSX is not a call', () => {
+  const source = `
+const First = <T,>(x: T) => x
+export default function Docs<T extends object>({ items }: Props<T>) {
+  if (items.length < 1) return <p>Call navigate('no.1')</p>
+  return (
+    <>
+      <code>href('no.2')</code> and <Code sample="navigate('no.3')" /> it's
+      <Select<Option> onChange={(o) => navigate('yes.1')}>router.href('no.4')</Select>
+      {items.map((i) => <li key={i}>navigate('no.5') {href('yes.2')} {${'`'}${'$'}{<b>href('no.6')</b>}${'`'}}</li>)}
+      {ok ? <Link to="yes.3">navigate('no.7')</Link> : <Menu.Item icon={<X />}>{'}'} {"href('no.8')"}</Menu.Item>}
+    </>
+  )
+}
+navigate('yes.4')
+`
+  assert.deepEqual(ids(source, 'a.tsx').sort(), ['yes.1', 'yes.2', 'yes.3', 'yes.4'])
+  // A type assertion, not an element.
+  assert.deepEqual(ids("const a = <Foo>b\nnavigate('yes.1')\n", 'a.ts'), ['yes.1'])
+})
+
+test('findRouteRefs: sample code in the text of Vue and Svelte is not a call', () => {
+  const vue = `<template>
+  <p title="href('no.1')">Don't call navigate('no.2'): {{ href('yes.1') }} {{ "href('no.3')" }}</p>
+  <pre v-pre><pre>{{ href('no.4') }}</pre>{{ href('no.5') }}</pre>
+  <Link to="yes.2" :params="{ id }" @click="() => a > b && navigate('yes.3')">href('no.6')</Link>
+  <a v-bind:href="router.href('yes.4')" #x="{ y }">x</a>
+</template>
+<style>a { content: "href('no.7')" }</style>
+<script setup lang="ts">
+const x = <Foo>navigate('yes.5')
+</script>
+`
+  assert.deepEqual(ids(vue, 'a.vue').sort(), ['yes.1', 'yes.2', 'yes.3', 'yes.4', 'yes.5'])
+  assert.deepEqual(ids("<template lang=\"pug\">\na(@click=\"navigate('yes.1')\")\n</template>\n", 'a.vue'), ['yes.1'])
+  const svelte = `<script>
+  navigate('yes.1')
+</script>
+{#if a > 1 && href('yes.2')}
+  <code title="href('no.1')">Don't call navigate('no.2')</code>
+{:else if href('yes.3')}{@html href('yes.4')}{/if}
+<button onclick={() => { if (a) { navigate('yes.5') } }} class="a {href('yes.6')}">{"href('no.3')"} href('no.4')</button>
+<Link to="yes.7">it's</Link>
+`
+  assert.deepEqual(ids(svelte, 'a.svelte').sort(), ['yes.1', 'yes.2', 'yes.3', 'yes.4', 'yes.5', 'yes.6', 'yes.7'])
 })

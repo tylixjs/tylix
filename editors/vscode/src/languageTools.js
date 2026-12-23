@@ -12,7 +12,7 @@ const TEXT = {
   own: () => 'built into Tylix',
   'built-in': () => 'built into VS Code',
   installed: (s) => `installed (${s.extension})`,
-  missing: () => 'highlighting only',
+  missing: (s, language) => (language.backend ? 'errors when you save' : 'highlighting only'),
 }
 
 async function pickLanguageTool() {
@@ -20,7 +20,7 @@ async function pickLanguageTool() {
     const status = statusFor(language)
     return {
       label: `$(${status.state === 'missing' ? 'circle-outline' : 'check'}) ${language.name}`,
-      description: TEXT[status.state](status),
+      description: TEXT[status.state](status, language),
       detail: status.state === 'missing' ? `Show ${status.extension} (${language.server})` : undefined,
       extension: status.extension,
     }
@@ -41,7 +41,9 @@ function suggestLanguageTools(context, inTylixApp) {
     if (asked.has(language.name)) return
     asked.add(language.name)
     const answer = await vscode.window.showInformationMessage(
-      `${language.name} files have highlighting only: completion and errors come from the ${status.extension} extension.`,
+      language.backend
+        ? `Tylix shows errors in ${language.name} files when you save. Completion, and errors as you type, come from the ${status.extension} extension.`
+        : `${language.name} files have highlighting only: completion and errors come from the ${status.extension} extension.`,
       'Show extension',
       `Not for ${language.name}`,
     )

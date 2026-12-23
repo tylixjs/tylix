@@ -13,8 +13,8 @@
 //   navigateTo('posts.index'), {{ href('posts.$id', { id }) }}   (.tyx pages)
 // A string starting with "/", "?", "#" or "." or holding "://" is a path,
 // not a route ID. Code that doesn't run is not looked at: in a string, a
-// comment, or the text of a .tyx template (see liveCode).
-import { mustachesIn, regionsOf, stringEnd } from '@tylix/compiler/src/diagnostics/regions.js'
+// comment, or the text of a page (see liveCode).
+import { mustacheEnd, regionsOf, stringEnd } from '@tylix/compiler/src/diagnostics/regions.js'
 import { parseSearch } from '@tylix/router'
 
 const DYNAMIC = Symbol('dynamic')
@@ -184,14 +184,18 @@ function ownNames(source) {
 
 const REGEX = /\/(?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[a-z]*/y
 // The words a value follows, so a "/" there starts a regular expression.
-const BEFORE_VALUE = new Set(['return', 'typeof', 'case', 'await', 'and', 'or', 'not', 'is', 'in', 'of'])
+const BEFORE_VALUE = new Set(['return', 'default', 'yield', 'typeof', 'case', 'await', 'and', 'or', 'not', 'is', 'in', 'of'])
+// Whether a value comes next, not an operator, after this character (the
+// ">" is an arrow's) or word.
+const startsValue = (prev, word) => prev === '' || '(,=:[!&|?{;>'.includes(prev) || BEFORE_VALUE.has(word)
 
 // Marks the JavaScript between `from` and `end` in `live`, without its
 // strings, comments and regular expressions. ${...} in a template literal
-// is code. The text of JSX is read as code too: an apostrophe after a
-// letter (don't) and the "//" of a URL are not a string and a comment.
-function markCode(source, from, end, live) {
+// is code. `jsx`: elements are read as such. `brace`: stops at the "}"
+// that closes what `from` is in. Returns where it stopped.
+function markCode(source, from, end, live, { jsx = false, brace = false } = {}) {
   let i = from
+  let depth = 0
   let prev = '' // the last character that isn't a space
   let word = '' // the word that ends there, if one does
   while (i < end) {
@@ -200,7 +204,7 @@ function markCode(source, from, end, live) {
       i++
       continue
     }
-    if (c === '/' && source[i + 1] === '/' && source[i - 1] !== ':') {
+    if (c === '/' && source[i + 1] === '/') {
       while (i < end && source[i] !== '\n') i++
       continue
     }
@@ -209,7 +213,7 @@ function markCode(source, from, end, live) {
       i = close === -1 ? end : close + 2
       continue
     }
-    if (c === '/' && (prev === '' || '(,=:[!&|?{;+*%~^'.includes(prev) || BEFORE_VALUE.has(word))) {
+    if (c === '/' && (startsValue(prev, word) || '+*%~^'.includes(prev))) {
       REGEX.lastIndex = i
       const m = REGEX.exec(source)
       if (m) {
@@ -219,14 +223,20 @@ function markCode(source, from, end, live) {
         continue
       }
     }
-    if (c === '`' || ((c === '"' || c === "'") && !/[\w$]/.test(source[i - 1] ?? ''))) {
-      let close = stringEnd(source, i, end)
-      // className="..." may go on over several lines.
-      if (close === -1 && source[i - 1] === '=') close = source.indexOf(c, i + 1) + 1 || -1
+    if (c === '"' || c === "'" || c === '`') {
+      const close = c === '`' ? markTemplateLiteral(source, i, end, live, jsx) : stringEnd(source, i, end)
       if (close !== -1) {
-        if (c === '`') markTemplateLiteral(source, i + 1, close - 1, live)
         i = close
         prev = c
+        word = ''
+        continue
+      }
+    }
+    if (jsx && c === '<' && startsValue(prev, word)) {
+      const close = markJsx(source, i, end, live)
+      if (close !== -1) {
+        i = close
+        prev = ')'
         word = ''
         continue
       }
@@ -238,86 +248,174 @@ function markCode(source, from, end, live) {
       prev = 'a'
       continue
     }
+    if (c === '{') depth++
+    else if (c === '}' && --depth < 0 && brace) return i
     live[i++] = 1
     prev = c
     word = ''
   }
+  return i
 }
 
-function markTemplateLiteral(source, from, end, live) {
-  for (let i = from; i < end; i++) {
+// The same for the template literal at `i`; returns its end, or -1 when it
+// isn't closed.
+function markTemplateLiteral(source, i, end, live, jsx) {
+  for (i++; i < end; i++) {
     if (source[i] === '\\') i++
-    else if (source[i] === '$' && source[i + 1] === '{') {
-      let depth = 1
-      let j = i + 2
-      while (j < end) {
-        if (source[j] === '{') depth++
-        else if (source[j] === '}' && --depth === 0) break
-        const close = /["'`]/.test(source[j]) ? stringEnd(source, j, end) : -1
-        j = close === -1 ? j + 1 : close
-      }
-      markCode(source, i + 2, j, live)
-      i = j
-    }
+    else if (source[i] === '`') return i + 1
+    else if (source[i] === '$' && source[i + 1] === '{') i = markCode(source, i + 2, end, live, { jsx, brace: true })
   }
+  return -1
 }
 
-// The markup of a .tyx file: its tags, the code in {{ }}, and event
-// handlers (onclick="navigateTo('home')"). Its text, other attributes,
-// comments and <pre> are what the page shows, not what it runs.
-function markTyxMarkup(source, from, end, live) {
-  const mustaches = (a, b) => {
-    for (const m of mustachesIn(source, a, b)) markCode(source, m.start + 2, source.startsWith('}}', m.end - 2) ? m.end - 2 : m.end, live)
+const JSX_NAME = /[A-Za-z_$][\w$.:-]*/y
+
+// Marks the JSX element at `i`: its tag and what is in {...}, not its text
+// and quoted attributes. Returns its end, or -1 when it isn't an element (a
+// type parameter: <T,>(x: T) => x).
+function markJsx(source, i, end, live) {
+  JSX_NAME.lastIndex = i + 1
+  const name = JSX_NAME.exec(source)?.[0] ?? ''
+  if (!name && !/^<\s*>/.test(source.slice(i, i + 20))) return -1
+  const start = i
+  i += 1 + name.length
+  if (/^\s*(?:,|extends\s)/.test(source.slice(i, i + 20))) return -1
+  // <Select<Option> ...>
+  if (source[i] === '<') i = source.indexOf('>', i) + 1 || end
+  for (;;) {
+    if (i >= end) return -1
+    const c = source[i]
+    if (c === '{') i = markCode(source, i + 1, end, live, { jsx: true, brace: true }) + 1
+    else if (c === '"' || c === "'") i = source.indexOf(c, i + 1) + 1 || end
+    else if (source.startsWith('/*', i)) i = source.indexOf('*/', i + 2) + 2
+    else if (source.startsWith('//', i)) i = source.indexOf('\n', i) + 1 || end
+    else if (source.startsWith('/>', i)) {
+      live[start] = 1
+      return i + 2
+    } else if (c === '>') break
+    else i++
+  }
+  i++
+  while (i < end) {
+    if (source[i] === '{') i = markCode(source, i + 1, end, live, { jsx: true, brace: true }) + 1
+    else if (source.startsWith('</', i)) {
+      const close = /^<\/\s*([\w$.:-]*)\s*>/.exec(source.slice(i, i + name.length + 40))
+      if (close?.[1] !== name) return -1
+      live[start] = 1
+      return i + close[0].length
+    } else if (source[i] === '<') {
+      i = markJsx(source, i, end, live)
+      if (i === -1) return -1
+    } else i++
+  }
+  return -1
+}
+
+// How the markup of each kind of file holds code: what opens an
+// expression in it, and the attributes whose quoted value is code.
+const MARKUP = {
+  tyx: { open: '{{', code: /^on\w+$/i },
+  vue: { open: '{{', code: /^(?:[:@#]|v-|on\w+$)/i },
+  svelte: { open: '{', code: /^on\w+$/i },
+}
+
+// Marks the tags and the code of markup. Its text, plain attributes and
+// comments are what the page shows, not what it runs; so are <pre> in .tyx
+// and v-pre in Vue.
+function markMarkup(source, from, end, live, kind) {
+  const { open, code } = MARKUP[kind]
+  // The expression at `i`; returns its end.
+  const expression = (i) => {
+    if (kind === 'svelte') {
+      // {#if ...}, {:else if ...}, {@html ...}, {/if}
+      const lead = /^\{\s*(?:[#:@/]\w+)?/.exec(source.slice(i, i + 40))[0].length
+      return markCode(source, i + lead, end, live, { brace: true }) + 1
+    }
+    const close = mustacheEnd(source, i, end)
+    if (close === -1) {
+      const line = source.indexOf('\n', i)
+      return line === -1 ? end : Math.min(line, end)
+    }
+    markCode(source, i + 2, close - 2, live)
+    return close
   }
   let i = from
   while (i < end) {
-    if (source.startsWith('<!--', i)) {
-      const close = source.indexOf('-->', i)
-      i = close === -1 ? end : close + 3
-    } else if (/^<pre[\s>]/.test(source.slice(i, i + 5))) {
-      const close = source.indexOf('</pre>', i)
-      i = close === -1 ? end : close + 6
-    } else if (source.startsWith('{{', i)) {
-      const [m] = mustachesIn(source, i, end)
-      mustaches(i, m.end)
-      i = m.end
-    } else if (source[i] === '<' && /[A-Za-z]/.test(source[i + 1] ?? '')) {
-      live[i++] = 1
-      while (i < end && source[i] !== '>') {
-        if (source.startsWith('{{', i)) {
-          const [m] = mustachesIn(source, i, end)
-          mustaches(i, m.end)
-          i = m.end
-        } else if (source[i] === '"' || source[i] === "'") {
-          const open = i++
-          const code = mustachesIn(source, i, end)
-          while (i < end && source[i] !== source[open]) i = code.find((m) => m.start === i)?.end ?? i + 1
-          if (/\son\w+\s*=\s*$/i.test(source.slice(Math.max(from, open - 40), open)) && !source.slice(open, i).includes('{{')) markCode(source, open + 1, i, live)
-          else mustaches(open + 1, i)
-          i++
-        } else i++
+    if (source.startsWith('<!--', i)) i = after(source, '-->', i, end)
+    else if (source.startsWith(open, i)) i = expression(i)
+    else if (source[i] !== '<' || !/[A-Za-z]/.test(source[i + 1] ?? '')) i++
+    else {
+      const name = /^<([\w:.-]+)/.exec(source.slice(i, i + 80))[1]
+      const tag = i
+      if (kind === 'tyx' && name === 'pre') {
+        i = after(source, '</pre>', i, end)
+        continue
       }
-    } else i++
+      live[i] = 1
+      i += 1 + name.length
+      while (i < end && source[i] !== '>') {
+        const quote = source[i]
+        if (source.startsWith(open, i)) i = expression(i)
+        else if (quote !== '"' && quote !== "'") i++
+        else {
+          const attribute = /([^\s"'<>/=]+)\s*=\s*$/.exec(source.slice(Math.max(tag, i - 80), i))?.[1] ?? ''
+          const start = ++i
+          let plain = true
+          while (i < end && source[i] !== quote) {
+            if (kind !== 'vue' && source.startsWith(open, i)) {
+              i = expression(i)
+              plain = false
+            } else i++
+          }
+          if (plain && code.test(attribute)) markCode(source, start, i, live)
+          i++
+        }
+      }
+      const opening = source.slice(tag, i)
+      i++
+      if (kind === 'tyx' || opening.endsWith('/')) continue
+      if (name === 'script' || name === 'style') {
+        const close = source.indexOf(`</${name}`, i)
+        const stop = close === -1 ? end : close
+        if (name === 'script') markCode(source, i, stop, live, { jsx: /\blang=["'][jt]sx["']/.test(opening) })
+        i = stop
+      } else if (kind === 'vue' && /\sv-pre(?=[\s=]|$)/.test(opening)) i = elementEnd(source, name, i, end)
+    }
   }
 }
 
-// Where `source` has code or tags: live[offset] is 1. .vue and .svelte
-// markup counts as it is, its attributes hold code (@click="..."); only
-// comments are left out.
+const after = (source, text, from, end) => {
+  const at = source.indexOf(text, from)
+  return at === -1 ? end : at + text.length
+}
+
+// The end of the element `name` whose content starts at `from`.
+function elementEnd(source, name, from, end) {
+  const tags = new RegExp(`<(/?)${name}(?![\\w-])[^>]*>`, 'g')
+  tags.lastIndex = from
+  let depth = 1
+  for (let m = tags.exec(source); m; m = tags.exec(source)) {
+    if (m[1]) depth--
+    else if (!m[0].endsWith('/>')) depth++
+    if (depth === 0) return m.index
+  }
+  return end
+}
+
+// Where `source` has code or tags: live[offset] is 1.
 function liveCode(source, file) {
   const live = new Uint8Array(source.length)
-  if (/\.tyx$/.test(file)) {
+  const kind = /\.(tyx|vue|svelte)$/.exec(file)?.[1]
+  if (kind === 'tyx') {
     for (const r of regionsOf(source)) {
       if (r.kind === 'script') markCode(source, r.start, r.end, live)
-      else if (r.kind !== 'style') markTyxMarkup(source, r.start, r.end, live)
+      else if (r.kind !== 'style') markMarkup(source, r.start, r.end, live, kind)
     }
-  } else if (/\.(vue|svelte)$/.test(file)) {
-    live.fill(1)
-    for (const m of source.matchAll(/<!--[\s\S]*?-->|(<script\b[^>]*>)([\s\S]*?)<\/script>/g)) {
-      live.fill(0, m.index, m.index + m[0].length)
-      if (m[1]) markCode(source, m.index + m[1].length, m.index + m[1].length + m[2].length, live)
-    }
-  } else markCode(source, 0, source.length, live)
+  } else if (kind === 'vue' && /^<template\b[^>]*\slang=["'](?!html["'])/m.test(source)) {
+    live.fill(1) // Pug and the like: not markup we can read
+  } else if (kind) markMarkup(source, 0, source.length, live, kind)
+  // <T>x is a type assertion in .ts, an element anywhere else.
+  else markCode(source, 0, source.length, live, { jsx: !/\.[mc]?ts$/.test(file) })
   return live
 }
 

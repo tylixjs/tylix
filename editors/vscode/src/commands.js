@@ -1,9 +1,9 @@
 // Commands that run the app's own `tylix` CLI, so nothing it does is done
 // again here, and the ones that walk the project graph.
-const { spawn } = require('node:child_process')
 const path = require('node:path')
 const vscode = require('vscode')
-const { FIELDS, NAME, readCheck } = require('./cli.js')
+const { FIELDS, NAME, backendErrors, readCheck } = require('./cli.js')
+const { run } = require('./run.js')
 
 // `tylix check` typechecks every page: give a large app time.
 const CHECK_TIMEOUT_MS = 5 * 60 * 1000
@@ -15,7 +15,7 @@ function runInTerminal(root, args) {
   terminal.sendText(`npx --no-install tylix ${args}`)
 }
 
-function createCommands(context, { client, loadGraph }) {
+function createCommands(context, { client, loadGraph, backend }) {
   const problems = vscode.languages.createDiagnosticCollection('tylix check')
   context.subscriptions.push(problems)
 
@@ -66,7 +66,7 @@ function createCommands(context, { client, loadGraph }) {
     const project = await pickProject()
     if (!project) return
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `tylix check: ${project.name}`, cancellable: true }, async (_, token) => {
-      const result = await run('npx --no-install tylix check --format=json', project.root, token)
+      const result = await run('npx --no-install tylix check --format=json', project.root, { token, timeout: CHECK_TIMEOUT_MS })
       if (token.isCancellationRequested) return
       const found = readCheck(result.stdout)
       if (!found) {
@@ -77,7 +77,9 @@ function createCommands(context, { client, loadGraph }) {
       }
       problems.clear()
       const byFile = new Map()
+      const elsewhere = new Set(backend.take(project.root, found) ? backendErrors(found).map((d) => d.file) : [])
       for (const d of found) {
+        if (elsewhere.has(d.file)) continue
         const uri = vscode.Uri.file(path.resolve(project.root, d.file ?? 'tylix.config.ts'))
         const line = Math.max(0, (d.line ?? 1) - 1)
         const column = Math.max(0, (d.column ?? 1) - 1)
@@ -135,19 +137,6 @@ function createCommands(context, { client, loadGraph }) {
   // An opened .tyx file gets live errors instead.
   context.subscriptions.push(vscode.workspace.onDidOpenTextDocument((d) => d.languageId === 'tyx' && problems.delete(d.uri)))
   return { indexProject }
-}
-
-// A fixed command line, through a shell because npx is a script on Windows.
-function run(command, cwd, token) {
-  return new Promise((resolve) => {
-    const child = spawn(command, { cwd, shell: true, timeout: CHECK_TIMEOUT_MS })
-    const out = { stdout: '', stderr: '' }
-    child.stdout.on('data', (d) => (out.stdout += d))
-    child.stderr.on('data', (d) => (out.stderr += d))
-    token.onCancellationRequested(() => child.kill())
-    child.on('error', (err) => resolve({ ...out, stderr: err.message }))
-    child.on('close', () => resolve(out))
-  })
 }
 
 module.exports = { createCommands }

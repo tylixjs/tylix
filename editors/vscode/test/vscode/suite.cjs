@@ -76,6 +76,22 @@ const checks = {
     assert.ok(api.explorer.getTreeItem(route).command)
   },
 
+  async 'a Go backend shows its errors, and a save checks again'({ root }) {
+    if (!process.env.TYLIX_TEST_GO) return
+    const file = await vscode.workspace.openTextDocument(path.join(root, 'server', 'main.go'))
+    const errors = () => vscode.languages.getDiagnostics(file.uri).filter((d) => d.source === 'tylix (go)')
+    const [d] = await until('the error', () => errors().length && errors(), 30000)
+    assert.deepEqual([d.message, d.range.start.line, d.range.start.character, d.severity], ['undefined: missing', 3, 1, vscode.DiagnosticSeverity.Error])
+    // "Check Project" does not show it a second time.
+    await vscode.commands.executeCommand('tylix.checkProject')
+    assert.equal(vscode.languages.getDiagnostics(file.uri).length, 1)
+    const edit = new vscode.WorkspaceEdit()
+    edit.replace(file.uri, new vscode.Range(3, 0, 3, 10), '\tprintln(1)')
+    await vscode.workspace.applyEdit(edit)
+    await file.save()
+    await until('no error', () => errors().length === 0, 30000)
+  },
+
   async 'goes from the page to its route and back'({ at, editor }) {
     editor.selection = new vscode.Selection(at('"/api/posts"', 3), at('"/api/posts"', 3))
     await vscode.commands.executeCommand('tylix.goToRelated')
@@ -101,7 +117,7 @@ exports.run = async function run() {
   let failed = 0
   for (const [name, check] of Object.entries(checks)) {
     try {
-      await check({ api, extension, document, editor, at, complete })
+      await check({ api, root, extension, document, editor, at, complete })
       console.log(`ok - ${name}`)
     } catch (err) {
       failed++

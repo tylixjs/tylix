@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
-const { FIELDS, NAME, readCheck } = require('../src/cli.js')
+const { FIELDS, NAME, backendErrors, readCheck } = require('../src/cli.js')
 const { LANGUAGES, languageFor, statusOf } = require('../src/languages.js')
 const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf-8'))
 
@@ -20,6 +20,17 @@ test('reads what tylix check printed, with a config that logs first', () => {
   assert.deepEqual(readCheck('[]\n'), [])
   assert.deepEqual(readCheck('[config] loaded\n[\n  { "file": "a.tyx" }\n]\n'), [{ file: 'a.tyx' }])
   assert.equal(readCheck('npm error could not find tylix'), null)
+})
+
+test('the backend’s errors in what tylix check found', () => {
+  const found = [
+    { file: 'app/pages/A.tyx', line: 1, message: 'x', origin: 'syntax' },
+    { file: 'server/src/main.rs', line: 2, column: 3, message: 'y', origin: 'rust' },
+    { file: null, message: 'no such crate', origin: 'cargo check' },
+    { file: 'server/routes/a.go', line: 1, column: 1, message: 'z', origin: 'go' },
+    { file: null, message: 'other', origin: 'something' },
+  ]
+  assert.deepEqual(backendErrors(found).map((d) => [d.file, d.line]), [['server/src/main.rs', 2], ['server/Cargo.toml', 1], ['server/routes/a.go', 1]])
 })
 
 test('languages: each says what provides it, once', () => {

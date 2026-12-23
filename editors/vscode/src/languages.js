@@ -8,14 +8,15 @@
 //   extensions  extensions that provide it, the suggested one first
 //   stack       a backend or frontend Tylix has: opening such a file in a
 //               Tylix app without its extension is worth one suggestion
+//   backend     Tylix shows its errors on save without one (backend.js)
 const LANGUAGES = [
   { name: 'Tylix', ids: ['tyx'], own: true },
   { name: 'JavaScript and TypeScript', ids: ['javascript', 'typescript', 'javascriptreact', 'typescriptreact'], builtIn: true },
   { name: 'HTML', ids: ['html'], builtIn: true },
   { name: 'CSS, SCSS and Less', ids: ['css', 'scss', 'less'], builtIn: true },
   { name: 'JSON', ids: ['json', 'jsonc'], builtIn: true },
-  { name: 'Go', ids: ['go'], extensions: ['golang.go'], server: 'gopls', stack: true },
-  { name: 'Rust', ids: ['rust'], extensions: ['rust-lang.rust-analyzer'], server: 'rust-analyzer', stack: true },
+  { name: 'Go', ids: ['go'], extensions: ['golang.go'], server: 'gopls', stack: true, backend: true },
+  { name: 'Rust', ids: ['rust'], extensions: ['rust-lang.rust-analyzer'], server: 'rust-analyzer', stack: true, backend: true },
   { name: 'Vue', ids: ['vue'], extensions: ['Vue.volar'], server: 'Vue language server', stack: true },
   { name: 'Svelte', ids: ['svelte'], extensions: ['svelte.svelte-vscode'], server: 'Svelte language server', stack: true },
   { name: 'Angular templates', ids: [], extensions: ['Angular.ng-template'], server: 'Angular language server' },
