@@ -48,7 +48,7 @@ const inputClass =
 
             @if (needsCode()) {
               <label for="code" class="tx-label">Code</label>
-              <input id="code" name="code" type="text" autocomplete="one-time-code" autofocus [(ngModel)]="code" [readonly]="!hydrated()" [class]="inputClass" />
+              <input id="code" name="code" type="text" autocomplete="one-time-code" autofocus [(ngModel)]="code" [class]="inputClass" />
               <button type="submit" [disabled]="submitting() || !hydrated()" class="tx-btn tx-btn-primary tx-btn-block">
                 {{ submitting() ? 'Checking…' : 'Continue' }}
               </button>
@@ -57,10 +57,10 @@ const inputClass =
               <app-oauth-buttons [returnTo]="returnTo()" />
 
               <label for="email" class="tx-label">Email</label>
-              <input id="email" name="email" type="email" autocomplete="email" autofocus placeholder="you@example.com" [(ngModel)]="email" [readonly]="!hydrated()" [class]="inputClass" />
+              <input id="email" name="email" type="email" autocomplete="email" autofocus placeholder="you@example.com" [(ngModel)]="email" [class]="inputClass" />
 
               <label for="password" class="tx-label">Password</label>
-              <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" [(ngModel)]="password" [readonly]="!hydrated()" [class]="inputClass" />
+              <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" [(ngModel)]="password" [class]="inputClass" />
 
               <div class="flex justify-end -mt-1 mb-4">
                 <a href="/forgot-password" class="text-sm tx-link">Forgot password?</a>

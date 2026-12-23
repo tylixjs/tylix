@@ -9,9 +9,10 @@
 //   hydrateRoot(el, <RouterProvider router={router}><App /></RouterProvider>)
 //
 //   // App.jsx: <Outlet /> renders the layout, whose <Outlet /> renders the page
-import { createContext, createElement, useContext, useEffect, useRef, useSyncExternalStore } from 'react'
+import { createContext, createElement, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import { createRouter as createCoreRouter, pages } from './client.js'
+import { keepTypedOnce } from './typed.js'
 
 export { pages }
 
@@ -28,6 +29,11 @@ const DepthContext = createContext(0)
 // page (and its layout) itself.
 export function RouterProvider({ router, children }) {
   if (!router) throw new Error('<RouterProvider> needs a router: createRouter() from @tylix/router/react')
+  // Hydration drops what was typed before it: noted at the first render,
+  // put back once everything below listens. Not in the effect itself, where
+  // React can't render each change at once and the caret would move.
+  const [restoreTyped] = useState(keepTypedOnce)
+  useEffect(() => queueMicrotask(restoreTyped), [restoreTyped])
   return createElement(RouterContext.Provider, { value: router }, children ?? createElement(Outlet))
 }
 

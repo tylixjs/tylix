@@ -137,6 +137,20 @@ All Tylix packages share one version number and are released together.
   is logged now, and the virtual list no longer measures itself on the server.
 
 ### Fixed
+- **Text typed before a server-rendered page was ready is kept.** On a slow
+  connection, what a visitor typed or ticked before the page's scripts had run
+  was emptied in React, Vue and `.tyx` pages, and the form then sent nothing.
+  It now stays, with the caret where it was. This works for every form in an
+  app with Tylix's router, without changes to your pages. Angular's starter
+  kept its fields read-only until then; new apps no longer do. In an app you
+  already have, remove `[readonly]="!hydrated()"` from the fields.
+- **"Remember me" on the `.tyx` login page works.** The page never sent it, so
+  everyone stayed signed in for 30 days. Unticked, as it starts, the sign-in
+  now ends when the browser is closed; the passkey button follows it too. In an
+  app you already have, let `login` in `app/capabilities/Auth.tyx` take a third
+  value, `remember`, and send it to `/api/login`, then pass `this.remember` in
+  `app/pages/Login.tyx`. For passkeys, give `PasskeyButton.tyx` a `remember`
+  prop and call `signInWithPasskey({ remember: this.remember })`.
 - **`tylix dev` on Rust and Go no longer watches the build output.** Cargo's
   `target` has thousands of folders, enough to reach the system's limit on
   watched files, which then stopped the dev server.

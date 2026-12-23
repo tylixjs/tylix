@@ -18,11 +18,15 @@
 //               passkeys.mjs       add, sign in with and remove a passkey
 //               two-factor.mjs     codes from an authenticator app
 //               uploads.mjs        a post's cover image
+//               early-typing.mjs   a form filled in before the scripts ran
+//                                  (with SSR)
+//               remember-me.mjs    native only: the login page's checkbox
 //               dev-tools.mjs      native only: tylix check, compile error
 //                                  locations, runtime overlay, DevTools panel
 //   production  tylix build, then tylix start with two workers:
 //               parity.mjs --ssr --existing (the account from the dev run)
-//               passkeys.mjs, two-factor.mjs, uploads.mjs
+//               passkeys.mjs, two-factor.mjs, uploads.mjs,
+//               early-typing.mjs, remember-me.mjs
 //               error-pages.mjs --production
 //
 // With --backend rust or go (hosted frontends only), the app is scaffolded
@@ -265,6 +269,8 @@ async function runFrontend(frontend, index) {
     if (account && accountWorks) record('dev passkeys', (await check('passkeys.mjs', [base(devPort), account], { log })).ok)
     if (account && accountWorks) record('dev two-factor', (await check('two-factor.mjs', [base(devPort), account], { log })).ok)
     if (account && accountWorks) record('dev uploads', (await check('uploads.mjs', [base(devPort), account], { log })).ok)
+    if (ssrArgs.length) record('dev early typing', (await check('early-typing.mjs', [base(devPort)], { log })).ok)
+    if (!hosted && account && accountWorks) record('dev remember me', (await check('remember-me.mjs', [base(devPort), account], { log })).ok)
     record('dev hot reload', (await check('hot-reload.mjs', [appDir, base(devPort)], { log })).ok)
     // --keep: the throwing page and the abort() route file stay, so the
     // production build has them.
@@ -316,6 +322,8 @@ async function runFrontend(frontend, index) {
           if (account && accountWorks) record('production passkeys', (await check('passkeys.mjs', [base(prodPort), account], { log })).ok)
           if (account && accountWorks) record('production two-factor', (await check('two-factor.mjs', [base(prodPort), account], { log })).ok)
           if (account && accountWorks) record('production uploads', (await check('uploads.mjs', [base(prodPort), account], { log })).ok)
+          if (ssrArgs.length) record('production early typing', (await check('early-typing.mjs', [base(prodPort)], { log })).ok)
+          if (!hosted && account && accountWorks) record('production remember me', (await check('remember-me.mjs', [base(prodPort), account], { log })).ok)
           record('production error pages', (await check('error-pages.mjs', [appDir, base(prodPort), '--production'], { log })).ok)
         } finally {
           await prod.stop()

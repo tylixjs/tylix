@@ -89,6 +89,10 @@ const router = createRouter({ pages: pages(import.meta.glob(['./pages/**/*.jsx',
 router.ready().then(() => createRoot(root).render(<RouterProvider router={router}><App /></RouterProvider>))
 ```
 
+### Forms before the page is ready
+
+On a server-rendered page, what a visitor types before the scripts have run stays: the React, Vue and Angular adapters put it back once the framework has taken over, with the `input`, `change` and `click` events typing fires, so your state has it too (Svelte does this itself). There is nothing to call. For a page you hydrate without an adapter, `keepTyped()` from `@tylix/router/typed` does it: call it right before, and the function it returns right after.
+
 ### Search params and typed routes
 
 A page can say what its query string holds. The router then hands it typed values, with the defaults filled in:

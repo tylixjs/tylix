@@ -63,7 +63,6 @@ const cardClass = 'tx-panel p-5'
             name="title"
             placeholder="Title"
             [(ngModel)]="title"
-            [readonly]="!hydrated()"
             class="tx-input mb-3"
           />
           <textarea
@@ -71,7 +70,6 @@ const cardClass = 'tx-panel p-5'
             placeholder="Write something…"
             rows="3"
             [(ngModel)]="body"
-            [readonly]="!hydrated()"
             class="tx-input mb-3"
           ></textarea>
           @if (coverImage()) {

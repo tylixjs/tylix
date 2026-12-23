@@ -4,6 +4,7 @@ import { IconFingerprint } from "tylix-icons"
 
 props
   returnTo: string
+  remember: boolean
 
 state
   supported: false
@@ -35,7 +36,7 @@ action
       // The browser half of passkeys: it asks the device to sign, and sends
       // the answer to AuthController's passkeyLogin.
       const { createAuthClient } = await import("/_tylix/auth/client.js")
-      await createAuthClient().signInWithPasskey()
+      await createAuthClient().signInWithPasskey({ remember: this.remember })
       window.location.href = this.returnTo or "/dashboard"
     } catch (err) {
       this.error = this.messageFor(err)

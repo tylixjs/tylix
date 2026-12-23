@@ -503,6 +503,51 @@ test('the browser adopts the server nodes: same elements, live events, no refetc
   assert.deepEqual(logs, [])
 })
 
+test('what was typed before the scripts ran stays: adopted, rendered again, and in a lazy component', async () => {
+  const Form = `
+page Form
+
+state
+  email: ""
+  bio: "old"
+  terms: false
+  plan: "a"
+  code: ""
+
+template
+  <section id="form">
+    {{#if window.__inBrowser}}<p>browser</p>{{/if}}
+    <input id="email" value="{{ email }}" oninput="{{ email = event.target.value }}" />
+    <textarea id="bio" bind:value="{{ bio }}"></textarea>
+    <input id="terms" type="checkbox" checked="{{ terms }}" onclick="{{ terms = !terms }}" />
+    <select id="plan" onchange="{{ plan = event.target.value }}"><option value="a">A</option><option value="b">B</option></select>
+    <Card lazy title="x"><input id="code" value="{{ code }}" oninput="{{ code = event.target.value }}" /></Card>
+    <p id="state">{{ email }}|{{ bio }}|{{ terms }}|{{ plan }}|{{ code }}</p>
+  </section>
+`
+  for (const again of [false, true]) {
+    const { html, assets, readAsset } = await build(Form, { props: {}, layout: null })
+    const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+    assert.equal(out.rendered, true, String(out.error))
+    const { w, $, logs } = await open(out.html, assets, (win) => {
+      if (again) win.__inBrowser = true
+      win.document.addEventListener('DOMContentLoaded', () => {
+        const field = (id) => win.document.getElementById(id)
+        field('email').value = 'ada@example.com'
+        field('bio').value = 'new'
+        field('terms').checked = true
+        field('plan').value = 'b'
+        field('code').value = '123'
+      })
+    })
+    const taken = w.__events.find((e) => e.type === 'hydrate')
+    assert.equal(taken.adopted, !again, taken.reason)
+    assert.equal($('#state').textContent, 'ada@example.com|new|true|b|123')
+    assert.deepEqual([$('#email').value, $('#bio').value, $('#terms').checked, $('#plan').value, $('#code').value], ['ada@example.com', 'new', true, 'b', '123'])
+    assert.deepEqual(logs, [])
+  }
+})
+
 test('cloned templates: the browser adopts tables, selects, pre and text around blocks', async () => {
   const page = `
 page Cloned

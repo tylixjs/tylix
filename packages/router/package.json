@@ -56,6 +56,10 @@
       "types": "./src/rules.d.ts",
       "default": "./src/rules.js"
     },
+    "./typed": {
+      "types": "./src/typed.d.ts",
+      "default": "./src/typed.js"
+    },
     "./client": {
       "types": "./src/client.d.ts",
       "default": "./src/client.js"

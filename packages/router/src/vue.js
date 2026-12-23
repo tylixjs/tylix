@@ -14,6 +14,7 @@
 // names, so moving over is a search and replace) and provides the router.
 import { computed, defineComponent, h, inject, nextTick, onBeforeUnmount, provide, shallowRef, toValue } from 'vue'
 import { createRouter as createCoreRouter, pages } from './client.js'
+import { keepTypedOnce } from './typed.js'
 
 export { pages }
 
@@ -42,6 +43,14 @@ export function createRouter(options = {}) {
     app.component('RouterView', RouterView)
     app.component('RouterLink', Link)
     app.config.globalProperties.$router = router
+    // Hydration empties the fields that were filled in before it.
+    const mount = app.mount
+    app.mount = (...args) => {
+      const restoreTyped = keepTypedOnce()
+      const root = mount(...args)
+      restoreTyped()
+      return root
+    }
   }
   return router
 }

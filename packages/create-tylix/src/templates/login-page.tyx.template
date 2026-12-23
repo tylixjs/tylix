@@ -80,7 +80,7 @@ action
     let succeeded = false
 
     try {
-      const result = await Auth.login(this.email, this.password)
+      const result = await Auth.login(this.email, this.password, this.remember)
 
       if result.ok {
         if result.data.twoFactor {
@@ -239,7 +239,7 @@ template
             {{ submitting ? 'Logging in…' : 'Log in' }}
           </button>
 
-          <PasskeyButton returnTo="{{ '/dashboard' }}" />
+          <PasskeyButton returnTo="{{ '/dashboard' }}" remember="{{ remember }}" />
 
           <p class="text-sm text-muted text-center mt-6">
             Need an account? <a href="/register" class="tx-link">Sign up</a>

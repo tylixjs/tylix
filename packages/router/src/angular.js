@@ -19,6 +19,7 @@ import {
   DestroyRef,
   InjectionToken,
   Injector,
+  afterNextRender,
   computed,
   inject,
   makeEnvironmentProviders,
@@ -27,6 +28,7 @@ import {
   signal,
 } from '@angular/core'
 import { createRouter as createCoreRouter, pages } from './client.js'
+import { keepTypedOnce } from './typed.js'
 
 export { pages }
 
@@ -64,6 +66,10 @@ export function provideTylixRouter(router) {
     provideEnvironmentInitializer(() => {
       const appRef = inject(ApplicationRef)
       router.attach(appRef)
+      // Hydration empties the fields that were filled in before it. ngModel
+      // writes its first value in a microtask, so after those.
+      const restoreTyped = keepTypedOnce()
+      afterNextRender(() => setTimeout(restoreTyped))
     }),
   ])
 }

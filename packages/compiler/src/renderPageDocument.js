@@ -59,6 +59,14 @@ const HYDRATE_SOURCE = fs
   .readFileSync(path.join(__dirname, 'runtime', 'hydrate.js'), 'utf-8')
   .replace(/export\s+/g, '')
 
+// @tylix/router's keepTyped(), for pages the server rendered: what was typed
+// before the page's script ran stays.
+const TYPED_SOURCE = (() => {
+  const source = fs.readFileSync(fileURLToPath(import.meta.resolve('@tylix/router/typed')), 'utf-8')
+  const body = source.replace(/^\s*\/\/.*\n/gm, '').replace(/^export\s+/gm, '')
+  return `var __tylixTyped = (function () {\n${body}\nreturn { keepTyped: keepTyped };\n})();`
+})()
+
 // @tylix/shared/validation's rules, for `form` sections (formOf in
 // runtime/reactive.js): the same rules and messages as the API's, in a
 // scope of their own so their names don't become page globals.
@@ -183,6 +191,7 @@ const runtimeCode = (engine) => [
   VALIDATION_SOURCE,
   EXPOSE_HELPERS_SOURCE,
   CAPABILITY_SOURCE,
+  TYPED_SOURCE,
   HYDRATE_SOURCE,
   LOADING_INDICATOR_SOURCE,
   USE_API_SOURCE,

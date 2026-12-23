@@ -1902,10 +1902,17 @@ export function lazyBlock(start, end, render, name) {
     if (adopt !== null) {
       const order = adopt
       adopt = null
+      const inside = (node) => start.compareDocumentPosition(node) & 4 && end.compareDocumentPosition(node) & 2
+      const restoreTyped = __tylixTyped.keepTyped(document, inside)
       const problem = __tylixAdoptIsland(start, end, order, () => build(() => place(run())))
       if (typeof __tylixReport === 'function') __tylixReport({ type: 'island', component: name, adopted: !problem, reason: problem || undefined })
-      if (!problem) return
-      if (dispose) dispose()
+      if (problem) {
+        if (dispose) dispose()
+        removeBetween(start, end)
+        build(() => place(run()))
+      }
+      restoreTyped()
+      return
     }
     removeBetween(start, end)
     if (server && id !== null) build(() => place(server(id, start, end, run)))

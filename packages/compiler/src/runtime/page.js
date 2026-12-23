@@ -419,6 +419,8 @@ async function __tylixShowServerPage(def, ssr) {
   // Kept for lazy components adopted later; only read while adopting.
   __tylixTryFailed = new Map(Object.entries(ssr.failed || {}))
   __tylixResetIds()
+  // What was typed before this script ran (@tylix/router/typed).
+  const restoreTyped = __tylixTyped.keepTyped()
   const problem = __tylixHydrate(app, ssr.order, () => {
     built = __tylixBuild(def, instance, components)
     __tylixPlace(app, built)
@@ -446,6 +448,7 @@ async function __tylixShowServerPage(def, ssr) {
     disposeHead: __tylixMountHead(def, instance),
     headTags: Boolean(def.head),
   }
+  restoreTyped()
   __tylixStartDeferredInits()
 
   const layers = built.layout ? built.layout.layers : []
