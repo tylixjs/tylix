@@ -1,6 +1,6 @@
 // Tylix language server: diagnostics, completion, hover, signature help,
-// go to definition, references, rename, quick fixes and symbols for .tyx
-// files, over LSP. It knows nothing about any editor.
+// go to definition, references, rename, quick fixes, formatting and
+// symbols for .tyx files, over LSP. It knows nothing about any editor.
 //
 // Three requests of its own serve an editor's project view:
 //   tylix/graph    { folders: [path] } -> [project] (see describeProject)
@@ -18,6 +18,7 @@
 //              loading the project's (default true)
 //   typecheck  'auto' (TypeScript projects) | 'always' | 'never'
 //   lint       false turns the unknown name and component warnings off
+//   formatMarkup  'auto' | 'nested' | 'flush' (format.js)
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -25,6 +26,7 @@ import lsp from 'vscode-languageserver/node'
 import { TextDocument } from 'vscode-languageserver-textdocument'
 import { apiCallAt, completions, definition, documentSymbols, hover, offsetAt, positionAt, resolveImportItem } from './analysis.js'
 import { componentRegistry, packageComponents } from './components.js'
+import { formatTyx } from './format.js'
 import { callsIn, createProjectGraph, lineOf } from './graph.js'
 import { closestName, importEdit, lintTyx, stateEdit } from './lint.js'
 import { referencesTo, renameEdits, renameTarget, targetAt, toRange } from './references.js'
@@ -53,6 +55,8 @@ const {
 // Routes Tylix serves itself (createApp in the CLI): not in an app's source.
 const BUILT_IN_API = /^\/api\/(?:_tylix\/|auth\/|(?:login|register|me)$)/
 
+const MARKUP = ['auto', 'nested', 'flush']
+
 const SYNTAX_DELAY_MS = 120
 const TYPECHECK_DELAY_MS = 600
 
@@ -74,7 +78,7 @@ export function startServer(connection = createConnection(ProposedFeatures.all))
   const projects = new Map() // root -> Promise<project>
   const analyses = new Map() // uri -> { version, text, kind, symbols, imports, file }
   const timers = new Map() // uri -> timeout
-  let settings = { trusted: true, typecheck: 'auto', lint: true }
+  let settings = { trusted: true, typecheck: 'auto', lint: true, markup: 'auto' }
   let canCreateFiles = false
   const types = createTypeService()
 
@@ -267,6 +271,7 @@ export function startServer(connection = createConnection(ProposedFeatures.all))
       trusted: opts.trusted !== false,
       typecheck: ['auto', 'always', 'never'].includes(opts.typecheck) ? opts.typecheck : 'auto',
       lint: opts.lint !== false,
+      markup: MARKUP.includes(opts.formatMarkup) ? opts.formatMarkup : 'auto',
     }
     canCreateFiles = params.capabilities?.workspace?.workspaceEdit?.resourceOperations?.includes('create') ?? false
     return {
@@ -281,6 +286,8 @@ export function startServer(connection = createConnection(ProposedFeatures.all))
         renameProvider: { prepareProvider: true },
         codeActionProvider: { codeActionKinds: ['quickfix'] },
         documentSymbolProvider: true,
+        documentFormattingProvider: true,
+        documentRangeFormattingProvider: true,
         workspaceSymbolProvider: true,
       },
       serverInfo: { name: 'tylix-language-server' },
@@ -292,6 +299,8 @@ export function startServer(connection = createConnection(ProposedFeatures.all))
     if (['auto', 'always', 'never'].includes(t)) settings.typecheck = t
     const l = change.settings?.tylix?.diagnostics?.unknownNames
     if (typeof l === 'boolean') settings.lint = l
+    const m = change.settings?.tylix?.format?.markup
+    if (MARKUP.includes(m)) settings.markup = m
     for (const doc of documents.all()) schedule(doc, SYNTAX_DELAY_MS, false)
   })
 
@@ -447,6 +456,27 @@ export function startServer(connection = createConnection(ProposedFeatures.all))
     const doc = await current(textDocument.uri)
     return doc && doc.kind !== 'other' ? documentSymbols(doc) : []
   })
+
+  // `only`: the lines asked for, or the whole file.
+  async function format(uri, options, only = null) {
+    const at = await open(uri)
+    if (!at) return []
+    const { text } = at.doc
+    const result = formatTyx(text, { tabSize: options.tabSize, insertSpaces: options.insertSpaces, markup: settings.markup })
+    if (!result.edits) {
+      // The compiler's errors are in the editor already; what only the
+      // formatter minds (a block closed by its parent's tag) is not.
+      const name = path.basename(at.doc.file)
+      if (result.problem && at.project.diagnoseTyx(text).diagnostics.length === 0) connection.window.showWarningMessage(`${name} was not formatted: ${result.problem}.`)
+      else connection.console.log(`[tylix] ${name} was not formatted: ${result.problem ?? 'it has errors'}`)
+      return []
+    }
+    return result.edits
+      .map((e) => ({ range: toRange(text, e), newText: e.newText }))
+      .filter((e) => !only || (e.range.start.line >= only.start.line && e.range.start.line <= only.end.line))
+  }
+  connection.onDocumentFormatting(({ textDocument, options }) => format(textDocument.uri, options))
+  connection.onDocumentRangeFormatting(({ textDocument, range, options }) => format(textDocument.uri, options, range))
 
   // Pages, components, capabilities and API routes, by name.
   connection.onWorkspaceSymbol(async ({ query }) => {

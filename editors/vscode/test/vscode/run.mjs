@@ -31,7 +31,7 @@ const files = {
   'app/routes/posts.js': 'export default (router) => {\n  router.get("/api/posts", (req, res) => res.json([]))\n}\n',
   'app/pages/components/Card.tyx': 'component Card\n\nprops\n  title: string\n\ntemplate\n  <b>{{ title }}</b>\n',
   'app/pages/Index.tyx':
-    'page Index\n\ntype Row = { id: number, title: string }\n\nstate\n  rows(Row[]): []\n\nload\n  posts: GET "/api/posts"\n\ntemplate\n  <Crad title="x" />\n  {{#each row in rows}}<p >{{ row.id }}</p>{{/each}}\n\nstyle scoped\n  p { color: ; }\n',
+    'page Index\n\ntype Row = { id: number, title: string }\n\nstate\n  rows(Row[]): []\n\nload\n  posts: GET "/api/posts"\n\ntemplate\n  <Crad title="x" />\n{{#each row in rows}}<p >{{ row.id }}</p>{{/each}}\n\nstyle scoped\np { color: ; }\n',
 }
 for (const [rel, text] of Object.entries(files)) {
   fs.mkdirSync(path.dirname(path.join(app, rel)), { recursive: true })

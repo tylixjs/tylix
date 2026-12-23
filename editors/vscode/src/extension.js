@@ -36,6 +36,7 @@ function createClient(context, middleware, watcher) {
       trusted: vscode.workspace.isTrusted,
       typecheck: config.get('typecheck', 'auto'),
       lint: config.get('diagnostics.unknownNames', true),
+      formatMarkup: config.get('format.markup', 'auto'),
     },
     synchronize: { configurationSection: 'tylix', fileEvents: watcher },
     middleware,

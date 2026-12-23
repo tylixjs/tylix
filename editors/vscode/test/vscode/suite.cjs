@@ -57,6 +57,16 @@ const checks = {
     assert.ok(actions.some((a) => a.title === 'Change to <Card>'))
   },
 
+  async 'Format Document lays the file out, and undo brings it back'({ document }) {
+    const before = document.getText()
+    await vscode.commands.executeCommand('editor.action.formatDocument')
+    await until('the formatted text', () => document.getText() !== before)
+    assert.match(document.getText(), /\n {2}\{\{#each row in rows\}\}<p >/)
+    assert.match(document.getText(), /\n {2}p \{ color: ; \}\n$/)
+    await vscode.commands.executeCommand('undo')
+    assert.equal(document.getText(), before)
+  },
+
   async 'the view lists the app and links routes to their callers'({ api }) {
     const groups = await api.explorer.getChildren()
     assert.deepEqual(groups.map((g) => g.label), ['Pages', 'Components', 'API routes', 'Language tools'])

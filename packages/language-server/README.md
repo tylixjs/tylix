@@ -8,6 +8,7 @@ A [Language Server Protocol](https://microsoft.github.io/language-server-protoco
 - Hover, signature help, go to definition, document and workspace symbols
 - Find references and rename across files, scoped: loop variables of the same name are left alone
 - Warnings with quick fixes for template names nothing declares and component tags no component has
+- Formatting of a document or a range: indentation and blank lines only, never joining or splitting a line
 - The app's API routes (Node, Rust and Go) linked to the pages that call them
 
 Only files that start with `page`, `component` or `capability` are analysed. Other `.tyx` files (code-generator templates) get no diagnostics.
@@ -52,6 +53,7 @@ language-servers = ["tylix"]
 | `trusted` | `true` | `false` keeps the server on its own bundled compiler and never loads `@tylix/compiler` from the project. |
 | `typecheck` | `"auto"` | `"auto"` (TypeScript projects), `"always"` or `"never"`. |
 | `lint` | `true` | `false` turns off the warnings for unknown names and components. |
+| `formatMarkup` | `"auto"` | Where `{{#if}}` and `{{#each}}` tags go when formatting: `"nested"`, `"flush"` (left margin), or `"auto"` (the way the file already does it). |
 
 Compiler switches such as `compiler: { not: 'loose' }` are read from the project's `tylix.config` file as text. The config is never executed.
 

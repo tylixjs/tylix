@@ -17,6 +17,7 @@ Language support for Tylix `.tyx` pages, components and capabilities.
 - **Go to definition** for members, components, imports, page routes, and from an API call to the route that answers it, in your Node, Rust or Go code.
 - **Find references and rename** across files: a capability's member in every page that uses it, a component's prop in every tag that sets it. Loop variables of the same name are left alone, and a rename that would break a file is refused.
 - **Warnings with quick fixes** for template names nothing declares and component tags no component has. Both compile, and show nothing when the page runs.
+- **Formatting** with *Format Document* and *Format Selection*: indentation and blank lines in the script, the template and `style`. It never joins or splits a line, and it leaves `<pre>`, template literals and multi-line attribute values as they are. A file it cannot lay out safely, such as one with an unclosed `{{#if}}`, is left alone and you are told which line is the reason.
 - **Outline** of each file, and pages, components, capabilities and API routes in *Go to Symbol in Workspace*.
 - **Snippets**: `page`, `component`, `capability`, `act`, `aact`, `comp`, `onMount`, `useApi`, `#if`, `#ife`, `#each`, `#eachi`, `imp`.
 
@@ -59,9 +60,16 @@ Only files that start with `page`, `component` or `capability` get Tylix feature
 | --- | --- | --- |
 | `tylix.typecheck` | `auto` | `auto`: typecheck in TypeScript projects. `always` or `never` to override. |
 | `tylix.diagnostics.unknownNames` | `true` | Warn about template names nothing declares and component tags no component has. |
+| `tylix.format.markup` | `auto` | Where `{{#if}}` and `{{#each}}` tags go. `nested`: indented with the HTML around them. `flush`: at the left margin. `auto`: the way the file already does it. |
 | `tylix.embeddedLanguages.enabled` | `true` | VS Code's HTML and CSS completion and hover in `template` and `style`. |
 | `tylix.languages.suggest` | `true` | Suggest the extension for a Go, Rust, Vue or Svelte file in a Tylix app. |
 | `tylix.trace.server` | `off` | Log language server traffic in the **Tylix** output channel. |
+
+Formatting uses the editor's `editor.tabSize` and `editor.insertSpaces`. To format on save, turn it on for `.tyx` files:
+
+```json
+"[tyx]": { "editor.formatOnSave": true }
+```
 
 Compiler switches such as `compiler: { not: 'loose' }` are read from your `tylix.config` file. The file is read as text and never executed.
 

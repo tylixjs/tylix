@@ -1,8 +1,8 @@
 {
   "name": "tyx-language",
   "displayName": "Tylix (.tyx) — Language, Themes & Icons",
-  "description": "Tylix .tyx support: highlighting, live errors and type checking, completion with types, HTML and CSS help, rename, references, quick fixes, a project view that links pages to their API routes, Tylix Dark/Light themes and file icons.",
-  "version": "2.7.0",
+  "description": "Tylix .tyx support: highlighting, live errors and type checking, completion with types, HTML and CSS help, formatting, rename, references, quick fixes, a project view that links pages to their API routes, Tylix Dark/Light themes and file icons.",
+  "version": "2.8.0",
   "private": true,
   "publisher": "tylix",
   "license": "MIT",
@@ -22,6 +22,7 @@
     "Programming Languages",
     "Snippets",
     "Linters",
+    "Formatters",
     "Themes"
   ],
   "keywords": [
@@ -113,6 +114,21 @@
           "default": true,
           "description": "Use VS Code's HTML and CSS completion and hover in the template and style sections."
         },
+        "tylix.format.markup": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "nested",
+            "flush"
+          ],
+          "enumDescriptions": [
+            "As the file mostly has it already; nested in a new file.",
+            "Indent the template one step, and what is in {{#if}} and the like one more.",
+            "Put {{#if}} and the like at the left margin; they don't indent what is in them."
+          ],
+          "default": "auto",
+          "description": "How Format Document lays out the template of a .tyx file."
+        },
         "tylix.languages.suggest": {
           "type": "boolean",
           "default": true,
@@ -134,7 +150,8 @@
       "[tyx]": {
         "editor.tabSize": 2,
         "editor.insertSpaces": true,
-        "editor.lineHeight": 1.7
+        "editor.lineHeight": 1.7,
+        "editor.defaultFormatter": "tylix.tyx-language"
       }
     },
     "commands": [

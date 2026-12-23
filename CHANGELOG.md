@@ -15,9 +15,16 @@ All Tylix packages share one version number and are released together.
   `tylix check` doesn't report them yet.
 - **Components in `app/pages/components` are found without an import**, as
   the app finds them: go to definition and completion only knew imported ones.
-- **VS Code extension 2.7.0:** all of the above, HTML and CSS completion in
-  `template` and `style`, a Tylix view, and commands for the CLI. Themes and
-  highlighting are unchanged.
+- **`.tyx` files can be formatted** (VS Code extension 2.8.0, and any editor
+  that uses the language server). It sets indentation and blank lines, and
+  never joins or splits a line. `{{#if}}` and `{{#each}}` tags stay at the
+  left margin or nested, whichever the file already does;
+  `tylix.format.markup` picks one for every file. The result is parsed and
+  compared with the original first, and a file that would change meaning is
+  left alone.
+- **VS Code extension 2.7.0:** types, references, warnings and API routes,
+  HTML and CSS completion in `template` and `style`, a Tylix view, and
+  commands for the CLI. Themes and highlighting are unchanged.
 - **Fixed in the VS Code extension:** TypeScript was missing from the package,
   so a TypeScript app without its own `@tylix/compiler`, or in an untrusted
   folder, showed "Cannot find module 'typescript'" on every valid page.

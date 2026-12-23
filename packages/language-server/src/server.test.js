@@ -229,3 +229,33 @@ test('language server: references, rename, quick fixes, signature help, types an
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('language server: formats a file, a range, and says why it can\u2019t', async () => {
+  const dir = makeProject({ 'package.json': '{}', 'tylix.config.js': 'export default {}\n' })
+  const client = startClient()
+  const options = { tabSize: 2, insertSpaces: true }
+  const open = (name, text) => {
+    const uri = pathToFileURL(path.join(dir, 'app', 'pages', name)).href
+    client.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'tyx', version: 1, text } })
+    return { uri }
+  }
+  try {
+    const init = await client.request('initialize', { processId: process.pid, rootUri: pathToFileURL(dir).href, capabilities: {}, initializationOptions: { trusted: false, formatMarkup: 'nested' } })
+    assert.equal(init.capabilities.documentFormattingProvider, true)
+    client.notify('initialized', {})
+    const page = open('A.tyx', 'page A\n\nstate\na: 1\n\ntemplate\n<div>\n{{#if a}}\n<p>x</p>\n{{/if}}\n</div>\n')
+    const edits = await client.request('textDocument/formatting', { textDocument: page, options })
+    assert.deepEqual(edits.map((e) => [e.range.start.line, e.newText.length]), [[3, 2], [6, 2], [7, 4], [8, 6], [9, 4], [10, 2]])
+    const range = { start: { line: 3, character: 0 }, end: { line: 3, character: 4 } }
+    const some = await client.request('textDocument/rangeFormatting', { textDocument: page, range, options })
+    assert.deepEqual(some.map((e) => e.range.start.line), [3])
+
+    const odd = open('B.tyx', 'page B\n\ntemplate\n  <div>\n    {{#if a}}x\n  </div>\n')
+    assert.deepEqual(await client.request('textDocument/formatting', { textDocument: odd, options }), [])
+    const said = await client.waitFor((n) => n.method === 'window/showMessageRequest' || n.method === 'window/showMessage')
+    assert.match(said.params.message, /B\.tyx was not formatted: line 5: \{\{#if\}\} is still open at <\/div> on line 6\./)
+  } finally {
+    await client.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
