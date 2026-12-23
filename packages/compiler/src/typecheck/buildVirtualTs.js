@@ -1,32 +1,82 @@
 import { emitStatementLines } from '../codegen/emitStatementLines.js'
 import { generateParams } from '../codegen/generateExpression.js'
 import { collectTemplateChecks } from './typedTemplateExpr.js'
+import { paramNames } from '../codegen/jsGlobals.js'
 import { pageSearchRules, searchValuesType } from '../codegen/searchRules.js'
+
+// Array methods that keep the item type.
+const SAME_ITEMS = new Set(['filter', 'slice', 'sort', 'toSorted', 'reverse', 'toReversed'])
+
+// Whether the list's type comes from one written in the file: `items`,
+// `post.comments`, `items.filter(…)`, `items ?? []`, `x as Item[]`.
+function isDeclaredList(node, declared) {
+  switch (node.type) {
+    case 'Identifier':
+      return declared.has(node.name)
+    case 'MemberExpression':
+      if (node.object.type === 'Identifier' && node.object.name === 'this') return !node.computed && declared.has(node.property)
+      return isDeclaredList(node.object, declared)
+    case 'CallExpression':
+      return node.callee.type === 'MemberExpression' && !node.callee.computed && SAME_ITEMS.has(node.callee.property) && isDeclaredList(node.callee.object, declared)
+    case 'NonNullExpression':
+      return isDeclaredList(node.expression, declared)
+    case 'NullishCoalescingExpression':
+      return isDeclaredList(node.left, declared)
+    case 'BinaryExpression':
+      return node.operator === '||' && isDeclaredList(node.left, declared)
+    case 'AsExpression':
+      return node.keyword !== 'satisfies'
+    default:
+      return false
+  }
+}
 
 // Recursively emits a check tree (see collectTemplateChecks) into
 // the virtual __render() body. `each` entries open a real
-// `for (const item of (iterable as any[]))` so the loop variable is
-// an actual TS declaration, not a bare identifier the checker has
-// never seen -- `as any[]` since state/props are typically `any`
-// here anyway, and iterating `any` never fails strict mode regardless.
+// `for (const item of __tylixEach(iterable))` so the loop variable is
+// an actual TS declaration with the list's own item type. A list whose
+// type nobody wrote (isDeclaredList) has `any` items: what TypeScript
+// guesses from literals would call `link.external` a mistake because only
+// some of the links have it. `declared` has the names with a written type.
 // The optional index binding of `{{#each item, i in items}}` is
-// declared as a number.
-function emitChecks(checks, sink, indent) {
+// declared as a number. `if` entries open a real `if`, so what the
+// condition rules out (null, undefined, another member of a union) is
+// ruled out inside the block.
+function emitChecks(checks, sink, indent, declared) {
   for (const c of checks) {
     if (c.kind === 'each') {
+      const typed = c.iterable != null && isDeclaredList(c.iterable, declared)
+      // The item's names hide the page's own inside the block.
+      const inner = new Set(declared)
+      for (const name of [...paramNames([c.itemName]), c.indexName]) {
+        if (typed) inner.add(name)
+        else inner.delete(name)
+      }
       sink.pushLine(
-        `${indent}for (const ${c.itemName} of (${c.iterableExpr} as any[])) {`,
+        typed
+          ? `${indent}for (const ${c.itemName} of __tylixEach(${c.iterableExpr})) {`
+          : `${indent}for (const ${c.itemName} of (${c.iterableExpr} as any[])) {`,
         c.line,
       )
       if (c.indexName) {
         sink.pushLine(`${indent}  const ${c.indexName}: number = 0;`, null)
       }
-      emitChecks(c.children, sink, indent + '  ')
+      emitChecks(c.children, sink, indent + '  ', inner)
+      sink.pushLine(`${indent}}`, null)
+    } else if (c.kind === 'if') {
+      sink.pushLine(`${indent}if (${c.expr}) {`, c.line)
+      emitChecks(c.children, sink, indent + '  ', declared)
+      if (c.elseChildren.length) {
+        sink.pushLine(`${indent}} else {`, null)
+        emitChecks(c.elseChildren, sink, indent + '  ', declared)
+      }
       sink.pushLine(`${indent}}`, null)
     } else if (c.eventType) {
       const base = c.eventBase ?? 'Event'
       const full = `${base} & { target: ${c.eventType} }`
-      sink.pushLine(`${indent}{`, null)
+      // A handler may run or not: what it assigns doesn't narrow the
+      // checks after it.
+      sink.pushLine(`${indent}if (__tylixMaybe) {`, null)
       sink.pushLine(
         `${indent}  const event: ${full} = new Event("synthetic") as unknown as ${full};`,
         null,
@@ -38,6 +88,19 @@ function emitChecks(checks, sink, indent) {
       sink.pushLine(`${indent}(${c.expr});`, c.line)
     }
   }
+}
+
+// Prop types written as JavaScript's constructors. To TypeScript, `Object`
+// has no fields and `String` is not a `string`; who writes them means any
+// object, and text.
+const LOOSE_TYPES = { Object: 'any', object: 'any', String: 'string', Number: 'number', Boolean: 'boolean' }
+
+// Strings and member names (`{ Object: string }`, `x.Object`) stay as they
+// are, and so do names the file declares itself.
+function propTypeSource(type, ownTypes) {
+  return type.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|(\.\s*)?\b([A-Za-z_$][\w$]*)\b(?!\s*\??\s*:)/g, (text, dot, name) =>
+    !name || dot || ownTypes.has(name) || !Object.hasOwn(LOOSE_TYPES, name) ? text : LOOSE_TYPES[name],
+  )
 }
 
 // extra: { headNodes, titleNodes } -- the `head` section's markup and the
@@ -60,10 +123,11 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null, ex
      for (const h of helpers) emitStatementLines(h, sink, '')
 
   if (pageNode.props.length > 0) {
+    const ownTypes = new Set(helpers.map((h) => h.name).filter(Boolean))
     sink.pushLine(`interface ${className}Props {`, null)
     for (const p of pageNode.props) {
       sink.pushLine(
-        `  ${p.name}${p.optional ? '?' : ''}: ${p.propType};`,
+        `  ${p.name}${p.optional ? '?' : ''}: ${propTypeSource(p.propType, ownTypes)};`,
         p.line,
       )
     }
@@ -73,8 +137,9 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null, ex
 
   sink.pushLine(`class ${className} {`, null)
   sink.pushLine(`  [key: string]: any;`, null)
-  if (pageNode.props.length > 0) {
-    sink.pushLine(`  props!: ${className}Props;`, null)
+  // Each prop is a member of the instance; its type is checked once, above.
+  for (const p of pageNode.props) {
+    sink.pushLine(`  ${p.name}!: ${className}Props[${JSON.stringify(p.name)}];`, p.line)
   }
 
   // href(), sanitizeHtml() and trusted() in the template are the instance's
@@ -86,6 +151,10 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null, ex
   )
   for (const name of ['href', 'sanitizeHtml', 'trusted']) {
     if (!own.has(name)) sink.pushLine(`  ${name}!: typeof ${name};`, null)
+  }
+  // `props.title` breaks at run time: the prop is `title`.
+  if (pageNode.props.length > 0) {
+    sink.pushLine(`  props!: PropsAreReadByTheirOwnName;`, null)
   }
 
   // The `search` section: values typed from its rules. A rule that breaks
@@ -202,6 +271,13 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null, ex
     sink.pushLine(`  }`, null)
   }
 
+  // The members whose type is written in the file.
+  const declared = new Set([
+    ...pageNode.props,
+    ...[pageNode.state, pageNode.inject, pageNode.load].flatMap((list) => (list ?? []).filter((m) => m.typeAnnotation)),
+    ...pageNode.computed.filter((c) => c.returnType),
+  ].map((m) => m.name))
+
   if (templateNodes) {
     const checks = []
     collectTemplateChecks(templateNodes, new Set(), checks)
@@ -213,7 +289,7 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null, ex
       const templateSink = {
         pushLine: (text, line) => sink.pushLine(text, line, 'template'),
       }
-      emitChecks(checks, templateSink, '    ')
+      emitChecks(checks, templateSink, '    ', declared)
       sink.pushLine(`  }`, null)
     }
   }
@@ -225,7 +301,7 @@ export function buildVirtualPageTs(pageNode, className, templateNodes = null, ex
     if (checks.length === 0) continue
     sink.pushLine(``, null)
     sink.pushLine(`  ${method}() {`, null)
-    emitChecks(checks, { pushLine: (text, line) => sink.pushLine(text, line, section) }, '    ')
+    emitChecks(checks, { pushLine: (text, line) => sink.pushLine(text, line, section) }, '    ', declared)
     sink.pushLine(`  }`, null)
   }
 

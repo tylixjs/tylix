@@ -13,6 +13,15 @@ All Tylix packages share one version number and are released together.
   that was opened. A page that built this way needs the missing tag; right
   before the element's closing tag, it renders as it did.
 
+- **Misspelt fields of props are now reported.** With `post: { title: string }`
+  in `props`, `this.post.titel` and `{{ post.titel }}` are type errors, in
+  `tylix check`, `tylix dev` and the editor; props counted as untyped before.
+  So are items of an `{{#each}}` over a list with a written type, and a prop
+  that may be `null` or missing outside the `{{#if}}` that checks it. Types
+  written as `Object`, `String`, `Number` or `Boolean` work as before: `Object`
+  is anything. `props.post` is reported too: it breaks at run time, the prop is
+  `post`. A page that has such a mistake shows it after the upgrade.
+
 - **On Rust and Go, server-rendered page code runs in a sandbox** (see
   Security). A page that reads files of the app while it renders, such as
   `content/`, needs them in `TYLIX_RENDER_ALLOW_READ=content`; one that needs a

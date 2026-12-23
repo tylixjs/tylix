@@ -262,12 +262,14 @@ function eventTypesFor(eventName) {
 // Walks a parsed template AST (from parseTemplate) collecting every
 // bindable expression as a tree of check entries, ready for
 // buildVirtualPageTs to emit into a synthetic __render() method.
-// Entries come in two kinds:
+// Entries come in three kinds:
 //   { kind: 'check', expr, line, eventType, eventBase } -- a single
 //     expression to typecheck (interpolation, #if condition, dynamic
 //     attribute). eventType/eventBase are set for event handlers.
 //   { kind: 'each', itemName, indexName, iterableExpr, line, children }
 //     -- an #each block; children is itself a list of these same entries
+//     (without `iterable`, the list's own node, it only binds names)
+//   { kind: 'if', expr, line, children, elseChildren } -- an #if block
 // The 'each' kind exists so the emitted TS can wrap its children in
 // a real `for (const f of ...)` -- without an actual declaration for
 // the loop variable, TS has no way to resolve identifiers like `f`
@@ -285,17 +287,11 @@ export function collectTemplateChecks(nodes, scope, out) {
         eventBase: null,
       })
     } else if (node.type === 'If') {
-      out.push({
-        kind: 'check',
-        expr: typedTemplateExpr(node.condition, scope),
-        line: node.line,
-        eventType: null,
-        eventBase: null,
-      })
-      collectTemplateChecks(node.children, scope, out)
-      if (node.elseChildren) {
-        collectTemplateChecks(node.elseChildren, scope, out)
-      }
+      const children = []
+      const elseChildren = []
+      collectTemplateChecks(node.children, scope, children)
+      if (node.elseChildren) collectTemplateChecks(node.elseChildren, scope, elseChildren)
+      out.push({ kind: 'if', expr: typedTemplateExpr(node.condition, scope), line: node.line, children, elseChildren })
     } else if (node.type === 'Each') {
       const iterableExpr = typedTemplateExpr(node.iterable, scope)
       const children = []
@@ -317,6 +313,7 @@ export function collectTemplateChecks(nodes, scope, out) {
         kind: 'each',
         itemName: node.itemName,
         indexName: node.indexName ?? null,
+        iterable: node.iterable,
         iterableExpr,
         line: node.line,
         children,

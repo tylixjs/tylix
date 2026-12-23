@@ -2,7 +2,7 @@
   "name": "tyx-language",
   "displayName": "Tylix (.tyx) — Language, Themes & Icons",
   "description": "Tylix .tyx support: highlighting, live errors and type checking, completion with types, HTML and CSS help, formatting, rename, references, quick fixes, a project view that links pages to their API routes, Tylix Dark/Light themes and file icons.",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "private": true,
   "publisher": "tylix",
   "license": "MIT",

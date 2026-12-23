@@ -183,7 +183,7 @@ template
 
 test('components are typechecked too', () => {
   const r = diagnoseTyx(
-    `component B\n\nprops\n  n: number\n\ntemplate\n  <p>{{ props.n.toUpperCase() }}</p>\n`,
+    `component B\n\nprops\n  n: number\n\ntemplate\n  <p>{{ n.toUpperCase() }}</p>\n`,
     { typecheck: true },
   )
   assert.equal(r.diagnostics.length, 1)

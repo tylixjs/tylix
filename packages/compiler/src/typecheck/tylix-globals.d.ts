@@ -249,6 +249,15 @@ interface Window {
 
 // A `form` section's object (formOf in runtime/reactive.js): its fields,
 // typed from the section, and what the form adds.
+// The checked page's own helpers (buildVirtualTs.js): an {{#each}} list's
+// items, and a condition TypeScript can't know.
+declare function __tylixEach<T>(list: Iterable<T> | ArrayLike<T> | null | undefined): T[]
+declare function __tylixEach(list: any): any[]
+declare const __tylixMaybe: boolean
+// There is no `props` object: a prop `title` is `title` in the template and
+// `this.title` in script. The name is what the error message shows.
+interface PropsAreReadByTheirOwnName {}
+
 // The element a tag makes, for bind:this and use: (`input` →
 // HTMLInputElement, `circle` → SVGCircleElement, else HTMLElement).
 type TylixElement<K extends string> = K extends keyof HTMLElementTagNameMap
