@@ -182,7 +182,7 @@ export async function runCheck({
       if (table.routes.length) {
         const { findRouteRefs, checkRouteRefs } = await import('../routes/routeRefs.js')
         for (const entry of results) {
-          for (const p of checkRouteRefs(findRouteRefs(entry.source), table.routes)) {
+          for (const p of checkRouteRefs(findRouteRefs(entry.source, entry.file), table.routes)) {
             const offset = entry.source.split('\n').slice(0, p.line - 1).reduce((n, l) => n + l.length + 1, 0) + p.column - 1
             entry.diagnostics.push({ line: p.line, column: p.column, endLine: p.line, endColumn: p.column + 1, offset, length: 1, severity: 'error', message: p.message, origin: 'routes' })
             errorCount++
@@ -243,7 +243,7 @@ export async function hostedRouteErrors(baseDir, config) {
   const out = table.problems.map((p) => ({ file: rel(path.join(viewsDir, 'pages', p.file)), line: 1, column: 1, message: p.message }))
   for (const file of (await walkSources(viewsDir)).sort()) {
     const source = await fs.readFile(file, 'utf8')
-    for (const p of checkRouteRefs(findRouteRefs(source), table.pages)) out.push({ file: rel(file), ...p })
+    for (const p of checkRouteRefs(findRouteRefs(source, file), table.pages)) out.push({ file: rel(file), ...p })
   }
   return out
 }

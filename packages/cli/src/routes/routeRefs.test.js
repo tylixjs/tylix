@@ -75,13 +75,91 @@ test('links in React, Svelte and Vue templates', () => {
 })
 
 test('findRouteRefs: a name the file defines itself is not the router', () => {
-  const ids = (source) => findRouteRefs(source).map((r) => r.id)
+  const ids = (source, file = 'a.tyx') => findRouteRefs(source, file).map((r) => r.id)
   // A .tyx action or state field named href (the starter's OAuthButtons).
-  assert.deepEqual(ids("action\n  href(provider) {\n    return '/x/' + provider\n  }\n\ntemplate\n  <a href=\"{{ href('github') }}\">x</a>\n"), [])
-  assert.deepEqual(ids("state\n  href: ''\n\ntemplate\n  <a href=\"{{ href('x') }}\">x</a>\n"), [])
+  assert.deepEqual(ids("page A\n\naction\n  href(provider) {\n    return '/x/' + provider\n  }\n\ntemplate\n  <a href=\"{{ href('github') }}\">x</a>\n"), [])
+  assert.deepEqual(ids("page A\n\nstate\n  href: ''\n\ntemplate\n  <a href=\"{{ href('x') }}\">x</a>\n"), [])
   // A JavaScript function declaration.
-  assert.deepEqual(ids("function href(p) { return p }\nhref('a.b')\n"), [])
+  assert.deepEqual(ids("function href(p) { return p }\nhref('a.b')\n", 'a.js'), [])
   // Calls inside an action, and the router's own functions, still count.
-  assert.deepEqual(ids("action\n  go() {\n    navigateTo('posts.index')\n    router.navigate('posts.$id')\n  }\n"), ['posts.index', 'posts.$id'])
-  assert.deepEqual(ids("const navigate = useNavigate()\nnavigate('posts.index')\n"), ['posts.index'])
+  assert.deepEqual(ids("page A\n\naction\n  go() {\n    navigateTo('posts.index')\n    router.navigate('posts.$id')\n  }\n\ntemplate\n  <p>x</p>\n"), ['posts.index', 'posts.$id'])
+  assert.deepEqual(ids("const navigate = useNavigate()\nnavigate('posts.index')\n", 'a.js'), ['posts.index'])
+})
+
+const ids = (source, file) => findRouteRefs(source, file).map((r) => r.id)
+
+test('findRouteRefs: code in strings and comments is not a call', () => {
+  const source = String.raw`
+const docs = "use href('no.1') and navigate('no.2')"
+const more = 'say "navigate(\'no.3\')" ' + "it's href('no.4')"
+const link = '<Link to="no.5">'
+// navigate('no.6')
+/* router.href('no.7')
+   navigate('no.8') */
+const code = ${'`'}navigate('no.9') ${'$'}{href('yes.1')} ${'$'}{fn({ a: "}" }, ${'`'}no ${'$'}{href('yes.2')}${'`'})} href('no.10')${'`'}
+const quotes = /["'${'`'}]/g
+navigate('yes.3')
+const half = a / b; navigate('yes.4') // it's
+const url = 'https://x.dev'; navigate('yes.5')
+`
+  assert.deepEqual(ids(source, 'a.js'), ['yes.1', 'yes.2', 'yes.3', 'yes.4', 'yes.5'])
+})
+
+test('findRouteRefs: calls around the text of JSX are still found', () => {
+  const source = `
+export default () => (
+  <div className="a
+    b" title="href('no.1')">
+    <p>Don't go, it's here: https://x.dev <b>x</b><i onClick={() => navigate('yes.1')}>the users' own</i></p>
+    {/* <Link to="no.2">x</Link> */}
+    <br /><Link to="yes.2">a/b</Link>
+  </div>
+)
+`
+  assert.deepEqual(ids(source, 'a.jsx'), ['yes.1', 'yes.2'])
+})
+
+test('findRouteRefs: in .tyx, {{ }} and event handlers are code, text is not', () => {
+  const source = `page A
+
+state
+  points: [
+    "Route IDs everywhere: href('no.1', { id }) and navigateTo"
+  ]
+
+action
+  go() {
+    // navigateTo('no.2')
+    navigateTo('yes.1')
+  }
+
+template
+  <!-- {{ href('no.3') }} -->
+  <a href="{{ href('yes.2') }}" title="href('no.4')">Don't use href('no.5')</a>
+  <a href={{ href('yes.3') }} class="x {{ on ? 'a' : "b" }}">x</a>
+  {{#if href('yes.4') is path}}<code>{{ "href('no.6')" }}</code>{{/if}}
+  <button onclick="navigateTo('yes.5')">x</button>
+  <button onclick="{{ () => navigateTo('yes.6') }}">x</button>
+  <pre>{{ href('no.7') }}</pre>
+  <p>{{ href('yes.7') }}</p>
+
+style
+  a { content: "href('no.8')" }
+`
+  assert.deepEqual(ids(source, 'a.tyx').sort(), ['yes.1', 'yes.2', 'yes.3', 'yes.4', 'yes.5', 'yes.6', 'yes.7'])
+})
+
+test('findRouteRefs: attributes of Vue and Svelte are code', () => {
+  const vue = `<script setup>
+const text = "navigate('no.1')"
+navigate('yes.1')
+</script>
+<template>
+  <!-- <Link to="no.2" /> -->
+  <p @click="navigate('yes.2')">Don't</p><a :href="router.href('yes.3')">x</a>
+  <Link to="yes.4">x</Link>
+</template>
+`
+  assert.deepEqual(ids(vue, 'a.vue').sort(), ['yes.1', 'yes.2', 'yes.3', 'yes.4'])
+  assert.deepEqual(ids(`<script>\n  const s = 'href("no.1")'\n</script>\n<a href="{href('yes.1')}">it's</a>\n`, 'a.svelte'), ['yes.1'])
 })

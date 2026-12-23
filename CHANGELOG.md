@@ -23,6 +23,10 @@ All Tylix packages share one version number and are released together.
   component tag no component has. Both compile and show nothing at run time.
 - **`tylix check` gives the same two warnings**, in all three formats. They
   don't fail it, and a file with a syntax error only has that error.
+- **Fixed: `tylix check` read route IDs in text as links.** A sample such as
+  `"href('posts.$id')"` in a string, a comment or a page's text failed the
+  check. Only code that runs is looked at now, in `.tyx`, JavaScript, JSX,
+  Vue and Svelte files.
 - **Components in `app/pages/components` are found without an import**, as
   the app finds them: go to definition and completion only knew imported ones.
 - **`.tyx` files can be formatted** (VS Code extension 2.8.0, and any editor

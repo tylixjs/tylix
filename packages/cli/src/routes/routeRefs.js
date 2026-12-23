@@ -12,7 +12,9 @@
 //   <Link to="posts.$id" :params="{ id }">                        (Vue)
 //   navigateTo('posts.index'), {{ href('posts.$id', { id }) }}   (.tyx pages)
 // A string starting with "/", "?", "#" or "." or holding "://" is a path,
-// not a route ID.
+// not a route ID. Code that doesn't run is not looked at: in a string, a
+// comment, or the text of a .tyx template (see liveCode).
+import { mustachesIn, regionsOf, stringEnd } from '@tylix/compiler/src/diagnostics/regions.js'
 import { parseSearch } from '@tylix/router'
 
 const DYNAMIC = Symbol('dynamic')
@@ -164,9 +166,6 @@ function skipExpression(source, i) {
   return i
 }
 
-// Every literal route ID reference in one file:
-//   [{ id, offset, line, column, params, search }]
-// params / search: null (none given), DYNAMIC, or { key: value | DYNAMIC }.
 // Bare names (href, navigateTo, navigate) the file defines itself: a
 // .tyx action, state field or prop (`href(provider) {`, `href: ''`), or a
 // JavaScript function declaration. Calls to those are the file's own,
@@ -183,14 +182,159 @@ function ownNames(source) {
   return own
 }
 
-export function findRouteRefs(source) {
+const REGEX = /\/(?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[a-z]*/y
+// The words a value follows, so a "/" there starts a regular expression.
+const BEFORE_VALUE = new Set(['return', 'typeof', 'case', 'await', 'and', 'or', 'not', 'is', 'in', 'of'])
+
+// Marks the JavaScript between `from` and `end` in `live`, without its
+// strings, comments and regular expressions. ${...} in a template literal
+// is code. The text of JSX is read as code too: an apostrophe after a
+// letter (don't) and the "//" of a URL are not a string and a comment.
+function markCode(source, from, end, live) {
+  let i = from
+  let prev = '' // the last character that isn't a space
+  let word = '' // the word that ends there, if one does
+  while (i < end) {
+    const c = source[i]
+    if (/\s/.test(c)) {
+      i++
+      continue
+    }
+    if (c === '/' && source[i + 1] === '/' && source[i - 1] !== ':') {
+      while (i < end && source[i] !== '\n') i++
+      continue
+    }
+    if (c === '/' && source[i + 1] === '*') {
+      const close = source.indexOf('*/', i + 2)
+      i = close === -1 ? end : close + 2
+      continue
+    }
+    if (c === '/' && (prev === '' || '(,=:[!&|?{;+*%~^'.includes(prev) || BEFORE_VALUE.has(word))) {
+      REGEX.lastIndex = i
+      const m = REGEX.exec(source)
+      if (m) {
+        i += m[0].length
+        prev = '/'
+        word = ''
+        continue
+      }
+    }
+    if (c === '`' || ((c === '"' || c === "'") && !/[\w$]/.test(source[i - 1] ?? ''))) {
+      let close = stringEnd(source, i, end)
+      // className="..." may go on over several lines.
+      if (close === -1 && source[i - 1] === '=') close = source.indexOf(c, i + 1) + 1 || -1
+      if (close !== -1) {
+        if (c === '`') markTemplateLiteral(source, i + 1, close - 1, live)
+        i = close
+        prev = c
+        word = ''
+        continue
+      }
+    }
+    if (/[\w$]/.test(c)) {
+      const start = i
+      while (i < end && /[\w$]/.test(source[i])) live[i++] = 1
+      word = source.slice(start, i)
+      prev = 'a'
+      continue
+    }
+    live[i++] = 1
+    prev = c
+    word = ''
+  }
+}
+
+function markTemplateLiteral(source, from, end, live) {
+  for (let i = from; i < end; i++) {
+    if (source[i] === '\\') i++
+    else if (source[i] === '$' && source[i + 1] === '{') {
+      let depth = 1
+      let j = i + 2
+      while (j < end) {
+        if (source[j] === '{') depth++
+        else if (source[j] === '}' && --depth === 0) break
+        const close = /["'`]/.test(source[j]) ? stringEnd(source, j, end) : -1
+        j = close === -1 ? j + 1 : close
+      }
+      markCode(source, i + 2, j, live)
+      i = j
+    }
+  }
+}
+
+// The markup of a .tyx file: its tags, the code in {{ }}, and event
+// handlers (onclick="navigateTo('home')"). Its text, other attributes,
+// comments and <pre> are what the page shows, not what it runs.
+function markTyxMarkup(source, from, end, live) {
+  const mustaches = (a, b) => {
+    for (const m of mustachesIn(source, a, b)) markCode(source, m.start + 2, source.startsWith('}}', m.end - 2) ? m.end - 2 : m.end, live)
+  }
+  let i = from
+  while (i < end) {
+    if (source.startsWith('<!--', i)) {
+      const close = source.indexOf('-->', i)
+      i = close === -1 ? end : close + 3
+    } else if (/^<pre[\s>]/.test(source.slice(i, i + 5))) {
+      const close = source.indexOf('</pre>', i)
+      i = close === -1 ? end : close + 6
+    } else if (source.startsWith('{{', i)) {
+      const [m] = mustachesIn(source, i, end)
+      mustaches(i, m.end)
+      i = m.end
+    } else if (source[i] === '<' && /[A-Za-z]/.test(source[i + 1] ?? '')) {
+      live[i++] = 1
+      while (i < end && source[i] !== '>') {
+        if (source.startsWith('{{', i)) {
+          const [m] = mustachesIn(source, i, end)
+          mustaches(i, m.end)
+          i = m.end
+        } else if (source[i] === '"' || source[i] === "'") {
+          const open = i++
+          const code = mustachesIn(source, i, end)
+          while (i < end && source[i] !== source[open]) i = code.find((m) => m.start === i)?.end ?? i + 1
+          if (/\son\w+\s*=\s*$/i.test(source.slice(Math.max(from, open - 40), open)) && !source.slice(open, i).includes('{{')) markCode(source, open + 1, i, live)
+          else mustaches(open + 1, i)
+          i++
+        } else i++
+      }
+    } else i++
+  }
+}
+
+// Where `source` has code or tags: live[offset] is 1. .vue and .svelte
+// markup counts as it is, its attributes hold code (@click="..."); only
+// comments are left out.
+function liveCode(source, file) {
+  const live = new Uint8Array(source.length)
+  if (/\.tyx$/.test(file)) {
+    for (const r of regionsOf(source)) {
+      if (r.kind === 'script') markCode(source, r.start, r.end, live)
+      else if (r.kind !== 'style') markTyxMarkup(source, r.start, r.end, live)
+    }
+  } else if (/\.(vue|svelte)$/.test(file)) {
+    live.fill(1)
+    for (const m of source.matchAll(/<!--[\s\S]*?-->|(<script\b[^>]*>)([\s\S]*?)<\/script>/g)) {
+      live.fill(0, m.index, m.index + m[0].length)
+      if (m[1]) markCode(source, m.index + m[1].length, m.index + m[1].length + m[2].length, live)
+    }
+  } else markCode(source, 0, source.length, live)
+  return live
+}
+
+// Every literal route ID reference in one file (its name says how to read
+// it: .tyx, .vue, .svelte, else JavaScript with JSX):
+//   [{ id, offset, line, column, params, search }]
+// params / search: null (none given), DYNAMIC, or { key: value | DYNAMIC }.
+export function findRouteRefs(source, file = '') {
   const refs = []
+  const live = liveCode(source, file)
   const own = ownNames(source)
   const add = (id, offset, params, search) => {
     if (typeof id !== 'string' || isPath(id)) return
     refs.push({ id, offset, ...lineCol(source, offset), params, search })
   }
   for (const m of source.matchAll(CALL)) {
+    if (!live[m.index]) continue
     const method = m[1] ?? m[2]
     if (m[2] && own.has(m[2])) continue
     const at = m.index + m[0].length
@@ -217,6 +361,7 @@ export function findRouteRefs(source) {
     add(first.value, at, params, search)
   }
   for (const m of source.matchAll(TAG)) {
+    if (!live[m.index]) continue
     const start = m.index
     const end = tagEnd(source, start + m[0].length)
     const tag = source.slice(start, end)
