@@ -20,10 +20,11 @@ Security fixes. Upgrade all packages, crates and modules together.
 - **`@tylix/excel` refuses rows that are far wider than what they hold**, such
   as thousands of short rows and one cell in the last column. Pass `maxCells`
   to read such a file. `maxCells` now counts the cells of `.csv` files too.
-- **On MongoDB, a condition compares with the value you pass, and nothing
-  else.** `where('age', { $gt: 18 })` used to work as a query operator; write
-  `where('age', '>', 18)`. A value of `undefined` is refused, as on the SQL
-  databases.
+- **On MongoDB, `find()`, `update()`, `delete()` and `updateWhere()` compare
+  with the value you pass, and nothing else**, as `where()` always did. An
+  object such as `{ $gt: 18 }` was read as a query operator; write
+  `where('age', '>', 18)`. A value of `undefined` is refused, as on SQLite and
+  MySQL.
 - **`@tylix/pdf` refuses SVGs and PDFs that would take far more work
   than their size explains**, and ignores colours in HTML that aren't colours.
 - **On the server, a `.tyx` page throws for an attribute or element name that
@@ -47,8 +48,9 @@ Security fixes. Upgrade all packages, crates and modules together.
   field that is an object, where the app expects text, could change what a query
   finds.
 - **`@tylix/orm`, MongoDB: an object from a JSON body worked as a query
-  operator**, so `{ "email": …, "code": { "$ne": null } }` could match any
-  code.
+  operator in `find()`, `update()`, `delete()`, `updateWhere()` and
+  `hasMany()`**, so `User.find(req.body.id)` with `{ "$gt": 0 }` gave the first
+  user. `where()` wasn't affected.
 - **`@tylix/pdf`: a few bytes of SVG (`M0 0z1`), a `colspan` in HTML or a
   crafted PDF could keep the process busy forever or use up its memory.**
 - **`@tylix/router`: a path of many slashes could keep the process busy** in an

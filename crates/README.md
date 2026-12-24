@@ -31,7 +31,7 @@ released together, so when you update `@tylix/cli`, update the tag too
 (`tylix doctor` compares them):
 
 ```toml
-tylix = { git = "https://github.com/tylixjs/tylix", tag = "v3.3.0" }
+tylix = { git = "https://github.com/tylixjs/tylix", tag = "v3.3.1" }
 ```
 
 ```rust

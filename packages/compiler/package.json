@@ -1,6 +1,6 @@
 {
   "name": "@tylix/compiler",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "Compiler for Tylix .tyx pages and components: parses, type-checks and compiles them to server-rendered HTML and client JavaScript.",
   "license": "MIT",
   "author": "Mbiyrukzz",
@@ -40,8 +40,8 @@
     "test": "node --test src/*.test.js src/**/*.test.js"
   },
   "dependencies": {
-    "@tylix/router": "^3.3.0",
-    "@tylix/shared": "^3.3.0",
+    "@tylix/router": "^3.3.1",
+    "@tylix/shared": "^3.3.1",
     "typescript": "^5.9.3"
   },
   "devDependencies": {
