@@ -1,9 +1,8 @@
 // Copies pages of an existing PDF into the document being written.
 
 import { PdfRef } from '../writer/objects.js'
-import { PdfReader, SourceRef, SourceStream } from './PdfReader.js'
+import { PAGE_KEYS, PdfReader, SourceRef, SourceStream } from './PdfReader.js'
 
-const PAGE_KEYS = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox', 'Rotate', 'UserUnit', 'Resources', 'Contents', 'Group']
 // What isn't copied with an annotation: actions, and ties to the form,
 // structure and page tree of the file it came from.
 const NOT_IN_ANNOTATIONS = ['A', 'AA', 'P', 'Parent', 'Kids', 'Dest', 'PA', 'StructParent', 'OC']
@@ -27,6 +26,14 @@ export function pageIndexes(pages, count, name) {
 export async function copyPages(writer, bytes, { pages, parent, name = 'The PDF' }) {
   const source = await PdfReader.open(bytes, name)
   const chosen = pageIndexes(pages, source.pages.length, name).map((i) => source.pages[i])
+  try {
+    return await copyChosen(writer, source, chosen, parent)
+  } catch (error) {
+    throw new Error(`${name} can't be read: ${error.message}`)
+  }
+}
+
+async function copyChosen(writer, source, chosen, parent) {
   const copied = new Map() // source id -> PdfRef
   const refs = chosen.map((page) => {
     const ref = writer.alloc()
@@ -35,8 +42,18 @@ export async function copyPages(writer, bytes, { pages, parent, name = 'The PDF'
   })
   const pageIds = new Set(source.pages.map((page) => page.id))
   const queue = []
+  // Pages share what they are made of, and a file can make them share it in a
+  // way that has to be written again for each: these bound the result.
+  const { length } = source.b
+  source.left.copied = length * 10 + 5e6
+  source.left.streams = length * 2
+
+  const isContainer = (value) => value !== null && typeof value === 'object' && (Array.isArray(value) || Object.getPrototypeOf(value) === null)
 
   const copy = (value) => {
+    // A string counts for its length too.
+    const text = typeof value === 'string' ? value : value?.hex ?? value?.text
+    source.spend('copied', 1 + (typeof text === 'string' ? text.length >> 3 : 0))
     if (value === null || typeof value !== 'object') return value
     if (value instanceof SourceRef) {
       let ref = copied.get(value.id)
@@ -51,14 +68,30 @@ export async function copyPages(writer, bytes, { pages, parent, name = 'The PDF'
     }
     if (Array.isArray(value)) return value.map(copy)
     if (Object.getPrototypeOf(value) !== null && Object.getPrototypeOf(value) !== Object.prototype) return value
-    const out = {}
-    for (const [key, v] of Object.entries(value)) out[key] = copy(v)
+    const out = Object.create(null)
+    for (const [key, v] of Object.entries(value)) {
+      source.spend('copied', key.length >> 3)
+      out[key] = copy(v)
+    }
     return out
+  }
+
+  // What several pages inherit is written once.
+  const isShort = (value) => Array.isArray(value) && value.length <= 8 && !value.some(isContainer)
+  const users = new Map()
+  for (const page of chosen) {
+    for (const value of Object.values(page.dict)) if (isContainer(value) && !isShort(value)) users.set(value, (users.get(value) ?? 0) + 1)
+  }
+  const shared = new Map()
+  const copyEntry = (value) => {
+    if (!(users.get(value) > 1)) return copy(value)
+    if (!shared.has(value)) shared.set(value, writer.add(copy(value)))
+    return shared.get(value)
   }
 
   for (const [i, page] of chosen.entries()) {
     const dict = { Type: '/Page', Parent: parent }
-    for (const key of PAGE_KEYS) if (page.dict[key] !== undefined) dict[key] = copy(page.dict[key])
+    for (const key of PAGE_KEYS) if (key !== 'Annots' && page.dict[key] !== undefined) dict[key] = copyEntry(page.dict[key])
     dict.MediaBox ??= [0, 0, 612, 792]
     dict.Resources ??= {}
     const annotations = await copyAnnotations(source, page, copied, copy, refs[i], writer)
@@ -66,10 +99,18 @@ export async function copyPages(writer, bytes, { pages, parent, name = 'The PDF'
     writer.set(refs[i], dict)
   }
 
+  const written = new Map() // object -> PdfRef
   while (queue.length) {
     const [from, ref] = queue.pop()
     const value = await source.get(from)
+    // References to references end at the same object.
+    if (written.has(value)) {
+      writer.set(ref, written.get(value))
+      continue
+    }
+    if (value !== null && typeof value === 'object') written.set(value, ref)
     if (value instanceof SourceStream) {
+      source.spend('streams', value.data.length)
       const { Length: _length, ...dict } = value.dict
       writer.setStream(ref, copy(dict), value.data, { filtered: dict.Filter !== undefined })
     } else writer.set(ref, copy(value ?? null))
@@ -82,6 +123,7 @@ async function copyAnnotations(source, page, copied, copy, pageRef, writer) {
   const list = await source.get(page.dict.Annots)
   if (!Array.isArray(list)) return out
   for (const item of list) {
+    source.spend('copied', 10)
     const annotation = await source.get(item)
     if (!annotation || typeof annotation !== 'object' || annotation.Subtype === '/Popup') continue
     const dict = Object.create(null)
@@ -122,12 +164,14 @@ async function destinations(source) {
   const names = await source.get(source.catalog.Names)
   const seen = new Set()
   const walk = async (ref) => {
+    source.spend('steps', 1)
     if (ref instanceof SourceRef) {
       if (seen.has(ref.id)) return
       seen.add(ref.id)
     }
     const node = await source.get(ref)
     const list = (await source.get(node?.Names)) ?? []
+    source.spend('steps', list.length || 0)
     for (let i = 0; i + 1 < list.length; i += 2) out.set((await source.get(list[i]))?.hex, list[i + 1])
     for (const kid of (await source.get(node?.Kids)) ?? []) await walk(kid)
   }

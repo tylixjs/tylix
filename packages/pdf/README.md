@@ -394,6 +394,14 @@ createPdf({ remote: { allowPrivate: true }, content })                        //
 Images over 50 megapixels are refused before they are decoded, since a tiny
 file can claim to be enormous. `maxImagePixels` changes the limit.
 
+## Input from users
+
+An SVG, an image or a PDF made to never end, or to unpack into far more than
+it holds, is refused with an error, so catch it. The work still grows with the
+size of the input: limit how much HTML, and how large a file, a user can send,
+and make long documents in a queue job. More in
+[SECURITY.md](https://github.com/tylixjs/tylix/blob/main/packages/pdf/SECURITY.md).
+
 ## Document info
 
 `title`, `author`, `subject`, `keywords` and `lang` set the PDF

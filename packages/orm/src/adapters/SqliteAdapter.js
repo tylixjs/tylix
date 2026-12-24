@@ -25,6 +25,13 @@ const COLUMN_TYPES = {
   timestamp: 'TEXT',
 }
 
+// node:sqlite takes an object as the first argument for named parameters
+// ({ name: value }) and binds the values after it from the first "?" on. A
+// value that is an object (a field of a JSON body nobody checked) would so
+// move every other value one column over. With the names always given, and
+// none in them, it is refused like any value SQLite has no type for.
+const NO_NAMES = Object.freeze({})
+
 const isMemory = (filename) => filename === ':memory:' || filename === '' || String(filename).startsWith('file::memory:')
 
 export class SqliteAdapter extends DatabaseAdapter {
@@ -165,7 +172,7 @@ export class SqliteAdapter extends DatabaseAdapter {
     const timed = hasQueryListeners()
     const start = timed ? performance.now() : 0
     try {
-      const result = this.statement(sql)[method](...params)
+      const result = this.statement(sql)[method](NO_NAMES, ...params)
       if (timed) emitQuery({ driver: 'sqlite', sql, durationMs: performance.now() - start })
       return result
     } catch (err) {

@@ -60,7 +60,7 @@ action
   }
 
   validate() {
-    const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(this.email)
+    const emailOk = /^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$/.test(this.email)
 
     if this.name.trim().length is 0 {
       return "Enter your name."

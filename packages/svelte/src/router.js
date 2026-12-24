@@ -77,21 +77,30 @@ export function navigate(to, { replace = false } = {}) {
   notify()
 }
 
+// An address somebody mistyped (/posts/%E0) is matched as it is written.
+function decode(segment) {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
+}
+
 // "/posts/:id" against "/posts/42" -> { id: "42" }; no match -> null.
 // "*" as the last segment matches the rest of the path.
 export function matchPath(pattern, path) {
-  const clean = (p) => p.replace(/\/+$/, '').split('/').filter(Boolean)
+  const clean = (p) => p.split('/').filter(Boolean)
   const want = clean(pattern)
   const have = clean(path)
   const params = {}
   for (let i = 0; i < want.length; i++) {
     const segment = want[i]
     if (segment === '*') {
-      params['*'] = have.slice(i).map(decodeURIComponent).join('/')
+      params['*'] = have.slice(i).map(decode).join('/')
       return params
     }
     if (i >= have.length) return null
-    if (segment.startsWith(':')) params[segment.slice(1)] = decodeURIComponent(have[i])
+    if (segment.startsWith(':')) params[segment.slice(1)] = decode(have[i])
     else if (segment !== have[i]) return null
   }
   return want.length === have.length ? params : null

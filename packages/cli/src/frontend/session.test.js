@@ -24,6 +24,10 @@ test('protected path patterns', () => {
   assert.ok(!isProtectedPath(patterns, '/'))
   assert.ok(!isProtectedPath(undefined, '/dashboard'))
   assert.ok(!isProtectedPath(['dashboard'], '/dashboard'), 'patterns must start with /')
+  // In little time, whatever the path.
+  const started = performance.now()
+  for (let i = 0; i < 100; i++) assert.ok(!isProtectedPath(patterns, `${'/'.repeat(16_000)}x`))
+  assert.ok(performance.now() - started < 1000)
 })
 
 test('the login redirect keeps the requested URL in ?next=', () => {

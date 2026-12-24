@@ -102,3 +102,40 @@ test("deleteQuery() deletes with the same filter and needs a condition", async (
   assert.deepEqual(calls, [{ name: "jobs", filter: { $and: [{ status: { $eq: "done" } }] } }]);
   await assert.rejects(() => adapter.deleteQuery("jobs", {}), /at least one where/);
 });
+
+test("a value from a client is compared, never read as a query operator", async () => {
+  const filters = [];
+  const record = (result) => async (filter) => (filters.push(filter), result);
+  const adapter = new MongoAdapter({ database: "test" });
+  adapter.db = {
+    collection: () => ({
+      findOne: record(null),
+      find: (filter) => (filters.push(filter), { toArray: async () => [] }),
+      updateOne: record({}),
+      deleteOne: record({}),
+      updateMany: record({ modifiedCount: 0 }),
+    }),
+  };
+  const sent = { $ne: null };
+  const operations = (value) => [
+    () => adapter.get("SELECT * FROM users WHERE id = ?", [value]),
+    () => adapter.all("SELECT * FROM users WHERE id = ?", [value]),
+    () => adapter.run("UPDATE users SET name = ? WHERE id = ?", ["x", value]),
+    () => adapter.run("DELETE FROM users WHERE id = ?", [value]),
+    () => adapter.updateWhere("users", { name: "x" }, { id: value }),
+  ];
+  for (const run of operations(sent)) await run();
+  assert.deepEqual(filters, Array(5).fill({ id: { $eq: sent } }));
+  assert.deepEqual(adapter.filterOf([{ field: "id", operator: "=", value: sent }]), { $and: [{ id: { $eq: sent } }] });
+
+  // A missing value: MongoDB would match every document without the field.
+  for (const run of operations(undefined)) await assert.rejects(run, /The value for "id" is undefined/);
+  await assert.rejects(adapter.query("users", { wheres: [{ field: "token", operator: "=", value: undefined }] }), /The value for "token" is undefined/);
+  await assert.rejects(adapter.updateWhere("users", { name: "x" }, { $or: [{}] }), /Invalid column name/);
+});
+
+test("a row of % in a LIKE pattern is one wildcard", () => {
+  const adapter = new MongoAdapter({ database: "test" });
+  const [{ name }] = adapter.filterOf([{ field: "name", operator: "LIKE", value: `${"%".repeat(500)}a_%%` }]).$and;
+  assert.equal(name.$regex.source, "^.*a..*$");
+});

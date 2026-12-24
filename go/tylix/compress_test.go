@@ -57,6 +57,16 @@ func TestHTMLBodiesAreCompressedLikeJSON(t *testing.T) {
 		}
 	}
 
+	// What the app has in Vary stays there.
+	for set, want := range map[string]string{"Cookie": "Cookie, Accept-Encoding", "accept-encoding, Origin": "accept-encoding, Origin", "*": "*"} {
+		res := testHTMLResponse(testPage)
+		res.header.Set("Vary", set)
+		compressBody(res, acceptingRequest("br"), 1024)
+		if got := res.header.Values("Vary"); len(got) != 1 || got[0] != want {
+			t.Fatalf("Vary %q, want %q", got, want)
+		}
+	}
+
 	small := testHTMLResponse("<p>hi</p>")
 	compressBody(small, acceptingRequest("br"), 1024)
 	if small.header.Get("Content-Encoding") != "" || small.header.Get("Vary") != "" {

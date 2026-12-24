@@ -163,6 +163,7 @@ func (cs *Channels) get(name string) *Channel {
 //     answer within the next Heartbeat is closed.
 //   - A client 256 messages behind misses messages (Client.Send).
 //   - Channel.Authorize decides who may join.
+//   - A handler that panics is logged, and its connection goes on.
 const (
 	DefaultMaxPayload = 64 << 10
 	DefaultHeartbeat  = 30 * time.Second
@@ -284,6 +285,26 @@ func (s *Server) relay(ctx context.Context, sub *store.Subscription) {
 	}
 }
 
+// handle runs one of a channel's handlers. A panic is logged and goes no
+// further: the client is still taken off the channel when it leaves.
+func (s *Server) handle(event, channel string, hook func()) {
+	defer func() {
+		if p := recover(); p != nil {
+			s.log.Error(fmt.Sprintf("[tylix] %s on channel %q panicked: %v", event, channel, p))
+		}
+	}()
+	hook()
+}
+
+// unknownChannel is a close reason, which holds 123 bytes at most: a long
+// name is left out.
+func unknownChannel(name string) string {
+	if len(name) > 100 {
+		return "Unknown channel"
+	}
+	return `Unknown channel "` + name + `"`
+}
+
 // ServeHTTP upgrades a request to a WebSocket on the channel its path
 // names (url.pathname.slice(1), as Node reads it).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -299,12 +320,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/")
 	ch := s.channels.get(name)
 	if ch == nil {
-		_ = conn.Close(websocket.StatusPolicyViolation, fmt.Sprintf("Unknown channel %q", name))
+		_ = conn.Close(websocket.StatusPolicyViolation, unknownChannel(name))
 		return
 	}
-	if ch.authorize != nil && !ch.authorize(r) {
-		_ = conn.Close(websocket.StatusPolicyViolation, "Not allowed")
-		return
+	if ch.authorize != nil {
+		allowed := false
+		s.handle("Authorize", name, func() { allowed = ch.authorize(r) })
+		if !allowed {
+			_ = conn.Close(websocket.StatusPolicyViolation, "Not allowed")
+			return
+		}
 	}
 	conn.SetReadLimit(s.MaxPayload)
 	c := &Client{ID: s.next.Add(1), Channel: name, Request: r, send: make(chan []byte, 256), closed: make(chan struct{})}
@@ -355,7 +380,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if ch.onConnect != nil {
-		ch.onConnect(c, s)
+		s.handle("OnConnect", name, func() { ch.onConnect(c, s) })
 	}
 	for {
 		_, raw, err := conn.Read(ctx)
@@ -367,7 +392,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue // malformed: ignored rather than ending the connection
 		}
 		if ch.onMessage != nil {
-			ch.onMessage(c, data, s)
+			s.handle("OnMessage", name, func() { ch.onMessage(c, data, s) })
 		}
 	}
 	c.close()
@@ -378,7 +403,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	if ch.onDisconnect != nil {
-		ch.onDisconnect(c, s)
+		s.handle("OnDisconnect", name, func() { ch.onDisconnect(c, s) })
 	}
 	_ = conn.CloseNow()
 }

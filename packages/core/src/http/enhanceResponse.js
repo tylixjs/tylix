@@ -39,6 +39,15 @@ function serializeCookie(name, value, options = {}) {
 const BROTLI_QUALITY = 4
 const GZIP_LEVEL = 5
 
+// Adds a request header to Vary, next to those the app has set: a cache that
+// only hears about the encoding would give one visitor another's answer.
+export function addVary(res, name) {
+  const now = [].concat(res.getHeader?.('Vary') ?? []).join(', ').trim()
+  const names = now.toLowerCase().split(',').map((n) => n.trim())
+  if (names.includes('*') || names.includes(name.toLowerCase())) return
+  res.setHeader('Vary', now ? `${now}, ${name}` : name)
+}
+
 // The encoding to send this response with: 'br' when the request accepts
 // it, else 'gzip', else null. Null too when compression is off or the
 // response is encoded already. Sets Vary, since the answer depends on
@@ -46,7 +55,7 @@ const GZIP_LEVEL = 5
 export function responseEncoding(res) {
   if (!res.compressMinBytes || res.getHeader('Content-Encoding')) return null
   const accepted = String(res.req?.headers['accept-encoding'] ?? '')
-  res.setHeader('Vary', 'Accept-Encoding')
+  addVary(res, 'Accept-Encoding')
   if (/\bbr\b/.test(accepted)) return 'br'
   if (/\bgzip\b/.test(accepted)) return 'gzip'
   return null
@@ -335,7 +344,7 @@ function pageNotModified(res, chunk) {
   res.setHeader('ETag', `W/${tag}`)
   const header = res.req.headers['if-none-match']
   if (header === undefined || !noneMatch(String(header), tag)) return false
-  if (res.compressMinBytes && chunk.length >= res.compressMinBytes) res.setHeader('Vary', 'Accept-Encoding')
+  if (res.compressMinBytes && chunk.length >= res.compressMinBytes) addVary(res, 'Accept-Encoding')
   res.statusCode = 304
   res.removeHeader('Content-Type')
   res.removeHeader('Content-Length')

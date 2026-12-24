@@ -16,7 +16,7 @@ export function parsePath(d) {
   const isNum = () => i < tokens.length && !/^[a-z]$/i.test(tokens[i])
   const flag = () => {
     // Arc flags may be packed without separators ("a1 1 0 011 1").
-    const t = tokens[i]
+    const t = tokens[i] ?? '0'
     if (t.length > 1 && (t[0] === '0' || t[0] === '1')) {
       tokens[i] = t.slice(1)
       return Number(t[0])
@@ -110,6 +110,7 @@ export function parsePath(d) {
         out.push(['Z'])
         x = sx
         y = sy
+        cmd = '' // it takes no numbers: any that follow are skipped
         lastType = 'Z'
         break
       default:
@@ -185,6 +186,7 @@ export function arcToCubics(x1, y1, rx, ry, angle, large, sweep, x2, y2) {
   }
   // Land exactly on the endpoint.
   const last = out[out.length - 1]
+  if (!last) return [['L', x2, y2]] // no numbers, or no curve to speak of
   last[5] = x2
   last[6] = y2
   return out

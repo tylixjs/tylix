@@ -159,7 +159,13 @@ export function normalizeRouteRules(input) {
   return { rules, problems }
 }
 
-const trimSlashes = (path) => (path.length > 1 ? path.replace(/\/+$/, '') || '/' : path)
+// Not /\/+$/, which is tried again at every "/" of a long row of them: the
+// path of a request is anyone's to choose.
+export function trimSlashes(path) {
+  let end = path.length
+  while (end > 1 && path[end - 1] === '/') end--
+  return path.slice(0, end)
+}
 
 // Whether a coverage pattern takes this raw path (no query string).
 export function rulePathMatches(pattern, rawPath) {

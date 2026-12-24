@@ -324,7 +324,7 @@ export class Builder {
     const spacing = len(node.spacing) ?? size * 0.25
     const markers = items.map((_, i) => (ordered ? listMarker(type, start + i) : null))
     const markerWidth = ordered
-      ? Math.max(...markers.map((m) => this.runs(m, style).reduce((s, r) => s + (r.font.measure(r.text) * r.size) / 1000, 0)), size)
+      ? markers.reduce((widest, m) => Math.max(widest, this.runs(m, style).reduce((s, r) => s + (r.font.measure(r.text) * r.size) / 1000, 0)), size)
       : size * 0.9
     const childVars = { ...(vars || {}), __listDepth: depth + 1 }
     const contentWidth = width - markerWidth - gap
@@ -588,7 +588,7 @@ export function resolveWidths(specs, total, natural) {
   const flex = []
   const auto = []
   specs.forEach((spec, i) => {
-    if (spec == null || spec === '*' || /^\d*\.?\d*\*$/.test(String(spec))) {
+    if (spec == null || spec === '*' || /^(\d+(\.\d*)?|\.\d*)?\*$/.test(String(spec))) {
       const weight = spec == null || spec === '*' ? 1 : parseFloat(spec) || 1
       flex.push({ i, weight })
     } else if (spec === 'auto') auto.push(i)
@@ -633,6 +633,8 @@ export function plainText(content) {
 const ROMAN = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']]
 
 export function listMarker(type, n) {
+  // Letters start at 1, and Roman numerals end at 3999.
+  if (!(n >= 1) || n > (/roman|^i$/i.test(type) ? 3999 : Number.MAX_SAFE_INTEGER)) return n + '.'
   if (type === 'lower-alpha' || type === 'a') return alpha(n) + '.'
   if (type === 'upper-alpha' || type === 'A') return alpha(n).toUpperCase() + '.'
   if (type === 'lower-roman' || type === 'i') return roman(n) + '.'

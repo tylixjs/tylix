@@ -1,6 +1,6 @@
 # Tylix for VS Code
 
-Marketplace ID: `tylix.tyx-language`. It replaces the earlier 0.x grammar-only extension (since 1.2) and keeps its Tylix Dark and Light color themes. Versions follow Tylix: 2.0 goes with Tylix 2.
+Marketplace ID: `tylix.tyx-language`. It replaces the earlier 0.x grammar-only extension (since 1.2) and keeps its Tylix Dark and Light color themes. Versions follow Tylix: 3.0 goes with Tylix 3.
 
 Language support for Tylix `.tyx` pages, components and capabilities.
 

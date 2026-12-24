@@ -42,3 +42,18 @@ test('singularize is the reverse', () => {
   }
   for (const [many, one] of Object.entries(cases)) assert.equal(singularize(many), one, many)
 })
+
+test('names of object properties, and very long names', () => {
+  assert.equal(pluralize('constructor'), 'constructors')
+  assert.equal(singularize('valueOfs'), 'valueOf')
+  assert.equal(pluralize('FOObar'), 'FOObars')
+  assert.equal(pluralize('ABC'), 'ABCs')
+  const start = process.cpuUsage()
+  const long = 200_000
+  assert.equal(kebabCase('A'.repeat(long)).length, long)
+  assert.equal(kebabCase('A'.repeat(long) + 'b').length, long + 2)
+  assert.equal(pluralize('a'.repeat(long) + '!').length, long + 2)
+  assert.equal(singularize('Aa'.repeat(long) + 's').length, long * 2)
+  const { user } = process.cpuUsage(start)
+  assert.ok(user < 2_000_000, `took ${user / 1000} ms`)
+})

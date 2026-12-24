@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { checkRuleCoverage, isSharedCache, matchRouteRules, normalizeRouteRules, parseRate, parseSize, parseWindow, routeRulesFile, rulePathMatches } from './rules.js'
+import { checkRuleCoverage, isSharedCache, matchRouteRules, normalizeRouteRules, parseRate, parseSize, parseWindow, routeRulesFile, rulePathMatches, trimSlashes } from './rules.js'
 
 test('sizes, windows and rates', () => {
   assert.equal(parseSize('20mb'), 20 * 1024 * 1024)
@@ -128,4 +128,12 @@ test('pages kept on the server: whole seconds, apart from Cache-Control', () => 
   assert.deepEqual(matchRouteRules(rules, 'GET', '/a'), { cache: 'no-cache', serverCache: { ttlMs: 30_000, staleMs: 300_000 } })
   assert.deepEqual(matchRouteRules(rules, 'GET', '/b'), { cache: 'public, max-age=60', serverCache: { ttlMs: 2000, staleMs: 0 } })
   assert.deepEqual(routeRulesFile(rules).rules[0], { path: '/a', serverCache: { ttlMs: 30_000, staleMs: 300_000 }, index: 0 })
+})
+
+test('a path of thousands of slashes takes little time', () => {
+  assert.deepEqual(['/', '', '/a', '/a/', '/a//', '///', '/a/b/', 'a/'].map(trimSlashes), ['/', '', '/a', '/a', '/a', '/', '/a/b', 'a'])
+  const { rules } = normalizeRouteRules(Array.from({ length: 20 }, (_, i) => ({ path: `/x${i}/**`, cache: 'no-store' })))
+  const started = performance.now()
+  for (let i = 0; i < 20; i++) matchRouteRules(rules, 'GET', `/${'/'.repeat(16_000)}x`)
+  assert.ok(performance.now() - started < 1000)
 })

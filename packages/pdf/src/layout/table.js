@@ -202,11 +202,8 @@ function normalize(spec, docOptions) {
     const rows = Array.isArray(spec.footer[0]) ? spec.footer : [spec.footer]
     footer.push(...rows.map((r) => r.map((v, i) => toCell(v, columns[i] ?? {}, null))))
   }
-  const count = Math.max(
-    columns.length,
-    ...[...header, ...body, ...footer].map((r) => r.reduce((s, c) => s + (c.colSpan || 1), 0)),
-    1,
-  )
+  let count = Math.max(columns.length, 1)
+  for (const rows of [header, body, footer]) for (const r of rows) count = Math.max(count, r.reduce((s, c) => s + (c.colSpan || 1), 0))
   return { columns, header, body, footer, count }
 }
 
@@ -228,32 +225,32 @@ export function tableNaturalWidths(builder, spec, style) {
   const t = normalize(spec, builder.doc.options)
   const pad = cellPadding(spec)
   let total = { min: 0, max: 0 }
-  for (let i = 0; i < t.count; i++) {
-    const n = columnNatural(builder, t, i, style, pad)
+  for (const n of columnNaturals(builder, t, () => true, style, pad)) {
     total.min += n.min
     total.max += n.max
   }
   return total
 }
 
-function columnNatural(builder, t, i, style, pad) {
-  let min = 0
-  let max = 0
+// The natural widths of the columns that are wanted, from one pass over the
+// cells.
+function columnNaturals(builder, t, wanted, style, pad) {
+  const widths = Array.from({ length: t.count }, () => ({ min: 0, max: 0 }))
   const headStyle = { ...style, ...builder.styles.styles.tableHeader }
   for (const [rows, s] of [[t.header, headStyle], [t.body, style], [t.footer, style]]) {
     for (const row of rows) {
       let col = 0
       for (const cell of row) {
-        if (col === i && cell.colSpan === 1) {
+        if (cell.colSpan === 1 && widths[col] && wanted(col)) {
           const n = builder.natural(cell.content, s)
-          min = Math.max(min, n.min)
-          max = Math.max(max, n.max)
+          widths[col].min = Math.max(widths[col].min, n.min)
+          widths[col].max = Math.max(widths[col].max, n.max)
         }
         col += cell.colSpan
       }
     }
   }
-  return { min: min + pad[1] + pad[3] + 0.5, max: max + pad[1] + pad[3] + 0.5 }
+  return widths.map(({ min, max }) => ({ min: min + pad[1] + pad[3] + 0.5, max: max + pad[1] + pad[3] + 0.5 }))
 }
 
 export function buildTable(builder, spec, width, style, vars) {
@@ -262,7 +259,8 @@ export function buildTable(builder, spec, width, style, vars) {
   const pad = cellPadding(spec)
   const columns = t.columns
   const specs = Array.from({ length: t.count }, (_, i) => spec.widths?.[i] ?? columns[i]?.width ?? 'auto')
-  const widths = resolveWidths(specs, width, (i) => columnNatural(builder, t, i, style, pad))
+  let naturals
+  const widths = resolveWidths(specs, width, (i) => (naturals ??= columnNaturals(builder, t, (col) => specs[col] === 'auto', style, pad))[i])
   const xs = []
   widths.reduce((x, w, i) => ((xs[i] = x), x + w), 0)
 
@@ -276,6 +274,9 @@ export function buildTable(builder, spec, width, style, vars) {
   const headStyle = { ...tableStyle, ...builder.styles.named('tableHeader'), ...builder.styles.named(spec.headerStyleName), ...(spec.headerStyle ?? {}) }
   const footStyle = { ...tableStyle, ...builder.styles.named('tableFooter'), ...(spec.footerStyle ?? {}) }
   const bodyStyle = { ...tableStyle, ...(spec.cellStyle ?? {}) }
+
+  let numeric
+  const isNumericColumn = (col) => (numeric ??= numericColumns(t)).has(col)
 
   const rtl = (spec.direction ?? style.direction) === 'rtl'
   const buildRow = (cells, rowStyle, kind, index) => {
@@ -291,7 +292,7 @@ export function buildTable(builder, spec, width, style, vars) {
       const align =
         cell.align ??
         (kind === 'header' ? colDef.headerAlign ?? colDef.align : colDef.align) ??
-        (cell.numeric || (kind === 'header' && isNumericColumn(t, col)) ? (rtl ? 'left' : 'right') : undefined)
+        (cell.numeric || (kind === 'header' && isNumericColumn(col)) ? (rtl ? 'left' : 'right') : undefined)
       const cs = { ...blockOnly(rowStyle), ...(kind === 'body' && colDef.style ? colDef.style : {}) }
       if (align) cs.align = align
       const block = builder.build(cell.content, Math.max(1, w - p[1] - p[3]), cs, vars) ?? builder.paragraph('', w - p[1] - p[3], cs)
@@ -364,14 +365,17 @@ export function buildTable(builder, spec, width, style, vars) {
   })
 }
 
-function isNumericColumn(t, col) {
-  if (!t.body.length) return false
-  return t.body.every((row) => {
-    let c = 0
+// The columns with a number, or nothing, in every row that starts a cell there.
+function numericColumns(t) {
+  const out = new Set()
+  if (!t.body.length) return out
+  for (let col = 0; col < t.count; col++) out.add(col)
+  for (const row of t.body) {
+    let col = 0
     for (const cell of row) {
-      if (c === col) return cell.numeric || cell.content === ''
-      c += cell.colSpan
+      if (!(cell.numeric || cell.content === '')) out.delete(col)
+      col += cell.colSpan
     }
-    return true
-  })
+  }
+  return out
 }

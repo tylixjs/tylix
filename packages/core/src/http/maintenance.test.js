@@ -7,6 +7,7 @@ import http from 'node:http'
 import { Router } from '../router/Router.js'
 import { Server } from './Server.js'
 import {
+  createMaintenanceGate,
   goOffline,
   goOnline,
   maintenanceFile,
@@ -53,6 +54,18 @@ test('online: requests pass through', async (t) => {
   const { url } = await setup(t)
   const res = await fetch(`${url}/api/ping`)
   assert.equal(res.status, 200)
+})
+
+test('a server that starts offline answers nobody before it has looked', async (t) => {
+  const { dir, url } = await setup(t)
+  await goOffline(dir, {})
+  const statuses = await Promise.all(Array.from({ length: 20 }, async () => (await fetch(`${url}/api/ping`)).status))
+  assert.deepEqual([...new Set(statuses)], [503])
+  // The same without a network in between.
+  const gate = createMaintenanceGate(dir)
+  assert.equal(gate.online(), false)
+  const states = await Promise.all([gate.current(), gate.current(), gate.current()])
+  assert.ok(states.every(Boolean))
 })
 
 test('offline: 503 JSON for API calls, a page for browsers, health checks still answer', async (t) => {
@@ -203,6 +216,9 @@ test('next only returns to a same-site path', () => {
   assert.equal(maintenanceNext('/posts?x=1'), '/posts?x=1')
   assert.equal(maintenanceNext('//evil.example'), '/')
   assert.equal(maintenanceNext('/\\evil.example'), '/')
+  // Browsers leave these out of a URL.
+  assert.equal(maintenanceNext('/\t/evil.example'), '/')
+  assert.equal(maintenanceNext('/a\r\nb'), '/ab')
   assert.equal(maintenanceNext('https://evil.example'), '/')
   assert.equal(maintenanceNext('/_maintenance'), '/')
   assert.equal(maintenanceNext(null), '/')

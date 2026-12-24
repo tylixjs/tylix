@@ -1417,7 +1417,8 @@ function routeUrl(form, path, params) {
   return path.replace(/:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)[^}]*\}/g, (_, colon, brace) => {
     const key = colon || brace
     const value = params && params[key]
-    if (value === undefined || value === null || value === '') {
+    // "." and ".." would lead to another route, encoded or not.
+    if (value === undefined || value === null || value === '' || /^\.\.?$/.test(value)) {
       throw new Error(`form ${form}: its route ${path} needs ${key}; send it with ${form}.submit({ params: { ${key}: … } })`)
     }
     return encodeURIComponent(String(value))

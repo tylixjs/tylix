@@ -4,6 +4,7 @@
 // how @tylix/charts SVG arrives).
 
 const NAMED = {
+  __proto__: null,
   black: '000000', white: 'ffffff', red: 'ff0000', green: '008000', blue: '0000ff', yellow: 'ffff00',
   orange: 'ffa500', purple: '800080', gray: '808080', grey: '808080', silver: 'c0c0c0', maroon: '800000',
   navy: '000080', teal: '008080', olive: '808000', lime: '00ff00', aqua: '00ffff', cyan: '00ffff',
@@ -31,7 +32,7 @@ export function parseColor(input, currentColor = '#000000') {
     if ('r' in input) return { space: 'rgb', values: [input.r, input.g, input.b].map((v) => (v ?? 0) / 255), alpha: input.a ?? 1 }
   }
   let text = String(input).trim()
-  const v = /^var\(\s*--[\w-]+\s*(?:,\s*(.+))?\)$/i.exec(text)
+  const v = /^var\(\s*--[\w-]+\s*(?:,([^]+))?\)$/i.exec(text)
   if (v) {
     if (!v[1]) return parseColor(currentColor)
     text = v[1].trim()

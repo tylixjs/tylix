@@ -1,3 +1,4 @@
+import { extent } from './ticks.js'
 import { isDate } from './time.js'
 // Screen-reader text for charts.
 
@@ -15,7 +16,8 @@ export function describeSeries(series = [], { formatY = (v) => String(v) } = {})
       .map((p) => (typeof p === 'number' ? p : p?.value ?? p?.y))
       .filter((v) => typeof v === 'number' && Number.isFinite(v))
     if (!ys.length) return `${s.name}: no values`
-    return `${s.name}: ${formatY(Math.min(...ys))} to ${formatY(Math.max(...ys))}, last ${formatY(ys.at(-1))}`
+    const [min, max] = extent(ys)
+    return `${s.name}: ${formatY(min)} to ${formatY(max)}, last ${formatY(ys.at(-1))}`
   })
   const n = Math.max(...series.map((s) => (s.points ?? s.bars ?? s.data ?? []).length))
   return `${series.length} series over ${n} points. ${parts.join('. ')}.`

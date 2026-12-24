@@ -35,7 +35,7 @@ action
   }
 
   validate() {
-    if not /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(this.email) {
+    if not /^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$/.test(this.email) {
       return "Enter a valid email address."
     }
     if this.password.length is 0 {

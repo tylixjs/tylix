@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import net from 'node:net'
 import { WebSocket } from 'ws'
 import { ChannelServer, maxPayloadFromEnv } from './ChannelServer.js'
 
@@ -59,6 +60,98 @@ test('a message over maxPayload closes the connection with 1009', async () => {
     assert.equal((await ws.closed).code, 1009)
     await until(() => server.count('chat') === 0)
     assert.equal(server.count('chat'), 0)
+  } finally {
+    await close()
+  }
+})
+
+// Sends a handshake as written, which the ws client wouldn't.
+function handshake(port, target, host = 'localhost') {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1')
+    const chunks = []
+    socket.on('data', (chunk) => chunks.push(chunk))
+    socket.on('error', reject)
+    socket.on('close', () => resolve(Buffer.concat(chunks).toString('latin1')))
+    socket.write(
+      `GET ${target} HTTP/1.1\r\nHost: ${host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n',
+    )
+    setTimeout(() => socket.end(), 100)
+  })
+}
+
+test('no request can stop the server: long names, a path that is no URL, a broken Host', async () => {
+  const server = new ChannelServer().channel('chat', {})
+  const { port, close } = await serve(server)
+  try {
+    const long = connect(port, `/${'a'.repeat(5000)}`)
+    assert.deepEqual(await long.closed, { code: 1008, reason: 'Unknown channel' })
+    const short = connect(port, '/nope')
+    assert.deepEqual(await short.closed, { code: 1008, reason: 'Unknown channel "nope"' })
+    assert.match(await handshake(port, '//'), /Unknown channel ""/)
+    await handshake(port, '/chat', 'a b')
+
+    const ws = connect(port, '/chat')
+    await until(() => server.count('chat') === 1)
+    assert.equal(server.count('chat'), 1)
+    ws.close()
+  } finally {
+    await close()
+  }
+})
+
+test('a handler that fails is logged; its connection and the server go on', async (t) => {
+  const logged = t.mock.method(console, 'error', () => {})
+  const left = []
+  const server = new ChannelServer().channel('chat', {
+    onConnect: () => {
+      throw new Error('connect')
+    },
+    onMessage: (ws, data) => server.broadcast('chat', data.text.trim()),
+    onDisconnect: async () => {
+      left.push(server.count('chat'))
+      throw new Error('disconnect')
+    },
+  })
+  const { port, close } = await serve(server)
+  try {
+    const ws = connect(port, '/chat')
+    await new Promise((r) => ws.once('open', r))
+    for (const message of ['null', '{}', '{"text":" hi "}']) ws.send(message)
+    await until(() => ws.messages.length === 1)
+    assert.deepEqual(ws.messages, ['hi'])
+    ws.close()
+    await until(() => logged.mock.callCount() === 4)
+    assert.deepEqual(left, [0])
+    assert.deepEqual(
+      logged.mock.calls.map(({ arguments: [text] }) => text),
+      ['onConnect', 'onMessage', 'onMessage', 'onDisconnect'].map((event) => `[tylix] ${event}() on channel "chat" failed:`),
+    )
+  } finally {
+    await close()
+  }
+})
+
+test('messages sent while authorize() runs wait in the network, and arrive in order', async () => {
+  let letIn
+  const got = []
+  const server = new ChannelServer().channel('team', {
+    authorize: () => new Promise((resolve) => (letIn = resolve)),
+    onMessage: (ws, data) => got.push(data),
+  })
+  const { port, close } = await serve(server)
+  try {
+    const ws = connect(port, '/team')
+    await new Promise((r) => ws.once('open', r))
+    for (let i = 0; i < 300; i++) ws.send(JSON.stringify([i, 'x'.repeat(50_000)]))
+    await wait(200)
+    const [socket] = server.wss.clients
+    assert.ok(socket._socket.bytesRead < 5_000_000, `read ${socket._socket.bytesRead} bytes from a client that isn't let in yet`)
+    letIn(true)
+    await until(() => got.length === 300)
+    assert.deepEqual(got.map(([i]) => i), Array.from({ length: 300 }, (_, i) => i))
+    ws.close()
   } finally {
     await close()
   }

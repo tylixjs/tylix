@@ -15,6 +15,8 @@ import { CHANNEL_TOPIC } from './broadcast.js'
 // - authorize(req) on a channel decides who may join: a refusal closes the
 //   connection with 1008 "Not allowed". Each client keeps its upgrade
 //   request as ws.request (cookies, headers, query) for the handlers.
+// - A handler that fails is logged, and its connection goes on: what one
+//   client sends must not stop the server for the others.
 const DEFAULT_MAX_PAYLOAD = 64 * 1024
 const HEARTBEAT_MS = 30_000
 const MAX_BUFFERED = 1024 * 1024
@@ -26,6 +28,19 @@ export function maxPayloadFromEnv(env = process.env) {
   if (!Number.isInteger(n) || n <= 0) throw new Error(`CHANNELS_MAX_PAYLOAD must be a whole number of bytes above 0, got ${JSON.stringify(raw)}.`)
   return n
 }
+
+// The channel a connection asks for: its path without the first "/". Only the
+// client's request decides what is in `target`, so it may be no URL at all.
+function channelNameOf(target) {
+  try {
+    return new URL(target, 'http://localhost').pathname.slice(1)
+  } catch {
+    return ''
+  }
+}
+
+// A close reason holds 123 bytes at most, so a long name is left out.
+const unknownChannel = (name) => (Buffer.byteLength(name) > 100 ? 'Unknown channel' : `Unknown channel "${name}"`)
 
 export class ChannelServer {
   constructor({ maxPayload = maxPayloadFromEnv(), heartbeatMs = HEARTBEAT_MS, maxBuffered = MAX_BUFFERED } = {}) {
@@ -83,31 +98,35 @@ export class ChannelServer {
     this.wss = new WebSocketServer({ port, maxPayload: this.maxPayload })
 
     this.wss.on('connection', async (ws, req) => {
-      const url = new URL(req.url, `http://${req.headers.host}`)
-      const channelName = url.pathname.slice(1)
+      const channelName = channelNameOf(req.url)
       const channel = this.channels.get(channelName)
 
       if (!channel) {
-        ws.close(1008, `Unknown channel "${channelName}"`)
+        ws.close(1008, unknownChannel(channelName))
         return
       }
 
       ws.request = req
       ws.isAlive = true
       ws.on('pong', () => (ws.isAlive = true))
-      // A message that arrives while authorize() runs counts as alive too.
-      const early = []
-      const onEarly = (raw) => early.push(raw)
-      ws.on('message', onEarly)
       ws.on('error', () => {}) // e.g. 1009: ws closes the connection itself
 
-      if (channel.handlers.authorize) {
-        let allowed = false
+      // Runs one of the channel's handlers; a failure (also of an async one)
+      // is logged and goes no further.
+      const handle = async (event, ...args) => {
         try {
-          allowed = await channel.handlers.authorize(req)
+          return await channel.handlers[event]?.(...args)
         } catch (err) {
-          console.error(`[tylix] authorize() on channel "${channelName}" failed:`, err.message)
+          console.error(`[tylix] ${event}() on channel "${channelName}" failed:`, err)
         }
+      }
+
+      if (channel.handlers.authorize) {
+        // What the client sends meanwhile waits in the network, not here: it
+        // isn't let in yet.
+        ws.pause()
+        const allowed = await handle('authorize', req)
+        ws.resume()
         if (!allowed) {
           ws.close(1008, 'Not allowed')
           return
@@ -116,9 +135,7 @@ export class ChannelServer {
       }
 
       channel.clients.add(ws)
-      channel.handlers.onConnect?.(ws, req)
-
-      const onMessage = (raw) => {
+      ws.on('message', (raw) => {
         ws.isAlive = true
         let data
         try {
@@ -126,16 +143,13 @@ export class ChannelServer {
         } catch {
           return // malformed message, ignore rather than crash the connection
         }
-        channel.handlers.onMessage?.(ws, data)
-      }
-      ws.off('message', onEarly)
-      ws.on('message', onMessage)
-      for (const raw of early) onMessage(raw)
-
+        handle('onMessage', ws, data)
+      })
       ws.on('close', () => {
         channel.clients.delete(ws)
-        channel.handlers.onDisconnect?.(ws)
+        handle('onDisconnect', ws)
       })
+      handle('onConnect', ws, req)
     })
 
     const heartbeat = setInterval(() => {

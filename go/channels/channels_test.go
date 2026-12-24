@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -166,5 +167,53 @@ func TestLimitsHeartbeatAndAuthorize(t *testing.T) {
 	}
 	if _, err := MaxPayloadFromEnv(func(string) string { return "lots" }); err == nil {
 		t.Error("CHANNELS_MAX_PAYLOAD=lots accepted")
+	}
+}
+
+func TestAHandlerThatPanicsEndsNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	chans := New()
+	chans.Channel("chat").
+		OnConnect(func(*Client, *Server) { panic("connect") }).
+		OnMessage(func(_ *Client, data any, s *Server) {
+			text, _ := data.(*ordered.Object).String("text")
+			s.Broadcast("chat", strings.TrimSpace(text))
+		}).
+		OnDisconnect(func(*Client, *Server) { panic("disconnect") })
+	chans.Channel("team").Authorize(func(*http.Request) bool { panic("authorize") }).Relay()
+	srv := NewServer(chans, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ports := make(chan int, 1)
+	go func() { _ = srv.Serve(ctx, 0, func(p int) { ports <- p }) }()
+	port := <-ports
+
+	c := dial(t, ctx, port, "chat")
+	for _, text := range []string{`null`, `[1]`, `{"text":" hi "}`} {
+		if err := c.Write(ctx, websocket.MessageText, []byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := read(t, ctx, c); got != `"hi"` {
+		t.Error(got)
+	}
+	_ = c.Close(websocket.StatusNormalClosure, "")
+	for i := 0; srv.Count("chat") > 0 && i < 300; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := srv.Count("chat"); n != 0 {
+		t.Errorf("%d clients still on the channel", n)
+	}
+
+	for path, reason := range map[string]string{
+		"team":                    "Not allowed",
+		"nope":                    `Unknown channel "nope"`,
+		strings.Repeat("a", 5000): "Unknown channel",
+	} {
+		refused := dial(t, ctx, port, path)
+		_, _, err := refused.Read(ctx)
+		var closed websocket.CloseError
+		if !errors.As(err, &closed) || closed.Code != websocket.StatusPolicyViolation || closed.Reason != reason {
+			t.Errorf("%.20s: %v", path, err)
+		}
 	}
 }

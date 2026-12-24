@@ -17,6 +17,12 @@ export const MAX_CACHED_URL = 512
 // Bigger pages aren't kept (in characters).
 const MAX_CACHED_HTML = 4 * 1024 * 1024
 const NAME_URL = 150
+// What the pages this process keeps may take together, in characters. Every
+// address has a page of its own, and anybody can make up addresses
+// (/posts?x=1, /posts?x=2...): without an end to it they fill the store.
+export const MAX_KEPT = 256 * 1024 * 1024
+// For the entry around a page.
+const PER_PAGE = 1024
 
 const LOGIN_COOKIES = ['tylix_access_token', 'tylix_refresh_token']
 
@@ -54,18 +60,58 @@ export function watchedLoads(load) {
   return { load: watched, complete: () => !failed }
 }
 
+// The pages this process has put in the store and that are still there.
+export class KeptPages {
+  constructor(max = MAX_KEPT) {
+    this.max = max
+    this.size = 0
+    this.pages = new Map() // name -> { size, until }
+    this.sweptAt = 0
+    this.warned = false
+  }
+
+  // Whether another page may be kept under this name.
+  hasRoom(name, now = Date.now()) {
+    if (this.size < this.max || this.pages.has(name)) return true
+    if (now - this.sweptAt >= 1000) {
+      this.sweptAt = now
+      for (const [key, page] of this.pages) {
+        if (page.until > now) continue
+        this.pages.delete(key)
+        this.size -= page.size
+      }
+    }
+    if (this.size < this.max) return true
+    if (!this.warned) {
+      this.warned = true
+      console.warn('[tylix] The page cache is full: pages that are not in it are rendered for each request, until older ones expire.')
+    }
+    return false
+  }
+
+  add(name, length, until) {
+    this.size += length + PER_PAGE - (this.pages.get(name)?.size ?? 0)
+    this.pages.set(name, { size: length + PER_PAGE, until })
+  }
+}
+
+const keptPages = new KeptPages()
+
 // { html, hit }: the kept page, or render() -> html (null when there is
 // nothing to keep) and keep it. null when there is no page: the request is
 // then rendered as one without a rule. A store that fails never stops a page.
-export async function cachedPage(rule, name, render) {
+export async function cachedPage(rule, name, render, kept = keptPages) {
   const by = randomUUID()
   try {
     const value = await cache.remember(
       name,
       rule.ttlMs / 1000,
       async () => {
+        if (!kept.hasRoom(name)) return null
         const html = await render()
-        return typeof html === 'string' && html.length <= MAX_CACHED_HTML ? { html, by } : null
+        if (typeof html !== 'string' || html.length > MAX_CACHED_HTML) return null
+        kept.add(name, html.length, Date.now() + rule.ttlMs + rule.staleMs)
+        return { html, by }
       },
       { stale: rule.staleMs / 1000 },
     )

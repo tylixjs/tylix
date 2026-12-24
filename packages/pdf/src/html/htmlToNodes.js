@@ -5,6 +5,7 @@
 // document's named styles.
 
 import { parseMarkup, parseStyle } from '../util/markup.js'
+import { parseColor } from '../util/color.js'
 
 const BLOCKS = new Set(['p', 'div', 'section', 'article', 'header', 'footer', 'main', 'aside', 'nav', 'figure', 'figcaption', 'blockquote', 'pre', 'ul', 'ol', 'li', 'table', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'dl', 'dt', 'dd', 'address', 'center', 'body', 'html', 'img-block'])
 const SKIP = new Set(['head', 'script', 'style', 'title', 'meta', 'link', 'noscript', 'template', 'svg-skip'])
@@ -17,6 +18,7 @@ function cssLength(value, base = BASE_SIZE) {
   const m = /^(-?[\d.]+)(px|pt|em|rem|%|mm|cm|in)?$/.exec(v)
   if (!m) return undefined
   const n = Number(m[1])
+  if (!Number.isFinite(n)) return undefined
   switch (m[2]) {
     case 'px': return n * 0.75
     case 'em':
@@ -35,12 +37,31 @@ function cssBox(value) {
   return parts.length === 1 ? parts[0] : parts
 }
 
+// The color, or undefined for what isn't one ("inherit", a mistake): the
+// document would refuse it, and a browser ignores it.
+function cssColor(value) {
+  try {
+    parseColor(value)
+    return value
+  } catch {
+    return undefined
+  }
+}
+
+// The color among the parts of a border.
+function borderColorOf(border) {
+  const words = border.replace(/solid|dashed|dotted|double|none/g, '')
+  let last
+  for (const m of words.matchAll(/#[0-9a-f]{3,8}|rgba?\([^()]*\)|\b[a-z]+\b/gi)) last = m
+  return last && !/[#a-z]/i.test(words.slice(last.index + last[0].length)) ? cssColor(last[0]) : undefined
+}
+
 // CSS declarations -> node props.
 function styleProps(css, tag) {
   const out = {}
-  if (css.color) out.color = css.color
+  if (css.color) out.color = cssColor(css.color)
   const bg = css['background-color'] ?? (css.background && !/url\(/.test(css.background) ? css.background.split(/\s+/)[0] : undefined)
-  if (bg) out.background = bg
+  if (bg) out.background = cssColor(bg)
   if (css['font-size']) out.size = cssLength(css['font-size']) ?? fontKeyword(css['font-size'])
   if (css['font-weight']) out.bold = css['font-weight'] === 'bold' || css['font-weight'] === 'bolder' || Number(css['font-weight']) >= 600
   if (css['font-style']) out.italic = /italic|oblique/.test(css['font-style'])
@@ -68,16 +89,16 @@ function styleProps(css, tag) {
   const border = css.border
   if (border && border !== 'none' && border !== '0') {
     const w = /([\d.]+(px|pt)?)/.exec(border)
-    const c = /(#[0-9a-f]{3,8}|rgba?\([^)]*\)|\b[a-z]+\b)(?!.*(#|rgb|[a-z]))/i.exec(border.replace(/solid|dashed|dotted|double|none/g, ''))
+    const c = borderColorOf(border)
     out.border = cssLength(w?.[1] ?? '1px') ?? 0.75
-    if (c) out.borderColor = c[1]
+    if (c) out.borderColor = c
     if (/dashed/.test(border)) out.border = { width: out.border, dash: [3, 2], color: out.borderColor }
   }
   for (const side of ['top', 'right', 'bottom', 'left']) {
     const b = css[`border-${side}`]
     if (b && b !== 'none') {
       const w = cssLength(/([\d.]+(px|pt)?)/.exec(b)?.[1] ?? '1px') ?? 0.75
-      const c = /(#[0-9a-f]{3,8}|rgba?\([^)]*\))/i.exec(b)?.[1]
+      const c = cssColor(/#[0-9a-f]{3,8}|rgba?\([^()]*\)/i.exec(b)?.[0])
       const current = typeof out.border === 'object' ? out.border : { width: 0, top: 0, right: 0, bottom: 0, left: 0 }
       current[side] = w
       if (c) current.color = c
@@ -100,7 +121,7 @@ function cssLengthOrPercent(v) {
 }
 
 function fontKeyword(k) {
-  return { 'xx-small': 7, 'x-small': 7.5, small: 9, medium: BASE_SIZE, large: 13.5, 'x-large': 18, 'xx-large': 24, smaller: 9, larger: 13 }[k]
+  return { __proto__: null, 'xx-small': 7, 'x-small': 7.5, small: 9, medium: BASE_SIZE, large: 13.5, 'x-large': 18, 'xx-large': 24, smaller: 9, larger: 13 }[k]
 }
 
 const INLINE_TAG_STYLE = {
@@ -129,7 +150,7 @@ function findTag(node, tag) {
 function classStyles(el, doc) {
   const names = (el.attrs.class || '').split(/\s+/).filter(Boolean)
   const known = doc?.styles?.styles ?? {}
-  const list = names.filter((n) => known[n])
+  const list = names.filter((n) => Object.hasOwn(known, n))
   return list.length ? list : undefined
 }
 
@@ -139,8 +160,8 @@ function elementProps(el, doc) {
   if (el.attrs.align) props.align = el.attrs.align
   const dir = el.attrs.dir?.toLowerCase()
   if (dir === 'rtl' || dir === 'ltr' || dir === 'auto') props.direction = dir
-  if (el.attrs.bgcolor) props.background = el.attrs.bgcolor
-  if (el.attrs.color) props.color = el.attrs.color
+  if (el.attrs.bgcolor) props.background = cssColor(el.attrs.bgcolor)
+  if (el.attrs.color) props.color = cssColor(el.attrs.color)
   const style = classStyles(el, doc)
   if (style) props.style = style
   if (el.attrs.id) props.id = el.attrs.id
@@ -229,8 +250,9 @@ function blockNode(el, inherited, doc) {
         })
       const listStyle = parseStyle(el.attrs.style)['list-style-type'] ?? el.attrs.type
       const node = { [tag]: items, ...props, margin: props.margin ?? [4, 0, 8, 0] }
-      if (el.attrs.start) node.start = Number(el.attrs.start)
-      if (listStyle) node.type = { a: 'lower-alpha', A: 'upper-alpha', i: 'lower-roman', I: 'upper-roman', 1: 'decimal' }[listStyle] ?? listStyle
+      const start = Number(el.attrs.start)
+      if (el.attrs.start && Number.isSafeInteger(start)) node.start = start
+      if (listStyle) node.type = { __proto__: null, a: 'lower-alpha', A: 'upper-alpha', i: 'lower-roman', I: 'upper-roman', 1: 'decimal' }[listStyle] ?? listStyle
       return node
     }
     case 'li':
@@ -273,26 +295,41 @@ function imageNode(el, props, doc) {
   return node
 }
 
+// The most columns a cell can span, as in browsers, and the most that the
+// spans of one row can add up to.
+const MAX_SPAN = 1000
+const MAX_SPANNED = 10_000
+// A header with more in it than this is drawn once, not on every page.
+const MAX_REPEATED = 20_000
+
+const sizeOf = (node) => (typeof node === 'string' ? node.length : node.children.reduce((sum, c) => sum + sizeOf(c), 1))
+
 function tableNode(el, props, doc) {
   const rows = []
   const header = []
   const footer = []
+  let headerSize = 0
   const walk = (node, section) => {
     for (const c of node.children) {
       if (typeof c === 'string') continue
       if (c.tag === 'thead' || c.tag === 'tbody' || c.tag === 'tfoot') walk(c, c.tag)
       else if (c.tag === 'tr') {
+        const isHeader = rowIsHeader(c)
+        let spanned = 0
         const cells = c.children
           .filter((x) => typeof x !== 'string' && (x.tag === 'td' || x.tag === 'th'))
           .map((cell) => {
             const cp = elementProps(cell, doc)
             const kids = blockChildren(cell, {}, doc)
             const content = kids.length === 1 && kids[0].text !== undefined ? { ...kids[0], ...stripBox(cp) } : { stack: kids, ...stripBox(cp) }
-            if (cell.tag === 'th' && section !== 'thead' && !rowIsHeader(c)) content.bold = content.bold ?? true
-            return { content, colSpan: Number(cell.attrs.colspan) || 1, background: cp.background, align: cp.align, valign: cp.valign, padding: cp.padding }
+            if (cell.tag === 'th' && section !== 'thead' && !isHeader) content.bold = content.bold ?? true
+            const colSpan = Math.max(1, Math.min(Math.floor(Number(cell.attrs.colspan)) || 1, MAX_SPAN, MAX_SPANNED - spanned))
+            spanned += colSpan
+            return { content, colSpan, background: cp.background, align: cp.align, valign: cp.valign, padding: cp.padding }
           })
-        const target = section === 'thead' || (section !== 'tfoot' && !rows.length && !header.length && rowIsHeader(c)) ? header : section === 'tfoot' ? footer : rows
+        const target = section === 'thead' || (section !== 'tfoot' && !rows.length && !header.length && isHeader) ? header : section === 'tfoot' ? footer : rows
         target.push(cells)
+        if (target === header) headerSize += sizeOf(c)
       }
     }
   }
@@ -304,6 +341,7 @@ function tableNode(el, props, doc) {
     borders: borderAttr && borderAttr !== '0' ? 'grid' : props.border ? 'grid' : 'horizontal',
   }
   if (footer.length) table.footer = footer
+  if (headerSize > MAX_REPEATED) table.repeatHeader = false
   if (props.border) {
     table.borderColor = props.borderColor ?? (typeof props.border === 'object' ? props.border.color : undefined)
   }

@@ -106,18 +106,89 @@ function filenameParam(name) {
   return `filename*=UTF-8''${encodeURIComponent(name)}`
 }
 
+// The HTML can hold what somebody typed: each of these goes through it once,
+// where a regular expression from "<" to ">" would start again at every "<".
+
+// Tags that start like this, up to their ">".
+function replaceTags(html, opening, replacement) {
+  let out = ''
+  let from = 0
+  for (const m of html.matchAll(opening)) {
+    if (m.index < from) continue
+    const end = html.indexOf('>', m.index + m[0].length)
+    if (end < 0) break
+    out += html.slice(from, m.index) + replacement
+    from = end + 1
+  }
+  return out + html.slice(from)
+}
+
+const withoutTags = (html) => replaceTags(html, /<[^>]/g, '')
+
+const CLOSING = { style: /<\/style>/gi, script: /<\/script>/gi, head: /<\/head>/gi, a: /<\/a>/gi }
+
+// The closing tag of an element after a position, or null.
+function closingTag(html, tag, from) {
+  CLOSING[tag].lastIndex = from
+  return CLOSING[tag].exec(html)
+}
+
+function withoutElements(html) {
+  const unclosed = new Set()
+  let out = ''
+  let from = 0
+  for (const m of html.matchAll(/<(style|script|head)/gi)) {
+    const tag = m[1].toLowerCase()
+    if (m.index < from || unclosed.has(tag)) continue
+    const close = closingTag(html, tag, m.index + m[0].length)
+    if (!close) {
+      unclosed.add(tag)
+      continue
+    }
+    out += html.slice(from, m.index)
+    from = close.index + close[0].length
+  }
+  return out + html.slice(from)
+}
+
+// Where a tag ends: at a ">" that isn't in quotes.
+const ATTRIBUTES = /(?:[^>"']+|"[^"]*"|'[^']*')*/y
+
+function tagEnd(html, from) {
+  ATTRIBUTES.lastIndex = from
+  ATTRIBUTES.exec(html)
+  return html.indexOf('>', html[ATTRIBUTES.lastIndex] === '>' ? ATTRIBUTES.lastIndex : from)
+}
+
+// <a href="x">y</a> -> y (x)
+function withLinkTargets(html) {
+  let out = ''
+  let from = 0
+  let looked = 0
+  for (const m of html.matchAll(/<a\s/gi)) {
+    if (m.index < looked) continue
+    const end = tagEnd(html, m.index + 2)
+    if (end < 0) break
+    const href = /\shref=(?:"([^"]+)"|'([^']+)')/i.exec(html.slice(m.index, end))
+    if (!href) {
+      looked = end
+      continue
+    }
+    const close = closingTag(html, 'a', end + 1)
+    if (!close) break
+    const target = href[1] ?? href[2]
+    const text = withoutTags(html.slice(end + 1, close.index)).trim()
+    out += html.slice(from, m.index) + (text && text !== target ? `${text} (${target})` : target)
+    from = looked = close.index + close[0].length
+  }
+  return out + html.slice(from)
+}
+
 // Rough plain-text version of an HTML body, so the text part is never
 // empty and clients that prefer text show something readable.
 export function htmlToText(html) {
-  return String(html)
-    .replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, '')
-    .replace(/<a\s[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
-      const text = label.replace(/<[^>]+>/g, '').trim()
-      return text && text !== href ? `${text} (${href})` : href
-    })
-    .replace(/<li[^>]*>/gi, '\n- ')
-    .replace(/<br\s*\/?>|<\/p>|<\/div>|<\/h[1-6]>|<\/tr>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
+  const lines = replaceTags(withLinkTargets(withoutElements(String(html))), /<li/gi, '\n- ').replace(/<br\s*\/?>|<\/p>|<\/div>|<\/h[1-6]>|<\/tr>/gi, '\n')
+  return withoutTags(lines)
     .replace(/&nbsp;/g, ' ')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')

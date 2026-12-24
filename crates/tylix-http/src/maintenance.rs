@@ -300,8 +300,10 @@ fn json_response(status: StatusCode, body: Value, retry_after: Option<u64>) -> R
 
 /// `maintenanceNext`: a plain same-site path, else "/".
 fn next_path(value: &str) -> String {
+    // Browsers leave tabs and line ends out of a URL: "/\t/x" is "//x" to them.
+    let value = value.replace(['\t', '\r', '\n'], "");
     if value.starts_with('/') && !value.starts_with("//") && !value.starts_with("/\\") && !value.starts_with(PATH) {
-        value.to_string()
+        value
     } else {
         "/".to_string()
     }
@@ -446,6 +448,8 @@ mod tests {
         assert_eq!(form["next"], "/posts?page=2");
         assert_eq!(decode("100%"), "100%");
         assert_eq!(next_path("//evil.example"), "/");
+        assert_eq!(next_path("/\t/evil.example"), "/");
+        assert_eq!(next_path("/a\r\nb"), "/ab");
         assert_eq!(next_path("/_maintenance"), "/");
         assert_eq!(next_path("/a?b=1"), "/a?b=1");
         assert_eq!(plain_ip("::ffff:10.0.0.1"), "10.0.0.1");

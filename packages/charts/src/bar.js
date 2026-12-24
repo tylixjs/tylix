@@ -1,6 +1,6 @@
 import { linearScale } from './scales.js'
 import { bandScale } from './band.js'
-import { extent } from './ticks.js'
+import { extent, largest } from './ticks.js'
 import { DEFAULT_PALETTE } from './line.js'
 
 const fmt = (n) => Math.round(n * 100) / 100
@@ -69,7 +69,7 @@ export function barChart(
   const idx = cats.map((_, i) => i)
 
   const labelW = horizontal
-    ? Math.min(140, Math.max(0, ...cats.map((c) => formatCategory(c).length)) * 6.2 + 16)
+    ? Math.min(140, largest(cats.map((c) => formatCategory(c).length)) * 6.2 + 16)
     : 0
   const m = {
     top: 12,

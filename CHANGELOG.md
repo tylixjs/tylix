@@ -20,13 +20,54 @@ Security fixes. Upgrade all packages, crates and modules together.
 - **`@tylix/excel` refuses rows that are far wider than what they hold**, such
   as thousands of short rows and one cell in the last column. Pass `maxCells`
   to read such a file. `maxCells` now counts the cells of `.csv` files too.
+- **On MongoDB, a condition compares with the value you pass, and nothing
+  else.** `where('age', { $gt: 18 })` used to work as a query operator; write
+  `where('age', '>', 18)`. A value of `undefined` is refused, as on the SQL
+  databases.
+- **`@tylix/pdf` refuses SVGs and PDFs that would take far more work
+  than their size explains**, and ignores colours in HTML that aren't colours.
+- **On the server, a `.tyx` page throws for an attribute or element name that
+  a browser refuses**, such as `el.setAttribute('a b', …)`, and `style:` leaves
+  out a value that isn't one value. Both were written into the HTML.
 
 ### Security
+- **Server-rendered `.tyx` pages (`ssr: true`): text inside `<script>`,
+  `<style>`, `<noscript>`, `<iframe>` or `<xmp>` could end the element.** A name
+  such as `</script><img onerror=…>` in JSON-LD, or in a `<noscript>`, ran as
+  script. A `style:color="{{ … }}"` could also add other CSS properties.
+  Everywhere else, and in the browser, text was escaped already.
+- **`@tylix/core`, Rust and Go: one bad connection could stop the channel
+  server**, or a handler that failed could. It needed no sign-in. Such a client
+  now loses its own connection.
+- **`@tylix/shared`: the check of an email address could take seconds or
+  minutes** for a long made-up address, on sign-up too (45 seconds for 80 KB).
+  It accepts the same addresses as before.
+- **`@tylix/orm`, SQLite: an object as the first value of a statement was taken
+  for its named parameters**, which moved the other values one place. A body
+  field that is an object, where the app expects text, could change what a query
+  finds.
+- **`@tylix/orm`, MongoDB: an object from a JSON body worked as a query
+  operator**, so `{ "email": …, "code": { "$ne": null } }` could match any
+  code.
+- **`@tylix/pdf`: a few bytes of SVG (`M0 0z1`), a `colspan` in HTML or a
+  crafted PDF could keep the process busy forever or use up its memory.**
+- **`@tylix/router`: a path of many slashes could keep the process busy** in an
+  app with route rules.
+- **`@tylix/charts`: a chart of very large numbers that are close together
+  (1e16 and 1e16 + 2) never ended** and used up the memory.
+- **The page cache on Node, Rust and Go: made-up query strings could fill it
+  without end.** Each process now puts at most 256 MB of pages in it.
+- **Logs: a line break in what a visitor sent could look like a log entry of
+  its own**, and control codes reached the terminal of whoever reads the log.
+- **`@tylix/client` and `.tyx` forms: `..` as a route parameter called another
+  route.** It is refused now.
 - **`@tylix/mail`: a long run of spaces in an address or in HTML could keep the
   process busy for seconds** (since 1.3.0).
-- **`@tylix/auth`, Rust and Go: `safeRedirectPath()` could return an address on
-  another site** for a path such as `/..//example.com`. Sign-in with a provider
-  and sign-in links use it for the page to return to.
+- **`@tylix/auth`: `safeRedirectPath()` could return an address on another
+  site** for a path such as `/..//example.com` (since 1.5.0). It affects apps
+  that call it themselves and redirect to the result. Sign-in with a provider
+  and sign-in links check the address a second time, which caught it, on Node,
+  Rust and Go.
 - **`@tylix/auth`, Rust and Go: guesses sent at the same moment got past the
   login limit**, because failures were counted only afterwards. An attempt now
   takes up a place while its password is checked.
@@ -43,12 +84,28 @@ Security fixes. Upgrade all packages, crates and modules together.
   keeps 10,000 entries.
 - **`@tylix/excel`: a file of a few hundred bytes could keep the process busy
   for seconds or longer, and one of a few kilobytes could use up its memory.**
-- `@tylix/auth`, `@tylix/excel`, `@tylix/mail` and `@tylix/permissions` have a
-  `SECURITY.md`: how to report a problem, and what is left to your app.
+- `@tylix/auth`, `@tylix/core`, `@tylix/excel`, `@tylix/mail`, `@tylix/orm`,
+  `@tylix/pdf` and `@tylix/permissions` have a `SECURITY.md`: how to report a
+  problem, and what is left to your app.
 
 ### Fixed
 - **`permissions.middleware()` answers 500 when `user()` fails.** The request
   was left without an answer in Express 4.
+- **Compressed answers keep the `Vary` header your route set**, on Node, Rust
+  and Go. It was overwritten with `Accept-Encoding`, so a shared cache could
+  give one visitor's language to another.
+- **`tylix off` holds for every request at once.** Requests that arrived while
+  the first one was checking got through.
+- **A `url(data:…;base64,…)` in an inline style survives server rendering** when
+  a `style:` value is set on the same element.
+- **A title with `$&` or `$'` in it is written as it is** by the server.
+- **Log entries with a `BigInt`, or an object that contains itself, are
+  written** instead of being dropped.
+- **Charts of more than about 100,000 points** no longer fail with "Maximum
+  call stack size exceeded". A calendar heatmap covers at most 100 years.
+- **The Svelte router matches an address with a broken `%` in it** instead of
+  failing.
+- **`pluralize('constructor')`** is `constructors`.
 
 ## 3.3.0
 

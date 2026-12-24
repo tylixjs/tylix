@@ -101,11 +101,27 @@ func pageETag(res *response, r *http.Request, minBytes int) {
 		return
 	}
 	if minBytes > 0 && len(res.body) >= minBytes {
-		res.header.Set("Vary", "Accept-Encoding")
+		addVary(res.header)
 	}
 	res.status, res.body = http.StatusNotModified, nil
 	res.header.Del("Content-Type")
 	res.header.Del("Content-Length")
+}
+
+// addVary adds Accept-Encoding to Vary, next to the names the app has set: a
+// cache that only hears about the encoding would give one visitor another's
+// answer.
+func addVary(h http.Header) {
+	set := strings.Join(h.Values("Vary"), ", ")
+	for _, name := range strings.Split(set, ",") {
+		if name = strings.TrimSpace(name); name == "*" || strings.EqualFold(name, "Accept-Encoding") {
+			return
+		}
+	}
+	if strings.TrimSpace(set) != "" {
+		set += ", "
+	}
+	h.Set("Vary", set+"Accept-Encoding")
 }
 
 // compressBody compresses a JSON or HTML response of at least minBytes, as
@@ -120,7 +136,7 @@ func compressBody(res *response, r *http.Request, minBytes int) {
 	if contentType := res.header.Get("Content-Type"); contentType != "application/json" && !isHTML(contentType) {
 		return
 	}
-	res.header.Set("Vary", "Accept-Encoding")
+	addVary(res.header)
 	encoding := pickEncoding(r)
 	if encoding == "" {
 		return
@@ -155,7 +171,7 @@ func compressStream(res *response, r *http.Request, minBytes int) {
 	if minBytes == 0 || res.stream == nil || res.header.Get("Content-Encoding") != "" || !isHTML(res.header.Get("Content-Type")) {
 		return
 	}
-	res.header.Set("Vary", "Accept-Encoding")
+	addVary(res.header)
 	encoding := pickEncoding(r)
 	if encoding == "" {
 		return

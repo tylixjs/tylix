@@ -6,6 +6,7 @@ import { pieChart } from './pie.js'
 import { scatterChart } from './scatter.js'
 import { gauge } from './gauge.js'
 import { calendarHeatmap } from './heatmap.js'
+import { largest } from './ticks.js'
 import { describeSeries } from './a11y.js'
 
 // ---------------------------------------------------------------------------
@@ -289,7 +290,7 @@ export function barChartSvg(series, options = {}) {
 
   // category labels (skip some when they would collide)
   const step = c.categoryScale.step()
-  const longest = Math.max(1, ...c.categoryTicks.map((t) => t.label.length))
+  const longest = largest(c.categoryTicks.map((t) => t.label.length), 1)
   const skip = horizontal ? 1 : Math.max(1, Math.ceil((longest * CHAR_W + 6) / (step || 1)))
   c.categoryTicks.forEach((t, i) => {
     if (i % skip !== 0) return
@@ -350,7 +351,7 @@ function pieSvg(data, options, defaultInner, kind) {
 
   if (legendMode === 'right' && items.length) {
     const rowH = 24
-    const longest = Math.max(...items.map((i) => String(i.name).length))
+    const longest = largest(items.map((i) => String(i.name).length))
     const lw = Math.min(220, longest * CHAR_W + 16 + 44)
     W = size + 20 + lw
     H = Math.max(size, items.length * rowH)

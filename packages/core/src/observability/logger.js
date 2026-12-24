@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { inspect } from 'node:util'
 import { currentRequest } from './context.js'
 
 // A small structured logger.
@@ -86,10 +87,34 @@ function plain(fields) {
   return out
 }
 
+// JSON for a log line. A value JSON has no form for (a BigInt, an object
+// that contains itself) is written as text, so the line isn't lost.
+export function logJson(value) {
+  try {
+    return JSON.stringify(value)
+  } catch {
+    const text = (v) => (typeof v === 'object' || typeof v === 'bigint' ? inspect(v, { depth: 4, breakLength: Infinity }) : v)
+    return JSON.stringify(value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, text(v)])) : text(value))
+  }
+}
+
+// Text for a log file or the console. What a visitor sent (a name, a path)
+// may hold anything: a line of it that looks like an entry is moved in by a
+// space, and control characters, which steer a terminal, are spelled out.
+// Colours stay.
+const UNSAFE = /[\x00-\x08\x0b-\x1f\x7f-\x9f]|\n(?=\[|\d\d:\d\d:\d\d )/
+export function logText(text) {
+  if (!UNSAFE.test(text)) return text
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/\x1b\[[\d;]*m|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => (c.length > 1 ? c : `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`))
+    .replace(/\n(?=\[|\d\d:\d\d:\d\d )/g, '\n ')
+}
+
 function prettyValue(value) {
   if (value instanceof Error) return value.stack ?? value.message
   if (typeof value === 'string') return /\s/.test(value) ? JSON.stringify(value) : value
-  return JSON.stringify(value)
+  return logJson(value)
 }
 
 // Writes entries to stdout/stderr, as one readable line or one JSON line.
@@ -101,7 +126,7 @@ function consoleTransport(settings) {
       const target = entry.toStderr || LOG_LEVELS[entry.level] >= LOG_LEVELS.warn ? settings.errorStream : settings.stream
       const emit = settings.buffer ? (text) => buffered(target, text) : (text) => target.write(text)
       if (settings.format === 'json') {
-        emit(JSON.stringify({ time: entry.time.toISOString(), level: entry.level, msg: entry.message, ...plain(entry.fields) }) + '\n')
+        emit(logJson({ time: entry.time.toISOString(), level: entry.level, msg: entry.message, ...plain(entry.fields) }) + '\n')
         return
       }
       const time = entry.time.toTimeString().slice(0, 8)
@@ -111,7 +136,7 @@ function consoleTransport(settings) {
         .filter(([, value]) => value !== undefined)
         .map(([key, value]) => `${key}=${prettyValue(value)}`)
         .join(' ')
-      emit(`${time} ${tag} ${entry.message}${extras ? `  ${extras}` : ''}\n`)
+      emit(`${time} ${tag} ${logText(`${entry.message}${extras ? `  ${extras}` : ''}`)}\n`)
     },
   }
 }

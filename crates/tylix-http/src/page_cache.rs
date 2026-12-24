@@ -8,10 +8,12 @@
 //! and its language is only the locale that was picked for the visitor. A
 //! request with a login never reads or writes the cache.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
 use axum::response::Response;
@@ -35,6 +37,66 @@ const MAX_CACHED_URL: usize = 512;
 /// Bigger pages aren't kept.
 const MAX_CACHED_HTML: usize = 4 * 1024 * 1024;
 const NAME_URL: usize = 150;
+/// What the pages this process keeps may take together. Every address has a
+/// page of its own, and anybody can make up addresses (/posts?x=1,
+/// /posts?x=2...): without an end to it they fill the store.
+const MAX_KEPT: usize = 256 * 1024 * 1024;
+/// For the entry around a page.
+const PER_PAGE: usize = 1024;
+
+/// The pages this process has put in the store and that are still there.
+struct KeptPages {
+    max: usize,
+    size: usize,
+    pages: HashMap<String, (usize, Instant)>,
+    swept: Option<Instant>,
+    warned: bool,
+}
+
+static KEPT: LazyLock<Mutex<KeptPages>> = LazyLock::new(|| Mutex::new(KeptPages::new(MAX_KEPT)));
+
+impl KeptPages {
+    fn new(max: usize) -> Self {
+        KeptPages {
+            max,
+            size: 0,
+            pages: HashMap::new(),
+            swept: None,
+            warned: false,
+        }
+    }
+
+    /// Whether another page may be kept under this name.
+    fn has_room(&mut self, name: &str, now: Instant) -> bool {
+        if self.size < self.max || self.pages.contains_key(name) {
+            return true;
+        }
+        if self
+            .swept
+            .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1))
+        {
+            self.swept = Some(now);
+            self.pages.retain(|_, (_, until)| *until > now);
+            self.size = self.pages.values().map(|(size, _)| size).sum();
+        }
+        if self.size < self.max {
+            return true;
+        }
+        if !self.warned {
+            self.warned = true;
+            tracing::warn!(
+                "The page cache is full: pages that are not in it are rendered for each request, until older ones expire."
+            );
+        }
+        false
+    }
+
+    fn add(&mut self, name: String, length: usize, until: Instant) {
+        let size = length + PER_PAGE;
+        let before = self.pages.insert(name, (size, until)).map_or(0, |(size, _)| size);
+        self.size = self.size + size - before;
+    }
+}
 
 /// Whether this request's page may come from the cache: no login.
 pub(crate) fn may_cache(method: &Method, url: &str, headers: &HeaderMap) -> bool {
@@ -84,11 +146,19 @@ where
 {
     let by = uuid::Uuid::new_v4().to_string();
     let compute: PageCompute = {
-        let by = by.clone();
+        let (by, name) = (by.clone(), name.clone());
+        let stays = Duration::from_millis(rule.ttl_ms + rule.stale_ms);
         Box::new(move || {
             Box::pin(async move {
+                if !KEPT.lock().expect("kept pages").has_room(&name, Instant::now()) {
+                    return Value::Null;
+                }
                 match render().await {
-                    Some(html) if html.len() <= MAX_CACHED_HTML => json!({ "html": html, "by": by }),
+                    Some(html) if html.len() <= MAX_CACHED_HTML => {
+                        let mut kept = KEPT.lock().expect("kept pages");
+                        kept.add(name, html.len(), Instant::now() + stays);
+                        json!({ "html": html, "by": by })
+                    }
                     _ => Value::Null,
                 }
             })
@@ -247,6 +317,29 @@ mod tests {
         assert!(cache_name(&format!("/{}", "a".repeat(400)), "", "", b"", "").len() < 200);
     }
     const NAME: &str = "page:/posts/1?page=2:f81960f70b8d1edabd4613ab1b9bd915";
+
+    #[test]
+    fn made_up_addresses_do_not_fill_the_store() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        let mut kept = KeptPages::new(10 * (1000 + PER_PAGE));
+        let mut added = 0;
+        for i in 0..50 {
+            let name = format!("page:/?x={i}");
+            if kept.has_room(&name, now) {
+                kept.add(name, 1000, later);
+                added += 1;
+            }
+        }
+        assert_eq!(added, 10);
+        // One that is there can be renewed, and expired ones make room.
+        assert!(kept.has_room("page:/?x=3", now));
+        kept.add("page:/?x=3".to_string(), 1000, later);
+        assert_eq!(kept.size, 10 * (1000 + PER_PAGE));
+        assert!(!kept.has_room("page:/new", now + Duration::from_secs(2)));
+        assert!(kept.has_room("page:/new", later + Duration::from_secs(1)));
+        assert_eq!(kept.size, 0);
+    }
 
     #[test]
     fn a_login_or_a_long_url_is_never_cached() {

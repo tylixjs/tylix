@@ -17,6 +17,15 @@ function assertField(name) {
   return name
 }
 
+// A condition's value, never read as a query operator: { "$ne": null } from
+// a JSON body is compared as it is. MongoDB would take undefined for null,
+// which matches every document without the field, so it is refused, as the
+// SQL drivers do.
+function equals(value, field) {
+  if (value === undefined) throw new Error(`The value for "${field}" is undefined. Use null to match a missing value.`)
+  return { $eq: value }
+}
+
 // Validates the array given to IN / NOT IN, with the same rules as SQL.
 function assertList(values, operator) {
   if (!Array.isArray(values)) {
@@ -42,7 +51,8 @@ function likeToRegex(pattern) {
     throw new Error('LIKE needs a string pattern.')
   }
   const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const source = escaped.replace(/%/g, '.*').replace(/_/g, '.')
+  // A row of % is one: ".*.*.*" would keep the server busy for nothing.
+  const source = escaped.replace(/%+/g, '.*').replace(/_/g, '.')
   return new RegExp(`^${source}$`, 'is')
 }
 
@@ -130,7 +140,8 @@ export class MongoAdapter extends DatabaseAdapter {
   async updateWhere(table, values, where) {
     this.ensureConnected()
     this.refuseWrite(`db.${table}.updateMany(...)`)
-    const result = await this.db.collection(table).updateMany({ ...where }, { $set: { ...values } })
+    const filter = Object.fromEntries(Object.entries(where).map(([field, value]) => [assertField(field), equals(value, field)]))
+    const result = await this.db.collection(table).updateMany(filter, { $set: { ...values } })
     return result.modifiedCount
   }
 
@@ -268,14 +279,14 @@ export class MongoAdapter extends DatabaseAdapter {
       })
       await this.db
         .collection(query.table)
-        .updateOne({ [query.whereField]: whereValue }, { $set })
+        .updateOne({ [query.whereField]: equals(whereValue, query.whereField) }, { $set })
       return {}
     }
 
     if (query.type === 'delete') {
       await this.db
         .collection(query.table)
-        .deleteOne({ [query.field]: params[0] })
+        .deleteOne({ [query.field]: equals(params[0], query.field) })
       return {}
     }
 
@@ -290,7 +301,7 @@ export class MongoAdapter extends DatabaseAdapter {
       if (query.type === 'findOne') {
         const doc = await this.db
           .collection(query.table)
-          .findOne({ [query.field]: params[0] }, { projection: { _id: 0 } })
+          .findOne({ [query.field]: equals(params[0], query.field) }, { projection: { _id: 0 } })
         return doc ?? null
       }
 
@@ -313,7 +324,7 @@ export class MongoAdapter extends DatabaseAdapter {
       if (query.type === 'findOne') {
         return this.db
           .collection(query.table)
-          .find({ [query.field]: params[0] }, { projection: { _id: 0 } })
+          .find({ [query.field]: equals(params[0], query.field) }, { projection: { _id: 0 } })
           .toArray()
       }
 
@@ -363,7 +374,7 @@ export class MongoAdapter extends DatabaseAdapter {
       const field = assertField(w.field)
       const operator = String(w.operator).trim().replace(/\s+/g, ' ').toUpperCase()
 
-      if (operator === '=') return { [field]: { $eq: w.value } }
+      if (operator === '=') return { [field]: equals(w.value, field) }
       if (operator === '!=' || operator === '<>')
         return { [field]: { $ne: w.value } }
       if (operator === '>') return { [field]: { $gt: w.value } }

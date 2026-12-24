@@ -36,6 +36,7 @@ class JpegImage {
   constructor(bytes) {
     this.bytes = bytes
     this.orientation = 1
+    let exif = false
     let p = 2
     while (p < bytes.length) {
       if (bytes[p] !== 0xff) {
@@ -48,7 +49,8 @@ class JpegImage {
         continue
       }
       const len = readU16(bytes, p + 2)
-      if (marker === 0xe1 && String.fromCharCode(...bytes.subarray(p + 4, p + 8)) === 'Exif') {
+      if (marker === 0xe1 && !exif && String.fromCharCode(...bytes.subarray(p + 4, p + 8)) === 'Exif') {
+        exif = true
         this.orientation = readExifOrientation(bytes, p + 10) || 1
       }
       if (marker === 0xee) this.adobe = true

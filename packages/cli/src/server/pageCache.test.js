@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cachedPage, pageCacheFor, pageCacheName, watchedLoads } from './pageCache.js'
+import { KeptPages, cachedPage, pageCacheFor, pageCacheName, watchedLoads } from './pageCache.js'
 
 const rule = { ttlMs: 60_000, staleMs: 0 }
 
@@ -33,6 +33,30 @@ test('a page is rendered once; nothing to keep is not kept', async () => {
   assert.deepEqual(await cachedPage(rule, 'page:/once:1', render), { html: '<p>1</p>', hit: true })
   assert.equal(await cachedPage(rule, 'page:/none:1', async () => null), null)
   assert.deepEqual(await cachedPage(rule, 'page:/none:1', render), { html: '<p>2</p>', hit: false })
+})
+
+test('made-up addresses do not fill the store', async (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const kept = new KeptPages(10 * (1000 + 1024))
+  const page = { ttlMs: 60_000, staleMs: 30_000 }
+  let renders = 0
+  const render = async () => {
+    renders++
+    return 'x'.repeat(1000)
+  }
+  const answers = []
+  for (let i = 0; i < 50; i++) answers.push(await cachedPage(page, `page:/?x=${i}:1`, render, kept))
+  assert.equal(answers.filter(Boolean).length, 10)
+  // The others are left to be rendered once, as without a rule.
+  assert.equal(renders, 10)
+  assert.equal(console.warn.mock.callCount(), 1)
+  assert.equal((await cachedPage(page, 'page:/?x=3:1', render, kept)).hit, true)
+  // One that is there can be renewed, and expired ones make room.
+  const now = Date.now()
+  assert.equal(kept.hasRoom('page:/?x=3:1', now), true)
+  assert.equal(kept.hasRoom('page:/new:1', now + 2000), false)
+  assert.equal(kept.hasRoom('page:/new:1', now + 91_000), true)
+  assert.equal(kept.size, 0)
 })
 
 test('a render that throws is no error: the page is rendered as without a rule', async (t) => {

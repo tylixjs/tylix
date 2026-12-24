@@ -36,7 +36,66 @@ const (
 	// Bigger pages aren't kept.
 	maxCachedHTML = 4 * 1024 * 1024
 	cacheNameURL  = 150
+	// What the pages this process keeps may take together. Every address has
+	// a page of its own, and anybody can make up addresses (/posts?x=1,
+	// /posts?x=2...): without an end to it they fill the store.
+	maxKept = 256 * 1024 * 1024
+	// For the entry around a page.
+	perKeptPage = 1024
 )
+
+// keptPages is what this process has put in the store and is still there.
+type keptPages struct {
+	mu     sync.Mutex
+	max    int
+	size   int
+	pages  map[string]keptPage
+	swept  time.Time
+	warned bool
+}
+
+type keptPage struct {
+	size  int
+	until time.Time
+}
+
+var kept = newKeptPages(maxKept)
+
+func newKeptPages(max int) *keptPages {
+	return &keptPages{max: max, pages: map[string]keptPage{}}
+}
+
+// hasRoom is whether another page may be kept under this name; full is true
+// the first time there is no room.
+func (k *keptPages) hasRoom(name string, now time.Time) (room, full bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if _, there := k.pages[name]; there || k.size < k.max {
+		return true, false
+	}
+	if now.Sub(k.swept) >= time.Second {
+		k.swept = now
+		for name, page := range k.pages {
+			if !page.until.After(now) {
+				delete(k.pages, name)
+				k.size -= page.size
+			}
+		}
+	}
+	if k.size < k.max {
+		return true, false
+	}
+	full = !k.warned
+	k.warned = true
+	return false, full
+}
+
+func (k *keptPages) add(name string, length int, until time.Time) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.size += length + perKeptPage - k.pages[name].size
+	k.pages[name] = keptPage{length + perKeptPage, until}
+}
 
 // pageCacheRule is the route rule for this request's page when it may be
 // answered from the cache, else nil. In production only: in development a
@@ -99,23 +158,31 @@ func (s *server) cachedPage(ctx context.Context, rule *router.ServerCache, name 
 	// Other requests may wait for this render: it goes on when this
 	// client leaves.
 	value, err := s.services.cache.RememberValueStale(context.WithoutCancel(ctx), name, seconds(rule.TTLMs), seconds(rule.StaleMs), func() (any, error) {
+		room, full := kept.hasRoom(name, time.Now())
+		if full {
+			s.log.Warn("The page cache is full: pages that are not in it are rendered for each request, until older ones expire.")
+		}
+		if !room {
+			return nil, nil
+		}
 		html, ok := render()
 		if !ok || len(html) > maxCachedHTML {
 			return nil, nil
 		}
+		kept.add(name, len(html), time.Now().Add(time.Duration(rule.TTLMs+rule.StaleMs)*time.Millisecond))
 		return ordered.New("html", html, "by", by), nil
 	})
 	if err != nil {
 		s.log.Warn("The page cache failed for " + name + ": " + err.Error())
 		return "", false, false
 	}
-	kept, isPage := value.(*ordered.Object)
-	if !isPage || kept == nil {
+	page, isPage := value.(*ordered.Object)
+	if !isPage || page == nil {
 		return "", false, false
 	}
-	text, _ := kept.Get("html")
+	text, _ := page.Get("html")
 	html, ok = text.(string)
-	renderedBy, _ := kept.Get("by")
+	renderedBy, _ := page.Get("by")
 	return html, renderedBy != by, ok
 }
 

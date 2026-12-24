@@ -31,6 +31,14 @@ function assertIdentifier(name, kind) {
   return name;
 }
 
+// QueryBuilder checks it too; adapter.query() takes a descriptor as it is.
+function assertDirection(direction) {
+  if (direction !== "ASC" && direction !== "DESC") {
+    throw new Error(`Invalid order direction "${String(direction)}".`);
+  }
+  return direction;
+}
+
 function normalizeOperator(operator) {
   return String(operator).trim().replace(/\s+/g, " ").toUpperCase();
 }
@@ -153,7 +161,7 @@ export function buildSelectSql(
 
   if (orders.length > 0) {
     const clauses = orders.map(
-      (o) => `${assertIdentifier(o.field, "column")} ${o.direction}`
+      (o) => `${assertIdentifier(o.field, "column")} ${assertDirection(o.direction)}`
     );
     sql += ` ORDER BY ${clauses.join(", ")}`;
   }

@@ -275,6 +275,8 @@ func maintenanceJSON(status int, body any, retryAfter int64) *response {
 
 // nextPath is maintenanceNext: a plain same-site path, else "/".
 func nextPath(v string) string {
+	// Browsers leave tabs and line ends out of a URL: "/\t/x" is "//x" to them.
+	v = strings.NewReplacer("\t", "", "\r", "", "\n", "").Replace(v)
 	if strings.HasPrefix(v, "/") && !strings.HasPrefix(v, "//") && !strings.HasPrefix(v, `/\`) && !strings.HasPrefix(v, maintenancePath) {
 		return v
 	}

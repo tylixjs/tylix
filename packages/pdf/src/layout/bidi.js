@@ -112,12 +112,15 @@ export function levels(chars, base) {
 function pairBrackets(chars, original, t, edge) {
   const open = []
   const pairs = []
-  chars.forEach((ch, i) => {
-    if (t[i] !== 'ON') return
-    if (OPENING.includes(ch)) open.push(i)
-    else {
+  for (const [i, ch] of chars.entries()) {
+    if (t[i] !== 'ON') continue
+    if (OPENING.includes(ch)) {
+      // Deeper than this, the algorithm stops looking (BD16).
+      if (open.length === 63) break
+      open.push(i)
+    } else {
       const kind = CLOSING.indexOf(ch)
-      if (kind < 0) return
+      if (kind < 0) continue
       for (let k = open.length - 1; k >= 0; k--) {
         if (OPENING.indexOf(chars[open[k]]) !== kind) continue
         pairs.push([open[k], i])
@@ -125,7 +128,7 @@ function pairBrackets(chars, original, t, edge) {
         break
       }
     }
-  })
+  }
   const side = (c) => (c === 'EN' || c === 'AN' ? 'R' : c)
   for (const [a, b] of pairs.sort((x, y) => x[0] - y[0])) {
     const inside = new Set(t.slice(a + 1, b).map(side))
@@ -165,7 +168,7 @@ export function visualOrder(items, levelOf) {
       if (levelOf(out[i]) < level) continue
       let end = i
       while (end < out.length && levelOf(out[end]) >= level) end++
-      out.splice(i, end - i, ...out.slice(i, end).reverse())
+      for (let a = i, b = end - 1; a < b; a++, b--) [out[a], out[b]] = [out[b], out[a]]
       i = end - 1
     }
   }

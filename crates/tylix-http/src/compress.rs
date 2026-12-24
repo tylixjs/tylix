@@ -161,14 +161,42 @@ pub(crate) async fn page_etag(
         return Response::from_parts(parts, Body::from(bytes));
     }
     if min_bytes > 0 && bytes.len() >= min_bytes {
-        parts
-            .headers
-            .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        add_vary(&mut parts.headers);
     }
     parts.status = StatusCode::NOT_MODIFIED;
     parts.headers.remove(header::CONTENT_TYPE);
     parts.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(parts, Body::empty())
+}
+
+/// Adds Accept-Encoding to `Vary`, next to the names the app has set: a
+/// cache that only hears about the encoding would give one visitor
+/// another's answer.
+fn add_vary(headers: &mut HeaderMap) {
+    const NAME: &str = "Accept-Encoding";
+    let set: Vec<String> = headers
+        .get_all(header::VARY)
+        .iter()
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).trim().to_string())
+        .filter(|v| !v.is_empty())
+        .collect();
+    let set = set.join(", ");
+    if set
+        .split(',')
+        .any(|name| name.trim() == "*" || name.trim().eq_ignore_ascii_case(NAME))
+    {
+        return;
+    }
+    let all = if set.is_empty() {
+        NAME.to_string()
+    } else {
+        format!("{set}, {NAME}")
+    };
+    if let Ok(value) = HeaderValue::from_str(&all) {
+        headers.insert(header::VARY, value);
+    } else {
+        headers.append(header::VARY, HeaderValue::from_static(NAME));
+    }
 }
 
 /// Compresses a JSON or HTML response of at least `min_bytes`, as
@@ -191,9 +219,7 @@ pub(crate) async fn compress_body(res: Response, request_headers: &HeaderMap, mi
     if bytes.len() < min_bytes {
         return Response::from_parts(parts, Body::from(bytes));
     }
-    parts
-        .headers
-        .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    add_vary(&mut parts.headers);
     let Some(encoding) = pick_encoding(request_headers) else {
         return Response::from_parts(parts, Body::from(bytes));
     };
@@ -240,9 +266,7 @@ pub(crate) fn compress_stream(res: Response, request_headers: &HeaderMap, min_by
         return res;
     }
     let (mut parts, body) = res.into_parts();
-    parts
-        .headers
-        .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    add_vary(&mut parts.headers);
     let Some(encoding) = pick_encoding(request_headers) else {
         return Response::from_parts(parts, body);
     };
@@ -373,6 +397,18 @@ mod tests {
             assert_eq!(res.headers()[header::VARY], "Accept-Encoding");
             let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
             assert_eq!(decode(encoding, &bytes), PAGE);
+        }
+        // What the app has in Vary stays there.
+        for (set, want) in [
+            ("Cookie", "Cookie, Accept-Encoding"),
+            ("accept-encoding, Origin", "accept-encoding, Origin"),
+            ("*", "*"),
+        ] {
+            let mut res = page(Body::from(PAGE));
+            res.headers_mut().insert(header::VARY, HeaderValue::from_static(set));
+            let res = compress_body(res, &accepting("br"), 16).await;
+            assert_eq!(res.headers()[header::VARY], want);
+            assert_eq!(res.headers().get_all(header::VARY).iter().count(), 1);
         }
         // Too small, or compression off: as it is.
         let small = compress_body(page(Body::from(PAGE)), &accepting("br"), 4096).await;

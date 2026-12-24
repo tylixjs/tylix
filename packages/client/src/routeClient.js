@@ -15,15 +15,20 @@ function paramNames(pattern) {
 
 export function buildPath(pattern, params = {}, query) {
   const missing = []
+  const dots = []
   let url = pattern.replace(/:([A-Za-z_]\w*)/g, (_, name) => {
     const value = params?.[name]
     if (value === undefined || value === null || value === '') {
       missing.push(name)
       return ''
     }
+    // A URL's ".." goes up a level, encoded or not: DELETE /api/posts/..
+    // would reach another route.
+    if (/^\.\.?$/.test(value)) dots.push(name)
     return encodeURIComponent(String(value))
   })
   if (missing.length) throw new Error(`[tylix] ${pattern} needs ${missing.map((m) => `"${m}"`).join(', ')}.`)
+  if (dots.length) throw new Error(`[tylix] ${pattern}: "." and ".." can't be the value of ${dots.map((m) => `"${m}"`).join(', ')}.`)
   if (query && typeof query === 'object') {
     const search = new URLSearchParams()
     for (const [key, value] of Object.entries(query)) {

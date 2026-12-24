@@ -45,6 +45,14 @@ export function svgSize(svg) {
 
 const INHERITED = ['fill', 'stroke', 'stroke-width', 'fill-opacity', 'stroke-opacity', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'fill-rule', 'font-size', 'font-family', 'font-weight', 'font-style', 'text-anchor', 'dominant-baseline', 'color', 'visibility', 'stroke-miterlimit', 'letter-spacing']
 
+// A small SVG can ask for any amount of drawing: <use> in <use> doubles at
+// every step, and every style rule is tried on every element. This much, and
+// more for a longer SVG, is far beyond what real ones need.
+const FREE_WORK = 50e6
+const WORK_PER_NODE = 600
+const WORK_PER_CHARACTER = 25
+const MAX_USE_DEPTH = 64
+
 export function renderSvg(painter, svg, { x, y, width, height, color = '#000', fonts, preserveAspectRatio }) {
   const size = svgSize(svg)
   const vb = (svg.attrs.viewBox || svg.attrs.viewbox || '').split(/[\s,]+/).map(Number)
@@ -69,6 +77,13 @@ export function renderSvg(painter, svg, { x, y, width, height, color = '#000', f
     defs: new Map(),
     css: [],
     ancestors: [],
+    images: new Map(), // <image> node -> the picture, or null
+    useDepth: 0,
+    work: FREE_WORK,
+    spend(units) {
+      this.work -= units
+      if (this.work < 0) throw new Error('The SVG takes too much work to draw: its <use> elements or styles multiply')
+    },
   }
   collect(svg, ctx)
 
@@ -76,23 +91,39 @@ export function renderSvg(painter, svg, { x, y, width, height, color = '#000', f
   if (svg.attrs.overflow !== 'visible') painter.rect(x, y, width, height).clip()
   painter.transform(sx, 0, 0, sy, tx - vx * sx, ty - vy * sy)
   const style = { fill: '#000', stroke: 'none', 'stroke-width': '1', color, 'font-size': '16', 'font-family': 'Helvetica' }
-  for (const child of svg.children) drawNode(child, inherit(style, svg, ctx), ctx)
+  const rootStyle = inherit(style, svg, ctx)
+  for (const child of svg.children) drawNode(child, rootStyle, ctx)
   painter.restore()
 }
 
 // Gather <defs> (gradients by id) and <style> rules.
 function collect(node, ctx) {
-  if (typeof node === 'string') return
-  if (node.tag === 'style') ctx.css.push(...parseCss(textContent(node)))
+  if (typeof node === 'string') {
+    ctx.work += node.length * WORK_PER_CHARACTER
+    return
+  }
+  ctx.work += WORK_PER_NODE + attributesLength(node) * WORK_PER_CHARACTER
+  if (node.tag === 'style') for (const rule of parseCss(textContent(node))) ctx.css.push(rule)
   if ((node.tag === 'linearGradient' || node.tag === 'radialGradient') && node.attrs.id) ctx.defs.set(node.attrs.id, node)
   if (node.attrs?.id && !ctx.defs.has(node.attrs.id)) ctx.defs.set(node.attrs.id, node)
   for (const c of node.children) collect(c, ctx)
 }
 
+const attributesLength = (el) => {
+  let length = 0
+  for (const v of Object.values(el.attrs)) if (!v.startsWith('data:')) length += v.length
+  return length
+}
+
 function inherit(parent, el, ctx) {
-  const own = { ...matchCss(ctx.css, el, ctx.ancestors), ...attrsStyle(el) }
+  const own = { ...matchCss(ctx.css, el, ctx.ancestors, (n) => ctx.spend(n)), ...attrsStyle(el) }
   const out = {}
-  for (const k of INHERITED) out[k] = parent[k]
+  let work = 400 + attributesLength(el) * 20
+  for (const k of INHERITED) {
+    out[k] = parent[k]
+    if (typeof out[k] === 'string') work += out[k].length * (out[k].length > 100 ? 20 : 1)
+  }
+  ctx.spend(work)
   for (const [k, v] of Object.entries(own)) out[k] = v
   if (out.color === 'currentColor' || out.color === 'inherit') out.color = parent.color
   return out
@@ -132,9 +163,12 @@ function drawNode(node, parentStyle, ctx) {
   } else if (tag === 'use') {
     const ref = (node.attrs.href || node.attrs['xlink:href'] || '').replace(/^#/, '')
     const target = ctx.defs.get(ref)
-    if (target) {
+    // One that is drawn inside itself is left out, as in a browser.
+    if (target && !ctx.ancestors.includes(target)) {
+      if (++ctx.useDepth > MAX_USE_DEPTH) throw new Error(`The SVG has more than ${MAX_USE_DEPTH} <use> elements inside each other`)
       p.translate(num(node.attrs.x), num(node.attrs.y))
       drawNode(target, { ...style, __opacity: (parentStyle.__opacity ?? 1) * groupOpacity }, ctx)
+      ctx.useDepth--
     }
   } else if (tag === 'text') {
     drawText(node, style, ctx, (parentStyle.__opacity ?? 1) * groupOpacity)
@@ -216,6 +250,7 @@ function gradientFrom(def, style, ctx) {
     if (!next) break
     stopsNode = next
   }
+  ctx.spend(stopsNode.children.length * 200)
   const stops = stopsNode.children
     .filter((c) => c.tag === 'stop')
     .map((s) => {
@@ -294,6 +329,7 @@ function drawText(node, style, ctx, opacity) {
   const walk = (el, st) => {
     for (const child of el.children) {
       if (typeof child === 'string') {
+        ctx.spend(child.length * 20)
         const text = child.replace(/\s+/g, ' ')
         if (text.trim() || pieces.length) pieces.push({ text, style: st, el })
       } else if (child.tag === 'tspan') {
@@ -365,19 +401,29 @@ function drawText(node, style, ctx, opacity) {
 function drawImage(node, ctx) {
   const href = node.attrs.href || node.attrs['xlink:href'] || ''
   if (!href.startsWith('data:')) return
+  if (!ctx.images.has(node)) {
+    ctx.images.set(node, null)
+    try {
+      const img = openImage(decodeDataUrl(href))
+      ctx.painter.doc.images.track(img)
+      ctx.images.set(node, img)
+    } catch {
+      // Unsupported image: skip it rather than fail the document.
+    }
+  }
+  const img = ctx.images.get(node)
+  if (!img) return
+  const w = num(node.attrs.width, img.width)
+  const h = num(node.attrs.height, img.height)
   try {
-    const img = openImage(decodeDataUrl(href))
-    ctx.painter.doc.images.track(img)
-    const w = num(node.attrs.width, img.width)
-    const h = num(node.attrs.height, img.height)
     ctx.painter.image(img, num(node.attrs.x), num(node.attrs.y), w, h)
   } catch {
-    // Unsupported image: skip it rather than fail the document.
+    // The same.
   }
 }
 
 function applyTransform(p, text) {
-  const re = /(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)/g
+  const re = /(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^()]*)\)/g
   let m
   while ((m = re.exec(text))) {
     const v = m[2].split(/[\s,]+/).filter(Boolean).map(Number)

@@ -251,7 +251,7 @@ function withHead(part, rendered) {
     const close = open === -1 ? -1 : out.indexOf('</title>', open)
     const title = `<title>${escapeText(rendered.title)}</title>`
     if (close !== -1) out = out.slice(0, open) + title + out.slice(close + '</title>'.length)
-    else out = out.replace(HEAD_START, title + '\n  ' + HEAD_START)
+    else out = out.replace(HEAD_START, () => title + '\n  ' + HEAD_START)
   }
   if (rendered.html != null) {
     const start = out.indexOf(HEAD_START)

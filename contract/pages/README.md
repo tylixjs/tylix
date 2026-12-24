@@ -275,6 +275,10 @@ is a document over 4 MB. When there is nothing to keep, or the store fails,
 the request is rendered for its visitor. An app that personalises pages by a
 cookie of its own must not put a rule on them.
 
+**How much is kept.** Any query string makes another page, so a process puts at
+most 256 MB of pages in the cache whose time isn't up. Over that, a page that
+isn't in the cache is rendered for its visitor, as if there were no rule.
+
 **The entry.** `cache.remember(name, server, render, { stale })`: one process
 renders a missing page while the others wait, and a stale one is answered at
 once while one process renders the next. The value is `{ "html", "by" }`, `by`

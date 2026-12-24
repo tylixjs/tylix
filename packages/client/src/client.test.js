@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createClient } from './index.js'
+import { buildPath } from './routeClient.js'
 
 // A fake Tylix backend. `session.access` stands in for the access-token
 // cookie and `session.refresh` for the refresh-token cookie.
@@ -410,4 +411,10 @@ test('reload() after another kind of sign-in tells the other tabs, and only then
     tabA.close()
     tabB.close()
   }
+})
+
+test('a route parameter of ".." never leads to another route', () => {
+  assert.equal(buildPath('/api/posts/:id', { id: 'a/../b' }), '/api/posts/a%2F..%2Fb')
+  assert.equal(buildPath('/api/files/:name', { name: '...' }), '/api/files/...')
+  for (const id of ['.', '..']) assert.throws(() => buildPath('/api/posts/:id', { id }), /can't be the value of "id"/)
 })

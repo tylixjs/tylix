@@ -34,6 +34,15 @@ test('long runs of blanks take linear time', () => {
   assert.equal(htmlToText('<p>a \t </p><p>b</p>'), 'a\nb')
 })
 
+test('plain text of HTML with thousands of open tags takes linear time', () => {
+  const started = performance.now()
+  for (const html of ['<style'.repeat(50_000), '<a '.repeat(100_000), '<a href="x">'.repeat(50_000), '<li'.repeat(100_000), '<'.repeat(200_000), `${'<a href="x">'.repeat(50_000)}</a>`]) htmlToText(html)
+  assert.ok(performance.now() - started < 3000)
+
+  assert.equal(htmlToText('<head><title>t</title></head><p>Hi <a class="b" href="https://a.b/?x>y" data-href="no">there</a>, <a href=\'u\'>u</a></p><ul><li class="x">one<li>two</ul>'), 'Hi there (https://a.b/?x>y), u\n\n- one\n- two')
+  assert.equal(htmlToText('a < b, <style>c'), 'a < b, <style>c'.replace('< b, <style>', ''))
+})
+
 test('header injection through subject or custom headers is refused', () => {
   const base = { from: 'a@b.co', to: 'c@d.co' }
   assert.throws(() => normalizeMessage({ ...base, subject: 'Hi\r\nBcc: x@y.co' }), /line breaks/)

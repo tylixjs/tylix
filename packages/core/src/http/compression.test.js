@@ -202,3 +202,29 @@ test('a big JSON or HTML body is compressed off the event loop, and still arrive
     close()
   }
 })
+
+test('Vary keeps what the app has set', async () => {
+  const { port, close } = await serve((router) => {
+    for (const [path, vary] of Object.entries({ cookie: 'Cookie', two: ['Cookie', 'Origin'], there: 'accept-encoding', any: '*' })) {
+      router.get(`/${path}`, (req, res) => {
+        res.setHeader('Vary', vary)
+        res.html(PAGE)
+      })
+    }
+    router.get('/json', (req, res) => {
+      res.setHeader('Vary', 'Origin')
+      res.json({ PAGE })
+    })
+  })
+  const vary = async (path, headers = {}) => (await request(port, { path, headers })).headers.vary
+  assert.equal(await vary('/cookie'), 'Cookie, Accept-Encoding')
+  assert.equal(await vary('/two'), 'Cookie, Origin, Accept-Encoding')
+  assert.equal(await vary('/there'), 'accept-encoding')
+  assert.equal(await vary('/any'), '*')
+  assert.equal(await vary('/json'), 'Origin, Accept-Encoding')
+  // And with a 304.
+  const { headers } = await request(port, { path: '/cookie' })
+  const again = await request(port, { path: '/cookie', headers: { 'if-none-match': headers.etag } })
+  assert.deepEqual([again.status, again.headers.vary], [304, 'Cookie, Accept-Encoding'])
+  close()
+})

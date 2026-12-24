@@ -119,6 +119,8 @@ test('matchPath', () => {
   assert.equal(matchPath('/posts/:id', '/posts'), null)
   assert.equal(matchPath('/posts/:id', '/posts/42/edit'), null)
   assert.equal(matchPath('/login', '/login-x'), null)
+  assert.deepEqual(matchPath('/posts/:id', '/posts/%E0'), { id: '%E0' })
+  assert.deepEqual(matchPath('/files/*', '/files/a%20b/%'), { '*': 'a b/%' })
   assert.deepEqual(matchPath('/files/*', '/files/a/b%20c'), { '*': 'a/b c' })
   assert.deepEqual(matchPath('/a/:x', '/a/hello%2Fworld'), { x: 'hello/world' })
 })

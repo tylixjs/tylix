@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  timeAxis, timeInterval, lineChart, areaChart, scatterChart, nearestScatterPoint, gauge, calendarHeatmap,
+  barChart, niceTicks, timeAxis, timeInterval, lineChart, areaChart, scatterChart, nearestScatterPoint, gauge, calendarHeatmap,
   lineChartSvg, scatterChartSvg, gaugeSvg, calendarHeatmapSvg, pieChartSvg, barChartSvg, describeSeries, dataTable,
   attachCrosshair,
 } from '../src/index.js'
@@ -111,4 +111,27 @@ test('x labels at the chart edges are anchored inward', () => {
   for (const p of s.series[0].points) {
     assert.ok(p.px - p.r >= s.plot.x - 0.01 && p.px + p.r <= s.plot.x + s.plot.width + 0.01, 'bubble inside the plot')
   }
+})
+
+// ---- numbers and dates from outside
+
+test('ticks between very large numbers come to an end', () => {
+  assert.deepEqual(niceTicks(1e16, 1e16 + 2), [1e16, 1e16 + 2])
+  assert.deepEqual(niceTicks(0, 100), [0, 20, 40, 60, 80, 100])
+  assert.deepEqual(niceTicks(-0.3, 0.3, 4), [-0.5, 0, 0.5])
+  assert.ok(lineChartSvg([{ data: [1e16, 1e16 + 2] }]).endsWith('</svg>'))
+})
+
+test('a calendar heatmap shows at most 100 years', () => {
+  const h = calendarHeatmap([{ date: '2024-05-01', value: 1 }], { from: '0001-01-01' })
+  assert.ok(h.cells.length <= 36600 + 7)
+  assert.equal(h.cells.at(-1).date, '2024-05-01')
+})
+
+test('charts of more points than a function takes arguments', () => {
+  const data = Array.from({ length: 130_000 }, (_, i) => i % 97)
+  assert.match(describeSeries([{ name: 'A', data }]), /A: 0 to 96, last/)
+  assert.equal(barChart([{ data }], { orientation: 'horizontal' }).categoryTicks.length > 0, true)
+  const days = Object.fromEntries(data.map((v, i) => [new Date(i * 86400000).toISOString().slice(0, 10), v]))
+  assert.equal(calendarHeatmap(days).max, 96)
 })

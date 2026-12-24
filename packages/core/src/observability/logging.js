@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { logger, LOG_LEVELS, plainLogFields } from './logger.js'
+import { logger, LOG_LEVELS, logText, plainLogFields, logJson } from './logger.js'
 
 // Log channels, the way Laravel has them.
 //
@@ -58,9 +58,9 @@ export function formatLogLine(entry, environment = 'local') {
     if (value instanceof Error && value.stack) traces.push(value.stack)
     ;(EXTRA_KEYS.has(key) ? extra : context)[key] = value
   }
-  const json = (fields) => (Object.keys(fields).length ? JSON.stringify(plainLogFields(fields)) : '[]')
-  let line = `[${localTime(entry.time)}] ${environment}.${entry.level === 'warn' ? 'WARNING' : entry.level.toUpperCase()}: ${entry.message} ${json(context)} ${json(extra)}\n`
-  for (const trace of traces) line += `[stacktrace]\n${trace}\n`
+  const json = (fields) => (Object.keys(fields).length ? logJson(plainLogFields(fields)) : '[]')
+  let line = `[${localTime(entry.time)}] ${environment}.${entry.level === 'warn' ? 'WARNING' : entry.level.toUpperCase()}: ${logText(`${entry.message} ${json(context)} ${json(extra)}`)}\n`
+  for (const trace of traces) line += `[stacktrace]${logText(`\n${trace}`)}\n`
   return line
 }
 
@@ -158,7 +158,7 @@ function fileTransport(name, file, { environment, level, daily = false, days = 1
       }
       const text =
         format === 'json'
-          ? JSON.stringify({ time: entry.time.toISOString(), env: environment, level: entry.level, msg: entry.message, ...plainLogFields(entry.fields) }) + '\n'
+          ? logJson({ time: entry.time.toISOString(), env: environment, level: entry.level, msg: entry.message, ...plainLogFields(entry.fields) }) + '\n'
           : formatLogLine(entry, environment)
       appendLine(target, text, (err) => reportFileFailure(name, target, err))
     },

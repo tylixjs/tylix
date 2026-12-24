@@ -22,6 +22,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
+import { addVary } from '@tylix/core'
 
 const KEEP_FILE_MAX = 1024 * 1024
 const KEEP_TOTAL_MAX = 64 * 1024 * 1024
@@ -169,7 +170,7 @@ export function createStaticFiles() {
       res.end()
       return
     }
-    if (compressible) res.setHeader('Vary', 'Accept-Encoding')
+    if (compressible) addVary(res, 'Accept-Encoding')
     if (cache) res.setHeader('Cache-Control', cache)
     res.setHeader('ETag', etag)
 

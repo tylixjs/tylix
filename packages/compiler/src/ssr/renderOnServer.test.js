@@ -1506,3 +1506,40 @@ test('server render: a timer that throws is logged, not left to end the process'
   assert.match(out.html, /<b>done<\/b>/)
   assert.ok(logged.some((line) => /a timer failed.*late/.test(line)), logged.join('\n'))
 })
+
+test('a value from a visitor stays text inside <noscript> and in JSON-LD', async () => {
+  const who = '</script></noscript><img id="evil" src=x onerror="window.__log.push(1)">'
+  const source = `
+page Home
+
+title "{{ who }}"
+
+props
+  who: string
+
+template
+  <main><script type="application/ld+json">{{ JSON.stringify({ name: who }) }}</script><noscript>Hello {{ who }}</noscript><p id="who" style:color="{{ 'red; position: fixed' }}">{{ who }}</p></main>
+`
+  const { assets, html, readAsset } = await build(source, { props: { who }, layout: null })
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset })
+  assert.equal(out.rendered, true, String(out.error))
+  const server = new JSDOM(out.html).window.document
+  const { w } = await open(out.html, assets)
+  for (const doc of [server, w.document]) {
+    assert.equal(doc.getElementById('evil'), null)
+    assert.equal(doc.getElementById('who').textContent, who)
+    assert.equal(doc.getElementById('who').getAttribute('style'), null)
+    assert.equal(JSON.parse(doc.querySelector('script[type="application/ld+json"]').textContent).name, who)
+  }
+  assert.equal(server.querySelector('noscript').textContent, 'Hello ' + who)
+  assert.deepEqual(w.__log, [])
+})
+
+test("a title with $' or $& in it is written as it is", async () => {
+  const { html, readAsset } = await build('\npage Home\n\ntitle "{{ who }}"\n\nprops\n  who: string\n\ntemplate\n  <main>x</main>\n', { props: { who: "A $' $& $` $$ B" }, layout: null })
+  for (const doc of [html, html.replace(/<title>[^]*?<\/title>/, '')]) {
+    const out = await renderPageOnServer({ html: doc, url: '/', load: apiLoader(), readAsset })
+    assert.equal(out.rendered, true, String(out.error))
+    assert.equal(new JSDOM(out.html).window.document.title, "A $' $& $` $$ B")
+  }
+})

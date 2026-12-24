@@ -49,6 +49,17 @@ test('numbers: isNumber accepts decimals, isInteger does not', () => {
   assert.equal(validate({ age: 200 }, { age: [max(150)] }).valid, false)
 })
 
+test('a long text is checked as an email address in little time', () => {
+  const started = performance.now()
+  for (const email of [`a@${'.'.repeat(200_000)}@`, `a@b${'.b'.repeat(100_000)}@`, 'a@'.repeat(100_000), `${'a'.repeat(200_000)}`]) {
+    assert.equal(validate({ email }, { email: [isEmail] }).valid, false)
+  }
+  assert.ok(performance.now() - started < 2000)
+  const valid = (email) => validate({ email }, { email: [isEmail] }).valid
+  assert.deepEqual(['a@b.co', 'a+b@c.d.e', 'é@ü.de', 'a@b..c', 'a@.b.c'].map(valid), [true, true, true, true, true])
+  assert.deepEqual(['a@b', 'a@b.', 'a@@b.c', 'a b@c.d', '@b.c', 'a@.b', 'a@..'].map(valid), [false, false, false, false, false, false, false])
+})
+
 test('strings and lists', () => {
   assert.equal(validate({ email: 'a@b.co' }, { email: [isEmail] }).valid, true)
   assert.equal(validate({ email: 'nope' }, { email: [isEmail] }).valid, false)

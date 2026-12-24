@@ -127,7 +127,8 @@ function esc(value) {
 
 // A plain same-site path to return to after the password, else "/".
 export function maintenanceNext(value) {
-  const next = String(value ?? '/')
+  // Browsers leave tabs and line ends out of a URL: "/\t/x" is "//x" to them.
+  const next = String(value ?? '/').replace(/[\t\r\n]/g, '')
   return next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\') && !next.startsWith(MAINTENANCE_PATH) ? next : '/'
 }
 
@@ -266,12 +267,24 @@ export function createMaintenanceGate(baseDir = process.cwd()) {
   let checkedAt = 0
   let seen = null // `${mtimeMs}:${size}` of the file last read
   let state = null
+  let checking = null // the look at the file that is going on
   const attempts = new Map() // ip -> { count, resetAt }
 
+  // Until the first look is done nobody knows whether the site is offline,
+  // so everybody waits for it. Later ones go by what was there a second ago.
   async function current() {
-    const now = Date.now()
-    if (now - checkedAt < CHECK_EVERY_MS) return state
-    checkedAt = now
+    if (Date.now() - checkedAt < CHECK_EVERY_MS) return state
+    if (checking) return checkedAt ? state : checking
+    checking = check()
+    try {
+      return await checking
+    } finally {
+      checkedAt = Date.now()
+      checking = null
+    }
+  }
+
+  async function check() {
     let stat
     try {
       stat = await fsp.stat(file)

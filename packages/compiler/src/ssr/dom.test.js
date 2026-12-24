@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import jsdom from 'jsdom'
 import { Document, SVG_NS, FREE, serializeChildren, packOrder } from './dom.js'
 
 function fresh() {
@@ -86,4 +87,134 @@ test('classList, style, dataset and simple selectors', () => {
   assert.equal(root.querySelector('div.b[data-user-id="7"]'), el)
   assert.equal(root.querySelector('section, .b'), el)
   assert.equal(root.querySelector('div > p'), null)
+})
+
+// What a browser makes of the HTML, with JavaScript on and off.
+function parsed(html) {
+  const page = `<!doctype html><body>${html}</body>`
+  return ['outside-only', undefined].map((runScripts) => new jsdom.JSDOM(page, { runScripts }).window.document)
+}
+
+test('text and attributes inside <script>, <style>, <noscript> and the like never end the element', () => {
+  for (const tag of ['script', 'style', 'noscript', 'iframe', 'xmp', 'noembed', 'noframes', 'textarea', 'title']) {
+    for (const parts of [
+      [`</${tag}><img src=x onerror=alert(1)>`],
+      [`</${tag.toUpperCase()} ><img src=x>`],
+      ['</' + tag.slice(0, 2), tag.slice(2) + '><img src=x>'],
+      ['<!--<script>', `</${tag}><img src=x>`],
+    ]) {
+      const { doc, root } = fresh()
+      const el = doc.createElement(tag)
+      for (const part of parts) el.appendChild(doc.createTextNode(part))
+      root.appendChild(el)
+      const after = doc.createElement('p')
+      after.setAttribute('id', 'after')
+      root.appendChild(after)
+      for (const page of parsed(serializeChildren(root).html)) {
+        assert.equal(page.querySelector('img'), null, `${tag}: ${parts}`)
+        assert.ok(page.getElementById('after'), `${tag} closes: ${parts}`)
+      }
+    }
+    const { doc, root } = fresh()
+    const el = doc.createElement(tag)
+    const inner = doc.createElement('b')
+    inner.setAttribute('title', `</${tag}><img src=x>`)
+    el.appendChild(inner)
+    root.appendChild(el)
+    for (const page of parsed(serializeChildren(root).html)) assert.equal(page.querySelector('img'), null, `${tag} attribute`)
+  }
+})
+
+test('data and strings in <script> and <style> keep their meaning', () => {
+  const { doc, root } = fresh()
+  const data = { name: '</script><Script>alert(1)</SCRIPT> <!-- & "x" </style>' }
+  const script = doc.createElement('script')
+  script.setAttribute('type', 'application/ld+json')
+  script.appendChild(doc.createTextNode(JSON.stringify(data)))
+  root.appendChild(script)
+  const style = doc.createElement('style')
+  style.appendChild(doc.createTextNode('a > b { color: red } p::after { content: "</style>" }'))
+  root.appendChild(style)
+  const [page] = parsed(serializeChildren(root).html)
+  assert.deepEqual(JSON.parse(page.querySelector('script').textContent), data)
+  const [ab, after] = page.styleSheets[0].cssRules
+  assert.equal(ab.style.color, 'red')
+  assert.match(after.cssText, /content: "<\/(style|\\73 tyle)>"/)
+})
+
+test('style.setProperty takes one value, as in a browser', () => {
+  const { doc } = fresh()
+  const styleOf = (value, name = 'color') => {
+    const el = doc.createElement('p')
+    el.setAttribute('style', 'margin: 0')
+    el.style.setProperty(name, value)
+    return el.getAttribute('style')
+  }
+  for (const value of [
+    'red; position: fixed',
+    'red;',
+    'red !important',
+    'red } body { color: red',
+    'a) ; position: fixed; x: (',
+    '"open',
+    "'a\n'; position: fixed; x: ''",
+    'url(//x.test',
+    'url(/*); position: fixed; x: */)',
+    'url(a"); position: fixed; x: url(")',
+    'u\\72l(/*); position: fixed; x: */)',
+    'u\\72 l(/*); position: fixed; x: */)',
+    '1.url(/*); position: fixed; x: */)',
+    '/* open',
+    'red\\',
+  ]) {
+    assert.equal(styleOf(value), 'margin: 0', value)
+  }
+  for (const value of [
+    'red',
+    'rgb(1, 2, 3)',
+    'url("a;b.png")',
+    'url(data:image/png;base64,iVBORw0KGgo=)',
+    '"a; b" / 2',
+    'calc((1px + 2px) * 3)',
+    'var(--x, {a: b; c: d})',
+    'Foo\\ Bar',
+    '/* a; b */ red',
+    '#url(a)',
+  ]) {
+    assert.equal(styleOf(value), `margin: 0; color: ${value};`, value)
+  }
+  assert.equal(styleOf('red', 'color: red; position'), 'margin: 0')
+  // A ";" inside a url() doesn't cut it when another property is set.
+  const el = doc.createElement('p')
+  el.style.backgroundImage = 'url(data:image/png;base64,iVBORw0KGgo=)'
+  el.style.setProperty('width', '10px')
+  el.style.setProperty('height', '4px', 'important')
+  assert.equal(el.getAttribute('style'), 'background-image: url(data:image/png;base64,iVBORw0KGgo=); width: 10px; height: 4px !important;')
+  assert.equal(el.style.getPropertyPriority('height'), 'important')
+  el.style.width = ''
+  assert.equal(el.style.width, '')
+})
+
+test('names that would end the tag are refused', () => {
+  const { doc } = fresh()
+  const el = doc.createElement('p')
+  for (const name of ['', 'x onclick=alert(1)', 'a>', 'a/b', 'a=b', 'a\nb']) assert.throws(() => el.setAttribute(name, 'v'), /can't be the name of an attribute/)
+  for (const tag of ['', 'img src=x', 'p>', '1a', 'a/b']) assert.throws(() => doc.createElement(tag), /can't be the name of an element/)
+  el.setAttribute('xlink:href', '#a')
+  assert.equal(doc.createElement('my-element').localName, 'my-element')
+})
+
+test('long broken styles and markup are read in one pass', () => {
+  const { doc, root } = fresh()
+  const start = process.cpuUsage()
+  for (const text of ['(;'.repeat(200_000), '\\'.repeat(400_000), 'a:' + ' '.repeat(400_000) + '!x', '"\n;'.repeat(200_000)]) {
+    const el = doc.createElement('p')
+    el.setAttribute('style', text)
+    el.style.setProperty('color', 'red')
+    assert.match(el.getAttribute('style'), /color: red;$/)
+  }
+  root.innerHTML = '<'.repeat(400_000)
+  assert.equal(root.firstChild.textContent.length, 400_000)
+  const { user } = process.cpuUsage(start)
+  assert.ok(user < 3_000_000, `took ${user / 1000} ms`)
 })

@@ -6,13 +6,18 @@
  *
  * options: from / to (default: the 53 weeks ending at the last date),
  *   weekStart 0 (Sunday) | 1 (Monday), cell 11, gap 3, levels 5,
- *   max (default: the largest value), locale.
+ *   max (default: the largest value), locale. At most 100 years: a `from`
+ *   further back is moved up.
  * Days are calendar dates (YYYY-MM-DD, UTC); times are ignored.
  *
  * Returns { width, height, cells: [{ date, value, level, x, y }],
  *   months: [{ label, x }], days: [{ label, y }], levels, max, total }
  */
+import { largest } from './ticks.js'
+
 const DAY = 86400000
+// A cell per day: "from" in the year 1 would be 700,000 of them.
+const MAX_DAYS = 36600
 
 const dayKey = (d) => new Date(d).toISOString().slice(0, 10)
 const dayMs = (d) => Date.parse(`${typeof d === 'string' ? d.slice(0, 10) : dayKey(d)}T00:00:00Z`)
@@ -31,12 +36,13 @@ export function calendarHeatmap(
   }
 
   const known = [...values.keys()]
-  const end = to != null ? dayMs(to) : known.length ? Math.max(...known) : dayMs(new Date())
+  const end = to != null ? dayMs(to) : known.length ? largest(known, -Infinity) : dayMs(new Date())
   let start = from != null ? dayMs(from) : end - 52 * 7 * DAY
+  if (end - start > MAX_DAYS * DAY) start = end - MAX_DAYS * DAY
   // back up to the first day of that week
   start -= ((new Date(start).getUTCDay() - weekStart + 7) % 7) * DAY
 
-  const top = max ?? Math.max(0, ...values.values())
+  const top = max ?? largest(values.values())
   const levelOf = (v) => (v <= 0 || top <= 0 ? 0 : Math.min(levels - 1, Math.ceil((v / top) * (levels - 1))))
 
   const left = labels ? 28 : 0

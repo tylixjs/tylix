@@ -15,7 +15,12 @@ export const HTML_NS = 'http://www.w3.org/1999/xhtml'
 const MATHML_NS = 'http://www.w3.org/1998/Math/MathML'
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'])
-const RAW_TEXT = new Set(['script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext'])
+// Their text is written as it is: the parser decodes no entities there.
+// <noscript> isn't one of them: a visitor without JavaScript gets it parsed
+// as HTML.
+const RAW_TEXT = new Set(['script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext'])
+// Elements the parser reads up to the first "</name", whatever is around it.
+const UNTIL_END_TAG = new Set([...RAW_TEXT, 'noscript', 'textarea', 'title'])
 // A newline right after these start tags is dropped by the HTML parser.
 const LEADING_NEWLINE = new Set(['pre', 'textarea', 'listing'])
 
@@ -388,7 +393,15 @@ class RawHtml {
   }
 
   get textContent() {
-    return this.html.replace(/<[^>]*>/g, '')
+    let text = ''
+    let i = 0
+    for (;;) {
+      const open = this.html.indexOf('<', i)
+      const close = open < 0 ? -1 : this.html.indexOf('>', open)
+      if (close < 0) return text + this.html.slice(i)
+      text += this.html.slice(i, open)
+      i = close + 1
+    }
   }
 }
 
@@ -456,9 +469,85 @@ class ClassList {
   }
 }
 
+// Where the CSS value that starts at `i` ends: at the next ";" outside
+// quotes, brackets and comments, or at the end of the text. -1 when
+// something in it is left open or closed twice, or can't be told.
+function valueEnd(text, i) {
+  const open = []
+  const lastParen = text.lastIndexOf('(')
+  while (i < text.length) {
+    const c = text[i]
+    if (c === ';' && open.length === 0) return i
+    if (c === '\0') return -1
+    if (c === '\\') {
+      // An escape may spell url( below another way: u\72l(.
+      if (lastParen > i || /[\n\r\f]/.test(text[i + 1])) return -1
+      i += 2
+    } else if (c === '"' || c === "'") {
+      i = stringEnd(text, i)
+      if (i < 0) return -1
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      if (end < 0) return -1
+      i = end + 2
+    } else if (c === '(' && isUrl(text, i)) {
+      // url(…) without quotes ends at the next ")": quotes and comments
+      // mean nothing in it.
+      const url = /\(\s*(?:[^\s"'()\\\0-\x1f\x7f]|\\[^\n\r\f\0])*\s*\)/y
+      url.lastIndex = i
+      if (!url.test(text)) return -1
+      i = url.lastIndex
+    } else {
+      if (c === '(' || c === '[' || c === '{') open.push(c === '(' ? ')' : c === '[' ? ']' : '}')
+      else if ((c === ')' || c === ']' || c === '}') && open.pop() !== c) return -1
+      i++
+    }
+  }
+  return open.length || i > text.length ? -1 : i
+}
+
+function stringEnd(text, i) {
+  const quote = text[i++]
+  for (; i < text.length; i++) {
+    const c = text[i]
+    if (c === quote) return i + 1
+    if (c === '\n' || c === '\r' || c === '\f') return -1
+    if (c === '\\') i++
+  }
+  return -1
+}
+
+// Whether the "(" at `i` opens a url() without quotes.
+function isUrl(text, i) {
+  if (!/(?:^|[^-\w#@\u0080-\uffff])url$/i.test(text.slice(Math.max(0, i - 4), i))) return false
+  const next = /\s*/y
+  next.lastIndex = i + 1
+  next.test(text)
+  return text[next.lastIndex] !== '"' && text[next.lastIndex] !== "'"
+}
+
+// What a browser's setProperty takes: one value, not the start of the next
+// declaration. "red; position: fixed" sets nothing.
+function isValue(text) {
+  if (!/[;!"'()[\]{}\\/\0]/.test(text)) return true
+  // A "!" only stands in quotes and url(); "red !important" isn't a value.
+  return valueEnd(text, 0) === text.length && !/!\s*important\s*$/i.test(text.slice(-64))
+}
+
 function parseStyle(text) {
+  text = String(text ?? '')
   const map = new Map()
-  for (const part of String(text ?? '').split(';')) {
+  let broken = false
+  for (let i = 0; i < text.length; ) {
+    let end = broken ? -1 : valueEnd(text, i)
+    // Once something is wrong, the rest is cut at every ";".
+    if (end < 0) {
+      broken = true
+      end = text.indexOf(';', i)
+    }
+    if (end < 0) end = text.length
+    const part = text.slice(i, end)
+    i = end + 1
     const at = part.indexOf(':')
     if (at === -1) continue
     const name = part.slice(0, at).trim()
@@ -467,7 +556,7 @@ function parseStyle(text) {
     let priority = ''
     if (/!important$/i.test(value)) {
       priority = 'important'
-      value = value.replace(/\s*!important$/i, '')
+      value = value.slice(0, -'!important'.length).trimEnd()
     }
     map.set(name.startsWith('--') ? name : name.toLowerCase(), { value, priority })
   }
@@ -491,9 +580,13 @@ function createStyle(el) {
   }
   const api = {
     setProperty(name, value, priority = '') {
+      const key = kebab(String(name))
+      const text = value == null ? '' : String(value)
+      // As in a browser, what isn't a property or a value changes nothing.
+      if (!/^[-\w\u0080-\uffff]+$/.test(key) || !isValue(text)) return
       const map = read()
-      if (value == null || value === '') map.delete(kebab(name))
-      else map.set(kebab(name), { value: String(value), priority: priority ? 'important' : '' })
+      if (text === '') map.delete(key)
+      else map.set(key, { value: text, priority: priority ? 'important' : '' })
       write(map)
     },
     removeProperty(name) {
@@ -558,6 +651,14 @@ function createDataset(el) {
 }
 
 const NO_ATTRS = new Map()
+// Names a browser's setAttribute and createElement take. Others would end
+// the tag in the HTML.
+const ATTRIBUTE_NAME = /^[^\s\0/=>]+$/
+const TAG_NAME = /^[a-z][^\s\0/>]*$/i
+function tagName(tag) {
+  if (!TAG_NAME.test(tag)) throw new Error(`Tylix: "${tag}" can't be the name of an element.`)
+  return String(tag)
+}
 
 export class Element extends Node {
   constructor(document, localName, namespaceURI = HTML_NS) {
@@ -590,6 +691,7 @@ export class Element extends Node {
   }
 
   setAttribute(name, value) {
+    if (!ATTRIBUTE_NAME.test(name)) throw new Error(`Tylix: "${name}" can't be the name of an attribute.`)
     this.ownAttrs().set(this.attrName(name), String(value))
   }
 
@@ -854,11 +956,11 @@ export class Document extends Node {
   }
 
   createElement(tag) {
-    return new Element(this, String(tag).toLowerCase())
+    return new Element(this, tagName(tag).toLowerCase())
   }
 
   createElementNS(ns, tag) {
-    return new Element(this, String(tag), ns ?? HTML_NS)
+    return new Element(this, tagName(tag), ns ?? HTML_NS)
   }
 
   createTextNode(data) {
@@ -967,9 +1069,20 @@ function parseStaticMarkup(document, html) {
 // ---- serializing ----
 
 const escapeText = (s) => s.replace(/[&<>\u00a0]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&nbsp;'))
-const escapeAttr = (s) => s.replace(/[&"\u00a0]/g, (c) => (c === '&' ? '&amp;' : c === '"' ? '&quot;' : '&nbsp;'))
+const ATTR_CHARS = { '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;', '\u00a0': '&nbsp;' }
+const escapeAttr = (s) => s.replace(/[&"<>\u00a0]/g, (c) => ATTR_CHARS[c])
 // "--" can't appear inside a comment and ">" can't start one.
 const commentData = (s) => s.replace(/--/g, '- -').replace(/^>/, ' >').replace(/^->/, ' ->')
+
+// What is inside a <tag> of UNTIL_END_TAG, so that nothing in it (a value of
+// the page, say) ends the element early. A script gets "\u0073cript" and a
+// stylesheet "\73 tyle", which mean the same in their strings and in JSON.
+function inElement(tag, html) {
+  if (tag === 'script') return html.replace(/(<\/?)(s)(?=cript)/gi, (_, open, s) => open + (s === 's' ? '\\u0073' : '\\u0053'))
+  if (tag === 'style') return html.replace(/<\/(s)(?=tyle)/gi, (_, s) => (s === 's' ? '</\\73 ' : '</\\53 '))
+  return html.replace(END_TAGS[tag], '&lt;/')
+}
+const END_TAGS = Object.fromEntries([...UNTIL_END_TAG].map((tag) => [tag, new RegExp(`</(?=${tag})`, 'gi')]))
 
 // The HTML of a node's children, and `order`: for each node the browser
 // will parse from it (in document order, markers excluded), the creation
@@ -995,8 +1108,9 @@ export function serializeChildren(parent) {
 export function serializeRange(start, end) {
   const out = { html: '', order: null, plain: true }
   const parent = start.parentNode
-  writeChildren(parent, out, parent && parent.nodeType === 1 ? parent : null, start.nextSibling, end)
-  return out.html
+  const el = parent && parent.nodeType === 1 ? parent : null
+  writeChildren(parent, out, el, start.nextSibling, end)
+  return el && el.namespaceURI === HTML_NS && UNTIL_END_TAG.has(el.localName) ? inElement(el.localName, out.html) : out.html
 }
 
 function writeChildren(parent, out, parentEl, from = parent.firstChild, to = null) {
@@ -1109,6 +1223,11 @@ function writeNode(n, out) {
     const inner = { html: '', order: null }
     writeChildren(el.content, inner, null)
     out.html += inner.html
+  } else if (html && UNTIL_END_TAG.has(tag)) {
+    const before = out.html
+    out.html = ''
+    writeChildren(el, out, el)
+    out.html = before + inElement(tag, out.html)
   } else {
     writeChildren(el, out, el)
   }

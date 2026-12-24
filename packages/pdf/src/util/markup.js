@@ -4,6 +4,7 @@
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr'])
 const AUTO_CLOSE = {
+  __proto__: null,
   p: new Set(['p', 'div', 'ul', 'ol', 'table', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'hr', 'section', 'header', 'footer']),
   li: new Set(['li']),
   td: new Set(['td', 'th', 'tr']),
@@ -16,22 +17,43 @@ const AUTO_CLOSE = {
   dd: new Set(['dt', 'dd']),
 }
 
-const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', copy: '©', reg: '®', trade: '™', hellip: '…', mdash: '—', ndash: '–', laquo: '«', raquo: '»', bull: '•', middot: '·', euro: '€', pound: '£', yen: '¥', cent: '¢', deg: '°', times: '×', divide: '÷', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', shy: '­', zwsp: '​' }
+const ENTITIES = { __proto__: null, amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', copy: '©', reg: '®', trade: '™', hellip: '…', mdash: '—', ndash: '–', laquo: '«', raquo: '»', bull: '•', middot: '·', euro: '€', pound: '£', yen: '¥', cent: '¢', deg: '°', times: '×', divide: '÷', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', shy: '­', zwsp: '​' }
 
 export function decodeEntities(text) {
   return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
     if (e[0] === '#') {
       const cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
-      return Number.isFinite(cp) ? String.fromCodePoint(cp) : m
+      // What isn't a character shows as one that couldn't be read, as in a browser.
+      return cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : '\ufffd'
     }
     return ENTITIES[e.toLowerCase()] ?? m
   })
 }
 
+// Tag -> the open elements that it ends.
+const ENDS = { __proto__: null }
+for (const [open, tags] of Object.entries(AUTO_CLOSE)) for (const tag of tags) (ENDS[tag] ??= []).push(open)
+const KEEPS_OPEN = new Set(['ul', 'ol', 'table', 'div', 'td', 'th', 'blockquote'])
+
+// Elements in deeper ones than this are put next to them instead, as browsers
+// do. Everything that walks the result can rely on it.
+const MAX_LEVELS = 512
+
+// Their text runs up to their own closing tag.
+const RAW_TEXT = { __proto__: null, script: /<\/script/gi, style: /<\/style/gi, textarea: /<\/textarea/gi }
+
 export function parseMarkup(src, { html = false } = {}) {
   const root = { tag: '#root', attrs: {}, children: [] }
   const stack = [root]
   const top = () => stack[stack.length - 1]
+  // How many of each tag are open, to look for one only when it's there.
+  const open = new Map()
+  const closeTo = (length) => {
+    while (stack.length > length) {
+      const { tag } = stack.pop()
+      open.set(tag, open.get(tag) - 1)
+    }
+  }
   let i = 0
   const n = src.length
   while (i < n) {
@@ -62,11 +84,10 @@ export function parseMarkup(src, { html = false } = {}) {
       let tag = src.slice(lt + 2, end === -1 ? n : end).trim()
       if (html) tag = tag.toLowerCase()
       // Close up to the matching element (ignore stray closers).
-      for (let k = stack.length - 1; k > 0; k--) {
-        if (stack[k].tag === tag) {
-          stack.length = k
-          break
-        }
+      if (open.get(tag)) {
+        let k = stack.length - 1
+        while (stack[k].tag !== tag) k--
+        closeTo(k)
       }
       i = end === -1 ? n : end + 1
       continue
@@ -74,7 +95,9 @@ export function parseMarkup(src, { html = false } = {}) {
     // Opening tag.
     const m = /^<([a-zA-Z][\w:.-]*)/.exec(src.slice(lt, lt + 64))
     if (!m) {
-      pushText('<')
+      const { children } = top()
+      if (typeof children.at(-1) === 'string') children.push(children.pop() + '<')
+      else children.push('<')
       i = lt + 1
       continue
     }
@@ -97,29 +120,32 @@ export function parseMarkup(src, { html = false } = {}) {
       p++
     }
     if (src[p] === '>') p++
-    if (html) {
+    if (html && ENDS[tag]?.some((name) => open.get(name))) {
       // Implicit closes (a new <li> ends the previous one, etc.).
       for (let k = stack.length - 1; k > 0; k--) {
-        const open = stack[k].tag
-        if (AUTO_CLOSE[open]?.has(tag)) {
-          stack.length = k
+        if (AUTO_CLOSE[stack[k].tag]?.has(tag)) {
+          closeTo(k)
           break
         }
-        if (['ul', 'ol', 'table', 'div', 'td', 'th', 'blockquote'].includes(open)) break
+        if (KEEPS_OPEN.has(stack[k].tag)) break
       }
     }
     const el = { tag, attrs, children: [] }
     top().children.push(el)
     i = p
     if (selfClose || (html && VOID.has(tag))) continue
-    if (html && (tag === 'script' || tag === 'style' || tag === 'textarea')) {
-      const end = src.toLowerCase().indexOf(`</${tag}`, i)
-      el.children.push(src.slice(i, end === -1 ? n : end))
-      const close = end === -1 ? n : src.indexOf('>', end)
+    if (html && RAW_TEXT[tag]) {
+      RAW_TEXT[tag].lastIndex = i
+      const end = RAW_TEXT[tag].exec(src)?.index ?? n
+      el.children.push(src.slice(i, end))
+      const close = src.indexOf('>', end)
       i = close === -1 ? n : close + 1
       continue
     }
-    stack.push(el)
+    if (stack.length < MAX_LEVELS) {
+      stack.push(el)
+      open.set(tag, (open.get(tag) ?? 0) + 1)
+    }
   }
   return root
 
@@ -140,7 +166,8 @@ export function parseStyle(text) {
   for (const decl of text.split(';')) {
     const c = decl.indexOf(':')
     if (c < 0) continue
-    out[decl.slice(0, c).trim().toLowerCase()] = decl.slice(c + 1).trim().replace(/\s*!important$/, '')
+    const value = decl.slice(c + 1).trim()
+    out[decl.slice(0, c).trim().toLowerCase()] = value.endsWith('!important') ? value.slice(0, -10).trimEnd() : value
   }
   return out
 }
@@ -150,21 +177,49 @@ export function parseStyle(text) {
 // rule not apply (it's for interactive states that don't exist on paper).
 export function parseCss(text) {
   const rules = []
-  const clean = text.replace(/\/\*[\s\S]*?\*\//g, '')
-  const re = /([^{}]+)\{([^{}]*)\}/g
-  let m
   let order = 0
-  while ((m = re.exec(clean))) {
-    const decls = parseStyle(m[2])
-    for (const sel of m[1].split(',')) {
+  for (const [selectors, body] of ruleTexts(withoutComments(text))) {
+    const decls = parseStyle(body)
+    const size = Object.keys(decls).length
+    for (const sel of selectors.split(',')) {
       const s = sel.trim()
       if (!s || /[:>+~[\]*]/.test(s) || s.startsWith('@')) continue
       const parts = s.split(/\s+/).map(parseCompound)
       const spec = parts.reduce((acc, p) => acc + (p.id ? 100 : 0) + p.classes.length * 10 + (p.tag ? 1 : 0), 0)
-      rules.push({ parts, decls, spec, order: order++ })
+      rules.push({ parts, decls, size, spec, order: order++ })
     }
   }
   return rules.sort((a, b) => a.spec - b.spec || a.order - b.order)
+}
+
+function withoutComments(text) {
+  let out = ''
+  let from = 0
+  for (;;) {
+    const start = text.indexOf('/*', from)
+    const end = start < 0 ? -1 : text.indexOf('*/', start + 2)
+    if (end < 0) return out + text.slice(from)
+    out += text.slice(from, start)
+    from = end + 2
+  }
+}
+
+// "a { b }" -> [['a ', ' b ']], for braces that aren't in others.
+function ruleTexts(css) {
+  const out = []
+  let from = 0
+  let open = -1
+  for (const { 0: brace, index } of css.matchAll(/[{}]/g)) {
+    if (brace === '{') {
+      if (open >= 0) from = open + 1
+      open = index
+    } else {
+      if (open > from) out.push([css.slice(from, open), css.slice(open + 1, index)])
+      from = index + 1
+      open = -1
+    }
+  }
+  return out
 }
 
 function parseCompound(text) {
@@ -174,25 +229,42 @@ function parseCompound(text) {
   return { tag, id, classes }
 }
 
+const classLists = new WeakMap()
+
+function classesOf(el) {
+  let list = classLists.get(el)
+  if (!list) classLists.set(el, (list = new Set((el.attrs.class || '').split(/\s+/))))
+  return list
+}
+
 function matchCompound(el, c) {
   if (c.tag && el.tag.toLowerCase() !== c.tag) return false
   if (c.id && el.attrs.id !== c.id) return false
   if (c.classes.length) {
-    const list = (el.attrs.class || '').split(/\s+/)
-    if (!c.classes.every((k) => list.includes(k))) return false
+    const list = classesOf(el)
+    if (!c.classes.every((k) => list.has(k))) return false
   }
   return true
 }
 
-// Declarations that apply to el (ancestors: nearest last).
-export function matchCss(rules, el, ancestors) {
+// Declarations that apply to el (ancestors: nearest last). spend(n) is told
+// how much work it was: every rule can be tried on every element.
+export function matchCss(rules, el, ancestors, spend = () => {}) {
   const out = {}
-  for (const rule of rules) {
-    const parts = rule.parts
-    if (!matchCompound(el, parts[parts.length - 1])) continue
-    let k = parts.length - 2
-    for (let a = ancestors.length - 1; a >= 0 && k >= 0; a--) if (matchCompound(ancestors[a], parts[k])) k--
-    if (k < 0) Object.assign(out, rule.decls)
+  let work = rules.length
+  for (const { parts, decls, size } of rules) {
+    let k = parts.length - 1
+    work += parts[k].classes.length
+    if (!matchCompound(el, parts[k])) continue
+    k--
+    for (let a = ancestors.length - 1; a >= 0 && k >= 0; a--) {
+      work += 1 + parts[k].classes.length
+      if (matchCompound(ancestors[a], parts[k])) k--
+    }
+    if (k >= 0) continue
+    work += size
+    Object.assign(out, decls)
   }
+  spend(work)
   return out
 }

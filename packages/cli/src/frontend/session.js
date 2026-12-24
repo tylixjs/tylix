@@ -1,4 +1,5 @@
 import { parseCookies, parseQuery, trace, tracingEnabled } from '@tylix/core'
+import { trimSlashes } from '@tylix/router/rules'
 import { serializeForScript } from './serverRender.js'
 
 // Server-side session helpers for hosted frontends (React, ...).
@@ -130,7 +131,7 @@ export function createSessionResolver(router) {
 //   "/posts/:id"     a ":name" segment is any one segment (page paths)
 export function isProtectedPath(patterns, pathname) {
   if (!Array.isArray(patterns) || patterns.length === 0) return false
-  const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+  const path = trimSlashes(pathname)
   return patterns.some((pattern) => {
     if (typeof pattern !== 'string' || !pattern.startsWith('/')) return false
     if (pattern.endsWith('/**')) {

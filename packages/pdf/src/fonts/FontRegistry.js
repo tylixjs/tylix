@@ -5,6 +5,7 @@ import { StandardFont, standardVariant } from './StandardFont.js'
 import { TrueTypeFont } from './TrueTypeFont.js'
 
 const ALIASES = {
+  __proto__: null,
   helvetica: 'Helvetica', arial: 'Helvetica', sans: 'Helvetica', 'sans-serif': 'Helvetica', 'system-ui': 'Helvetica',
   times: 'Times', 'times new roman': 'Times', serif: 'Times',
   courier: 'Courier', 'courier new': 'Courier', mono: 'Courier', monospace: 'Courier',

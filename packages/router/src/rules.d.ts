@@ -70,3 +70,6 @@ export declare function routeRulesFile(rules: RouteRule[]): {
   version: 1
   rules: { path: string; methods?: string[]; cache?: string; serverCache?: ServerCache; rateLimit?: RateLimit; bodyLimit?: number; index: number }[]
 }
+
+/** A path without the slashes it ends with ('/' stays). */
+export declare function trimSlashes(path: string): string

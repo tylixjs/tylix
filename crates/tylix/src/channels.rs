@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,7 +31,7 @@ use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
@@ -45,6 +46,7 @@ use tokio::sync::mpsc::error::TrySendError;
 //   server's memory.
 // - `.authorize()` on a channel decides who may join: a refusal closes
 //   the connection with 1008 "Not allowed".
+// - A handler that panics is logged, and its connection goes on.
 pub const DEFAULT_MAX_PAYLOAD: usize = 64 * 1024;
 pub const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(30);
 const QUEUE: usize = 256;
@@ -196,6 +198,23 @@ impl Channels {
     }
 }
 
+/// Runs one of a channel's handlers. A panic is logged and goes no further:
+/// the client is still taken off the channel when it leaves.
+fn handle(event: &str, channel: &str, hook: impl FnOnce()) {
+    if catch_unwind(AssertUnwindSafe(hook)).is_err() {
+        tracing::error!("[tylix] {event} on channel \"{channel}\" panicked");
+    }
+}
+
+/// A close reason holds 123 bytes at most, so a long name is left out.
+fn unknown_channel(name: &str) -> String {
+    if name.len() > 100 {
+        "Unknown channel".into()
+    } else {
+        format!("Unknown channel \"{name}\"")
+    }
+}
+
 struct Inner {
     id: String,
     max_payload: usize,
@@ -275,14 +294,21 @@ impl ChannelServer {
             }))
         };
         let Some(handlers) = self.0.handlers.get(&channel).cloned() else {
-            let _ = sink.send(refuse(format!("Unknown channel \"{channel}\""))).await;
+            let _ = sink.send(refuse(unknown_channel(&channel))).await;
             return;
         };
-        if let Some(authorize) = &handlers.authorize
-            && !authorize(request.clone()).await
-        {
-            let _ = sink.send(refuse("Not allowed".into())).await;
-            return;
+        if let Some(authorize) = &handlers.authorize {
+            let allowed = AssertUnwindSafe(async { authorize(request.clone()).await })
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| {
+                    tracing::error!("[tylix] authorize on channel \"{channel}\" panicked");
+                    false
+                });
+            if !allowed {
+                let _ = sink.send(refuse("Not allowed".into())).await;
+                return;
+            }
         }
         let (tx, mut rx) = mpsc::channel::<Message>(QUEUE);
         let client = Client {
@@ -306,7 +332,7 @@ impl ChannelServer {
             }
         });
         if let Some(hook) = &handlers.on_connect {
-            hook(&client, &self);
+            handle("on_connect", &channel, || hook(&client, &self));
         }
         // Heartbeat: anything from the client (a pong included) since the
         // last ping keeps it.
@@ -340,14 +366,14 @@ impl ChannelServer {
                 continue;
             };
             if let Some(hook) = &handlers.on_message {
-                hook(&client, data, &self);
+                handle("on_message", &channel, || hook(&client, data, &self));
             }
         }
         if let Some(list) = self.0.clients.lock().expect("channel clients").get_mut(&channel) {
             list.retain(|c| c.id != client.id);
         }
         if let Some(hook) = &handlers.on_disconnect {
-            hook(&client, &self);
+            handle("on_disconnect", &channel, || hook(&client, &self));
         }
         writer.abort();
     }
@@ -425,6 +451,10 @@ mod tests {
             .channel("team")
             .authorize(|req| async move { req.cookie("session").as_deref() == Some("ok") })
             .relay();
+        serve(channels, max_payload, heartbeat).await
+    }
+
+    async fn serve(channels: Channels, max_payload: usize, heartbeat: Duration) -> (ChannelServer, u16) {
         let server = ChannelServer::with_limits(channels, None, max_payload, heartbeat);
         let (port_tx, port_rx) = tokio::sync::oneshot::channel();
         let serving = server.clone();
@@ -436,6 +466,50 @@ mod tests {
                 .await;
         });
         (server, port_rx.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_handler_that_panics_ends_nothing() {
+        let mut channels = Channels::default();
+        channels
+            .channel("chat")
+            .on_connect(|_, _| panic!("connect"))
+            .on_message(|_, data, server| server.broadcast("chat", json!(data["text"].as_str().unwrap().trim())))
+            .on_disconnect(|_, _| panic!("disconnect"));
+        channels
+            .channel("team")
+            .authorize(|_| async { panic!("authorize") })
+            .relay();
+        let (server, port) = serve(channels, 1024, Duration::from_secs(30)).await;
+
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/chat"))
+            .await
+            .unwrap();
+        for text in ["null", "{}", r#"{"text":" hi "}"#] {
+            ws.send(Message::text(text)).await.unwrap();
+        }
+        let got = tokio::time::timeout(Duration::from_secs(3), ws.next()).await.unwrap();
+        assert_eq!(got.unwrap().unwrap(), Message::text(r#""hi""#));
+        ws.close(None).await.unwrap();
+        until(|| server.count("chat") == 0).await;
+        assert_eq!(server.count("chat"), 0);
+
+        for (path, reason) in [
+            ("team".to_string(), "Not allowed"),
+            ("nope".to_string(), "Unknown channel \"nope\""),
+            ("a".repeat(5000), "Unknown channel"),
+        ] {
+            let (mut refused, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/{path}"))
+                .await
+                .unwrap();
+            match refused.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => {
+                    assert_eq!(frame.code, CloseCode::Policy);
+                    assert_eq!(frame.reason.as_str(), reason);
+                }
+                other => panic!("{path}: {other:?}"),
+            }
+        }
     }
 
     async fn until(check: impl Fn() -> bool) {

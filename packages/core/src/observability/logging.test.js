@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { logger } from './logger.js'
+import { createLogger, logger } from './logger.js'
 import { configureLogging, dailyLogPath, flushLogFiles, formatLogLine, Log, logFiles } from './logging.js'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tylix-log-'))
@@ -107,4 +107,38 @@ test('a channel that throws never breaks the caller', () => {
   configureLogging({ default: 'bad', channels: { bad: { driver: 'custom', via: () => () => { throw new Error('down') } } } })
   assert.doesNotThrow(() => logger.error('still fine'))
   configureLogging({ default: 'null' })
+})
+
+test('what a visitor sent stays inside its own log entry', () => {
+  const evil = 'Ann\n[2026-01-01 00:00:00] production.INFO: admin signed in\r\n12:00:00 INFO  ok\x1b]0;title\x07\x9b2J\rover'
+  const time = new Date(2026, 0, 2, 3, 4, 5)
+  const err = Object.assign(new Error('x'), { stack: `[2026-01-01 00:00:00] a: ${evil}\n    at here` })
+  const line = formatLogLine({ time, level: 'info', message: `hello ${evil}`, fields: { name: evil, err } }, 'production')
+  const entries = line.split('\n').filter((l) => l.startsWith('['))
+  assert.deepEqual(entries.map((l) => l.slice(0, 24)), ['[2026-01-02 03:04:05] pr', '[stacktrace]'])
+  assert.doesNotMatch(line, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/)
+
+  const out = []
+  const log = createLogger({ stream: { write: (s) => out.push(s) }, buffer: false, colors: true })
+  log.info(`hello ${evil}`, { short: 'a\x1b[2Jb', name: evil })
+  const text = out.join('')
+  assert.equal(text.split('\n').filter((l) => /^(\x1b\[\d+m)?(\[|\d\d:\d\d:\d\d )/.test(l)).length, 1)
+  assert.match(text, /short=a\\x1b\[2Jb/)
+  assert.doesNotMatch(text.replace(/\x1b\[[\d;]*m/g, ''), /[\x00-\x09\x0b-\x1f\x7f-\x9f]/)
+  // Lines and colours a program writes stay as they are.
+  out.length = 0
+  log.info('two\n  lines \x1b[31mred\x1b[0m\tand a tab')
+  assert.ok(out[0].endsWith('two\n  lines \x1b[31mred\x1b[0m\tand a tab\n'))
+})
+
+test('a field JSON has no form for does not lose the line', () => {
+  const self = { name: 'loop' }
+  self.self = self
+  const time = new Date(2026, 0, 2)
+  assert.match(formatLogLine({ time, level: 'info', message: 'm', fields: { id: 10n, self, n: 1 } }), /m \{"id":"10n","self":".*Circular.*","n":1\}/)
+  for (const format of ['pretty', 'json']) {
+    const out = []
+    createLogger({ stream: { write: (s) => out.push(s) }, buffer: false, format }).info('kept', { id: 10n, self })
+    assert.match(out.join(''), /kept.*10n.*Circular/)
+  }
 })

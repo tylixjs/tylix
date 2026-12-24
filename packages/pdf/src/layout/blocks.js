@@ -95,6 +95,11 @@ export class TextBlock extends Block {
   }
 }
 
+function nextInFlow(blocks, i) {
+  for (let k = i + 1; k < blocks.length; k++) if (!blocks[k].absolute) return blocks[k]
+  return undefined
+}
+
 export class StackBlock extends Block {
   constructor(children = []) {
     super()
@@ -126,8 +131,7 @@ export class StackBlock extends Block {
     let h = first.minHeight()
     // A heading that keeps with the next block needs some of it too.
     if (first.keepWithNext) {
-      const i = this.children.indexOf(first)
-      const next = this.children.slice(i + 1).find((c) => !c.absolute)
+      const next = nextInFlow(this.children, this.children.indexOf(first))
       if (next) h = first.height + Math.max(first.marginBottom, next.marginTop) + next.minHeight()
     }
     return h
@@ -166,7 +170,7 @@ export class StackBlock extends Block {
         }
         // Fits; but a keep-with-next block needs the start of what follows.
         if (c.keepWithNext) {
-          const next = kids.slice(i + 1).find((k) => !k.absolute)
+          const next = nextInFlow(kids, i)
           if (next) {
             const after = used + gap + c.height + Math.max(c.marginBottom, next.marginTop) + next.minHeight()
             // Move it to the next page with what follows (unless it's

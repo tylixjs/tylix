@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   Router,
+  addVary,
   describeStatus,
   addReadinessCheck,
   logger,
@@ -138,6 +139,8 @@ const packageDirs = new Map()
 // second. Dev checks every time.
 const STAT_KEEP_MS = 1000
 const STAT_KEEP_MAX = 10000
+// Anybody can ask for long paths that don't exist.
+const STAT_KEEP_PATH = 1024
 const stats = new Map() // path -> { at, stat }
 
 async function statFile(candidate, production) {
@@ -147,7 +150,7 @@ async function statFile(candidate, production) {
   }
   const found = await fs.stat(candidate).catch(() => null)
   const stat = found?.isFile() ? found : null
-  if (production) {
+  if (production && candidate.length <= STAT_KEEP_PATH) {
     if (stats.size >= STAT_KEEP_MAX) stats.clear()
     stats.set(candidate, { at: performance.now(), stat })
   }
@@ -515,7 +518,7 @@ function sendAsset(req, res, versions) {
   res.status(200)
   res.setHeader('Content-Type', 'text/javascript; charset=utf-8')
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
-  res.setHeader('Vary', 'Accept-Encoding')
+  addVary(res, 'Accept-Encoding')
   if (encoding) res.setHeader('Content-Encoding', encoding)
   res.setHeader('Content-Length', body.length)
   res.end(body)

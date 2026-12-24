@@ -12,6 +12,8 @@ function niceNumber(range, round) {
   return nf * Math.pow(10, exp)
 }
 
+const MAX_TICKS = 1000
+
 /**
  * Returns evenly spaced "nice" tick values covering [min, max].
  * The first tick is <= min and the last tick is >= max.
@@ -27,11 +29,22 @@ export function niceTicks(min, max, count = 5) {
   const end = Math.ceil(max / step) * step
   const decimals = Math.min(10, Math.max(0, -Math.floor(Math.log10(step))))
 
+  // Counted, not added up: next to 1e16, v + 0.5 is still v.
+  const steps = Math.round((end - start) / step)
+  if (Number.isNaN(steps)) return []
+  if (steps > MAX_TICKS) return [min, max]
   const ticks = []
-  for (let v = start; v <= end + step / 2; v += step) {
-    ticks.push(Number(v.toFixed(decimals)))
+  for (let i = 0; i <= steps; i++) {
+    const v = Number((start + i * step).toFixed(decimals))
+    if (v !== ticks[ticks.length - 1]) ticks.push(v)
   }
   return ticks
+}
+
+/** The largest of `values`, at least `least`: no limit on how many, unlike Math.max(...values). */
+export function largest(values, least = 0) {
+  for (const v of values) if (v > least) least = v
+  return least
 }
 
 /** Returns [min, max] of the finite numbers in `values`, or null if none. */

@@ -239,7 +239,7 @@ func TestMaintenanceState(t *testing.T) {
 	if form["password"] != "open sesame!" || form["next"] != "/posts?page=2" || formDecode("100%") != "100%" {
 		t.Errorf("form %v", form)
 	}
-	for in, want := range map[string]string{"//evil.example": "/", "/_maintenance": "/", "/a?b=1": "/a?b=1", `/\x`: "/"} {
+	for in, want := range map[string]string{"//evil.example": "/", "/_maintenance": "/", "/a?b=1": "/a?b=1", `/\x`: "/", "/\t/evil.example": "/", "/a\r\nb": "/ab"} {
 		if nextPath(in) != want {
 			t.Errorf("nextPath(%q)", in)
 		}

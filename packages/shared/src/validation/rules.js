@@ -60,7 +60,10 @@ export const isArray = named('isArray', (value) =>
   missing(value) || Array.isArray(value) ? null : 'This field must be a list.',
 )
 
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+// name@host with a dot inside the host. Up to the host's first dot there is
+// one way to read it: with [^\s@]+\.[^\s@]+, every dot of a long row of them
+// is tried in turn, which takes minutes.
+const EMAIL = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/
 
 export const isEmail = named('isEmail', (value) => {
   if (missing(value)) return null

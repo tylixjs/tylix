@@ -69,3 +69,26 @@ test("a file database uses WAL, so a write commits while another process is read
   assert.equal((await memory.get("PRAGMA journal_mode")).journal_mode, "memory");
   await memory.close();
 });
+
+// node:sqlite reads an object given first as named parameters, and then
+// binds the values after it from the first "?" on.
+test("a value that is an object is refused, and never moves the values after it", async () => {
+  const db = await new SqliteAdapter({ filename: ":memory:" }).connect();
+  await db.run("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, role TEXT, bio TEXT)");
+  for (const name of [{}, [], { role: "admin" }, new Date()]) {
+    await assert.rejects(
+      db.run("INSERT INTO users (name, role, bio) VALUES (?, ?, ?)", [name, "member", "admin"]),
+      /cannot be bound to SQLite parameter 1/,
+      JSON.stringify(name),
+    );
+    await assert.rejects(db.get("SELECT * FROM users WHERE name = ?", [name]), /cannot be bound/);
+    await assert.rejects(db.all("SELECT * FROM users WHERE name = ?", [name]), /cannot be bound/);
+  }
+  assert.deepEqual(await db.all("SELECT * FROM users"), []);
+
+  // Bytes are a value (BLOB), not names.
+  await db.run("INSERT INTO users (name, role) VALUES (?, ?)", [Buffer.from("ab"), null]);
+  const row = await db.get("SELECT * FROM users WHERE name = ?", [Buffer.from("ab")]);
+  assert.deepEqual([Buffer.from(row.name).toString(), row.role], ["ab", null]);
+  await db.close();
+});

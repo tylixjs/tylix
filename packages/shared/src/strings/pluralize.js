@@ -4,6 +4,7 @@
 // People).
 
 const IRREGULAR = {
+  __proto__: null, // "constructor" isn't in here
   person: 'people',
   child: 'children',
   man: 'men',
@@ -34,7 +35,7 @@ const IRREGULAR = {
   tomato: 'tomatoes',
   echo: 'echoes',
 }
-const SINGULAR = Object.fromEntries(Object.entries(IRREGULAR).map(([one, many]) => [many, one]))
+const SINGULAR = { __proto__: null, ...Object.fromEntries(Object.entries(IRREGULAR).map(([one, many]) => [many, one])) }
 
 const UNCOUNTABLE = new Set([
   'equipment', 'information', 'data', 'media', 'news', 'series', 'species', 'sheep', 'fish', 'deer',
@@ -49,9 +50,15 @@ function matchCase(like, word) {
 
 // Applies `fn` to the last word only: BlogPost -> BlogPosts, user_category -> user_categories.
 function lastWord(input, fn) {
-  const match = /^(.*?)([A-Z]?[a-z0-9]+|[A-Z]+)$/.exec(input)
-  if (!match || !match[2]) return fn(input)
-  return match[1] + fn(match[2])
+  let at = input.length
+  while (at > 0 && /[a-z0-9]/.test(input[at - 1])) at--
+  if (at < input.length) {
+    if (at > 0 && /[A-Z]/.test(input[at - 1])) at--
+  } else {
+    while (at > 0 && /[A-Z]/.test(input[at - 1])) at--
+  }
+  if (at === input.length) return fn(input)
+  return input.slice(0, at) + fn(input.slice(at))
 }
 
 function pluralWord(word) {

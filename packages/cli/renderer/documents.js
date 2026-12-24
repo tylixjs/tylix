@@ -593,6 +593,7 @@
     // how @tylix/charts SVG arrives).
 
     const NAMED = {
+      __proto__: null,
       black: '000000', white: 'ffffff', red: 'ff0000', green: '008000', blue: '0000ff', yellow: 'ffff00',
       orange: 'ffa500', purple: '800080', gray: '808080', grey: '808080', silver: 'c0c0c0', maroon: '800000',
       navy: '000080', teal: '008080', olive: '808000', lime: '00ff00', aqua: '00ffff', cyan: '00ffff',
@@ -620,7 +621,7 @@
         if ('r' in input) return { space: 'rgb', values: [input.r, input.g, input.b].map((v) => (v ?? 0) / 255), alpha: input.a ?? 1 }
       }
       let text = String(input).trim()
-      const v = /^var\(\s*--[\w-]+\s*(?:,\s*(.+))?\)$/i.exec(text)
+      const v = /^var\(\s*--[\w-]+\s*(?:,([^]+))?\)$/i.exec(text)
       if (v) {
         if (!v[1]) return parseColor(currentColor)
         text = v[1].trim()
@@ -847,7 +848,7 @@
       const isNum = () => i < tokens.length && !/^[a-z]$/i.test(tokens[i])
       const flag = () => {
         // Arc flags may be packed without separators ("a1 1 0 011 1").
-        const t = tokens[i]
+        const t = tokens[i] ?? '0'
         if (t.length > 1 && (t[0] === '0' || t[0] === '1')) {
           tokens[i] = t.slice(1)
           return Number(t[0])
@@ -941,6 +942,7 @@
             out.push(['Z'])
             x = sx
             y = sy
+            cmd = '' // it takes no numbers: any that follow are skipped
             lastType = 'Z'
             break
           default:
@@ -1016,6 +1018,7 @@
       }
       // Land exactly on the endpoint.
       const last = out[out.length - 1]
+      if (!last) return [['L', x2, y2]] // no numbers, or no curve to speak of
       last[5] = x2
       last[6] = y2
       return out
@@ -2779,12 +2782,15 @@
     function pairBrackets(chars, original, t, edge) {
       const open = []
       const pairs = []
-      chars.forEach((ch, i) => {
-        if (t[i] !== 'ON') return
-        if (OPENING.includes(ch)) open.push(i)
-        else {
+      for (const [i, ch] of chars.entries()) {
+        if (t[i] !== 'ON') continue
+        if (OPENING.includes(ch)) {
+          // Deeper than this, the algorithm stops looking (BD16).
+          if (open.length === 63) break
+          open.push(i)
+        } else {
           const kind = CLOSING.indexOf(ch)
-          if (kind < 0) return
+          if (kind < 0) continue
           for (let k = open.length - 1; k >= 0; k--) {
             if (OPENING.indexOf(chars[open[k]]) !== kind) continue
             pairs.push([open[k], i])
@@ -2792,7 +2798,7 @@
             break
           }
         }
-      })
+      }
       const side = (c) => (c === 'EN' || c === 'AN' ? 'R' : c)
       for (const [a, b] of pairs.sort((x, y) => x[0] - y[0])) {
         const inside = new Set(t.slice(a + 1, b).map(side))
@@ -2832,7 +2838,7 @@
           if (levelOf(out[i]) < level) continue
           let end = i
           while (end < out.length && levelOf(out[end]) >= level) end++
-          out.splice(i, end - i, ...out.slice(i, end).reverse())
+          for (let a = i, b = end - 1; a < b; a++, b--) [out[a], out[b]] = [out[b], out[a]]
           i = end - 1
         }
       }
@@ -4000,6 +4006,7 @@
     const { TrueTypeFont } = __req("pdf/src/fonts/TrueTypeFont.js");
 
     const ALIASES = {
+      __proto__: null,
       helvetica: 'Helvetica', arial: 'Helvetica', sans: 'Helvetica', 'sans-serif': 'Helvetica', 'system-ui': 'Helvetica',
       times: 'Times', 'times new roman': 'Times', serif: 'Times',
       courier: 'Courier', 'courier new': 'Courier', mono: 'Courier', monospace: 'Courier',
@@ -4687,6 +4694,11 @@
       }
     }
 
+    function nextInFlow(blocks, i) {
+      for (let k = i + 1; k < blocks.length; k++) if (!blocks[k].absolute) return blocks[k]
+      return undefined
+    }
+
     class StackBlock extends Block {
       constructor(children = []) {
         super()
@@ -4718,8 +4730,7 @@
         let h = first.minHeight()
         // A heading that keeps with the next block needs some of it too.
         if (first.keepWithNext) {
-          const i = this.children.indexOf(first)
-          const next = this.children.slice(i + 1).find((c) => !c.absolute)
+          const next = nextInFlow(this.children, this.children.indexOf(first))
           if (next) h = first.height + Math.max(first.marginBottom, next.marginTop) + next.minHeight()
         }
         return h
@@ -4758,7 +4769,7 @@
             }
             // Fits; but a keep-with-next block needs the start of what follows.
             if (c.keepWithNext) {
-              const next = kids.slice(i + 1).find((k) => !k.absolute)
+              const next = nextInFlow(kids, i)
               if (next) {
                 const after = used + gap + c.height + Math.max(c.marginBottom, next.marginTop) + next.minHeight()
                 // Move it to the next page with what follows (unless it's
@@ -5229,11 +5240,8 @@
         const rows = Array.isArray(spec.footer[0]) ? spec.footer : [spec.footer]
         footer.push(...rows.map((r) => r.map((v, i) => toCell(v, columns[i] ?? {}, null))))
       }
-      const count = Math.max(
-        columns.length,
-        ...[...header, ...body, ...footer].map((r) => r.reduce((s, c) => s + (c.colSpan || 1), 0)),
-        1,
-      )
+      let count = Math.max(columns.length, 1)
+      for (const rows of [header, body, footer]) for (const r of rows) count = Math.max(count, r.reduce((s, c) => s + (c.colSpan || 1), 0))
       return { columns, header, body, footer, count }
     }
 
@@ -5255,32 +5263,32 @@
       const t = normalize(spec, builder.doc.options)
       const pad = cellPadding(spec)
       let total = { min: 0, max: 0 }
-      for (let i = 0; i < t.count; i++) {
-        const n = columnNatural(builder, t, i, style, pad)
+      for (const n of columnNaturals(builder, t, () => true, style, pad)) {
         total.min += n.min
         total.max += n.max
       }
       return total
     }
 
-    function columnNatural(builder, t, i, style, pad) {
-      let min = 0
-      let max = 0
+    // The natural widths of the columns that are wanted, from one pass over the
+    // cells.
+    function columnNaturals(builder, t, wanted, style, pad) {
+      const widths = Array.from({ length: t.count }, () => ({ min: 0, max: 0 }))
       const headStyle = { ...style, ...builder.styles.styles.tableHeader }
       for (const [rows, s] of [[t.header, headStyle], [t.body, style], [t.footer, style]]) {
         for (const row of rows) {
           let col = 0
           for (const cell of row) {
-            if (col === i && cell.colSpan === 1) {
+            if (cell.colSpan === 1 && widths[col] && wanted(col)) {
               const n = builder.natural(cell.content, s)
-              min = Math.max(min, n.min)
-              max = Math.max(max, n.max)
+              widths[col].min = Math.max(widths[col].min, n.min)
+              widths[col].max = Math.max(widths[col].max, n.max)
             }
             col += cell.colSpan
           }
         }
       }
-      return { min: min + pad[1] + pad[3] + 0.5, max: max + pad[1] + pad[3] + 0.5 }
+      return widths.map(({ min, max }) => ({ min: min + pad[1] + pad[3] + 0.5, max: max + pad[1] + pad[3] + 0.5 }))
     }
 
     function buildTable(builder, spec, width, style, vars) {
@@ -5289,7 +5297,8 @@
       const pad = cellPadding(spec)
       const columns = t.columns
       const specs = Array.from({ length: t.count }, (_, i) => spec.widths?.[i] ?? columns[i]?.width ?? 'auto')
-      const widths = resolveWidths(specs, width, (i) => columnNatural(builder, t, i, style, pad))
+      let naturals
+      const widths = resolveWidths(specs, width, (i) => (naturals ??= columnNaturals(builder, t, (col) => specs[col] === 'auto', style, pad))[i])
       const xs = []
       widths.reduce((x, w, i) => ((xs[i] = x), x + w), 0)
 
@@ -5303,6 +5312,9 @@
       const headStyle = { ...tableStyle, ...builder.styles.named('tableHeader'), ...builder.styles.named(spec.headerStyleName), ...(spec.headerStyle ?? {}) }
       const footStyle = { ...tableStyle, ...builder.styles.named('tableFooter'), ...(spec.footerStyle ?? {}) }
       const bodyStyle = { ...tableStyle, ...(spec.cellStyle ?? {}) }
+
+      let numeric
+      const isNumericColumn = (col) => (numeric ??= numericColumns(t)).has(col)
 
       const rtl = (spec.direction ?? style.direction) === 'rtl'
       const buildRow = (cells, rowStyle, kind, index) => {
@@ -5318,7 +5330,7 @@
           const align =
             cell.align ??
             (kind === 'header' ? colDef.headerAlign ?? colDef.align : colDef.align) ??
-            (cell.numeric || (kind === 'header' && isNumericColumn(t, col)) ? (rtl ? 'left' : 'right') : undefined)
+            (cell.numeric || (kind === 'header' && isNumericColumn(col)) ? (rtl ? 'left' : 'right') : undefined)
           const cs = { ...blockOnly(rowStyle), ...(kind === 'body' && colDef.style ? colDef.style : {}) }
           if (align) cs.align = align
           const block = builder.build(cell.content, Math.max(1, w - p[1] - p[3]), cs, vars) ?? builder.paragraph('', w - p[1] - p[3], cs)
@@ -5391,16 +5403,19 @@
       })
     }
 
-    function isNumericColumn(t, col) {
-      if (!t.body.length) return false
-      return t.body.every((row) => {
-        let c = 0
+    // The columns with a number, or nothing, in every row that starts a cell there.
+    function numericColumns(t) {
+      const out = new Set()
+      if (!t.body.length) return out
+      for (let col = 0; col < t.count; col++) out.add(col)
+      for (const row of t.body) {
+        let col = 0
         for (const cell of row) {
-          if (c === col) return cell.numeric || cell.content === ''
-          c += cell.colSpan
+          if (!(cell.numeric || cell.content === '')) out.delete(col)
+          col += cell.colSpan
         }
-        return true
-      })
+      }
+      return out
     }
   }
 
@@ -5420,6 +5435,7 @@
 
     const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr'])
     const AUTO_CLOSE = {
+      __proto__: null,
       p: new Set(['p', 'div', 'ul', 'ol', 'table', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'hr', 'section', 'header', 'footer']),
       li: new Set(['li']),
       td: new Set(['td', 'th', 'tr']),
@@ -5432,22 +5448,43 @@
       dd: new Set(['dt', 'dd']),
     }
 
-    const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', copy: '©', reg: '®', trade: '™', hellip: '…', mdash: '—', ndash: '–', laquo: '«', raquo: '»', bull: '•', middot: '·', euro: '€', pound: '£', yen: '¥', cent: '¢', deg: '°', times: '×', divide: '÷', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', shy: '­', zwsp: '​' }
+    const ENTITIES = { __proto__: null, amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', copy: '©', reg: '®', trade: '™', hellip: '…', mdash: '—', ndash: '–', laquo: '«', raquo: '»', bull: '•', middot: '·', euro: '€', pound: '£', yen: '¥', cent: '¢', deg: '°', times: '×', divide: '÷', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', shy: '­', zwsp: '​' }
 
     function decodeEntities(text) {
       return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
         if (e[0] === '#') {
           const cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
-          return Number.isFinite(cp) ? String.fromCodePoint(cp) : m
+          // What isn't a character shows as one that couldn't be read, as in a browser.
+          return cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : '\ufffd'
         }
         return ENTITIES[e.toLowerCase()] ?? m
       })
     }
 
+    // Tag -> the open elements that it ends.
+    const ENDS = { __proto__: null }
+    for (const [open, tags] of Object.entries(AUTO_CLOSE)) for (const tag of tags) (ENDS[tag] ??= []).push(open)
+    const KEEPS_OPEN = new Set(['ul', 'ol', 'table', 'div', 'td', 'th', 'blockquote'])
+
+    // Elements in deeper ones than this are put next to them instead, as browsers
+    // do. Everything that walks the result can rely on it.
+    const MAX_LEVELS = 512
+
+    // Their text runs up to their own closing tag.
+    const RAW_TEXT = { __proto__: null, script: /<\/script/gi, style: /<\/style/gi, textarea: /<\/textarea/gi }
+
     function parseMarkup(src, { html = false } = {}) {
       const root = { tag: '#root', attrs: {}, children: [] }
       const stack = [root]
       const top = () => stack[stack.length - 1]
+      // How many of each tag are open, to look for one only when it's there.
+      const open = new Map()
+      const closeTo = (length) => {
+        while (stack.length > length) {
+          const { tag } = stack.pop()
+          open.set(tag, open.get(tag) - 1)
+        }
+      }
       let i = 0
       const n = src.length
       while (i < n) {
@@ -5478,11 +5515,10 @@
           let tag = src.slice(lt + 2, end === -1 ? n : end).trim()
           if (html) tag = tag.toLowerCase()
           // Close up to the matching element (ignore stray closers).
-          for (let k = stack.length - 1; k > 0; k--) {
-            if (stack[k].tag === tag) {
-              stack.length = k
-              break
-            }
+          if (open.get(tag)) {
+            let k = stack.length - 1
+            while (stack[k].tag !== tag) k--
+            closeTo(k)
           }
           i = end === -1 ? n : end + 1
           continue
@@ -5490,7 +5526,9 @@
         // Opening tag.
         const m = /^<([a-zA-Z][\w:.-]*)/.exec(src.slice(lt, lt + 64))
         if (!m) {
-          pushText('<')
+          const { children } = top()
+          if (typeof children.at(-1) === 'string') children.push(children.pop() + '<')
+          else children.push('<')
           i = lt + 1
           continue
         }
@@ -5513,29 +5551,32 @@
           p++
         }
         if (src[p] === '>') p++
-        if (html) {
+        if (html && ENDS[tag]?.some((name) => open.get(name))) {
           // Implicit closes (a new <li> ends the previous one, etc.).
           for (let k = stack.length - 1; k > 0; k--) {
-            const open = stack[k].tag
-            if (AUTO_CLOSE[open]?.has(tag)) {
-              stack.length = k
+            if (AUTO_CLOSE[stack[k].tag]?.has(tag)) {
+              closeTo(k)
               break
             }
-            if (['ul', 'ol', 'table', 'div', 'td', 'th', 'blockquote'].includes(open)) break
+            if (KEEPS_OPEN.has(stack[k].tag)) break
           }
         }
         const el = { tag, attrs, children: [] }
         top().children.push(el)
         i = p
         if (selfClose || (html && VOID.has(tag))) continue
-        if (html && (tag === 'script' || tag === 'style' || tag === 'textarea')) {
-          const end = src.toLowerCase().indexOf(`</${tag}`, i)
-          el.children.push(src.slice(i, end === -1 ? n : end))
-          const close = end === -1 ? n : src.indexOf('>', end)
+        if (html && RAW_TEXT[tag]) {
+          RAW_TEXT[tag].lastIndex = i
+          const end = RAW_TEXT[tag].exec(src)?.index ?? n
+          el.children.push(src.slice(i, end))
+          const close = src.indexOf('>', end)
           i = close === -1 ? n : close + 1
           continue
         }
-        stack.push(el)
+        if (stack.length < MAX_LEVELS) {
+          stack.push(el)
+          open.set(tag, (open.get(tag) ?? 0) + 1)
+        }
       }
       return root
 
@@ -5556,7 +5597,8 @@
       for (const decl of text.split(';')) {
         const c = decl.indexOf(':')
         if (c < 0) continue
-        out[decl.slice(0, c).trim().toLowerCase()] = decl.slice(c + 1).trim().replace(/\s*!important$/, '')
+        const value = decl.slice(c + 1).trim()
+        out[decl.slice(0, c).trim().toLowerCase()] = value.endsWith('!important') ? value.slice(0, -10).trimEnd() : value
       }
       return out
     }
@@ -5566,21 +5608,49 @@
     // rule not apply (it's for interactive states that don't exist on paper).
     function parseCss(text) {
       const rules = []
-      const clean = text.replace(/\/\*[\s\S]*?\*\//g, '')
-      const re = /([^{}]+)\{([^{}]*)\}/g
-      let m
       let order = 0
-      while ((m = re.exec(clean))) {
-        const decls = parseStyle(m[2])
-        for (const sel of m[1].split(',')) {
+      for (const [selectors, body] of ruleTexts(withoutComments(text))) {
+        const decls = parseStyle(body)
+        const size = Object.keys(decls).length
+        for (const sel of selectors.split(',')) {
           const s = sel.trim()
           if (!s || /[:>+~[\]*]/.test(s) || s.startsWith('@')) continue
           const parts = s.split(/\s+/).map(parseCompound)
           const spec = parts.reduce((acc, p) => acc + (p.id ? 100 : 0) + p.classes.length * 10 + (p.tag ? 1 : 0), 0)
-          rules.push({ parts, decls, spec, order: order++ })
+          rules.push({ parts, decls, size, spec, order: order++ })
         }
       }
       return rules.sort((a, b) => a.spec - b.spec || a.order - b.order)
+    }
+
+    function withoutComments(text) {
+      let out = ''
+      let from = 0
+      for (;;) {
+        const start = text.indexOf('/*', from)
+        const end = start < 0 ? -1 : text.indexOf('*/', start + 2)
+        if (end < 0) return out + text.slice(from)
+        out += text.slice(from, start)
+        from = end + 2
+      }
+    }
+
+    // "a { b }" -> [['a ', ' b ']], for braces that aren't in others.
+    function ruleTexts(css) {
+      const out = []
+      let from = 0
+      let open = -1
+      for (const { 0: brace, index } of css.matchAll(/[{}]/g)) {
+        if (brace === '{') {
+          if (open >= 0) from = open + 1
+          open = index
+        } else {
+          if (open > from) out.push([css.slice(from, open), css.slice(open + 1, index)])
+          from = index + 1
+          open = -1
+        }
+      }
+      return out
     }
 
     function parseCompound(text) {
@@ -5590,26 +5660,43 @@
       return { tag, id, classes }
     }
 
+    const classLists = new WeakMap()
+
+    function classesOf(el) {
+      let list = classLists.get(el)
+      if (!list) classLists.set(el, (list = new Set((el.attrs.class || '').split(/\s+/))))
+      return list
+    }
+
     function matchCompound(el, c) {
       if (c.tag && el.tag.toLowerCase() !== c.tag) return false
       if (c.id && el.attrs.id !== c.id) return false
       if (c.classes.length) {
-        const list = (el.attrs.class || '').split(/\s+/)
-        if (!c.classes.every((k) => list.includes(k))) return false
+        const list = classesOf(el)
+        if (!c.classes.every((k) => list.has(k))) return false
       }
       return true
     }
 
-    // Declarations that apply to el (ancestors: nearest last).
-    function matchCss(rules, el, ancestors) {
+    // Declarations that apply to el (ancestors: nearest last). spend(n) is told
+    // how much work it was: every rule can be tried on every element.
+    function matchCss(rules, el, ancestors, spend = () => {}) {
       const out = {}
-      for (const rule of rules) {
-        const parts = rule.parts
-        if (!matchCompound(el, parts[parts.length - 1])) continue
-        let k = parts.length - 2
-        for (let a = ancestors.length - 1; a >= 0 && k >= 0; a--) if (matchCompound(ancestors[a], parts[k])) k--
-        if (k < 0) Object.assign(out, rule.decls)
+      let work = rules.length
+      for (const { parts, decls, size } of rules) {
+        let k = parts.length - 1
+        work += parts[k].classes.length
+        if (!matchCompound(el, parts[k])) continue
+        k--
+        for (let a = ancestors.length - 1; a >= 0 && k >= 0; a--) {
+          work += 1 + parts[k].classes.length
+          if (matchCompound(ancestors[a], parts[k])) k--
+        }
+        if (k >= 0) continue
+        work += size
+        Object.assign(out, decls)
       }
+      spend(work)
       return out
     }
   }
@@ -5659,6 +5746,7 @@
       constructor(bytes) {
         this.bytes = bytes
         this.orientation = 1
+        let exif = false
         let p = 2
         while (p < bytes.length) {
           if (bytes[p] !== 0xff) {
@@ -5671,7 +5759,8 @@
             continue
           }
           const len = readU16(bytes, p + 2)
-          if (marker === 0xe1 && String.fromCharCode(...bytes.subarray(p + 4, p + 8)) === 'Exif') {
+          if (marker === 0xe1 && !exif && String.fromCharCode(...bytes.subarray(p + 4, p + 8)) === 'Exif') {
+            exif = true
             this.orientation = readExifOrientation(bytes, p + 10) || 1
           }
           if (marker === 0xee) this.adobe = true
@@ -6000,6 +6089,14 @@
 
     const INHERITED = ['fill', 'stroke', 'stroke-width', 'fill-opacity', 'stroke-opacity', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'fill-rule', 'font-size', 'font-family', 'font-weight', 'font-style', 'text-anchor', 'dominant-baseline', 'color', 'visibility', 'stroke-miterlimit', 'letter-spacing']
 
+    // A small SVG can ask for any amount of drawing: <use> in <use> doubles at
+    // every step, and every style rule is tried on every element. This much, and
+    // more for a longer SVG, is far beyond what real ones need.
+    const FREE_WORK = 50e6
+    const WORK_PER_NODE = 600
+    const WORK_PER_CHARACTER = 25
+    const MAX_USE_DEPTH = 64
+
     function renderSvg(painter, svg, { x, y, width, height, color = '#000', fonts, preserveAspectRatio }) {
       const size = svgSize(svg)
       const vb = (svg.attrs.viewBox || svg.attrs.viewbox || '').split(/[\s,]+/).map(Number)
@@ -6024,6 +6121,13 @@
         defs: new Map(),
         css: [],
         ancestors: [],
+        images: new Map(), // <image> node -> the picture, or null
+        useDepth: 0,
+        work: FREE_WORK,
+        spend(units) {
+          this.work -= units
+          if (this.work < 0) throw new Error('The SVG takes too much work to draw: its <use> elements or styles multiply')
+        },
       }
       collect(svg, ctx)
 
@@ -6031,23 +6135,39 @@
       if (svg.attrs.overflow !== 'visible') painter.rect(x, y, width, height).clip()
       painter.transform(sx, 0, 0, sy, tx - vx * sx, ty - vy * sy)
       const style = { fill: '#000', stroke: 'none', 'stroke-width': '1', color, 'font-size': '16', 'font-family': 'Helvetica' }
-      for (const child of svg.children) drawNode(child, inherit(style, svg, ctx), ctx)
+      const rootStyle = inherit(style, svg, ctx)
+      for (const child of svg.children) drawNode(child, rootStyle, ctx)
       painter.restore()
     }
 
     // Gather <defs> (gradients by id) and <style> rules.
     function collect(node, ctx) {
-      if (typeof node === 'string') return
-      if (node.tag === 'style') ctx.css.push(...parseCss(textContent(node)))
+      if (typeof node === 'string') {
+        ctx.work += node.length * WORK_PER_CHARACTER
+        return
+      }
+      ctx.work += WORK_PER_NODE + attributesLength(node) * WORK_PER_CHARACTER
+      if (node.tag === 'style') for (const rule of parseCss(textContent(node))) ctx.css.push(rule)
       if ((node.tag === 'linearGradient' || node.tag === 'radialGradient') && node.attrs.id) ctx.defs.set(node.attrs.id, node)
       if (node.attrs?.id && !ctx.defs.has(node.attrs.id)) ctx.defs.set(node.attrs.id, node)
       for (const c of node.children) collect(c, ctx)
     }
 
+    const attributesLength = (el) => {
+      let length = 0
+      for (const v of Object.values(el.attrs)) if (!v.startsWith('data:')) length += v.length
+      return length
+    }
+
     function inherit(parent, el, ctx) {
-      const own = { ...matchCss(ctx.css, el, ctx.ancestors), ...attrsStyle(el) }
+      const own = { ...matchCss(ctx.css, el, ctx.ancestors, (n) => ctx.spend(n)), ...attrsStyle(el) }
       const out = {}
-      for (const k of INHERITED) out[k] = parent[k]
+      let work = 400 + attributesLength(el) * 20
+      for (const k of INHERITED) {
+        out[k] = parent[k]
+        if (typeof out[k] === 'string') work += out[k].length * (out[k].length > 100 ? 20 : 1)
+      }
+      ctx.spend(work)
       for (const [k, v] of Object.entries(own)) out[k] = v
       if (out.color === 'currentColor' || out.color === 'inherit') out.color = parent.color
       return out
@@ -6087,9 +6207,12 @@
       } else if (tag === 'use') {
         const ref = (node.attrs.href || node.attrs['xlink:href'] || '').replace(/^#/, '')
         const target = ctx.defs.get(ref)
-        if (target) {
+        // One that is drawn inside itself is left out, as in a browser.
+        if (target && !ctx.ancestors.includes(target)) {
+          if (++ctx.useDepth > MAX_USE_DEPTH) throw new Error(`The SVG has more than ${MAX_USE_DEPTH} <use> elements inside each other`)
           p.translate(num(node.attrs.x), num(node.attrs.y))
           drawNode(target, { ...style, __opacity: (parentStyle.__opacity ?? 1) * groupOpacity }, ctx)
+          ctx.useDepth--
         }
       } else if (tag === 'text') {
         drawText(node, style, ctx, (parentStyle.__opacity ?? 1) * groupOpacity)
@@ -6171,6 +6294,7 @@
         if (!next) break
         stopsNode = next
       }
+      ctx.spend(stopsNode.children.length * 200)
       const stops = stopsNode.children
         .filter((c) => c.tag === 'stop')
         .map((s) => {
@@ -6249,6 +6373,7 @@
       const walk = (el, st) => {
         for (const child of el.children) {
           if (typeof child === 'string') {
+            ctx.spend(child.length * 20)
             const text = child.replace(/\s+/g, ' ')
             if (text.trim() || pieces.length) pieces.push({ text, style: st, el })
           } else if (child.tag === 'tspan') {
@@ -6320,19 +6445,29 @@
     function drawImage(node, ctx) {
       const href = node.attrs.href || node.attrs['xlink:href'] || ''
       if (!href.startsWith('data:')) return
+      if (!ctx.images.has(node)) {
+        ctx.images.set(node, null)
+        try {
+          const img = openImage(decodeDataUrl(href))
+          ctx.painter.doc.images.track(img)
+          ctx.images.set(node, img)
+        } catch {
+          // Unsupported image: skip it rather than fail the document.
+        }
+      }
+      const img = ctx.images.get(node)
+      if (!img) return
+      const w = num(node.attrs.width, img.width)
+      const h = num(node.attrs.height, img.height)
       try {
-        const img = openImage(decodeDataUrl(href))
-        ctx.painter.doc.images.track(img)
-        const w = num(node.attrs.width, img.width)
-        const h = num(node.attrs.height, img.height)
         ctx.painter.image(img, num(node.attrs.x), num(node.attrs.y), w, h)
       } catch {
-        // Unsupported image: skip it rather than fail the document.
+        // The same.
       }
     }
 
     function applyTransform(p, text) {
-      const re = /(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)/g
+      const re = /(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^()]*)\)/g
       let m
       while ((m = re.exec(text))) {
         const v = m[2].split(/[\s,]+/).filter(Boolean).map(Number)
@@ -6842,6 +6977,7 @@
     // document's named styles.
 
     const { parseMarkup, parseStyle } = __req("pdf/src/util/markup.js");
+    const { parseColor } = __req("pdf/src/util/color.js");
 
     const BLOCKS = new Set(['p', 'div', 'section', 'article', 'header', 'footer', 'main', 'aside', 'nav', 'figure', 'figcaption', 'blockquote', 'pre', 'ul', 'ol', 'li', 'table', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'dl', 'dt', 'dd', 'address', 'center', 'body', 'html', 'img-block'])
     const SKIP = new Set(['head', 'script', 'style', 'title', 'meta', 'link', 'noscript', 'template', 'svg-skip'])
@@ -6854,6 +6990,7 @@
       const m = /^(-?[\d.]+)(px|pt|em|rem|%|mm|cm|in)?$/.exec(v)
       if (!m) return undefined
       const n = Number(m[1])
+      if (!Number.isFinite(n)) return undefined
       switch (m[2]) {
         case 'px': return n * 0.75
         case 'em':
@@ -6872,12 +7009,31 @@
       return parts.length === 1 ? parts[0] : parts
     }
 
+    // The color, or undefined for what isn't one ("inherit", a mistake): the
+    // document would refuse it, and a browser ignores it.
+    function cssColor(value) {
+      try {
+        parseColor(value)
+        return value
+      } catch {
+        return undefined
+      }
+    }
+
+    // The color among the parts of a border.
+    function borderColorOf(border) {
+      const words = border.replace(/solid|dashed|dotted|double|none/g, '')
+      let last
+      for (const m of words.matchAll(/#[0-9a-f]{3,8}|rgba?\([^()]*\)|\b[a-z]+\b/gi)) last = m
+      return last && !/[#a-z]/i.test(words.slice(last.index + last[0].length)) ? cssColor(last[0]) : undefined
+    }
+
     // CSS declarations -> node props.
     function styleProps(css, tag) {
       const out = {}
-      if (css.color) out.color = css.color
+      if (css.color) out.color = cssColor(css.color)
       const bg = css['background-color'] ?? (css.background && !/url\(/.test(css.background) ? css.background.split(/\s+/)[0] : undefined)
-      if (bg) out.background = bg
+      if (bg) out.background = cssColor(bg)
       if (css['font-size']) out.size = cssLength(css['font-size']) ?? fontKeyword(css['font-size'])
       if (css['font-weight']) out.bold = css['font-weight'] === 'bold' || css['font-weight'] === 'bolder' || Number(css['font-weight']) >= 600
       if (css['font-style']) out.italic = /italic|oblique/.test(css['font-style'])
@@ -6905,16 +7061,16 @@
       const border = css.border
       if (border && border !== 'none' && border !== '0') {
         const w = /([\d.]+(px|pt)?)/.exec(border)
-        const c = /(#[0-9a-f]{3,8}|rgba?\([^)]*\)|\b[a-z]+\b)(?!.*(#|rgb|[a-z]))/i.exec(border.replace(/solid|dashed|dotted|double|none/g, ''))
+        const c = borderColorOf(border)
         out.border = cssLength(w?.[1] ?? '1px') ?? 0.75
-        if (c) out.borderColor = c[1]
+        if (c) out.borderColor = c
         if (/dashed/.test(border)) out.border = { width: out.border, dash: [3, 2], color: out.borderColor }
       }
       for (const side of ['top', 'right', 'bottom', 'left']) {
         const b = css[`border-${side}`]
         if (b && b !== 'none') {
           const w = cssLength(/([\d.]+(px|pt)?)/.exec(b)?.[1] ?? '1px') ?? 0.75
-          const c = /(#[0-9a-f]{3,8}|rgba?\([^)]*\))/i.exec(b)?.[1]
+          const c = cssColor(/#[0-9a-f]{3,8}|rgba?\([^()]*\)/i.exec(b)?.[0])
           const current = typeof out.border === 'object' ? out.border : { width: 0, top: 0, right: 0, bottom: 0, left: 0 }
           current[side] = w
           if (c) current.color = c
@@ -6937,7 +7093,7 @@
     }
 
     function fontKeyword(k) {
-      return { 'xx-small': 7, 'x-small': 7.5, small: 9, medium: BASE_SIZE, large: 13.5, 'x-large': 18, 'xx-large': 24, smaller: 9, larger: 13 }[k]
+      return { __proto__: null, 'xx-small': 7, 'x-small': 7.5, small: 9, medium: BASE_SIZE, large: 13.5, 'x-large': 18, 'xx-large': 24, smaller: 9, larger: 13 }[k]
     }
 
     const INLINE_TAG_STYLE = {
@@ -6966,7 +7122,7 @@
     function classStyles(el, doc) {
       const names = (el.attrs.class || '').split(/\s+/).filter(Boolean)
       const known = doc?.styles?.styles ?? {}
-      const list = names.filter((n) => known[n])
+      const list = names.filter((n) => Object.hasOwn(known, n))
       return list.length ? list : undefined
     }
 
@@ -6976,8 +7132,8 @@
       if (el.attrs.align) props.align = el.attrs.align
       const dir = el.attrs.dir?.toLowerCase()
       if (dir === 'rtl' || dir === 'ltr' || dir === 'auto') props.direction = dir
-      if (el.attrs.bgcolor) props.background = el.attrs.bgcolor
-      if (el.attrs.color) props.color = el.attrs.color
+      if (el.attrs.bgcolor) props.background = cssColor(el.attrs.bgcolor)
+      if (el.attrs.color) props.color = cssColor(el.attrs.color)
       const style = classStyles(el, doc)
       if (style) props.style = style
       if (el.attrs.id) props.id = el.attrs.id
@@ -7066,8 +7222,9 @@
             })
           const listStyle = parseStyle(el.attrs.style)['list-style-type'] ?? el.attrs.type
           const node = { [tag]: items, ...props, margin: props.margin ?? [4, 0, 8, 0] }
-          if (el.attrs.start) node.start = Number(el.attrs.start)
-          if (listStyle) node.type = { a: 'lower-alpha', A: 'upper-alpha', i: 'lower-roman', I: 'upper-roman', 1: 'decimal' }[listStyle] ?? listStyle
+          const start = Number(el.attrs.start)
+          if (el.attrs.start && Number.isSafeInteger(start)) node.start = start
+          if (listStyle) node.type = { __proto__: null, a: 'lower-alpha', A: 'upper-alpha', i: 'lower-roman', I: 'upper-roman', 1: 'decimal' }[listStyle] ?? listStyle
           return node
         }
         case 'li':
@@ -7110,26 +7267,41 @@
       return node
     }
 
+    // The most columns a cell can span, as in browsers, and the most that the
+    // spans of one row can add up to.
+    const MAX_SPAN = 1000
+    const MAX_SPANNED = 10_000
+    // A header with more in it than this is drawn once, not on every page.
+    const MAX_REPEATED = 20_000
+
+    const sizeOf = (node) => (typeof node === 'string' ? node.length : node.children.reduce((sum, c) => sum + sizeOf(c), 1))
+
     function tableNode(el, props, doc) {
       const rows = []
       const header = []
       const footer = []
+      let headerSize = 0
       const walk = (node, section) => {
         for (const c of node.children) {
           if (typeof c === 'string') continue
           if (c.tag === 'thead' || c.tag === 'tbody' || c.tag === 'tfoot') walk(c, c.tag)
           else if (c.tag === 'tr') {
+            const isHeader = rowIsHeader(c)
+            let spanned = 0
             const cells = c.children
               .filter((x) => typeof x !== 'string' && (x.tag === 'td' || x.tag === 'th'))
               .map((cell) => {
                 const cp = elementProps(cell, doc)
                 const kids = blockChildren(cell, {}, doc)
                 const content = kids.length === 1 && kids[0].text !== undefined ? { ...kids[0], ...stripBox(cp) } : { stack: kids, ...stripBox(cp) }
-                if (cell.tag === 'th' && section !== 'thead' && !rowIsHeader(c)) content.bold = content.bold ?? true
-                return { content, colSpan: Number(cell.attrs.colspan) || 1, background: cp.background, align: cp.align, valign: cp.valign, padding: cp.padding }
+                if (cell.tag === 'th' && section !== 'thead' && !isHeader) content.bold = content.bold ?? true
+                const colSpan = Math.max(1, Math.min(Math.floor(Number(cell.attrs.colspan)) || 1, MAX_SPAN, MAX_SPANNED - spanned))
+                spanned += colSpan
+                return { content, colSpan, background: cp.background, align: cp.align, valign: cp.valign, padding: cp.padding }
               })
-            const target = section === 'thead' || (section !== 'tfoot' && !rows.length && !header.length && rowIsHeader(c)) ? header : section === 'tfoot' ? footer : rows
+            const target = section === 'thead' || (section !== 'tfoot' && !rows.length && !header.length && isHeader) ? header : section === 'tfoot' ? footer : rows
             target.push(cells)
+            if (target === header) headerSize += sizeOf(c)
           }
         }
       }
@@ -7141,6 +7313,7 @@
         borders: borderAttr && borderAttr !== '0' ? 'grid' : props.border ? 'grid' : 'horizontal',
       }
       if (footer.length) table.footer = footer
+      if (headerSize > MAX_REPEATED) table.repeatHeader = false
       if (props.border) {
         table.borderColor = props.borderColor ?? (typeof props.border === 'object' ? props.border.color : undefined)
       }
@@ -7603,7 +7776,7 @@
         const spacing = len(node.spacing) ?? size * 0.25
         const markers = items.map((_, i) => (ordered ? listMarker(type, start + i) : null))
         const markerWidth = ordered
-          ? Math.max(...markers.map((m) => this.runs(m, style).reduce((s, r) => s + (r.font.measure(r.text) * r.size) / 1000, 0)), size)
+          ? markers.reduce((widest, m) => Math.max(widest, this.runs(m, style).reduce((s, r) => s + (r.font.measure(r.text) * r.size) / 1000, 0)), size)
           : size * 0.9
         const childVars = { ...(vars || {}), __listDepth: depth + 1 }
         const contentWidth = width - markerWidth - gap
@@ -7867,7 +8040,7 @@
       const flex = []
       const auto = []
       specs.forEach((spec, i) => {
-        if (spec == null || spec === '*' || /^\d*\.?\d*\*$/.test(String(spec))) {
+        if (spec == null || spec === '*' || /^(\d+(\.\d*)?|\.\d*)?\*$/.test(String(spec))) {
           const weight = spec == null || spec === '*' ? 1 : parseFloat(spec) || 1
           flex.push({ i, weight })
         } else if (spec === 'auto') auto.push(i)
@@ -7912,6 +8085,8 @@
     const ROMAN = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']]
 
     function listMarker(type, n) {
+      // Letters start at 1, and Roman numerals end at 3999.
+      if (!(n >= 1) || n > (/roman|^i$/i.test(type) ? 3999 : Number.MAX_SAFE_INTEGER)) return n + '.'
       if (type === 'lower-alpha' || type === 'a') return alpha(n) + '.'
       if (type === 'upper-alpha' || type === 'A') return alpha(n).toUpperCase() + '.'
       if (type === 'lower-roman' || type === 'i') return roman(n) + '.'
@@ -8235,21 +8410,27 @@
     Object.defineProperties(__exports, {
       "SourceRef": { enumerable: true, get: () => SourceRef },
       "SourceStream": { enumerable: true, get: () => SourceStream },
+      "PAGE_KEYS": { enumerable: true, get: () => PAGE_KEYS },
       "PdfReader": { enumerable: true, get: () => PdfReader },
     })
     // Reads existing PDFs far enough to copy their pages into a new document.
     // Values come back as the writer takes them (writer/objects.js): names as
     // '/Name', strings as HexString, references as SourceRef.
     //
-    // The files can come from anybody: sizes, nesting and loops are bounded,
-    // and nothing that runs (JavaScript, launch actions) is copied.
+    // The files can come from anybody: sizes, nesting and loops are bounded by the
+    // size of the file, and nothing that runs (JavaScript, launch actions) is
+    // copied.
 
     const { hexString, num, raw } = __req("pdf/src/writer/objects.js");
     const { inflate } = __req("pdf/src/util/deflate.js");
     const { hex, latin1 } = __req("pdf/src/util/bytes.js");
 
     const MAX_DEPTH = 100
-    const MAX_UNPACKED = 200 * 1024 * 1024
+    const MAX_PAGES = 100_000
+    // Steps through the page tree and the list of named places.
+    const MAX_STEPS = 2_000_000
+
+    const damaged = () => new Error('it is damaged')
 
     class SourceRef {
       constructor(id, gen) {
@@ -8276,9 +8457,12 @@
     const isDelimiter = (c) => c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 123 || c === 125 || c === 47 || c === 37
 
     class Parser {
-      constructor(bytes, at = 0) {
+      // spend(n): told what the values take to keep, for data that was packed,
+      // where a few bytes can stand for millions of them.
+      constructor(bytes, at = 0, spend = null) {
         this.b = bytes
         this.at = at
+        this.spend = spend
       }
 
       skip() {
@@ -8302,6 +8486,7 @@
         this.skip()
         const { b } = this
         const c = b[this.at]
+        this.spend?.(1)
         if (c === undefined) return null
         if (c === 47) {
           this.at++
@@ -8338,7 +8523,7 @@
           return new Keyword(String.fromCharCode(c))
         }
         const word = this.word()
-        if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(word)) {
+        if (/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(word)) {
           const n = Number(word)
           // As it was written, when the writer would round it.
           return Math.abs(Number(num(n)) - n) < 1e-9 ? n : raw(word)
@@ -8360,6 +8545,7 @@
       }
 
       dictionary(depth) {
+        this.spend?.(4)
         this.at += 2
         const items = []
         for (;;) {
@@ -8378,7 +8564,26 @@
 
       literal() {
         const { b } = this
-        const out = []
+        // Most have nothing in them to undo.
+        let end = this.at + 1
+        while (end < b.length && b[end] !== 41 && b[end] !== 40 && b[end] !== 92) end++
+        if (b[end] === 41) {
+          const text = b.subarray(this.at + 1, end)
+          this.spend?.(text.length >> 3)
+          this.at = end + 1
+          return hexString(hex(text))
+        }
+        let out = new Uint8Array(64)
+        let size = 0
+        const push = (byte) => {
+          if (size === out.length) {
+            this.spend?.(size >> 3)
+            const more = new Uint8Array(size * 2)
+            more.set(out)
+            out = more
+          }
+          out[size++] = byte
+        }
         let depth = 1
         let p = this.at + 1
         for (; p < b.length; p++) {
@@ -8388,21 +8593,23 @@
             if (n >= 48 && n <= 55) {
               let v = n - 48
               for (let k = 0; k < 2 && b[p + 1] >= 48 && b[p + 1] <= 55; k++) v = v * 8 + b[++p] - 48
-              out.push(v & 255)
+              push(v & 255)
             } else if (n === 13) {
               if (b[p + 1] === 10) p++
-            } else if (n !== 10) out.push({ 110: 10, 114: 13, 116: 9, 98: 8, 102: 12 }[n] ?? n)
+            } else if (n !== 10) push(ESCAPES[n] ?? n)
             continue
           }
           if (c === 40) depth++
           else if (c === 41 && --depth === 0) break
-          out.push(c)
+          push(c)
         }
         this.at = p + 1
         if (depth) throw new Error('a string has no end')
-        return hexString(hex(out))
+        return hexString(hex(out.subarray(0, size)))
       }
     }
+
+    const ESCAPES = { 110: 10, 114: 13, 116: 9, 98: 8, 102: 12 }
 
     function ascii(b, from, to) {
       let s = ''
@@ -8421,6 +8628,9 @@
       }
     }
 
+    // What is copied of a page.
+    const PAGE_KEYS = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox', 'Rotate', 'UserUnit', 'Resources', 'Contents', 'Group', 'Annots']
+
     class PdfReader {
       static async open(bytes, name = 'The PDF') {
         const reader = new PdfReader(bytes)
@@ -8438,6 +8648,23 @@
         this.offsets = new Map() // id -> { at } | { stream, index }
         this.objects = new Map()
         this.trailer = Object.create(null)
+        // What the file may still ask for. An honest file stays far below these,
+        // which grow with its size: they are for a small one made to be unpacked
+        // into gigabytes, or whose objects overlap and are read again and again.
+        const { length } = bytes
+        this.left = {
+          read: length * 5 + 2e6,
+          unpacked: Math.max(64e6, length * 20),
+          values: length * 2 + 4e6,
+          objects: length / 10 + 1e6,
+          steps: MAX_STEPS,
+        }
+      }
+
+      // Throws when there is less left of something than this.
+      spend(what, amount) {
+        this.left[what] -= amount
+        if (!(this.left[what] >= 0)) throw damaged()
       }
 
       async start() {
@@ -8491,16 +8718,25 @@
             p.value()
             const kind = p.value()
             if (!(kind instanceof Keyword)) throw new Error('a damaged cross-reference table')
-            if (kind.text === 'n' && offset > 0 && !this.offsets.has(first + i)) this.offsets.set(first + i, { at: offset + this.shift })
+            if (kind.text === 'n' && offset > 0 && !this.offsets.has(first + i)) this.locate(first + i, { at: offset + this.shift })
           }
         }
+      }
+
+      // Notes where an object is.
+      locate(id, entry) {
+        this.spend('objects', 1)
+        this.offsets.set(id, entry)
       }
 
       async readXrefStream(at) {
         const stream = this.objectAt(at)?.value
         if (!(stream instanceof SourceStream)) throw new Error('no cross-reference table')
         const data = await this.decode(stream)
-        const [w1, w2, w3] = stream.dict.W
+        const widths = stream.dict.W
+        if (!Array.isArray(widths) || widths.length < 3 || !widths.every((w) => Number.isInteger(w) && w >= 0 && w <= 8)) throw new Error('a damaged cross-reference table')
+        const [w1, w2, w3] = widths
+        if (!(w1 + w2 + w3)) throw new Error('a damaged cross-reference table')
         const index = stream.dict.Index ?? [0, stream.dict.Size]
         let p = 0
         const field = (width) => {
@@ -8515,8 +8751,8 @@
             const b = field(w3)
             const id = index[k] + i
             if (this.offsets.has(id)) continue
-            if (type === 1) this.offsets.set(id, { at: a + this.shift })
-            else if (type === 2) this.offsets.set(id, { stream: a, index: b })
+            if (type === 1) this.locate(id, { at: a + this.shift })
+            else if (type === 2) this.locate(id, { stream: a, index: b })
           }
         }
         return stream.dict
@@ -8532,12 +8768,13 @@
         for (const m of text.matchAll(/(?<![\d.])(\d{1,10})\s+\d{1,5}\s+obj\b/g)) this.offsets.set(Number(m[1]), { at: m.index })
         for (const m of text.matchAll(/\btrailer\b/g)) {
           try {
-            Object.assign(trailer, new Parser(this.b, m.index + 7).value())
+            Object.assign(trailer, this.read(m.index + 7, (p) => p.value()))
           } catch {
             // Not a trailer after all.
           }
         }
         this.streams = []
+        this.loose = new Map() // what is in them, as far as they were needed
         for (const id of [...this.offsets.keys()]) {
           let value
           try {
@@ -8556,19 +8793,22 @@
 
       // The object written at a position: { id, value }.
       objectAt(at) {
+        return this.read(at, (p) => this.parseObject(p))
+      }
+
+      // Reads from a position. Objects that overlap, in a file made to waste
+      // time, are read again and again.
+      read(at, parse) {
+        if (this.left.read <= 0) throw damaged()
         const p = new Parser(this.b, at)
         try {
-          return this.parseObject(p)
+          return parse(p)
         } finally {
-          // Objects that overlap, in a file made to waste time, are read again
-          // and again.
-          this.work = (this.work ?? 0) + p.at - at
-          if (this.work > this.b.length * 5 + 2e6) this.exhausted = true
+          this.left.read -= p.at - at
         }
       }
 
       parseObject(p) {
-        if (this.exhausted) throw new Error('it is damaged')
         const id = p.value()
         p.value()
         const word = p.value()
@@ -8618,10 +8858,10 @@
       async load(id) {
         const entry = this.offsets.get(id)
         if (!entry && this.streams) {
-          for (const stream of this.streams) {
-            const list = await this.unpack(stream)
-            if (list.has(id)) return list.get(id)
+          while (!this.loose.has(id) && this.streams.length) {
+            for (const [key, value] of await this.unpack(this.streams.shift())) if (!this.loose.has(key)) this.loose.set(key, value)
           }
+          return this.loose.get(id) ?? null
         }
         if (!entry) return null
         if (entry.stream !== undefined) return (await this.unpack(entry.stream)).get(id) ?? null
@@ -8640,15 +8880,22 @@
         const stream = entry?.at === undefined ? null : this.objectAt(entry.at)?.value
         if (!(stream instanceof SourceStream)) return out
         const data = await this.decode(stream)
-        const head = new Parser(data)
+        const spend = (n) => this.spend('values', n)
+        const head = new Parser(data, 0, spend)
         const first = await this.get(stream.dict.First)
         const count = await this.get(stream.dict.N)
+        let read = 0
         for (let i = 0; i < count; i++) {
           const object = head.value()
           const offset = head.value()
           if (!Number.isInteger(object) || !Number.isInteger(offset)) break
-          const value = new Parser(data, first + offset).value()
-          if (!out.has(object)) out.set(object, value === undefined ? null : value)
+          if (out.has(object)) continue
+          const p = new Parser(data, first + offset, spend)
+          const value = p.value()
+          out.set(object, value === undefined ? null : value)
+          // They overlap here too.
+          read += p.at - first - offset
+          if (read > data.length * 5 + 2e6) throw damaged()
         }
         return out
       }
@@ -8658,17 +8905,20 @@
         const parms = [].concat((await this.get(dict.DecodeParms)) ?? [])
         if (!filter.length) return data
         if (filter.length > 1 || filter[0] !== '/FlateDecode') throw new Error(`it is packed with ${filter.join(', ')}, which isn't supported`)
-        const out = await inflate(data, MAX_UNPACKED)
+        const out = await inflate(data, this.left.unpacked)
+        this.spend('unpacked', out.length)
         const p = await this.get(parms[0])
         return p?.Predictor > 9 ? unpredict(out, p.Columns ?? 1, ((p.Colors ?? 1) * (p.BitsPerComponent ?? 8) + 7) >> 3) : out
       }
 
-      // The pages with what they inherit: [{ ref, dict }].
+      // The pages, each with its own entries and those it inherits:
+      // [{ id, dict }].
       async findPages() {
         const pages = []
         const seen = new Set()
         const walk = async (ref, inherited, depth) => {
-          if (depth > MAX_DEPTH || pages.length > 100_000) throw new Error('its page tree is too deep')
+          if (depth > MAX_DEPTH || pages.length > MAX_PAGES) throw new Error('its page tree is too deep')
+          this.spend('steps', 1)
           if (ref instanceof SourceRef) {
             if (seen.has(ref.id)) return
             seen.add(ref.id)
@@ -8679,7 +8929,10 @@
           for (const key of ['Resources', 'MediaBox', 'CropBox', 'Rotate']) if (node[key] !== undefined) own[key] = node[key]
           const kids = await this.get(node.Kids)
           if (Array.isArray(kids)) for (const kid of kids) await walk(kid, own, depth + 1)
-          else pages.push({ id: ref instanceof SourceRef ? ref.id : null, dict: { ...node, ...own } })
+          else {
+            for (const key of PAGE_KEYS) if (node[key] !== undefined) own[key] = node[key]
+            pages.push({ id: ref instanceof SourceRef ? ref.id : null, dict: own })
+          }
         }
         await walk(this.catalog.Pages, {}, 0)
         if (!pages.length) throw new Error('it has no pages')
@@ -8688,21 +8941,29 @@
     }
 
     function unpredict(data, columns, bpp) {
-      const rows = Math.floor(data.length / (columns * bpp + 1))
       const stride = columns * bpp
+      if (!Number.isInteger(stride) || stride < 1 || bpp < 1) throw damaged()
+      const rows = Math.floor(data.length / (stride + 1))
       const out = new Uint8Array(rows * stride)
       for (let y = 0; y < rows; y++) {
-        const filter = data[y * (stride + 1)]
+        const from = y * (stride + 1) + 1
+        const row = y * stride
+        const filter = data[from - 1]
         for (let x = 0; x < stride; x++) {
-          const v = data[y * (stride + 1) + 1 + x]
-          const a = x >= bpp ? out[y * stride + x - bpp] : 0
-          const b = y ? out[(y - 1) * stride + x] : 0
-          const c = y && x >= bpp ? out[(y - 1) * stride + x - bpp] : 0
-          const pa = Math.abs(b - c)
-          const pb = Math.abs(a - c)
-          const pc = Math.abs(a + b - 2 * c)
-          const add = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter] ?? 0
-          out[y * stride + x] = v + add
+          const a = x >= bpp ? out[row + x - bpp] : 0
+          const b = y ? out[row - stride + x] : 0
+          let add = 0
+          if (filter === 1) add = a
+          else if (filter === 2) add = b
+          else if (filter === 3) add = (a + b) >> 1
+          else if (filter === 4) {
+            const c = y && x >= bpp ? out[row - stride + x - bpp] : 0
+            const pa = Math.abs(b - c)
+            const pb = Math.abs(a - c)
+            const pc = Math.abs(a + b - 2 * c)
+            add = pa <= pb && pa <= pc ? a : pb <= pc ? b : c
+          }
+          out[row + x] = data[from + x] + add
         }
       }
       return out
@@ -8718,9 +8979,8 @@
     // Copies pages of an existing PDF into the document being written.
 
     const { PdfRef } = __req("pdf/src/writer/objects.js");
-    const { PdfReader, SourceRef, SourceStream } = __req("pdf/src/reader/PdfReader.js");
+    const { PAGE_KEYS, PdfReader, SourceRef, SourceStream } = __req("pdf/src/reader/PdfReader.js");
 
-    const PAGE_KEYS = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox', 'Rotate', 'UserUnit', 'Resources', 'Contents', 'Group']
     // What isn't copied with an annotation: actions, and ties to the form,
     // structure and page tree of the file it came from.
     const NOT_IN_ANNOTATIONS = ['A', 'AA', 'P', 'Parent', 'Kids', 'Dest', 'PA', 'StructParent', 'OC']
@@ -8744,6 +9004,14 @@
     async function copyPages(writer, bytes, { pages, parent, name = 'The PDF' }) {
       const source = await PdfReader.open(bytes, name)
       const chosen = pageIndexes(pages, source.pages.length, name).map((i) => source.pages[i])
+      try {
+        return await copyChosen(writer, source, chosen, parent)
+      } catch (error) {
+        throw new Error(`${name} can't be read: ${error.message}`)
+      }
+    }
+
+    async function copyChosen(writer, source, chosen, parent) {
       const copied = new Map() // source id -> PdfRef
       const refs = chosen.map((page) => {
         const ref = writer.alloc()
@@ -8752,8 +9020,18 @@
       })
       const pageIds = new Set(source.pages.map((page) => page.id))
       const queue = []
+      // Pages share what they are made of, and a file can make them share it in a
+      // way that has to be written again for each: these bound the result.
+      const { length } = source.b
+      source.left.copied = length * 10 + 5e6
+      source.left.streams = length * 2
+
+      const isContainer = (value) => value !== null && typeof value === 'object' && (Array.isArray(value) || Object.getPrototypeOf(value) === null)
 
       const copy = (value) => {
+        // A string counts for its length too.
+        const text = typeof value === 'string' ? value : value?.hex ?? value?.text
+        source.spend('copied', 1 + (typeof text === 'string' ? text.length >> 3 : 0))
         if (value === null || typeof value !== 'object') return value
         if (value instanceof SourceRef) {
           let ref = copied.get(value.id)
@@ -8768,14 +9046,30 @@
         }
         if (Array.isArray(value)) return value.map(copy)
         if (Object.getPrototypeOf(value) !== null && Object.getPrototypeOf(value) !== Object.prototype) return value
-        const out = {}
-        for (const [key, v] of Object.entries(value)) out[key] = copy(v)
+        const out = Object.create(null)
+        for (const [key, v] of Object.entries(value)) {
+          source.spend('copied', key.length >> 3)
+          out[key] = copy(v)
+        }
         return out
+      }
+
+      // What several pages inherit is written once.
+      const isShort = (value) => Array.isArray(value) && value.length <= 8 && !value.some(isContainer)
+      const users = new Map()
+      for (const page of chosen) {
+        for (const value of Object.values(page.dict)) if (isContainer(value) && !isShort(value)) users.set(value, (users.get(value) ?? 0) + 1)
+      }
+      const shared = new Map()
+      const copyEntry = (value) => {
+        if (!(users.get(value) > 1)) return copy(value)
+        if (!shared.has(value)) shared.set(value, writer.add(copy(value)))
+        return shared.get(value)
       }
 
       for (const [i, page] of chosen.entries()) {
         const dict = { Type: '/Page', Parent: parent }
-        for (const key of PAGE_KEYS) if (page.dict[key] !== undefined) dict[key] = copy(page.dict[key])
+        for (const key of PAGE_KEYS) if (key !== 'Annots' && page.dict[key] !== undefined) dict[key] = copyEntry(page.dict[key])
         dict.MediaBox ??= [0, 0, 612, 792]
         dict.Resources ??= {}
         const annotations = await copyAnnotations(source, page, copied, copy, refs[i], writer)
@@ -8783,10 +9077,18 @@
         writer.set(refs[i], dict)
       }
 
+      const written = new Map() // object -> PdfRef
       while (queue.length) {
         const [from, ref] = queue.pop()
         const value = await source.get(from)
+        // References to references end at the same object.
+        if (written.has(value)) {
+          writer.set(ref, written.get(value))
+          continue
+        }
+        if (value !== null && typeof value === 'object') written.set(value, ref)
         if (value instanceof SourceStream) {
+          source.spend('streams', value.data.length)
           const { Length: _length, ...dict } = value.dict
           writer.setStream(ref, copy(dict), value.data, { filtered: dict.Filter !== undefined })
         } else writer.set(ref, copy(value ?? null))
@@ -8799,6 +9101,7 @@
       const list = await source.get(page.dict.Annots)
       if (!Array.isArray(list)) return out
       for (const item of list) {
+        source.spend('copied', 10)
         const annotation = await source.get(item)
         if (!annotation || typeof annotation !== 'object' || annotation.Subtype === '/Popup') continue
         const dict = Object.create(null)
@@ -8839,12 +9142,14 @@
       const names = await source.get(source.catalog.Names)
       const seen = new Set()
       const walk = async (ref) => {
+        source.spend('steps', 1)
         if (ref instanceof SourceRef) {
           if (seen.has(ref.id)) return
           seen.add(ref.id)
         }
         const node = await source.get(ref)
         const list = (await source.get(node?.Names)) ?? []
+        source.spend('steps', list.length || 0)
         for (let i = 0; i + 1 < list.length; i += 2) out.set((await source.get(list[i]))?.hex, list[i + 1])
         for (const kid of (await source.get(node?.Kids)) ?? []) await walk(kid)
       }
@@ -8857,6 +9162,7 @@
   __defs["charts/src/ticks.js"] = function (__exports) {
     Object.defineProperties(__exports, {
       "niceTicks": { enumerable: true, get: () => niceTicks },
+      "largest": { enumerable: true, get: () => largest },
       "extent": { enumerable: true, get: () => extent },
     })
     // Nice-number tick generation (Heckbert's algorithm).
@@ -8873,6 +9179,8 @@
       return nf * Math.pow(10, exp)
     }
 
+    const MAX_TICKS = 1000
+
     /**
      * Returns evenly spaced "nice" tick values covering [min, max].
      * The first tick is <= min and the last tick is >= max.
@@ -8888,11 +9196,22 @@
       const end = Math.ceil(max / step) * step
       const decimals = Math.min(10, Math.max(0, -Math.floor(Math.log10(step))))
 
+      // Counted, not added up: next to 1e16, v + 0.5 is still v.
+      const steps = Math.round((end - start) / step)
+      if (Number.isNaN(steps)) return []
+      if (steps > MAX_TICKS) return [min, max]
       const ticks = []
-      for (let v = start; v <= end + step / 2; v += step) {
-        ticks.push(Number(v.toFixed(decimals)))
+      for (let i = 0; i <= steps; i++) {
+        const v = Number((start + i * step).toFixed(decimals))
+        if (v !== ticks[ticks.length - 1]) ticks.push(v)
       }
       return ticks
+    }
+
+    /** The largest of `values`, at least `least`: no limit on how many, unlike Math.max(...values). */
+    function largest(values, least = 0) {
+      for (const v of values) if (v > least) least = v
+      return least
     }
 
     /** Returns [min, max] of the finite numbers in `values`, or null if none. */
@@ -9678,7 +9997,7 @@
     })
     const { linearScale } = __req("charts/src/scales.js");
     const { bandScale } = __req("charts/src/band.js");
-    const { extent } = __req("charts/src/ticks.js");
+    const { extent, largest } = __req("charts/src/ticks.js");
     const { DEFAULT_PALETTE } = __req("charts/src/line.js");
 
     const fmt = (n) => Math.round(n * 100) / 100
@@ -9747,7 +10066,7 @@
       const idx = cats.map((_, i) => i)
 
       const labelW = horizontal
-        ? Math.min(140, Math.max(0, ...cats.map((c) => formatCategory(c).length)) * 6.2 + 16)
+        ? Math.min(140, largest(cats.map((c) => formatCategory(c).length)) * 6.2 + 16)
         : 0
       const m = {
         top: 12,
@@ -10310,13 +10629,18 @@
      *
      * options: from / to (default: the 53 weeks ending at the last date),
      *   weekStart 0 (Sunday) | 1 (Monday), cell 11, gap 3, levels 5,
-     *   max (default: the largest value), locale.
+     *   max (default: the largest value), locale. At most 100 years: a `from`
+     *   further back is moved up.
      * Days are calendar dates (YYYY-MM-DD, UTC); times are ignored.
      *
      * Returns { width, height, cells: [{ date, value, level, x, y }],
      *   months: [{ label, x }], days: [{ label, y }], levels, max, total }
      */
+    const { largest } = __req("charts/src/ticks.js");
+
     const DAY = 86400000
+    // A cell per day: "from" in the year 1 would be 700,000 of them.
+    const MAX_DAYS = 36600
 
     const dayKey = (d) => new Date(d).toISOString().slice(0, 10)
     const dayMs = (d) => Date.parse(`${typeof d === 'string' ? d.slice(0, 10) : dayKey(d)}T00:00:00Z`)
@@ -10335,12 +10659,13 @@
       }
 
       const known = [...values.keys()]
-      const end = to != null ? dayMs(to) : known.length ? Math.max(...known) : dayMs(new Date())
+      const end = to != null ? dayMs(to) : known.length ? largest(known, -Infinity) : dayMs(new Date())
       let start = from != null ? dayMs(from) : end - 52 * 7 * DAY
+      if (end - start > MAX_DAYS * DAY) start = end - MAX_DAYS * DAY
       // back up to the first day of that week
       start -= ((new Date(start).getUTCDay() - weekStart + 7) % 7) * DAY
 
-      const top = max ?? Math.max(0, ...values.values())
+      const top = max ?? largest(values.values())
       const levelOf = (v) => (v <= 0 || top <= 0 ? 0 : Math.min(levels - 1, Math.ceil((v / top) * (levels - 1))))
 
       const left = labels ? 28 : 0
@@ -10394,6 +10719,7 @@
       "dataTable": { enumerable: true, get: () => dataTable },
       "SR_ONLY_STYLE": { enumerable: true, get: () => SR_ONLY_STYLE },
     })
+    const { extent } = __req("charts/src/ticks.js");
     const { isDate } = __req("charts/src/time.js");
     // Screen-reader text for charts.
 
@@ -10411,7 +10737,8 @@
           .map((p) => (typeof p === 'number' ? p : p?.value ?? p?.y))
           .filter((v) => typeof v === 'number' && Number.isFinite(v))
         if (!ys.length) return `${s.name}: no values`
-        return `${s.name}: ${formatY(Math.min(...ys))} to ${formatY(Math.max(...ys))}, last ${formatY(ys.at(-1))}`
+        const [min, max] = extent(ys)
+        return `${s.name}: ${formatY(min)} to ${formatY(max)}, last ${formatY(ys.at(-1))}`
       })
       const n = Math.max(...series.map((s) => (s.points ?? s.bars ?? s.data ?? []).length))
       return `${series.length} series over ${n} points. ${parts.join('. ')}.`
@@ -10470,6 +10797,7 @@
     const { scatterChart } = __req("charts/src/scatter.js");
     const { gauge } = __req("charts/src/gauge.js");
     const { calendarHeatmap } = __req("charts/src/heatmap.js");
+    const { largest } = __req("charts/src/ticks.js");
     const { describeSeries } = __req("charts/src/a11y.js");
 
     // ---------------------------------------------------------------------------
@@ -10753,7 +11081,7 @@
 
       // category labels (skip some when they would collide)
       const step = c.categoryScale.step()
-      const longest = Math.max(1, ...c.categoryTicks.map((t) => t.label.length))
+      const longest = largest(c.categoryTicks.map((t) => t.label.length), 1)
       const skip = horizontal ? 1 : Math.max(1, Math.ceil((longest * CHAR_W + 6) / (step || 1)))
       c.categoryTicks.forEach((t, i) => {
         if (i % skip !== 0) return
@@ -10814,7 +11142,7 @@
 
       if (legendMode === 'right' && items.length) {
         const rowH = 24
-        const longest = Math.max(...items.map((i) => String(i.name).length))
+        const longest = largest(items.map((i) => String(i.name).length))
         const lw = Math.min(220, longest * CHAR_W + 16 + 44)
         W = size + 20 + lw
         H = Math.max(size, items.length * rowH)

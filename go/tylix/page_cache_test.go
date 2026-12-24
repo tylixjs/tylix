@@ -2,8 +2,10 @@ package tylix
 
 import (
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPageCacheName(t *testing.T) {
@@ -14,6 +16,41 @@ func TestPageCacheName(t *testing.T) {
 	}
 	if n := len(pageCacheName("/"+strings.Repeat("a", 400), "", "", nil, "")); n >= 200 {
 		t.Fatal(n)
+	}
+}
+
+func TestMadeUpAddressesDoNotFillTheStore(t *testing.T) {
+	now := time.Now()
+	later := now.Add(time.Minute)
+	kept := newKeptPages(10 * (1000 + perKeptPage))
+	added, warnings := 0, 0
+	for i := range 50 {
+		name := "page:/?x=" + strconv.Itoa(i)
+		room, full := kept.hasRoom(name, now)
+		if full {
+			warnings++
+		}
+		if room {
+			kept.add(name, 1000, later)
+			added++
+		}
+	}
+	if added != 10 || warnings != 1 {
+		t.Fatalf("%d added, %d warnings", added, warnings)
+	}
+	// One that is there can be renewed, and expired ones make room.
+	if room, _ := kept.hasRoom("page:/?x=3", now); !room {
+		t.Fatal("a page that is there")
+	}
+	kept.add("page:/?x=3", 1000, later)
+	if kept.size != 10*(1000+perKeptPage) {
+		t.Fatal(kept.size)
+	}
+	if room, _ := kept.hasRoom("page:/new", now.Add(2*time.Second)); room {
+		t.Fatal("full")
+	}
+	if room, _ := kept.hasRoom("page:/new", later.Add(time.Second)); !room || kept.size != 0 {
+		t.Fatal("expired pages stay", kept.size)
 	}
 }
 

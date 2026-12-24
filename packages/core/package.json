@@ -41,6 +41,7 @@
     "!**/*.test.js",
     "!**/*.test.mjs",
     "README.md",
+    "SECURITY.md",
     "LICENSE"
   ],
   "publishConfig": {
