@@ -124,15 +124,43 @@ if (problems.length) {
 // create-tylix X.Y.Z gives a new Rust app the crates at the tag vX.Y.Z, so
 // the tag has to be on GitHub before the packages are on npm.
 const TAG = `v${VERSION}`
-const tagged = (() => {
+const git = (args) =>
+  execSync(`git ${args}`, { stdio: 'pipe', timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }).toString().trim()
+
+// true or false, or null when GitHub can't be reached. HTTPS is asked first:
+// on a network where SSH to GitHub is slow or blocked, it still answers.
+function tagOnOrigin() {
+  let remotes = ['origin']
   try {
-    return execSync(`git ls-remote --tags origin refs/tags/${TAG}`, { stdio: 'pipe' }).toString().trim() !== ''
+    const repo = /^(?:git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+)$/.exec(git('remote get-url origin'))?.[1]
+    if (repo) remotes = [`https://github.com/${repo}`, 'origin']
+  } catch {
+    // no origin: the check below says so
+  }
+  for (const remote of remotes) {
+    try {
+      return git(`ls-remote --tags ${remote} refs/tags/${TAG}`) !== ''
+    } catch {
+      // the next one may answer
+    }
+  }
+  return null
+}
+
+function hasLocalTag() {
+  try {
+    return git(`tag --list ${TAG}`) !== ''
   } catch {
     return false
   }
-})()
+}
+
+const tagged = tagOnOrigin()
 if (!tagged) {
-  const message = `The tag ${TAG} is not on origin: apps made with --backend rust depend on it.\n  git tag ${TAG} && git push origin ${TAG}`
+  const message =
+    tagged === null
+      ? `Couldn't reach GitHub to check that the tag ${TAG} is there. Check your connection and run this again.`
+      : `The tag ${TAG} is not on origin: apps made with --backend rust depend on it.\n  ${hasLocalTag() ? '' : `git tag ${TAG} && `}git push origin ${TAG}`
   if (MODE === 'publish') {
     console.error(message)
     process.exit(1)

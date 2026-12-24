@@ -107,6 +107,8 @@ const GLOBALS_DTS_SOURCE = `interface ApiOptions {
   // Abort after this many milliseconds. 0 or omitted means no timeout.
   timeout?: number
   signal?: AbortSignal
+  // false: a 401 is the answer, without renewing the session first.
+  refresh?: boolean
 }
 
 interface TylixApiResult<T = any> {

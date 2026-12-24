@@ -52,7 +52,9 @@ func openMySQL(s Settings) (*DB, error) {
 	if err != nil {
 		return nil, newError("%v", err)
 	}
-	var session []string
+	// Times are UTC, also the ones the server fills in: CURRENT_TIMESTAMP,
+	// NOW(), and TIMESTAMP columns, which it converts to the session's zone.
+	session := []string{"SET time_zone = '+00:00'"}
 	if ms := s.QueryTimeout.Milliseconds(); ms > 0 {
 		if s.Dialect == MariaDB {
 			session = append(session, "SET SESSION max_statement_time = "+strconv.FormatFloat(float64(ms)/1000, 'f', -1, 64))
@@ -64,10 +66,7 @@ func openMySQL(s Settings) (*DB, error) {
 	if s.ReadOnly {
 		session = append(session, "SET SESSION TRANSACTION READ ONLY")
 	}
-	if len(session) > 0 {
-		connector = sessionConnector{connector, session}
-	}
-	pool := sql.OpenDB(connector)
+	pool := sql.OpenDB(sessionConnector{connector, session})
 	size := 10
 	if s.PoolMax > 0 {
 		size = s.PoolMax

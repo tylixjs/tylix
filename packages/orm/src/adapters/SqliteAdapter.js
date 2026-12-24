@@ -34,6 +34,14 @@ const NO_NAMES = Object.freeze({})
 
 const isMemory = (filename) => filename === ':memory:' || filename === '' || String(filename).startsWith('file::memory:')
 
+// SQLite has no booleans or dates, and node:sqlite refuses to guess. They are
+// stored as the other backends and the schema's defaults store them.
+export function toSqliteValue(value) {
+  if (typeof value === 'boolean') return value ? 1 : 0
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString()
+  return value
+}
+
 export class SqliteAdapter extends DatabaseAdapter {
   // RETURNING * (SQLite 3.35+ (Node's is newer)).
   get supportsReturning() {
@@ -172,7 +180,7 @@ export class SqliteAdapter extends DatabaseAdapter {
     const timed = hasQueryListeners()
     const start = timed ? performance.now() : 0
     try {
-      const result = this.statement(sql)[method](NO_NAMES, ...params)
+      const result = this.statement(sql)[method](NO_NAMES, ...params.map(toSqliteValue))
       if (timed) emitQuery({ driver: 'sqlite', sql, durationMs: performance.now() - start })
       return result
     } catch (err) {

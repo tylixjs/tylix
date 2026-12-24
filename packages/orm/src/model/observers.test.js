@@ -6,6 +6,7 @@ import path from 'node:path'
 import { SqliteAdapter } from '../adapters/SqliteAdapter.js'
 import { ConnectionManager } from './ConnectionManager.js'
 import { Model } from './Model.js'
+import { onQuery } from '../instrumentation.js'
 import { Searchable, use } from './traits.js'
 
 let tmpDir
@@ -159,6 +160,12 @@ test('Searchable adds search() over several columns', async () => {
   const found = await Post.search('tylix')
   assert.deepEqual(found.map((p) => p.title).sort(), ['Other', 'Tylix tips'])
   assert.equal((await Post.search('tylix', { limit: 1 })).length, 1)
+  // The database stops at the limit too: it isn't sent every match.
+  const statements = []
+  const stop = onQuery((event) => statements.push(event.sql))
+  await Post.search('tylix', { limit: 2 })
+  stop()
+  assert.ok(statements.length > 0 && statements.every((sql) => /LIMIT/i.test(sql)), statements.join('\n'))
   assert.deepEqual(await Post.search('   '), [])
   assert.equal(Post.name, 'Post', 'the model keeps its own name')
 })

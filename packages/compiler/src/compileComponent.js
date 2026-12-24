@@ -116,7 +116,7 @@ export function compileComponent(
   )(reactive, useApi, computedOf, nextTick, watchOf, injectOf, formWith, loadOf, loadsReady, loadsWatch, persistOf, persistWatch, crossfade, ...htmlHelpers.map(([, helper]) => helper))
 
   const templateNodes = parseTemplate(template, language)
-  const { code, rootVar } = generateTemplate(templateNodes)
+  const { code, rootVar } = generateTemplate(templateNodes, { actions: (pageNode.actions ?? []).map((a) => a.name) })
 
   return {
     ComponentClass,

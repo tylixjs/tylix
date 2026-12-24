@@ -953,7 +953,7 @@ export class AuthController {
 
     // The user a provider profile belongs to: the linked account, else the
     // account with the same (provider-verified) email, else a new one.
-    async userForOAuthProfile(profile: OAuthProfile): Promise<{ user?: { id: number; email: string }; error?: string }> {
+    async userForOAuthProfile(profile: OAuthProfile): Promise<{ user?: { id: number; email: string; password: string }; error?: string }> {
         const linked = await OAuthAccount.findFor(profile.provider, profile.id);
         if (linked) {
             const user = await User.find(linked.user_id);

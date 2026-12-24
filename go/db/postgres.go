@@ -83,6 +83,8 @@ func openPostgres(s Settings) (*DB, error) {
 		cfg.ConnConfig.ConnectTimeout = replicaConnectTimeout
 	}
 	cfg.MaxConnIdleTime = 5 * time.Minute
+	// Times are UTC, also the ones the server fills in (CURRENT_TIMESTAMP).
+	cfg.ConnConfig.RuntimeParams["timezone"] = "UTC"
 	var session []string
 	if s.Dialect == Cockroach {
 		session = append(session, cockroachSession...)

@@ -2,6 +2,68 @@
 
 All Tylix packages share one version number and are released together.
 
+## 3.3.2
+
+Bug fixes, and one security fix in the starters. Upgrade all packages, crates
+and modules together.
+
+### Upgrading
+- **On a server that isn't in UTC, times from MySQL, MariaDB, PostgreSQL and
+  CockroachDB now come out right, and other values may look different.** Tylix
+  always wrote times in UTC, but read them back in the server's time zone.
+  Models, sessions, tokens and `NOW()` need nothing. Two cases to check:
+  - Rows your app wrote with a `Date` as the parameter of its own SQL were
+    saved in local time. They will read shifted by the server's offset.
+  - A `DATE` column is midnight UTC, no longer midnight local time. Format it
+    with `timeZone: 'UTC'`.
+- **`useApi` in `.tyx` pages answers a 401 by renewing the session and sending
+  the request again**, as `@tylix/client` does. For a request whose 401 means
+  something else, pass `refresh: false`.
+- **An existing app keeps its own login page and router**, so fix `?next=`
+  there by hand (see Security).
+
+### Security
+- **The starters' login page could send someone to another site after they
+  logged in.** `?next=` was checked, but a path with a tab in it
+  (`/login?next=/%09/example.com`) got past, because browsers leave tabs out of
+  a URL. `nextPath()` in `@tylix/angular` is fixed by the upgrade. In a React,
+  Vue or Svelte app, change `nextPath()` in `router.js` or `router.ts`, and in
+  a `.tyx` app the check in the login page: remove tabs and line ends first, with
+  `next.replace(/[\t\r\n]/g, '')`.
+
+### Fixed
+- **`.tyx` components: `sanitizeHtml()` and `trusted()` were missing.** The
+  place stayed empty, with an error in the console. They worked in pages and
+  layouts.
+- **`.tyx` pages: people were signed out after 15 minutes**, when the access
+  token ran out, although the session lasts 30 days. `useApi` now renews it.
+  The starter's login page also goes on to the page that was asked for; it
+  always went to the dashboard.
+- **`{{#if user}}{{ user.name }}{{/if}}` logged an error when `user` became
+  `null`.** What is inside a block ran once more before the block removed it.
+  In development that opened the error overlay.
+- **An action given to a component by name lost its page**, unless the prop's
+  name started with `on`: with `<Editor save="{{ save }}" />`, `this` in `save`
+  was the editor. The same went for a choice between actions, such as
+  `onSave="{{ editing ? update : create }}"`.
+- **A prop such as `onSave` or `onSale` that was `null` or a boolean stopped
+  the whole page.** It can hold any value now, and follows it when it changes.
+- **MySQL, MariaDB, PostgreSQL and CockroachDB: times were hours off on a
+  server that isn't in UTC.** East of UTC a password reset link had expired
+  as soon as it was sent; west of it the link worked hours too long. Sessions and
+  permissions with an end date were affected too. On Go, `CURRENT_TIMESTAMP`
+  is now in UTC as well. Rust was right already.
+- **SQLite: a boolean or a `Date` as a value was refused**, so
+  `Post.create({ published: true })` failed in a new app.
+- **`Model.search()` read every matching row** before it applied its limit.
+- **`tylix make:auth` in a TypeScript app wrote a controller that didn't pass
+  the type check.**
+- **`tylix routes:types` never ended**, so `routes:types --check` held up a CI
+  job until its time limit.
+- **Links in account emails had no address** when `APP_URL` was there but empty.
+- **The `.tyx` starter's login page said "Invalid email or password" to someone
+  who still had to verify their email address.**
+
 ## 3.3.1
 
 Security fixes. Upgrade all packages, crates and modules together.

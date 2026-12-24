@@ -74,6 +74,9 @@ test('access rules', () => {
   assert.equal(decideAccess(undefined, 'guest', '/'), null)
   assert.equal(nextPath('https://evil.com'), '/dashboard')
   assert.equal(nextPath('/\\evil.com'), '/dashboard')
+  // Browsers leave the tab out: this is "//evil.com" to them.
+  assert.equal(nextPath('/\t/evil.com'), '/dashboard')
+  assert.equal(nextPath('\n//evil.com'), '/dashboard')
   assert.equal(canRefreshAfter401('/api/posts?x=1'), true)
   assert.equal(canRefreshAfter401('/api/login'), false)
   assert.equal(canRefreshAfter401('http://localhost/api/auth/refresh'), false)

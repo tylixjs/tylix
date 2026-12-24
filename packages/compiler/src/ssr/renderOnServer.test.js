@@ -1543,3 +1543,63 @@ test("a title with $' or $& in it is written as it is", async () => {
     assert.equal(new JSDOM(out.html).window.document.title, "A $' $& $` $$ B")
   }
 })
+
+// Shared components are in the app file, not in the page's script.
+test('{{@html}} with sanitizeHtml() and trusted() in a shared component, on the server and in the browser', async () => {
+  const Article = `
+component Article
+
+props
+  body: string
+
+computed
+  short() {
+    return sanitizeHtml(this.body).slice(0, 8)
+  }
+
+template
+  <article>{{@html sanitizeHtml(body)}}<aside>{{@html trusted("<i>own</i>")}}</aside><small>{{ short }}</small></article>
+`
+  const source = `
+page Home
+
+state
+  body: "<b onclick='x()'>clean</b>"
+
+template
+  <main><button onclick="{{ body = '<b onclick=1>new</b>' }}">change</button><Article body="{{ body }}" /></main>
+`
+  const components = { Article }
+  const options = { stylesheets: [], capabilitiesDir: missing, headFile: missing, shellFile: missing, loadingFile: missing }
+  const shared = await renderSharedAssets({ components, capabilitiesDir: missing })
+  const { html, page } = await renderPageDocumentParts(source, components, { ...options, assets: shared })
+  const assets = { ...shared, page }
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset: assetReader(assets) })
+  assert.equal(out.rendered, true, String(out.error))
+  const server = new JSDOM(out.html).window.document
+  const { w, logs } = await open(out.html, assets)
+  const shows = (doc, text) => {
+    assert.equal(doc.querySelector('article b')?.outerHTML, `<b>${text}</b>`)
+    assert.equal(doc.querySelector('article aside i')?.outerHTML, '<i>own</i>')
+    assert.equal(doc.querySelector('article small').textContent, `<b>${text}</b>`.slice(0, 8))
+  }
+  shows(server, 'clean')
+  shows(w.document, 'clean')
+  w.document.querySelector('button').click()
+  await until(() => w.document.querySelector('article b')?.textContent === 'new')
+  shows(w.document, 'new')
+  assert.deepEqual(logs, [])
+  // Apps that don't use them don't pay for them.
+  assert.doesNotMatch((await renderSharedAssets({ components: { Card }, capabilitiesDir: missing })).app.code, /__tylixHtml = /)
+})
+
+test("an app/useApi helper called trusted() is the one a shared component calls", async () => {
+  const Note = 'component Note\n\ntemplate\n  <p id="note">{{@html trusted("a")}}</p>\n'
+  const shared = await renderSharedAssets({ components: { Note }, capabilitiesDir: missing, apiHelpers: 'function trusted(html) { return "<u>" + html + "</u>" }' })
+  const { html, page } = await renderPageDocumentParts('page Home\n\ntemplate\n  <main><Note /></main>\n', { Note }, { stylesheets: [], capabilitiesDir: missing, headFile: missing, shellFile: missing, loadingFile: missing, assets: shared })
+  const assets = { ...shared, page }
+  const out = await renderPageOnServer({ html, url: '/', load: apiLoader(), readAsset: assetReader(assets) })
+  const { w, logs } = await open(out.html, assets)
+  assert.equal(w.document.querySelector('#note u')?.textContent, 'a')
+  assert.deepEqual(logs, [])
+})

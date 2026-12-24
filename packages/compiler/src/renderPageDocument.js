@@ -95,8 +95,9 @@ const SEARCH_SOURCE = (() => {
   return `var __tylixSearch = typeof __tylixSearch !== "undefined" ? __tylixSearch : (function () {\n${body}\nreturn { normalizeSearchRules: normalizeSearchRules, parseSearch: parseSearch, serializeSearch: serializeSearch };\n})();`
 })()
 
-// sanitizeHtml() and trusted(), for pages that call them: in the page's own
-// script too. An app/useApi helper of the same name is the one that counts.
+// sanitizeHtml() and trusted(), for pages that call them (in the page's own
+// script too) and shared components that do (in the app file). An app/useApi
+// helper of the same name is the one that counts.
 const HTML_SOURCE = (() => {
   const source = fs.readFileSync(fileURLToPath(import.meta.resolve('@tylix/shared/html')), 'utf-8')
   const body = source.replace(/^\s*\/\/.*\n/gm, '').replace(/^export\s+/gm, '')
@@ -105,6 +106,7 @@ if (typeof sanitizeHtml === "undefined") window.sanitizeHtml = __tylixHtml.sanit
 if (typeof trusted === "undefined") window.trusted = __tylixHtml.trusted;`
 })()
 const USES_HTML = /\b(?:sanitizeHtml|trusted)\s*\(/
+const htmlSource = (...code) => (code.some((c) => USES_HTML.test(c)) ? `\n${HTML_SOURCE}` : '')
 
 // Mounting and swapping pages (runtime/page.js), without its comment
 // lines, as routes.js: every page loads it (the router's size budget).
@@ -165,7 +167,8 @@ function __tylixExpose(instance, cls, meta) {
   if (typeof __tylixHref !== "undefined" && !("href" in instance)) {
     instance.href = __tylixHref;
   }
-  // sanitizeHtml() and trusted(), in the script of a page that calls them.
+  // sanitizeHtml() and trusted(), in the script of a page or the app file
+  // of a component that calls them.
   if (typeof __tylixHtml !== "undefined") {
     if (!("sanitizeHtml" in instance)) instance.sanitizeHtml = sanitizeHtml;
     if (!("trusted" in instance)) instance.trusted = trusted;
@@ -537,11 +540,14 @@ function compileNativeComponent(source, { script, template, style, styleMode }, 
       pageNode.helpers,
     )
     const scoped = applyStyleMode(parseTemplate(template, language), style ?? '', styleMode, source)
-    const { code, rootVar } = generateTemplate(scoped.nodes)
+    const { code, rootVar } = generateTemplate(scoped.nodes, { actions: actionNamesOf(pageNode) })
 
     return { classSource, code, rootVar, className: fallbackClassName, style: scoped.style }
   }
 }
+
+// An action given to a component by name keeps its `this` (generateTemplate).
+const actionNamesOf = (pageNode) => (pageNode.actions ?? []).map((a) => a.name)
 
 function compileLegacyComponent(source, fallbackClassName, language) {
   const { script, template } = parseComponent(source)
@@ -558,7 +564,7 @@ function compileLegacyComponent(source, fallbackClassName, language) {
     pageNode.helpers,
   )
   const templateNodes = parseTemplate(template, language)
-  const { code, rootVar } = generateTemplate(templateNodes)
+  const { code, rootVar } = generateTemplate(templateNodes, { actions: actionNamesOf(pageNode) })
 
   return { classSource, code, rootVar, className: fallbackClassName }
 }
@@ -793,7 +799,7 @@ async function renderDocument(
     styleMode,
     source,
   )
-  const { code, rootVar } = withSourceMarkers(sourceMarkers ? pageName : null, markerLines, () => generateTemplate(templateNodes))
+  const { code, rootVar } = withSourceMarkers(sourceMarkers ? pageName : null, markerLines, () => generateTemplate(templateNodes, { actions: actionNamesOf(pageNode) }))
 
   // A title with {{ }} parts and the `head` section (codegen/generateHead.js).
   const dynamicTitle = isDynamicTitle(pageNode.title)
@@ -943,7 +949,7 @@ ${compiled.code}
   const requiredLoads = (pageNode.load ?? []).some((l) => l.required)
   const pageBefore = `${requiredLoads ? HOLD_HEAD : ''}
 ${loadingClassSource || !loadingBar ? 'window.__TYLIX_CUSTOM_LOADING__ = true;' : ''}
-${(pageNode.search ?? []).length ? SEARCH_SOURCE : ''}${[code, classSource, childClassSources, layoutClassSource, loadingClassSource, childRegistrations, layoutDef, loadingDef].some((s) => USES_HTML.test(s)) ? `\n${HTML_SOURCE}` : ''}
+${(pageNode.search ?? []).length ? SEARCH_SOURCE : ''}${htmlSource(code, classSource, childClassSources, layoutClassSource, loadingClassSource, childRegistrations, layoutDef, loadingDef)}
 (function () {
 ${classSource}
 
@@ -1228,7 +1234,7 @@ ${routesSetup(routes)}
 ${capabilityDefinitions}
 
 ${apiHelpers}
-
+${htmlSource(capabilityDefinitions, ...compiled.map((c) => c.classSource), registrations)}
 ${compiled.map((c) => c.classSource).join('\n\n')}
 
 function __tylixSharedComponents(components) {

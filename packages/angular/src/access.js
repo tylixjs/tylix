@@ -4,9 +4,9 @@
 // Where to go after logging in: the ?next= path, if it stays on this site,
 // else the dashboard. "//evil.com" or "https://evil.com" would leave it.
 export function nextPath(next) {
-  if (typeof next === 'string' && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\')) {
-    return next
-  }
+  // Browsers leave tabs and line ends out of a URL: "/\t/x" is "//x" to them.
+  const path = typeof next === 'string' ? next.replace(/[\t\r\n]/g, '') : ''
+  if (path.startsWith('/') && !path.startsWith('//') && !path.startsWith('/\\')) return path
   return '/dashboard'
 }
 

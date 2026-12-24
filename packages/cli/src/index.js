@@ -205,13 +205,8 @@ async function main() {
     process.exit(0)
   }
 
-  if (command === 'routes:types') {
-    await routesTypes({ check: rest.includes('--check') })
-    return
-  }
-
   // The route table: pages and API routes (contract/router/manifest.md).
-  const routeCommands = { routes: routesList, 'routes:check': routesCheck, 'routes:explain': routesExplain, 'routes:graph': routesGraph, 'routes:export': routesExport, 'api:docs': apiDocs, 'router:compat': routerCompat, upgrade: routerUpgrade }
+  const routeCommands = { routes: routesList, 'routes:check': routesCheck, 'routes:explain': routesExplain, 'routes:graph': routesGraph, 'routes:export': routesExport, 'routes:types': (args) => routesTypes({ check: args.includes('--check') }), 'api:docs': apiDocs, 'router:compat': routerCompat, upgrade: routerUpgrade }
   if (Object.hasOwn(routeCommands, command)) {
     try {
       await routeCommands[command](rest)

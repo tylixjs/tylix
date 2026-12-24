@@ -54,12 +54,20 @@ export class MysqlAdapter extends DatabaseAdapter {
     const { default: mysql } = await import('mysql2/promise')
     this.connection = mysql.createPool({
       ...(await mysqlConnectionOptions(this.config)),
+      // DATETIME holds no time zone. Tylix writes UTC, so it is read as UTC:
+      // mysql2 would take it for this machine's local time.
+      timezone: 'Z',
       waitForConnections: true,
       connectionLimit: this.poolMax,
       ...(this.connectTimeoutMs ? { connectTimeout: this.connectTimeoutMs } : {}),
       queueLimit: 0,
       enableKeepAlive: true,
       keepAliveInitialDelay: 10000,
+    })
+    // The same for what the server fills in: CURRENT_TIMESTAMP, NOW(), and
+    // TIMESTAMP columns, which it converts to the session's time zone.
+    this.connection.on('connection', (conn) => {
+      conn.query("SET time_zone = '+00:00'", () => {})
     })
     if (this.queryTimeoutMs > 0) {
       const limit = this.queryTimeoutLimit(Number(this.queryTimeoutMs))

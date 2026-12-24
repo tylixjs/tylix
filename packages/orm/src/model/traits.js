@@ -50,7 +50,7 @@ export function Searchable(options = {}) {
         const pattern = `%${text}%`
         const found = new Map()
         for (const field of fields) {
-          for (const row of await this.where(field, 'LIKE', pattern).get()) {
+          for (const row of await this.where(field, 'LIKE', pattern).limit(limit).get()) {
             if (!found.has(row.id)) found.set(row.id, row)
             if (found.size >= limit) return [...found.values()]
           }

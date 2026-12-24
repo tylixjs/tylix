@@ -46,8 +46,12 @@ action
 
   messageFor(result) {
     switch result.status {
-      case 401, 403 {
+      case 401 {
         return "Invalid email or password."
+      }
+      // The password was right, but the email address isn't verified yet.
+      case 403 {
+        return result.error ?? "Please verify your email before logging in."
       }
       case 422 {
         const errors = result.data?.errors
@@ -128,18 +132,20 @@ action
 
 onMount
   {
-    if Auth.user {
-      window.location.href = "/dashboard"
-    }
-    // A link or a provider that did the first step comes here with
-    // ?two_factor=1 and where to go next (a path on this site only).
+    // ?next= is where to go afterwards: a path on this site only. Browsers
+    // leave tabs and line ends out of a URL, so "/<tab>/x" is "//x" to them.
     const query = new URLSearchParams(window.location.search)
+    const next = (query.get("next") ?? "").replace(/[\t\r\n]/g, "")
+    if /^\/(?![/\\])/.test(next) {
+      this.next = next
+    }
+    if Auth.user {
+      window.location.href = this.next
+      return null
+    }
+    // A link or a provider did the first step.
     if query.has("two_factor") {
       this.needsCode = true
-      const next = query.get("next") ?? ""
-      if /^\/(?![/\\])/.test(next) {
-        this.next = next
-      }
     }
   }
 
@@ -189,7 +195,7 @@ template
           </button>
           <button type="button" onclick="{{ usePassword() }}" class="text-sm tx-link block mx-auto mt-6">Log in another way</button>
 {{#else}}
-          <OAuthButtons returnTo="{{ '/dashboard' }}" />
+          <OAuthButtons returnTo="{{ next }}" />
 
           <label for="email" class="tx-label">Email</label>
           <input
@@ -239,7 +245,7 @@ template
             {{ submitting ? 'Logging in…' : 'Log in' }}
           </button>
 
-          <PasskeyButton returnTo="{{ '/dashboard' }}" remember="{{ remember }}" />
+          <PasskeyButton returnTo="{{ next }}" remember="{{ remember }}" />
 
           <p class="text-sm text-muted text-center mt-6">
             Need an account? <a href="/register" class="tx-link">Sign up</a>

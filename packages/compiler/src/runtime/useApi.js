@@ -7,6 +7,8 @@ export async function useApi(url, options = {}) {
     // Abort after this many milliseconds. 0 means no timeout.
     timeout = 0,
     signal,
+    // false: a 401 is the answer, without trying to renew the session.
+    refresh = true,
   } = options
 
   const finalHeaders = { ...headers }
@@ -80,6 +82,12 @@ export async function useApi(url, options = {}) {
       showMaintenance(url)
     }
 
+    // The access token lives 15 minutes, the session 30 days: renew it
+    // once and send the request again.
+    if (response.status === 401 && refresh !== false && (await renewSession())) {
+      return await useApi(url, { ...options, refresh: false })
+    }
+
     if (!response.ok) {
       // Only present when the server runs with APP_DEBUG=true.
       const debug =
@@ -110,6 +118,45 @@ export async function useApi(url, options = {}) {
   } finally {
     if (timer) clearTimeout(timer)
     if (track) __tylixRequestEnd()
+  }
+
+  // POST /api/auth/refresh (the auth routes of `tylix make:auth`): true when
+  // the session was renewed. Requests that get a 401 at the same time share
+  // one renewal. Not for another site's 401, for the auth routes' own (wrong
+  // password, signed out), or for a stream, which can't be sent twice.
+  async function renewSession() {
+    if (typeof window === 'undefined' || !window.location) return false
+    if (typeof __tylixServer !== 'undefined' && __tylixServer) return false
+    if (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) return false
+    if (signal && signal.aborted) return false
+    let target
+    try {
+      target = new URL(url, window.location.href)
+    } catch {
+      return false
+    }
+    if (target.origin !== window.location.origin) return false
+    if (/^\/api\/(login|register|auth\/refresh|auth\/logout)$/.test(target.pathname)) return false
+    // On window: every bundle of a page has its own copy of this file.
+    const shared = (window.__tylixSession ||= { renewing: null, none: false })
+    // This app has no such route (404): don't ask again.
+    if (shared.none) return false
+    shared.renewing ||= fetch('/api/auth/refresh', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    })
+      // The answer is read to its end: until then the browser counts the
+      // request as open.
+      .then((res) => {
+        if (res.status === 404) shared.none = true
+        return res.text().then(() => res.ok)
+      })
+      .catch(() => false)
+      .finally(() => {
+        shared.renewing = null
+      })
+    return shared.renewing
   }
 
   // "tylix off" while this tab was open: the API answers 503 with

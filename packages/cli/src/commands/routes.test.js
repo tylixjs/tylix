@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { apiRouteEntries, apiRouteProblems, pageRouteTable } from '../server/pageRoutes.js'
 import { collectRoutes, compareRoutes, explainRoute, fits, routeGraph, routeManifest, routeRows, sampleUrls } from './routes.js'
@@ -389,6 +390,31 @@ test('router.rules: a public cache over a guarded page is an error, at its local
     const found = result.problems.filter((p) => p.code === 'cache-public-guarded')
     assert.equal(found.length, 1)
     assert.match(found[0].message, /router\.rules\[0\].*\/fr\/admin/)
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('routes:types ends when it is done, whatever the app keeps running', async () => {
+  const dir = await project({
+    'app/pages/Home.tyx': page('Home'),
+    'app/routes/web.js': 'setInterval(() => {}, 1000)\nexport const publicRoutes = (router) => router.get("/api/ping", (req, res) => res.json({ ok: true }))\n',
+    '.env': 'DATABASE_DRIVER=sqlite\nDATABASE_FILE=./database.sqlite\n',
+  })
+  const run = (...args) =>
+    new Promise((resolve) => {
+      execFile(process.execPath, [path.join(ROOT, 'packages/cli/src/index.js'), 'routes:types', ...args], { cwd: dir, timeout: 30_000 }, (error, stdout, stderr) => {
+        resolve({ code: error ? (error.killed ? 'never ended' : error.code) : 0, output: stdout + stderr })
+      })
+    })
+  try {
+    const written = await run()
+    assert.equal(written.code, 0, written.output)
+    assert.match(written.output, /Route types/)
+    assert.match(await fs.readFile(path.join(dir, 'app/types/api.d.ts'), 'utf8'), /\/api\/ping/)
+    assert.equal((await run('--check')).code, 0)
+    await fs.appendFile(path.join(dir, 'app/types/api.d.ts'), '// changed\n')
+    assert.equal((await run('--check')).code, 1)
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }

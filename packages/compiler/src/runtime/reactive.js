@@ -2285,6 +2285,8 @@ function fixPosition(el) {
 export function ifBlock(fx, start, end, choose, render) {
   const holder = { i: undefined }
   let first = true
+  let build = null
+  let building = false
   fx(() => {
     const i = choose()
     if (first) {
@@ -2292,7 +2294,11 @@ export function ifBlock(fx, start, end, choose, render) {
       holder.i = i
     } else if (!Object.is(i, holder.i)) {
       holder.i = i
-      trigger(holder, 'i', 'set')
+      // Now, not queued: the effects inside the branch that is going may be
+      // later in this same update, and would read what just became null.
+      // (Queued when it is this block's own content that changed it.)
+      if (build && !building) build()
+      else trigger(holder, 'i', 'set')
     }
   })
   // The transitions of the branch on screen, and the nodes of branches
@@ -2300,8 +2306,9 @@ export function ifBlock(fx, start, end, choose, render) {
   let shown = null
   const leaving = new Set()
   let built = false
-  effect(() => {
+  build = effect(() => {
     track(holder, 'i')
+    building = true
     if (shown && shown.length && built) {
       const nodes = nodesBetween(start, end).filter((n) => !leaving.has(n))
       for (const n of nodes) leaving.add(n)
@@ -2323,6 +2330,7 @@ export function ifBlock(fx, start, end, choose, render) {
       ;[frag, list] = withTransitions(() => render(holder.i))
     } finally {
       self.noTrack = false
+      building = false
     }
     if (frag && end.parentNode) end.parentNode.insertBefore(frag, end)
     if (built && list.length) playIntros(list)

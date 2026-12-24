@@ -76,6 +76,8 @@ declare function useApi(
     // Abort after this many milliseconds. 0 or omitted means no timeout.
     timeout?: number
     signal?: AbortSignal
+    // false: a 401 is the answer, without renewing the session first.
+    refresh?: boolean
   },
 ): Promise<TylixApiResult>
 // getApi/postApi/putApi/deleteApi share useApi's response shape --
@@ -107,6 +109,7 @@ interface ApiOptions {
   credentials?: RequestCredentials
   timeout?: number
   signal?: AbortSignal
+  refresh?: boolean
 }
 
 declare function useChannel(name: string): TylixChannel

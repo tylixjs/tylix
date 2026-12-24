@@ -1,8 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import jsdom from 'jsdom'
+import { compileComponent } from '../compileComponent.js'
 import {
   reactive,
   effect,
+  ifBlock,
   batch,
   memo,
   computedOf,
@@ -246,4 +249,63 @@ test('a cleanup onMount returns after the component is gone runs at once', () =>
     ran = true
   })
   assert.equal(ran, true)
+})
+
+test('an {{#if}} block that goes away does so before what is inside it runs again', () => {
+  const { window } = new jsdom.JSDOM('<body></body>')
+  const before = globalThis.document
+  globalThis.document = window.document
+  const problems = []
+  const { error } = console
+  console.error = (...parts) => problems.push(parts.map(String).join(' '))
+  try {
+    const page = compileComponent(`<script>
+state
+  user: { name: "Ada", team: { name: "Core" } }
+  open: true
+
+computed
+  shown() {
+    return this.user
+  }
+
+action
+  set(user) {
+    this.user = user
+  }
+</script>
+<template><div>{{#if user}}<a href="{{ \`/\${user.name}\` }}">{{ user.name }}</a>{{#if open and shown.team}}<b>{{ shown.team.name }}</b>{{/if}}{{#else}}nobody{{/if}}</div></template>`)
+    const { node, instance } = page.mount(window.document)
+    const text = () => node.textContent
+    assert.equal(text(), 'AdaCore')
+    instance.set({ name: 'Bo', team: null })
+    assert.equal(text(), 'Bo')
+    instance.set(null)
+    assert.equal(text(), 'nobody')
+    instance.set({ name: 'Cy', team: { name: 'Docs' } })
+    assert.equal(text(), 'CyDocs')
+    instance.open = false
+    instance.set({ name: 'Di', team: null })
+    instance.open = true
+    assert.equal(text(), 'Di')
+    assert.deepEqual(problems, [])
+  } finally {
+    console.error = error
+    globalThis.document = before
+  }
+})
+
+test('content that changes its own {{#if}} while it is being built', () => {
+  const { window } = new jsdom.JSDOM('<body><!--a--><!--b--></body>')
+  const [start, end] = window.document.body.childNodes
+  const state = reactive({ step: 0, go: false })
+  const built = []
+  ifBlock(effect, start, end, () => (state.go ? state.step : -1), (i) => {
+    built.push(i)
+    if (i === 0) state.step = 1
+    return window.document.createTextNode(`step ${i}`)
+  })
+  state.go = true
+  assert.deepEqual(built, [-1, 0, 1])
+  assert.equal(window.document.body.textContent, 'step 1')
 })

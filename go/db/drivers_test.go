@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.tylix.dev/env"
 	"go.tylix.dev/ordered"
@@ -345,5 +346,35 @@ func TestMySQLTLSSettings(t *testing.T) {
 	}
 	if _, err := config(map[string]string{"DATABASE_SSL_CA": "missing.pem"}); err == nil {
 		t.Error("a missing CA file should be refused")
+	}
+}
+
+// CURRENT_TIMESTAMP goes into a column without a time zone, which is read as
+// UTC, so the session has to be in UTC too, wherever the server is.
+func TestServerTimesAreUTC(t *testing.T) {
+	for name, d := range databases(t) {
+		t.Run(name, func(t *testing.T) {
+			if d.Dialect() == SQLite {
+				t.Skip("SQLite's CURRENT_TIMESTAMP is always UTC")
+			}
+			table := "tylix_go_now"
+			fresh(t, d, table)
+			q := d.Quote
+			if _, err := d.Run(ctx, fmt.Sprintf("INSERT INTO %s (%s, %s) VALUES ('now', CURRENT_TIMESTAMP)", q(table), q("title"), q("created_at"))); err != nil {
+				t.Fatal(err)
+			}
+			row, err := d.Table(table).First(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, _ := row.Get("created_at")
+			at, err := time.Parse(time.RFC3339, fmt.Sprint(v))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if off := time.Since(at).Abs(); off > time.Minute {
+				t.Errorf("CURRENT_TIMESTAMP reads as %v, %v from now", v, off.Round(time.Second))
+			}
+		})
 	}
 }

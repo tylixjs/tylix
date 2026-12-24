@@ -166,6 +166,7 @@ function constantText(node, scope) {
  */
 export function generateTemplate(nodes, options = {}) {
   nodeCounter = 0
+  actionNames = new Set(options.actions ?? [])
   followedRows = []
   snippetScopes = []
   cloning = options.clone !== false
@@ -641,6 +642,36 @@ function compileEach(node, lines, scope, inSvg = false) {
   return containerVar
 }
 
+// The page's or component's own actions (generateTemplate's `actions`).
+let actionNames = new Set()
+const CALLBACK_VALUES = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'CallExpression'])
+
+const isActionName = (node, scope) => node?.type === 'Identifier' && actionNames.has(node.name) && !scope.has(node.name)
+
+// Whether a component's prop may be one of the actions itself, by name:
+// {{ save }}, {{ editing ? save : create }}, {{ onSave ?? save }}.
+function namesAction(node, scope) {
+  if (!node) return false
+  if (isActionName(node, scope)) return true
+  if (node.type === 'TernaryExpression') return namesAction(node.consequent, scope) || namesAction(node.alternate, scope)
+  if (node.type === 'NullishCoalescingExpression' || isLogical(node)) return namesAction(node.left, scope) || namesAction(node.right, scope)
+  return false
+}
+
+const isLogical = (node) => node.type === 'BinaryExpression' && (node.operator === '&&' || node.operator === '||')
+
+// The same expression with those actions bound to this component.
+function boundActions(node, scope) {
+  const expr = generateTemplateExpression(node, scope)
+  if (!namesAction(node, scope)) return expr
+  if (node.type === 'Identifier') return `(${expr}).bind(instance)`
+  if (node.type === 'TernaryExpression') {
+    return `(${generateTemplateExpression(node.condition, scope)} ? ${boundActions(node.consequent, scope)} : ${boundActions(node.alternate, scope)})`
+  }
+  const operator = node.type === 'NullishCoalescingExpression' ? '??' : node.operator
+  return `(${boundActions(node.left, scope)} ${operator} ${boundActions(node.right, scope)})`
+}
+
 function isComponentTag(tag) {
   return COMPONENT_TAG_PATTERN.test(tag)
 }
@@ -697,12 +728,17 @@ function compileElement(node, lines, scope, inSvg = false) {
 
       let expr = generateTemplateExpression(attr.value, scope)
 
-      // Callback props (onXxx="{{ methodName }}") are plain values. A bare
-      // instance-method reference loses its `this` the moment the child
-      // calls it, so bind it here while `instance` is still in scope.
+      // An action given by name (onSave="{{ save }}") loses its `this` the
+      // moment the child calls it: bound here, where `instance` is in
+      // scope. Bound once, so the child always gets the same function.
+      if (isActionName(attr.value, scope)) return `${key}: (${expr}).bind(instance)`
+      if (namesAction(attr.value, scope)) expr = boundActions(attr.value, scope)
+
       if (/^on[A-Z]/.test(attr.name)) {
-        if (attr.value.type === 'Identifier') expr = `(${expr}).bind(instance)`
-        return `${key}: ${expr}`
+        // A handler written in place, or made by a call, is a plain value.
+        if (CALLBACK_VALUES.has(attr.value.type)) return `${key}: ${expr}`
+        // A function in a field of this component is called on it.
+        if (attr.value.type === 'Identifier') expr = `((v) => (typeof v === "function" ? v.bind(instance) : v))(${expr})`
       }
 
       // A constant is passed as it is: nothing can change it.

@@ -25,7 +25,9 @@ export function nextPath(next: unknown): string {
 export function nextPath(next) {
 // @endif
   const value = Array.isArray(next) ? next[0] : next
-  if (typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && !value.startsWith('/\\')) return value
+  // Browsers leave tabs and line ends out of a URL: "/\t/x" is "//x" to them.
+  const path = typeof value === 'string' ? value.replace(/[\t\r\n]/g, '') : ''
+  if (path.startsWith('/') && !path.startsWith('//') && !path.startsWith('/\\')) return path
   return '/dashboard'
 }
 

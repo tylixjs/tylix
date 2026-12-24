@@ -75,7 +75,7 @@ test("a file database uses WAL, so a write commits while another process is read
 test("a value that is an object is refused, and never moves the values after it", async () => {
   const db = await new SqliteAdapter({ filename: ":memory:" }).connect();
   await db.run("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, role TEXT, bio TEXT)");
-  for (const name of [{}, [], { role: "admin" }, new Date()]) {
+  for (const name of [{}, [], { role: "admin" }]) {
     await assert.rejects(
       db.run("INSERT INTO users (name, role, bio) VALUES (?, ?, ?)", [name, "member", "admin"]),
       /cannot be bound to SQLite parameter 1/,
@@ -90,5 +90,22 @@ test("a value that is an object is refused, and never moves the values after it"
   await db.run("INSERT INTO users (name, role) VALUES (?, ?)", [Buffer.from("ab"), null]);
   const row = await db.get("SELECT * FROM users WHERE name = ?", [Buffer.from("ab")]);
   assert.deepEqual([Buffer.from(row.name).toString(), row.role], ["ab", null]);
+  await db.close();
+});
+
+test("booleans and dates can be written and compared, as on the other databases", async () => {
+  const db = await new SqliteAdapter({ filename: ":memory:" }).connect();
+  await db.run("CREATE TABLE t (id INTEGER PRIMARY KEY, pinned INTEGER, at TEXT)");
+  const at = new Date("2026-12-24T15:33:49.053Z");
+  await db.run("INSERT INTO t (pinned, at) VALUES (?, ?)", [true, at]);
+  await db.run("INSERT INTO t (pinned, at) VALUES (?, ?)", [false, null]);
+  assert.deepEqual((await db.all("SELECT * FROM t")).map((r) => ({ ...r })), [
+    { id: 1, pinned: 1, at: "2026-12-24T15:33:49.053Z" },
+    { id: 2, pinned: 0, at: null },
+  ]);
+  assert.equal((await db.query("t", { wheres: [{ field: "pinned", operator: "=", value: true }], orders: [] })).length, 1);
+  assert.equal((await db.all("SELECT id FROM t WHERE at <= ?", [at])).length, 1);
+  assert.equal(await db.updateWhere("t", { pinned: false }, { pinned: true }), 1);
+  await assert.rejects(() => db.run("INSERT INTO t (pinned) VALUES (?)", [undefined]), "undefined is a mistake, not a value");
   await db.close();
 });

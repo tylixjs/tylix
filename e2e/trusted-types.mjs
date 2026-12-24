@@ -24,7 +24,12 @@ const FILES = {
   'app/pages/Home.tyx':
     'page Home\n\ntitle "Home"\n\nstate\n  n: 0\n\ntemplate\n  <main id="home"><button onclick="{{ n = n + 1 }}">{{ n }}</button><a href="/second">next</a></main>\n',
   'app/pages/Second.tyx':
-    'page Second\n\ntitle "Second"\n\nstate\n  on: false\n  body: "<b onclick=\'x()\'>clean</b><img src=x onerror=\'window.__ran = 1\'>"\n  own: "<i>own</i>"\n\ntemplate\n  <main id="second">\n    <button onclick="{{ on = true }}">show</button>\n    {{#if on}}<article>{{@html sanitizeHtml(body)}}</article><aside>{{@html trusted(own)}}</aside>{{/if}}\n  </main>\n',
+    'page Second\n\ntitle "Second"\n\nstate\n  on: false\n  body: "<b onclick=\'x()\'>clean</b><img src=x onerror=\'window.__ran = 1\'>"\n  own: "<i>own</i>"\n\ntemplate\n  <main id="second">\n    <button onclick="{{ on = true }}">show</button>\n    {{#if on}}<article>{{@html sanitizeHtml(body)}}</article><aside>{{@html trusted(own)}}</aside>{{/if}}\n    <a href="/third">next</a>\n  </main>\n',
+  // Only its component calls sanitizeHtml(): the page's own script doesn't.
+  'app/pages/Third.tyx':
+    'page Third\n\nimport Note from "./components/Note"\n\ntitle "Third"\n\nstate\n  body: "<b onclick=\'x()\'>clean</b>"\n\ntemplate\n  <main id="third"><Note body="{{ body }}" /></main>\n',
+  'app/pages/components/Note.tyx':
+    'component Note\n\nprops\n  body: string\n\nstate\n  on: false\n\ntemplate\n  <section>\n    <button onclick="{{ on = true }}">more</button>\n    <article>{{@html sanitizeHtml(body)}}</article>\n    {{#if on}}<aside>{{@html trusted("<i>own</i>")}}</aside>{{/if}}\n  </section>\n',
   'app/pages/Raw.tyx':
     'page Raw\n\ntitle "Raw"\n\nstate\n  on: false\n  body: "<b>raw</b>"\n\ntemplate\n  <main id="raw"><button onclick="{{ on = true }}">show</button>{{#if on}}<p>{{@html body}}</p>{{/if}}</main>\n',
 }
@@ -94,6 +99,20 @@ try {
     check((await html('#second aside')) === '<i>own</i>', await html('#second aside'))
     check(!(await page.evaluate(() => window.__ran)), 'the markup ran a script')
   })
+  await report.step('and in a component, after navigating and on a first load', async () => {
+    await page.click('#second a')
+    await page.waitForSelector('#third')
+    check(await page.evaluate(() => window.__same === true), 'the page reloaded')
+    const first = await open('/third')
+    for (const [name, p] of [['navigated', page], ['first load', first]]) {
+      await p.click('#third button')
+      const html = (sel) => p.$eval(sel, (el) => el.innerHTML.replace(/<!--.*?-->/g, ''))
+      check((await html('#third article')) === '<b>clean</b>', `${name}: ${await html('#third article')}`)
+      check((await html('#third aside')) === '<i>own</i>', `${name}: ${await html('#third aside')}`)
+    }
+    check(first.problems.length === 0, first.problems.join('\n'))
+    await first.close()
+  })
   await report.step('the service worker registers', async () => {
     await waitFor(() => page.evaluate(async () => Boolean(await navigator.serviceWorker.getRegistration())), { what: 'a registration' })
   })
@@ -121,6 +140,10 @@ try {
     await waitFor(() => dev.evaluate(() => Boolean(document.querySelector('tylix-error-overlay')?.shadowRoot?.textContent.includes('on purpose'))), { what: 'the overlay' })
     check(!dev.problems.some((p) => /Trusted/.test(p)), dev.problems.join('\n'))
     await dev.close()
+    const third = await open('/third')
+    await third.click('#third button')
+    check((await third.$('#third article b')) && (await third.$('#third aside i')), `the component shows nothing: ${third.problems}`)
+    await third.close()
   })
 } finally {
   await server?.stop()

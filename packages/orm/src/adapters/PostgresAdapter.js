@@ -31,6 +31,36 @@ export function ensureReturningId(sql) {
   return sql
 }
 
+const TIMESTAMP = 1114
+const TIMESTAMPTZ = 1184
+const DATE = 1082
+
+// TIMESTAMP and DATE hold no time zone. Tylix writes UTC, so they are read as
+// UTC: pg would take them for this machine's local time. A parser the app set
+// with pg.types.setTypeParser() that gives something other than a Date stays.
+export function utcTypes(types) {
+  const withOffset = types.getTypeParser(TIMESTAMPTZ, 'text')
+  const parsers = new Map()
+  const readAsUtc = (oid, sample, offset) => {
+    const own = types.getTypeParser(oid, 'text')
+    if (!(own(sample) instanceof Date)) return
+    // "44-03-15 BC": the offset goes before BC. "infinity" has none.
+    parsers.set(oid, (value) => (/infinity$/.test(value) ? own(value) : withOffset(value.replace(/( BC)?$/, `${offset}$1`))))
+  }
+  readAsUtc(TIMESTAMP, '2026-01-01 00:00:00', '+00')
+  readAsUtc(DATE, '2026-01-01', ' 00:00:00+00')
+  return {
+    getTypeParser: (oid, format) => (format !== 'binary' && parsers.get(oid)) || types.getTypeParser(oid, format),
+  }
+}
+
+// A Date goes out as its UTC time. pg writes it in local time with an offset,
+// which a TIMESTAMP column drops.
+function utcParam(value) {
+  if (Array.isArray(value)) return value.map(utcParam)
+  return value instanceof Date && !Number.isNaN(value.getTime()) ? value.toISOString() : value
+}
+
 export class PostgresAdapter extends DatabaseAdapter {
   // RETURNING * (CockroachDB too).
   get supportsReturning() {
@@ -73,6 +103,7 @@ export class PostgresAdapter extends DatabaseAdapter {
     const { default: pg } = await import('pg')
     this.pool = new pg.Pool({
       ...this.config,
+      types: utcTypes(pg.types),
       // Runs before a new connection is handed out; a connection that
       // can't be made read-only is thrown away, never used.
       ...(this.readOnly
@@ -85,6 +116,8 @@ export class PostgresAdapter extends DatabaseAdapter {
     })
     this.pool.on('connect', (client) => {
       Promise.resolve(this.onConnect(client)).catch(() => {})
+      // The same for what the server fills in, such as CURRENT_TIMESTAMP.
+      client.query("SET TIME ZONE 'UTC'").catch(() => {})
       if (this.queryTimeoutMs > 0) client.query(`SET statement_timeout = ${Number(this.queryTimeoutMs)}`).catch(() => {})
     })
     // An idle connection that breaks (the server restarts) is dropped from
@@ -136,10 +169,11 @@ export class PostgresAdapter extends DatabaseAdapter {
   async execute(sql, params = []) {
     this.ensureConnected()
     if (this.readOnly) refuseSessionChange(this.driverName, sql, params)
+    const values = params.map(utcParam)
     const timed = hasQueryListeners()
     const start = timed ? performance.now() : 0
     try {
-      const result = await (this.tx.getStore() ?? this.pool).query(sql, params)
+      const result = await (this.tx.getStore() ?? this.pool).query(sql, values)
       if (timed) emitQuery({ driver: this.driverName, sql, durationMs: performance.now() - start })
       return result
     } catch (err) {

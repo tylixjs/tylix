@@ -105,7 +105,7 @@ function __tylixWithNavData(page, href, signal) {
 // when the session was renewed.
 function __tylixRefreshSession() {
   return fetch('/api/auth/refresh', { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' } })
-    .then((res) => res.ok)
+    .then((res) => res.text().then(() => res.ok))
     .catch(() => false)
 }
 
