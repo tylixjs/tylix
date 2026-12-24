@@ -2,6 +2,54 @@
 
 All Tylix packages share one version number and are released together.
 
+## 3.3.1
+
+Security fixes. Upgrade all packages, crates and modules together.
+
+### Upgrading
+- **Behind several proxies of your own, `@tylix/auth` needs their number.**
+  With `trustProxy: true` it now takes the client's IP from the last address in
+  `X-Forwarded-For`, as Tylix's own server does. It no longer reads
+  `CF-Connecting-IP`, and `X-Real-IP` only without `X-Forwarded-For`, since a
+  client can send both. For Cloudflare in front of nginx, set `trustProxy: 2`.
+- **A permission requirement that asks for nothing is an error.**
+  `permissions.middleware({ roles: 'admin' })` (the key is `role`),
+  `{ permission: undefined }` and `{}` let every signed-in user in. They now
+  throw a `TypeError` when the route is defined, so an app with such a route
+  doesn't start until it is corrected.
+- **`@tylix/excel` refuses rows that are far wider than what they hold**, such
+  as thousands of short rows and one cell in the last column. Pass `maxCells`
+  to read such a file. `maxCells` now counts the cells of `.csv` files too.
+
+### Security
+- **`@tylix/mail`: a long run of spaces in an address or in HTML could keep the
+  process busy for seconds** (since 1.3.0).
+- **`@tylix/auth`, Rust and Go: `safeRedirectPath()` could return an address on
+  another site** for a path such as `/..//example.com`. Sign-in with a provider
+  and sign-in links use it for the page to return to.
+- **`@tylix/auth`, Rust and Go: guesses sent at the same moment got past the
+  login limit**, because failures were counted only afterwards. An attempt now
+  takes up a place while its password is checked.
+- **`@tylix/auth`: sign-ins at the same moment could be left out of the user's
+  list of sessions** with a key-value store, so "sign out everywhere" missed
+  them. A refresh could also bring back a session that was just signed out.
+- **`@tylix/auth`: a very long password made of symbols could keep the process
+  busy.** One that is over the maximum length is refused before anything else.
+- **`@tylix/permissions`: a permission that was just revoked could stay in the
+  cache, or come back** when two changes were made at the same moment. Changes
+  to one user or role are applied one after the other, and the ORM store writes
+  each one in a transaction.
+- **`@tylix/permissions`: made-up team names could fill the memory.** The cache
+  keeps 10,000 entries.
+- **`@tylix/excel`: a file of a few hundred bytes could keep the process busy
+  for seconds or longer, and one of a few kilobytes could use up its memory.**
+- `@tylix/auth`, `@tylix/excel`, `@tylix/mail` and `@tylix/permissions` have a
+  `SECURITY.md`: how to report a problem, and what is left to your app.
+
+### Fixed
+- **`permissions.middleware()` answers 500 when `user()` fails.** The request
+  was left without an answer in Express 4.
+
 ## 3.3.0
 
 ### Upgrading

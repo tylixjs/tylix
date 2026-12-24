@@ -450,12 +450,12 @@ func authLogin(c *Ctx) (any, error) {
 		st.record(c, "login.failed", who, "password", "")
 		return replyError(c, 401, "Invalid email or password.")
 	}
+	if err := st.throttle.Succeed(ctx, st.store, email, c.Info.IP); err != nil {
+		return nil, err
+	}
 	if !isVerified(user) {
 		c.Status(403)
 		return ordered.New("error", "Please verify your email before logging in.", "code", "EMAIL_NOT_VERIFIED"), nil
-	}
-	if err := st.throttle.Succeed(ctx, st.store, email, c.Info.IP); err != nil {
-		return nil, err
 	}
 	id := userID(user)
 	// Old-format or weaker hashes are upgraded while we have the password.

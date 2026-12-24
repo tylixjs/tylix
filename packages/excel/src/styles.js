@@ -235,7 +235,8 @@ const BUILTIN_DATE_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 30, 36
 
 export function isDateFormat(id, code) {
   if (BUILTIN_DATE_IDS.has(id)) return true
-  if (!code) return false
+  // Excel's own limit for a format is 255 characters.
+  if (!code || code.length > 1024) return false
   // Drop quoted text, escaped chars, colors/conditions/locale in [] (but
   // keep elapsed-time [h]), then look for date/time tokens.
   const clean = code

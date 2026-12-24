@@ -1,6 +1,7 @@
 // One sheet: cells, columns, rows and sheet-level features.
 
 import { parseRef, parseRange, rangeRef, columnIndex, columnName, cellRef, toPosition } from './refs.js'
+import { checkSpread } from './limits.js'
 
 export const DEFAULT_HEADER_STYLE = {
   bold: true,
@@ -333,10 +334,11 @@ export class Worksheet {
   }
 
   // All rows as arrays of values (empty cells are null).
-  toArrays({ skipEmpty = true } = {}) {
+  toArrays({ skipEmpty = true, maxCells } = {}) {
     const out = []
     const width = this.columnCount
     const count = this.rowCount
+    checkSpread(width * (skipEmpty ? this.rows.size : count), cellsIn(this), maxCells)
     for (let r = 0; r < count; r++) {
       const row = this.rows.get(r)
       if (!row && skipEmpty) continue
@@ -349,7 +351,7 @@ export class Worksheet {
   }
 
   // Rows as objects keyed by the header row.
-  toObjects({ headerRow = 1, keys, skipEmpty = true } = {}) {
+  toObjects({ headerRow = 1, keys, skipEmpty = true, maxCells } = {}) {
     const width = this.columnCount
     let header = keys
     if (!header) {
@@ -359,6 +361,7 @@ export class Worksheet {
         return v == null || v === '' ? columnName(c) : String(plain(v))
       })
     }
+    checkSpread(header.length * this.rows.size, cellsIn(this), maxCells)
     const out = []
     const count = this.rowCount
     for (let r = keys ? headerRow - 1 : headerRow; r < count; r++) {
@@ -369,12 +372,20 @@ export class Worksheet {
       header.forEach((key, c) => {
         const v = plain(row.get(c)?.value ?? null)
         if (v != null && v !== '') empty = false
-        obj[key] = v
+        if (key === '__proto__') Object.defineProperty(obj, key, { value: v, enumerable: true, configurable: true, writable: true })
+        else obj[key] = v
       })
       if (!(skipEmpty && empty)) out.push(obj)
     }
     return out
   }
+}
+
+// What a sheet holds: often far fewer than its rows times its columns.
+function cellsIn(sheet) {
+  let count = 0
+  for (const row of sheet.rows.values()) count += row.size
+  return count
 }
 
 function plain(v) {

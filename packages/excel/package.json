@@ -39,6 +39,7 @@
     "src",
     "!**/*.test.js",
     "README.md",
+    "SECURITY.md",
     "LICENSE"
   ],
   "publishConfig": {

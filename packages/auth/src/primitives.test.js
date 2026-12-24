@@ -8,7 +8,7 @@ import { toSeconds } from './core/keys.js'
 import { parseCookieHeaderAll, serializeCookie } from './http/cookies.js'
 import { applyCookies, getClientIp, getHeader, isSecureRequest } from './http/request.js'
 import { isCrossSiteRequest, safeRedirectPath } from './http/origin.js'
-import { createLoginThrottle, createRateLimiter } from './ratelimit/limiter.js'
+import { createLoginThrottle, createMemoryCounterStore, createRateLimiter } from './ratelimit/limiter.js'
 import { checkPasswordStrength, breachCount } from './password/policy.js'
 import { generateTotp, generateTotpSecret, verifyTotp, totpUri, generateRecoveryCodes, verifyRecoveryCode, base32Encode, base32Decode } from './mfa/totp.js'
 import { createOAuth, OAuthError } from './oauth/oauth.js'
@@ -125,7 +125,13 @@ test('request normalisation across frameworks', () => {
   assert.equal(isSecureRequest({ headers: { 'x-forwarded-proto': 'https' } }, { trustProxy: true }), true)
   assert.equal(getClientIp(node), '10.0.0.1')
   assert.equal(getClientIp({ ...node, headers: { 'x-forwarded-for': '1.2.3.4' } }), '10.0.0.1')
-  assert.equal(getClientIp({ ...node, headers: { 'x-forwarded-for': '1.2.3.4, 5.6.7.8' } }, { trustProxy: true }), '1.2.3.4')
+  // Only what our own proxy added counts; the client sent the rest.
+  const forwarded = { ...node, headers: { 'x-forwarded-for': '6.6.6.6, 1.2.3.4, 5.6.7.8', 'x-real-ip': '7.7.7.7', 'cf-connecting-ip': '8.8.8.8' } }
+  assert.equal(getClientIp(forwarded, { trustProxy: true }), '5.6.7.8')
+  assert.equal(getClientIp(forwarded, { trustProxy: 2 }), '1.2.3.4')
+  assert.equal(getClientIp(forwarded, { trustProxy: 9 }), '6.6.6.6')
+  assert.equal(getClientIp({ ...node, headers: { 'x-real-ip': '7.7.7.7' } }, { trustProxy: true }), '7.7.7.7')
+  assert.equal(getClientIp({ ...node, headers: {} }, { trustProxy: true }), '10.0.0.1')
 })
 
 test('applyCookies writes to every response shape', () => {
@@ -162,7 +168,12 @@ test('safeRedirectPath blocks open redirects', () => {
   for (const bad of ['https://evil.test', '//evil.test', '/\\evil.test', 'javascript:alert(1)', '', '/\nx', 'evil']) {
     assert.equal(safeRedirectPath(bad, '/home'), '/home', bad)
   }
+  // These only turn into "//evil.test" once the dots are resolved.
+  for (const bad of ['/..//evil.test', '/.//evil.test', '/a/..//evil.test', '/%2e%2e//evil.test', '/.\\/evil.test', '/..\\\\evil.test', '/../..///evil.test']) {
+    assert.equal(safeRedirectPath(bad, '/home'), '/home', bad)
+  }
   assert.equal(safeRedirectPath('/dashboard?tab=1#x'), '/dashboard?tab=1#x')
+  assert.equal(safeRedirectPath('/a/../b//c'), '/b//c')
 })
 
 // --- rate limits -------------------------------------------------------------
@@ -186,6 +197,62 @@ test('login throttle blocks guessing but not the real owner from another IP', as
   assert.equal((await throttle.check({ identifier: 'ada@x.test', ip: '1.1.1.1' })).allowed, true)
 })
 
+test('login throttle: guesses sent at the same moment do not get past the limit', async () => {
+  const throttle = createLoginThrottle()
+  const guess = { identifier: 'ada@x.test', ip: '6.6.6.6' }
+  let checked = 0
+  const attempt = async () => {
+    if (!(await throttle.check(guess)).allowed) return
+    checked++
+    await new Promise((resolve) => setTimeout(resolve, 5)) // the password hash
+    await throttle.fail(guess)
+  }
+  await Promise.all(Array.from({ length: 200 }, attempt))
+  assert.equal(checked, 5)
+  const after = await throttle.check(guess)
+  assert.equal(after.allowed, false)
+  assert.ok(after.retryAfterSeconds > 1)
+})
+
+test('login throttle: the limit holds with a slow counter store', async () => {
+  const counters = createMemoryCounterStore()
+  const slow = (work) => async (...args) => {
+    const answer = await work(...args)
+    await new Promise((resolve) => setTimeout(resolve, 1 + Math.random() * 8))
+    return answer
+  }
+  const throttle = createLoginThrottle({ store: { get: slow(counters.get), increment: slow(counters.increment), delete: slow(counters.delete) } })
+  const guess = { identifier: 'ada@x.test', ip: '6.6.6.6' }
+  let checked = 0
+  const attempt = async (_, i) => {
+    await new Promise((resolve) => setTimeout(resolve, i / 4))
+    if (!(await throttle.check(guess)).allowed) return
+    checked++
+    await throttle.fail(guess)
+  }
+  await Promise.all(Array.from({ length: 200 }, attempt))
+  assert.equal(checked, 5)
+})
+
+test('login throttle: right passwords give their place back', async () => {
+  const throttle = createLoginThrottle()
+  const login = { identifier: 'ada@x.test', ip: '1.1.1.1' }
+  for (let i = 0; i < 20; i++) {
+    assert.equal((await throttle.check(login)).allowed, true)
+    await throttle.succeed(login)
+  }
+  // Attempts nobody answered are forgotten.
+  const now = Date.now
+  try {
+    for (let i = 0; i < 5; i++) assert.equal((await throttle.check(login)).allowed, true)
+    assert.deepEqual(await throttle.check(login), { allowed: false, retryAfterSeconds: 1 })
+    Date.now = () => now() + 31_000
+    assert.equal((await throttle.check(login)).allowed, true)
+  } finally {
+    Date.now = now
+  }
+})
+
 // --- passwords ---------------------------------------------------------------
 
 test('password policy', async () => {
@@ -195,6 +262,18 @@ test('password policy', async () => {
   assert.equal((await checkPasswordStrength('aaaaaaaaaa')).ok, false)
   assert.equal((await checkPasswordStrength('abcdefghij')).ok, false)
   assert.equal((await checkPasswordStrength('lovelace-rocks', { userInputs: ['ada.lovelace@x.test'] })).ok, false)
+  assert.equal((await checkPasswordStrength('password123!!!')).ok, false)
+})
+
+test('a password that is too long is refused at once', async () => {
+  const tooLong = { ok: false, errors: ['Password must be at most 128 characters.'] }
+  assert.deepEqual(await checkPasswordStrength('🔑'.repeat(129)), tooLong)
+  assert.equal((await checkPasswordStrength('🔑🗝️🚪🪟'.repeat(20))).ok, true)
+  const started = performance.now()
+  assert.deepEqual(await checkPasswordStrength(`${'!'.repeat(200_000)}a`), tooLong)
+  // Also for an app that raised the limit.
+  assert.equal((await checkPasswordStrength(`${'!'.repeat(200_000)}a`, { maxLength: 1e6 })).ok, true)
+  assert.ok(performance.now() - started < 2000)
 })
 
 test('breach check uses k-anonymity and fails open', async () => {

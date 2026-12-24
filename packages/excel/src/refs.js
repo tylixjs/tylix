@@ -85,7 +85,10 @@ const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
 
 export function unescapeXml(text) {
   return text.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (m, e) => {
-    if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10))
+    if (e[0] === '#') {
+      const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
+      return code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd'
+    }
     return ENTITIES[e.toLowerCase()]
   })
 }
@@ -93,7 +96,9 @@ export function unescapeXml(text) {
 // Attributes of the first tag in a string: '<c r="A1" t="s">' -> { r, t }
 export function attrs(tag) {
   const out = {}
-  const re = /([\w:]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+  // From the start of a name only: a long word that isn't an attribute
+  // would be tried again from each of its letters.
+  const re = /(?<![\w:])([\w:]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
   let m
   while ((m = re.exec(tag))) out[m[1]] = unescapeXml(m[2] ?? m[3])
   return out

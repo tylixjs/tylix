@@ -115,16 +115,20 @@ export function getSearchParam(input, name) {
  * The client's IP. Proxy headers are only read with trustProxy (a client
  * can put anything there). Falls back to the socket address, or an IP a
  * framework already resolved (Express req.ip, Fastify request.ip).
+ *
+ * Every proxy adds the address it was called from to the END of
+ * X-Forwarded-For, and what comes before that is whatever the client sent.
+ * So `true` reads the last address, and a number says how many of your own
+ * proxies the request passes (Cloudflare in front of nginx: 2).
  */
 export function getClientIp(input, { trustProxy = false } = {}) {
   const req = unwrapRequest(input)
   if (trustProxy) {
-    const candidates = [
-      getHeader(req, 'cf-connecting-ip'),
-      getHeader(req, 'x-real-ip'),
-      firstForwarded(getHeader(req, 'x-forwarded-for')),
-    ]
-    for (const ip of candidates) if (ip) return ip.trim()
+    const hops = (getHeader(req, 'x-forwarded-for') ?? '').split(',').map((hop) => hop.trim()).filter(Boolean)
+    const proxies = Math.max(1, Math.trunc(Number(trustProxy)) || 1)
+    if (hops.length > 0) return hops[Math.max(0, hops.length - proxies)]
+    const real = getHeader(req, 'x-real-ip')?.trim()
+    if (real) return real
   }
   return req.ip ?? req.socket?.remoteAddress ?? req.connection?.remoteAddress ?? input?.clientAddress ?? 'unknown'
 }

@@ -255,7 +255,7 @@ export async function* readRows(source, { sheet = 0, headerRow = 1, raw = false,
   const bytes = await loadSource(source, options.basePath, options.remote)
   if (isCsv || !(bytes[0] === 0x50 && bytes[1] === 0x4b)) {
     if (bytes[0] === 0xd0 && bytes[1] === 0xcf) throw new Error('This is an old .xls file. Save it as .xlsx (or .csv) first.')
-    yield* parseCsv(new TextDecoder().decode(bytes), { header: headerRow !== false, types: options.types ?? true, delimiter: options.delimiter })
+    yield* parseCsv(new TextDecoder().decode(bytes), { header: headerRow !== false, types: options.types ?? true, delimiter: options.delimiter, maxCells: options.maxCells })
     return
   }
   let header = null

@@ -308,6 +308,12 @@ describe('orm store (SQLite)', () => {
       await p.for({ id: 7 }).assignRole('editor', { team: 'acme' })
       await p.for({ id: 7 }).deny('posts.view', { team: 'acme' })
 
+      // A change that fails halfway leaves everything as it was.
+      const before = await p.for(7).assignments()
+      await assert.rejects(p.for(7).givePermission('posts.edit', { expiresAt: 'not a date' }))
+      assert.deepEqual(await p.for(7).assignments(), before)
+      assert.equal(before.permissions.length, 1)
+
       // A fresh instance reads it all back from the database.
       const fresh = createPermissions({ store: ormStore({ Model }), superAdmin: 'super-admin' })
       assert.equal(await fresh.can(7, 'posts.publish', { team: 'acme' }), true)
@@ -350,5 +356,139 @@ describe('default roles', () => {
     assert.equal(await p.can(null, 'posts.create'), false)
     await p.for(42).deny('posts.create')
     assert.equal(await p.can(42, 'posts.create'), false)
+  })
+})
+
+const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// A store that answers later, like a database: reads are taken at once and
+// arrive after `lag.read` ms.
+function slowStore(lag) {
+  const inner = memoryStore()
+  return {
+    ...inner,
+    async getAssignments(ref) {
+      const value = await inner.getAssignments(ref)
+      await later(lag.read)
+      return value
+    },
+    async loadCatalog() {
+      const value = await inner.loadCatalog()
+      await later(lag.read)
+      return value
+    },
+    async setAssignments(ref, lists) {
+      await later(lag.write)
+      return inner.setAssignments(ref, lists)
+    },
+  }
+}
+
+describe('requirements that ask for nothing', () => {
+  const wrong = [{ roles: 'admin' }, { permissions: 'posts.edit' }, {}, { role: undefined }, { role: '' }, { permission: null }, { permission: 'posts.view', roles: 'admin' }]
+  test('are an error where the route is defined, not a check everyone passes', async () => {
+    const permissions = await setup()
+    for (const requirement of wrong) {
+      const label = JSON.stringify(requirement)
+      assert.throws(() => permissions.middleware(requirement), TypeError, label)
+      assert.throws(() => permissions.guard(() => {}, requirement), TypeError, label)
+      await assert.rejects(permissions.guardRequest({ id: 1 }, requirement), TypeError, label)
+    }
+    assert.throws(() => permissions.middleware({ roles: 'admin' }), /has no "roles"/)
+  })
+  test('empty lists let nobody in, and optional keys may be undefined', async () => {
+    const permissions = await setup()
+    await permissions.for(1).assignRole('writer')
+    for (const requirement of [[], { any: [] }, { permission: [] }, { role: [] }]) {
+      assert.equal((await permissions.guardRequest({ id: 1 }, requirement)).status, 403, JSON.stringify(requirement))
+    }
+    assert.equal(await permissions.guardRequest({ id: 1 }, { permission: 'posts.view', role: undefined }), null)
+    assert.equal((await permissions.guardRequest({ id: 1 }, { all: ['posts.view', 'users.manage'] })).status, 403)
+    assert.equal(permissions.middleware({ all: ['posts.view', 'users.manage'] })[PERMISSION_MARK], 'posts.view + users.manage')
+  })
+  test('a user() that fails is answered with 500', async (t) => {
+    t.mock.method(console, 'error', () => {})
+    const permissions = await setup()
+    const check = permissions.middleware('posts.view', { user: async () => { throw new Error('database down') } })
+    let status, went = false
+    const res = { status(code) { status = code; return this }, json() {} }
+    await check({}, res, () => (went = true))
+    assert.equal(status, 500)
+    assert.equal(went, false)
+  })
+})
+
+describe('changes at the same moment', () => {
+  test('to one subject do not undo each other', async () => {
+    const permissions = await setup({ store: slowStore({ read: 5, write: 5 }) })
+    await permissions.for(1).givePermission(['posts.edit', 'posts.view'])
+    await permissions.for(1).assignRole('writer')
+    await Promise.all([
+      permissions.for(1).revokePermission('posts.edit'),
+      permissions.for('1').givePermission('users.manage'),
+      permissions.for({ id: 1 }).removeRole('writer'),
+      permissions.for(1).deny('posts.delete'),
+    ])
+    const { roles, permissions: direct } = await permissions.for(1).assignments()
+    assert.deepEqual(roles, [])
+    assert.deepEqual(direct.map((p) => `${p.effect} ${p.name}`).sort(), ['allow posts.view', 'allow users.manage', 'deny posts.delete'])
+  })
+
+  test('to one role do not undo each other, and one that fails does not block the next', async () => {
+    const permissions = await setup({ store: slowStore({ read: 5, write: 5 }) })
+    const role = permissions.role('writer')
+    const results = await Promise.allSettled([role.revoke('posts.create'), role.give('no.such'), role.give('posts.publish'), role.deny('posts.delete'), permissions.findOrCreateRole('new'), permissions.findOrCreateRole('new')])
+    assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'rejected', 'fulfilled', 'fulfilled', 'fulfilled', 'fulfilled'])
+    assert.deepEqual((await role.get()).permissions.sort(), ['!posts.delete', 'posts.publish', 'posts.view'])
+  })
+
+  test('a role is changed from what is stored, not from an old copy in the cache', async () => {
+    const store = memoryStore()
+    const [one, other] = [await setup({ store }), createPermissions({ store })]
+    await one.catalog() // cached here
+    await other.role('writer').revoke('posts.create')
+    await one.role('writer').give('posts.publish')
+    assert.deepEqual((await store.loadCatalog()).roles.find((r) => r.name === 'writer').permissions.sort(), ['posts.publish', 'posts.view'])
+  })
+})
+
+describe('the cache', () => {
+  // A small cache like Redis: every get and set takes a moment.
+  const redis = () => {
+    const data = new Map()
+    return { data, async get(key) { await later(1); return data.get(key) }, async set(key, value) { await later(1); data.set(key, value) }, async forget(key) { data.delete(key) } }
+  }
+  for (const [name, cache] of [['in this process', () => null], ['shared', redis]]) {
+    test(`${name}: what was read before a permission was revoked is not kept after it`, async () => {
+      const lag = { read: 0, write: 0 }
+      const permissions = await setup({ store: slowStore(lag), cache: cache() })
+      await permissions.for(9).givePermission('posts.edit')
+      lag.read = 80
+      const reading = permissions.can(9, 'posts.edit')
+      await later(20)
+      lag.read = 0
+      await permissions.for(9).revokePermission('posts.edit')
+      await reading
+      assert.equal(await permissions.can(9, 'posts.edit'), false)
+    })
+  }
+  test('made-up teams do not fill the memory', async () => {
+    let loads = 0
+    const store = memoryStore()
+    const permissions = await setup({ store: { ...store, getAssignments: (ref) => (loads++, store.getAssignments(ref)) } })
+    await permissions.can(1, 'posts.view', { team: 'first' })
+    await permissions.can(1, 'posts.view', { team: 'first' })
+    assert.equal(loads, 1)
+    for (let i = 0; i < 10_050; i++) await permissions.can(1, 'posts.view', { team: `team-${i}` })
+    loads = 0
+    await permissions.can(1, 'posts.view', { team: 'first' }) // the oldest made room
+    await permissions.can(1, 'posts.view', { team: 'team-10049' })
+    assert.equal(loads, 1)
+  })
+  test('a team can not be mistaken for part of an id', async () => {
+    const permissions = await setup()
+    await permissions.for('1:a').givePermission('posts.edit', { team: 'b' })
+    assert.equal(await permissions.can('1:a', 'posts.edit', { team: 'b' }), true)
+    assert.equal(await permissions.can('1', 'posts.edit', { team: 'a:b' }), false)
   })
 })

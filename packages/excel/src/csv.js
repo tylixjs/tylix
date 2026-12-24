@@ -1,13 +1,20 @@
 // CSV (RFC 4180) parsing and writing.
 
+import { checkSpread } from './limits.js'
+
+// Rows as objects have every column of the header, also where a line has
+// none: up to this many values are fine for any file.
+const MAX_FILLED = 1_000_000
+
 // Values starting with these are run as formulas by spreadsheet apps.
 const FORMULA_START = /^[=+\-@\t\r]/
 
 // text -> rows. With header: true (default), rows are objects keyed by
 // the first line. delimiter is detected (comma, semicolon, tab, pipe)
 // unless given. types: true turns numbers, booleans and empty strings
-// into numbers, booleans and null.
-export function parseCsv(text, { header = true, delimiter, types = false, trim = false, skipEmpty = true, columns } = {}) {
+// into numbers, booleans and null. maxCells: how many values the objects
+// may have when most lines are much shorter than the header.
+export function parseCsv(text, { header = true, delimiter, types = false, trim = false, skipEmpty = true, columns, maxCells = MAX_FILLED } = {}) {
   let src = String(text)
   if (src.charCodeAt(0) === 0xfeff) src = src.slice(1)
   const d = delimiter ?? detectDelimiter(src)
@@ -24,7 +31,7 @@ export function parseCsv(text, { header = true, delimiter, types = false, trim =
   }
   const pushRow = () => {
     pushField()
-    rows.push(row)
+    if (!(skipEmpty && row.length === 1 && row[0] === '')) rows.push(row)
     row = []
   }
   while (i < n) {
@@ -64,17 +71,21 @@ export function parseCsv(text, { header = true, delimiter, types = false, trim =
   }
   if (field !== '' || quoted || row.length) pushRow()
 
-  let list = skipEmpty ? rows.filter((r) => !(r.length === 1 && r[0] === '')) : rows
-  if (types) list = list.map((r) => r.map(convert))
+  const list = types ? rows.map((r) => r.map(convert)) : rows
   if (!header && !columns) return list
   const keys = columns ?? list.shift()?.map((k, idx) => String(k ?? '').trim() || `column${idx + 1}`) ?? []
+  checkSpread(
+    keys.length * list.length,
+    list.reduce((n, r) => n + r.length, 0),
+    maxCells,
+  )
   return list.map((r) => Object.fromEntries(keys.map((k, idx) => [k, r[idx] ?? (types ? null : '')])))
 }
 
 function convert(v) {
   if (v === '') return null
   if (/^(true|false)$/i.test(v)) return v.toLowerCase() === 'true'
-  if (/^-?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(v) && !/^-?0\d/.test(v)) return Number(v)
+  if (/^-?(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(v) && !/^-?0\d/.test(v)) return Number(v)
   return v
 }
 
@@ -114,9 +125,9 @@ export function toCsv(rows, { columns, delimiter = ',', header = true, bom = fal
   const list = [...rows]
   let cols = columns?.map((c) => (typeof c === 'string' ? { key: c, header: c } : { header: c.key, ...c }))
   if (!cols && list.length && !Array.isArray(list[0])) {
-    const keys = []
-    for (const r of list) for (const k of Object.keys(r)) if (!keys.includes(k)) keys.push(k)
-    cols = keys.map((k) => ({ key: k, header: k }))
+    const keys = new Set()
+    for (const r of list) for (const k of Object.keys(r)) keys.add(k)
+    cols = Array.from(keys, (k) => ({ key: k, header: k }))
   }
   const cell = (v) => {
     if (v == null) return ''

@@ -14,9 +14,25 @@
 //   { role: 'admin' } / { role: ['admin', 'editor'] }   any of the roles
 //   { permission, role }               both must pass
 //   (req) => boolean | Promise<boolean>
+//
+// An object that asks for nothing ({ roles: 'admin' } for { role }, or a
+// permission that is undefined) is an error, not a check everyone passes.
 export const PERMISSION_MARK = Symbol.for('tylix.permission')
 
 const list = (value) => (value === undefined || value === null ? [] : Array.isArray(value) ? value : [value])
+
+const KEYS = ['permission', 'all', 'any', 'role']
+
+function assertRequirement(requirement) {
+  if (!requirement || typeof requirement !== 'object' || Array.isArray(requirement)) return
+  const problem = (text) => new TypeError(`${text} A requirement is 'posts.edit', ['posts.edit', 'posts.publish'], { permission }, { any }, { all }, { role } or a function.`)
+  const unknown = Object.keys(requirement).find((key) => !KEYS.includes(key))
+  if (unknown !== undefined) throw problem(`A permission requirement has no "${unknown}".`)
+  const given = KEYS.filter((key) => requirement[key] !== undefined && requirement[key] !== null)
+  if (given.length === 0) throw problem('This permission requirement asks for nothing, so everyone would pass it.')
+  const empty = given.find((key) => !requirement[key])
+  if (empty) throw problem(`"${empty}" is empty in a permission requirement.`)
+}
 
 export function describeRequirement(requirement) {
   if (typeof requirement === 'string') return requirement
@@ -24,6 +40,7 @@ export function describeRequirement(requirement) {
   if (typeof requirement === 'function') return 'custom check'
   const parts = []
   if (requirement?.permission) parts.push(list(requirement.permission).join(' + '))
+  if (requirement?.all) parts.push(list(requirement.all).join(' + '))
   if (requirement?.any) parts.push(`any of ${list(requirement.any).join(', ')}`)
   if (requirement?.role) parts.push(`role ${list(requirement.role).join(' | ')}`)
   return parts.join(', ') || 'permission'
@@ -39,6 +56,7 @@ export async function satisfies(permissions, subject, requirement, { resource, t
   }
   if (typeof requirement === 'function') return Boolean(await requirement(req, { subject, permissions }))
   if (!requirement || typeof requirement !== 'object') return false
+  assertRequirement(requirement)
   if (requirement.permission && !(await permissions.can(subject, requirement.permission, resource, opts))) return false
   if (requirement.all && !(await permissions.can(subject, requirement.all, resource, opts))) return false
   if (requirement.any && !(await permissions.canAny(subject, requirement.any, resource, opts))) return false
@@ -70,13 +88,15 @@ export function middleware(permissions, requirement, options = {}) {
     message = 'You do not have permission to do that.',
     onDenied,
   } = options
+  // When the route is defined, not when somebody opens it.
+  assertRequirement(requirement)
   const label = describeRequirement(requirement)
 
   const fn = async (req, res, next) => {
-    const subject = await user(req)
-    if (!subject) return send(res, 401, { error: 'Not authenticated.' })
     let ok
     try {
+      const subject = await user(req)
+      if (!subject) return send(res, 401, { error: 'Not authenticated.' })
       ok = await satisfies(permissions, subject, requirement, {
         req,
         team: await team(req),

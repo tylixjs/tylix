@@ -5,6 +5,7 @@ import { writeXlsx } from './writeXlsx.js'
 import { readXlsx } from './readXlsx.js'
 import { parseCsv, toCsv } from './csv.js'
 import { loadSource } from './source.js'
+import { MAX_CELLS } from './limits.js'
 
 export const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -111,7 +112,7 @@ export class Workbook {
   toCsv(options = {}) {
     const sheet = this.sheet(options.sheet ?? 0)
     if (!sheet) throw new Error('No such sheet')
-    return toCsv(sheet.toArrays(), { ...options, header: false })
+    return toCsv(sheet.toArrays({ maxCells: options.maxCells }), { ...options, header: false })
   }
 }
 
@@ -140,7 +141,13 @@ export async function readWorkbook(source, options = {}) {
     const wb = new Workbook()
     const sheet = wb.addSheet(options.sheetName ?? 'Sheet1', { autoFilter: false, freeze: false })
     const rows = parseCsv(new TextDecoder().decode(bytes), { header: false, types: options.types ?? true, delimiter: options.delimiter })
-    rows.forEach((r) => sheet.addRow(r))
+    const limit = options.maxCells ?? MAX_CELLS
+    let cells = 0
+    for (const r of rows) {
+      cells += r.length
+      if (cells > limit) throw new Error(`This file has more than ${limit} cells. Pass { maxCells } to read more.`)
+      sheet.addRow(r)
+    }
     return wb
   }
   return readXlsx(bytes, Workbook, options)
@@ -205,14 +212,14 @@ export async function fromXlsx(source, { sheet = 0, headerRow = 1, raw = false, 
   const wb = await readWorkbook(source, { ...options, raw, styles: false })
   const s = wb.sheet(sheet)
   if (!s) throw new Error(`No sheet "${sheet}" in this workbook (${wb.sheets.map((x) => x.name).join(', ')})`)
-  return s.toObjects({ headerRow })
+  return s.toObjects({ headerRow, maxCells: options.maxCells })
 }
 
 export function columnsFor(rows) {
   if (!rows.length || Array.isArray(rows[0])) return undefined
-  const keys = []
-  for (const r of rows.slice(0, 1000)) for (const k of Object.keys(r)) if (!keys.includes(k)) keys.push(k)
-  return keys.map((k) => ({ header: humanize(k), key: k }))
+  const keys = new Set()
+  for (const r of rows.slice(0, 1000)) for (const k of Object.keys(r)) keys.add(k)
+  return Array.from(keys, (k) => ({ header: humanize(k), key: k }))
 }
 
 function humanize(key) {

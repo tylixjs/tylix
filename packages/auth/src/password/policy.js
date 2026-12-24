@@ -58,12 +58,14 @@ export async function checkPasswordStrength(password, { minLength = 8, maxLength
   const errors = []
   if (typeof password !== 'string') return { ok: false, errors: ['Choose a password.'] }
 
-  const length = [...password].length
+  // Counted in characters (an emoji is one). Nothing else is worth checking
+  // on a password that is too long, however long it is.
+  const length = password.length > maxLength * 2 ? Infinity : [...password].length
+  if (length > maxLength) return { ok: false, errors: [`Password must be at most ${maxLength} characters.`] }
   if (length < minLength) errors.push(`Password must be at least ${minLength} characters.`)
-  if (length > maxLength) errors.push(`Password must be at most ${maxLength} characters.`)
 
   const lower = password.toLowerCase()
-  if (COMMON.has(lower) || COMMON.has(lower.replace(/[!@#$.]+$/, ''))) {
+  if (COMMON.has(lower) || COMMON.has(lower.replace(/(?<![!@#$.])[!@#$.]+$/, ''))) {
     errors.push('This password is too common. Choose something less predictable.')
   } else if (/^(.)\1+$/.test(password) || isSequential(lower)) {
     errors.push('Avoid repeated or sequential characters.')

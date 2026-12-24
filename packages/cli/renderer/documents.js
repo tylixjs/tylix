@@ -11960,7 +11960,10 @@
 
     function unescapeXml(text) {
       return text.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (m, e) => {
-        if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10))
+        if (e[0] === '#') {
+          const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)
+          return code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd'
+        }
         return ENTITIES[e.toLowerCase()]
       })
     }
@@ -11968,10 +11971,35 @@
     // Attributes of the first tag in a string: '<c r="A1" t="s">' -> { r, t }
     function attrs(tag) {
       const out = {}
-      const re = /([\w:]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+      // From the start of a name only: a long word that isn't an attribute
+      // would be tried again from each of its letters.
+      const re = /(?<![\w:])([\w:]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
       let m
       while ((m = re.exec(tag))) out[m[1]] = unescapeXml(m[2] ?? m[3])
       return out
+    }
+  }
+
+  // excel/src/limits.js
+  __defs["excel/src/limits.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "MAX_CELLS": { enumerable: true, get: () => MAX_CELLS },
+      "checkSpread": { enumerable: true, get: () => checkSpread },
+    })
+    // How much a read may keep, so a file from a user can't exhaust memory.
+
+    /** Cells kept across the sheets read. */
+    const MAX_CELLS = 5_000_000
+
+    /**
+     * Rows get a value for every column, also where the file has none, so one
+     * cell far to the right makes every row wide: 3,000 short rows and a cell
+     * in column XFD are 49 million values. Refused when the values are many
+     * more than what the file holds.
+     */
+    function checkSpread(values, stored, maxCells = MAX_CELLS) {
+      if (values <= Math.max(maxCells, stored * 20)) return
+      throw new Error(`These rows would have ${values} values, but the sheet holds only ${stored}: one of them is much wider than the others. Pass { maxCells } to get them anyway.`)
     }
   }
 
@@ -11987,6 +12015,7 @@
     // One sheet: cells, columns, rows and sheet-level features.
 
     const { parseRef, parseRange, rangeRef, columnIndex, columnName, cellRef, toPosition } = __req("excel/src/refs.js");
+    const { checkSpread } = __req("excel/src/limits.js");
 
     const DEFAULT_HEADER_STYLE = {
       bold: true,
@@ -12319,10 +12348,11 @@
       }
 
       // All rows as arrays of values (empty cells are null).
-      toArrays({ skipEmpty = true } = {}) {
+      toArrays({ skipEmpty = true, maxCells } = {}) {
         const out = []
         const width = this.columnCount
         const count = this.rowCount
+        checkSpread(width * (skipEmpty ? this.rows.size : count), cellsIn(this), maxCells)
         for (let r = 0; r < count; r++) {
           const row = this.rows.get(r)
           if (!row && skipEmpty) continue
@@ -12335,7 +12365,7 @@
       }
 
       // Rows as objects keyed by the header row.
-      toObjects({ headerRow = 1, keys, skipEmpty = true } = {}) {
+      toObjects({ headerRow = 1, keys, skipEmpty = true, maxCells } = {}) {
         const width = this.columnCount
         let header = keys
         if (!header) {
@@ -12345,6 +12375,7 @@
             return v == null || v === '' ? columnName(c) : String(plain(v))
           })
         }
+        checkSpread(header.length * this.rows.size, cellsIn(this), maxCells)
         const out = []
         const count = this.rowCount
         for (let r = keys ? headerRow - 1 : headerRow; r < count; r++) {
@@ -12355,12 +12386,20 @@
           header.forEach((key, c) => {
             const v = plain(row.get(c)?.value ?? null)
             if (v != null && v !== '') empty = false
-            obj[key] = v
+            if (key === '__proto__') Object.defineProperty(obj, key, { value: v, enumerable: true, configurable: true, writable: true })
+            else obj[key] = v
           })
           if (!(skipEmpty && empty)) out.push(obj)
         }
         return out
       }
+    }
+
+    // What a sheet holds: often far fewer than its rows times its columns.
+    function cellsIn(sheet) {
+      let count = 0
+      for (const row of sheet.rows.values()) count += row.size
+      return count
     }
 
     function plain(v) {
@@ -12601,6 +12640,8 @@
       let p = view.getUint32(eocd + 16, true)
       const entries = new Map()
       for (let i = 0; i < count; i++) {
+        // Positions come from the file, so they can point outside it.
+        if (p + 46 > bytes.length) throw new Error('Corrupt ZIP directory')
         if (view.getUint32(p, true) !== 0x02014b50) throw new Error('Corrupt ZIP directory')
         const method = view.getUint16(p + 10, true)
         const compSize = view.getUint32(p + 20, true)
@@ -12611,6 +12652,7 @@
         const local = view.getUint32(p + 42, true)
         const name = decoder.decode(bytes.subarray(p + 46, p + 46 + nameLen))
         p += 46 + nameLen + extraLen + commentLen
+        if (local + 30 > bytes.length) throw new Error('Corrupt ZIP directory')
         const localNameLen = view.getUint16(local + 26, true)
         const localExtra = view.getUint16(local + 28, true)
         const start = local + 30 + localNameLen + localExtra
@@ -12898,7 +12940,8 @@
 
     function isDateFormat(id, code) {
       if (BUILTIN_DATE_IDS.has(id)) return true
-      if (!code) return false
+      // Excel's own limit for a format is 255 characters.
+      if (!code || code.length > 1024) return false
       // Drop quoted text, escaped chars, colors/conditions/locale in [] (but
       // keep elapsed-time [h]), then look for date/time tokens.
       const clean = code
@@ -13926,6 +13969,88 @@
     }
   }
 
+  // excel/src/xml.js
+  __defs["excel/src/xml.js"] = function (__exports) {
+    Object.defineProperties(__exports, {
+      "tags": { enumerable: true, get: () => tags },
+      "firstTag": { enumerable: true, get: () => firstTag },
+      "elements": { enumerable: true, get: () => elements },
+      "firstElement": { enumerable: true, get: () => firstElement },
+      "first": { enumerable: true, get: () => first },
+      "without": { enumerable: true, get: () => without },
+    })
+    // Reading XML parts. Each of these goes through the text once whatever is
+    // in it. A pattern such as /<c>(.*?)<\/c>/ or /<col\b[^>]*>/ looks for the
+    // end again from every tag that starts, which takes minutes on a small
+    // file made for that.
+
+    // Where <name …> starts, from `p`. Not another tag that starts the same,
+    // such as <col> for <c>.
+    function startOf(text, open, p) {
+      while ((p = text.indexOf(open, p)) !== -1) {
+        const next = text.charCodeAt(p + open.length)
+        if (next <= 32 || next === 62 || next === 47) return p
+        p += open.length
+      }
+      return -1
+    }
+
+    /** The attributes' text of every <name> tag, whatever is inside it. */
+    function* tags(text, name) {
+      const open = `<${name}`
+      let p = 0
+      while ((p = startOf(text, open, p)) !== -1) {
+        const gt = text.indexOf('>', p)
+        if (gt === -1) return
+        yield text.slice(p + open.length, text.charCodeAt(gt - 1) === 47 ? gt - 1 : gt)
+        p = gt + 1
+      }
+    }
+
+    function firstTag(text, name) {
+      for (const tag of tags(text, name)) return tag
+      return undefined
+    }
+
+    /** Every <name> element: { tag: its attributes' text, body, start, end }. */
+    function* elements(text, name) {
+      const open = `<${name}`
+      const close = `</${name}>`
+      let start = 0
+      while ((start = startOf(text, open, start)) !== -1) {
+        const gt = text.indexOf('>', start)
+        if (gt === -1) return
+        let end = gt + 1
+        if (text.charCodeAt(gt - 1) === 47) yield { tag: text.slice(start + open.length, gt - 1), body: '', start, end }
+        else {
+          const last = text.indexOf(close, gt)
+          if (last === -1) return
+          end = last + close.length
+          yield { tag: text.slice(start + open.length, gt), body: text.slice(gt + 1, last), start, end }
+        }
+        start = end
+      }
+    }
+
+    function firstElement(text, name) {
+      for (const element of elements(text, name)) return element
+      return undefined
+    }
+
+    const first = (text, name) => firstElement(text, name)?.body
+
+    /** The text without its <name> elements. */
+    function without(text, name) {
+      let out = ''
+      let p = 0
+      for (const { start, end } of elements(text, name)) {
+        out += text.slice(p, start)
+        p = end
+      }
+      return out + text.slice(p)
+    }
+  }
+
   // excel/src/readStyles.js
   __defs["excel/src/readStyles.js"] = function (__exports) {
     Object.defineProperties(__exports, {
@@ -13936,6 +14061,10 @@
 
     const { attrs } = __req("excel/src/refs.js");
     const { isDateFormat } = __req("excel/src/styles.js");
+    const { elements, first, firstElement, firstTag, tags } = __req("excel/src/xml.js");
+
+    // Excel stops at about 65,000 cell formats.
+    const MAX_STYLES = 100_000
 
     // Formats Excel knows by number and doesn't write out.
     const BUILTIN = {
@@ -13954,7 +14083,7 @@
     // The theme's twelve colours, in the order cells number them.
     function themeColors(xml) {
       const color = (name) => {
-        const body = new RegExp(`<a:${name}>([\\s\\S]*?)</a:${name}>`).exec(xml)?.[1] ?? ''
+        const body = first(xml, `a:${name}`) ?? ''
         return (/srgbClr val="([0-9A-Fa-f]{6})"/.exec(body) ?? /lastClr="([0-9A-Fa-f]{6})"/.exec(body))?.[1]
       }
       return ['lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'].map(color)
@@ -13989,16 +14118,20 @@
         return `#${tinted(hex, Number(a.tint ?? 0)).toLowerCase()}`
       }
       const list = (name, item) => {
-        const body = new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`).exec(xml)?.[1] ?? ''
-        return [...body.matchAll(new RegExp(`<${item}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${item}>)`, 'g'))].map((m) => ({ a: attrs(m[1]), body: m[2] ?? '' }))
+        const out = []
+        for (const { tag, body } of elements(first(xml, name) ?? '', item)) {
+          if (out.length === MAX_STYLES) throw new Error(`Damaged .xlsx: more than ${MAX_STYLES} ${name}`)
+          out.push({ a: attrs(tag), body })
+        }
+        return out
       }
-      const has = (body, tag) => new RegExp(`<${tag}(?:\\s[^>]*)?/?>`).test(body) && !new RegExp(`<${tag}\\s[^>]*val="(?:0|false|none)"`).test(body)
-      const value = (body, tag) => new RegExp(`<${tag}\\b[^>]*\\bval="([^"]*)"`).exec(body)?.[1]
+      const value = (body, tag) => attrs(firstTag(body, tag) ?? '').val
+      const has = (body, tag) => firstTag(body, tag) !== undefined && !['0', 'false', 'none'].includes(value(body, tag))
 
       const formats = new Map(Object.entries(BUILTIN).map(([id, code]) => [Number(id), code]))
-      for (const m of xml.matchAll(/<numFmts\b[^>]*>([\s\S]*?)<\/numFmts>/g)) {
-        for (const f of m[1].matchAll(/<numFmt\b[^>]*>/g)) {
-          const a = attrs(f[0])
+      for (const { body } of elements(xml, 'numFmts')) {
+        for (const tag of tags(body, 'numFmt')) {
+          const a = attrs(tag)
           formats.set(Number(a.numFmtId), a.formatCode)
         }
       }
@@ -14013,19 +14146,19 @@
         bold: has(body, 'b'),
         italic: has(body, 'i'),
         strike: has(body, 'strike'),
-        underline: has(body, 'u') ? (/<u\s[^>]*val="double/.test(body) ? 'double' : true) : false,
+        underline: has(body, 'u') ? (value(body, 'u')?.startsWith('double') ? 'double' : true) : false,
         superscript: value(body, 'vertAlign') === 'superscript',
         subscript: value(body, 'vertAlign') === 'subscript',
-        color: color(/<color\b[^>]*>/.exec(body)?.[0]),
+        color: color(firstTag(body, 'color')),
       }))
       const normal = fonts[0] ?? { font: 'Calibri', size: 11 }
-      const fills = list('fills', 'fill').map(({ body }) => (/patternType="solid"/.test(body) ? color(/<fgColor\b[^>]*>/.exec(body)?.[0]) : undefined))
+      const fills = list('fills', 'fill').map(({ body }) => (/patternType="solid"/.test(body) ? color(firstTag(body, 'fgColor')) : undefined))
       const borders = list('borders', 'border').map(({ body }) => {
         const sides = {}
         for (const side of ['top', 'right', 'bottom', 'left']) {
-          const m = new RegExp(`<${side}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${side}>)`).exec(body)
-          const style = m && attrs(m[1]).style
-          if (style && style !== 'none') sides[side] = { style, color: color(/<color\b[^>]*>/.exec(m[2] ?? '')?.[0]) ?? '#000000' }
+          const line = firstElement(body, side)
+          const style = line && attrs(line.tag).style
+          if (style && style !== 'none') sides[side] = { style, color: color(firstTag(line.body, 'color')) ?? '#000000' }
         }
         return Object.keys(sides).length ? sides : undefined
       })
@@ -14044,7 +14177,7 @@
         const border = borders[Number(a.borderId ?? 0)]
         if (border) style.border = border
         if (id && formats.has(id)) style.format = formats.get(id)
-        const align = attrs(/<alignment\b[^>]*>/.exec(body)?.[0] ?? '')
+        const align = attrs(firstTag(body, 'alignment') ?? '')
         if (align.horizontal && align.horizontal !== 'general') style.align = align.horizontal
         if (align.vertical && align.vertical !== 'bottom') style.valign = align.vertical === 'center' ? 'middle' : align.vertical
         if (align.wrapText === '1' || align.wrapText === 'true') style.wrap = true
@@ -14052,7 +14185,7 @@
         const turn = Number(align.textRotation ?? 0)
         if (turn) style.rotate = turn > 90 && turn <= 180 ? 90 - turn : turn
         if (align.shrinkToFit === '1') style.shrink = true
-        const protection = attrs(/<protection\b[^>]*>/.exec(body)?.[0] ?? '')
+        const protection = attrs(firstTag(body, 'protection') ?? '')
         if (protection.locked === '0' || protection.locked === 'false') style.locked = false
         if (protection.hidden === '1' || protection.hidden === 'true') style.hidden = true
         return { date: isDateFormat(id, custom(id)), style: index > 0 && Object.keys(style).length ? style : null }
@@ -14064,7 +14197,6 @@
   // excel/src/readXlsx.js
   __defs["excel/src/readXlsx.js"] = function (__exports) {
     Object.defineProperties(__exports, {
-      "MAX_CELLS": { enumerable: true, get: () => MAX_CELLS },
       "readXlsx": { enumerable: true, get: () => readXlsx },
       "readSheetRows": { enumerable: true, get: () => readSheetRows },
     })
@@ -14076,11 +14208,13 @@
     const { readZip } = __req("excel/src/zip.js");
     const { attrs, unescapeXml, parseRef, serialToDate } = __req("excel/src/refs.js");
     const { parseStyles } = __req("excel/src/readStyles.js");
+    const { elements, first, firstTag, tags, without } = __req("excel/src/xml.js");
+    const { MAX_CELLS, checkSpread } = __req("excel/src/limits.js");
 
-    // Excel's own limits, and how many cells a read keeps (memory).
+    // Excel's own limits.
     const MAX_ROWS = 1048576
     const MAX_COLS = 16384
-    const MAX_CELLS = 5_000_000
+    const MAX_SHEETS = 10_000
     // readRows(): what one sheet may unzip to, and one row's text.
     const MAX_SHEET_BYTES = 2 * 1024 * 1024 * 1024
     const MAX_ROW_TEXT = 64 * 1024 * 1024
@@ -14095,16 +14229,24 @@
       }
       const wbXml = await text('xl/workbook.xml')
       if (!wbXml) throw new Error('Not an .xlsx workbook (xl/workbook.xml is missing). Old .xls files are not supported.')
-      const rels = await relations(text, 'xl/workbook.xml')
-      const sheets = [...wbXml.matchAll(/<sheet\b[^>]*\/?>/g)].map((m, index) => {
-        const a = attrs(m[0])
-        return { name: a.name, state: a.state, index, file: rels.find((r) => r.id === a['r:id'])?.file ?? `xl/worksheets/sheet${index + 1}.xml` }
-      })
+      const rels = byId(await relations(text, 'xl/workbook.xml'))
+      const sheets = []
+      const files = new Set()
+      for (const tag of tags(wbXml, 'sheet')) {
+        if (sheets.length === MAX_SHEETS) throw new Error(`Damaged .xlsx: more than ${MAX_SHEETS} sheets`)
+        const a = attrs(tag)
+        const index = sheets.length
+        const file = rels.get(a['r:id'])?.file ?? `xl/worksheets/sheet${index + 1}.xml`
+        // Each sheet has its own part: a small file could name one thousands of times.
+        if (files.has(file)) throw new Error(`Damaged .xlsx: two sheets are stored in ${file}`)
+        files.add(file)
+        sheets.push({ name: a.name, state: a.state, index, file })
+      }
       return {
         zip,
         text,
         sheets,
-        date1904: /<workbookPr[^>]*date1904="(1|true)"/.test(wbXml),
+        date1904: ['1', 'true'].includes(attrs(firstTag(wbXml, 'workbookPr') ?? '').date1904),
         strings: parseSharedStrings((await text('xl/sharedStrings.xml')) ?? ''),
         styles: parseStyles((await text('xl/styles.xml')) ?? '', (await text('xl/theme/theme1.xml')) ?? '', { values: options.styles === false }),
       }
@@ -14114,8 +14256,8 @@
     async function relations(text, part) {
       const folder = part.slice(0, part.lastIndexOf('/'))
       const xml = (await text(`${folder}/_rels/${part.slice(folder.length + 1)}.rels`)) ?? ''
-      return [...xml.matchAll(/<Relationship\b[^>]*>/g)].map((m) => {
-        const a = attrs(m[0])
+      return Array.from(tags(xml, 'Relationship'), (tag) => {
+        const a = attrs(tag)
         const target = a.Target ?? ''
         const names = target.startsWith('/') ? [] : folder.split('/')
         for (const name of target.split('/')) {
@@ -14124,6 +14266,17 @@
         }
         return { id: a.Id, type: String(a.Type).split('/').pop(), target, file: a.TargetMode === 'External' ? null : names.join('/') }
       })
+    }
+
+    function byId(rels) {
+      const out = new Map()
+      for (const r of rels) if (!out.has(r.id)) out.set(r.id, r)
+      return out
+    }
+
+    // Counts a cell (or a link or comment) against { maxCells }.
+    function spend(budget) {
+      if (--budget.cells < 0) throw new Error(`This workbook has more than ${budget.limit} cells. Pass { maxCells } to read more, or { sheets } to read fewer sheets.`)
     }
 
     async function readXlsx(bytes, Workbook, options = {}) {
@@ -14139,42 +14292,9 @@
         const sheet = workbook.addSheet(s.name, { autoFilter: false, freeze: false })
         sheet.hidden = s.state === 'hidden' || s.state === 'veryHidden'
         parseSheet(xml, sheet, { strings, styles, date1904, raw: options.raw, budget })
-        if (options.styles !== false) await parseExtras(xml, sheet, book, s.file)
+        if (options.styles !== false) await parseExtras(xml, sheet, book, s.file, budget)
       }
       return workbook
-    }
-
-    // Every <tag> in a piece of XML: { tag: its attributes' text, body }. Goes
-    // through the text once whatever is in it: a pattern that looks for the
-    // closing tag from each opening one takes minutes on a file made for that.
-    function* elements(text, name) {
-      const open = `<${name}`
-      const close = `</${name}>`
-      let p = 0
-      while ((p = text.indexOf(open, p)) !== -1) {
-        const next = text.charCodeAt(p + open.length)
-        // Another tag that starts the same: <col> for <c>.
-        if (next > 32 && next !== 62 && next !== 47) {
-          p += open.length
-          continue
-        }
-        const gt = text.indexOf('>', p)
-        if (gt === -1) return
-        if (text.charCodeAt(gt - 1) === 47) {
-          yield { tag: text.slice(p + open.length, gt - 1), body: '' }
-          p = gt + 1
-          continue
-        }
-        const end = text.indexOf(close, gt)
-        if (end === -1) return
-        yield { tag: text.slice(p + open.length, gt), body: text.slice(gt + 1, end) }
-        p = end + close.length
-      }
-    }
-
-    function first(text, name) {
-      for (const e of elements(text, name)) return e.body
-      return undefined
     }
 
     function textOf(xml) {
@@ -14186,12 +14306,17 @@
     function parseSharedStrings(xml) {
       const out = []
       for (const { body } of elements(xml, 'si')) {
-        let text = body
         // <rPh>: how to pronounce it, not part of the text.
-        for (const ph of body.includes('<rPh') ? elements(body, 'rPh') : []) text = text.replace(ph.body, () => '')
-        out.push(textOf(text))
+        out.push(textOf(body.includes('<rPh') ? without(body, 'rPh') : body))
       }
       return out
+    }
+
+    // The position a link or comment names, which must be one Excel has.
+    function placeOf(ref, name) {
+      const at = parseRef(ref)
+      if (at.row < 0 || at.row >= MAX_ROWS || at.col >= MAX_COLS) throw new Error(`Damaged .xlsx: cell ${ref} in ${name} is outside Excel's range`)
+      return at
     }
 
     function rowIndexOf(a, previous, name) {
@@ -14238,7 +14363,7 @@
         if (ra.hidden === '1') sheet.row(rowIndex + 1).hidden = true
         if (!body) continue
         parseCells(body, sheet.name, context, (col, value, formula, style) => {
-          if (--budget.cells < 0) throw new Error(`This workbook has more than ${budget.limit} cells. Pass { maxCells } to read more, or { sheets } to read fewer sheets.`)
+          spend(budget)
           const cell = sheet.cell(rowIndex, col)
           cell.value = formula != null ? { formula, result: value } : value
           if (formula != null && !raw) cell.formula = formula
@@ -14246,38 +14371,46 @@
           if (style) cell.style = { ...style }
         })
       }
-      for (const m of xml.matchAll(/<mergeCell\b[^>]*>/g)) sheet.merges.push(attrs(m[0]).ref)
-      for (const m of xml.matchAll(/<col\b[^>]*>/g)) {
-        const a = attrs(m[0])
+      for (const tag of tags(xml, 'mergeCell')) sheet.merges.push(attrs(tag).ref)
+      let columns = 0
+      for (const tag of tags(xml, 'col')) {
+        const a = attrs(tag)
         const style = context.styles.cells[Number(a.style ?? 0)]?.style
-        for (let c = Number(a.min); c <= Number(a.max) && c - Number(a.min) < 256; c++) {
+        const from = Number(a.min)
+        if (!(from >= 1)) continue
+        for (let c = from; c <= Math.min(Number(a.max), from + 255, MAX_COLS); c++) {
+          if (++columns > MAX_COLS) throw new Error(`Damaged .xlsx: ${sheet.name} describes more than ${MAX_COLS} columns`)
           const p = sheet.column(c - 1)
           if (a.width && a.customWidth === '1') p.width = Number(a.width)
           if (a.hidden === '1') p.hidden = true
           if (style) p.style = { ...style }
         }
       }
-      const pane = /<pane\b[^>]*state="frozen"[^>]*>/.exec(xml)
-      if (pane) {
-        const a = attrs(pane[0])
+      for (const tag of tags(xml, 'pane')) {
+        const a = attrs(tag)
+        if (a.state !== 'frozen') continue
         sheet.freeze(Number(a.ySplit ?? 0), Number(a.xSplit ?? 0))
+        break
       }
       sheet.autoWidth = false
     }
 
     // Filter, links, comments and protection, so a workbook that is read,
     // changed and written back keeps them.
-    async function parseExtras(xml, sheet, book, file) {
+    async function parseExtras(xml, sheet, book, file, budget) {
       const after = xml.slice(xml.indexOf('</sheetData>') + 1)
-      const filter = /<autoFilter\b[^>]*>/.exec(after)
-      if (filter) sheet.autoFilter(attrs(filter[0]).ref)
-      const protection = /<sheetProtection\b[^>]*>/.exec(after)
-      if (protection) sheet.protection = { attributes: attrs(protection[0]) }
-      const hyperlinks = [...after.matchAll(/<hyperlink\b[^>]*>/g)].map((m) => attrs(m[0]))
+      const filter = firstTag(after, 'autoFilter')
+      if (filter !== undefined) sheet.autoFilter(attrs(filter).ref)
+      const protection = firstTag(after, 'sheetProtection')
+      if (protection !== undefined) sheet.protection = { attributes: attrs(protection) }
       const rels = await relations(book.text, file)
-      for (const link of hyperlinks) {
-        const target = link.location ? `#${link.location}` : rels.find((r) => r.id === link['r:id'])?.target
-        if (target && link.ref && !link.ref.includes(':')) sheet.link(link.ref, target, undefined, link.tooltip)
+      const targets = byId(rels)
+      for (const tag of tags(after, 'hyperlink')) {
+        const link = attrs(tag)
+        const target = link.location ? `#${link.location}` : targets.get(link['r:id'])?.target
+        if (!target || !link.ref || link.ref.includes(':')) continue
+        spend(budget)
+        sheet.link(placeOf(link.ref, sheet.name), target, undefined, link.tooltip)
       }
       const comments = rels.find((r) => r.type === 'comments')
       const text = comments?.file ? await book.text(comments.file) : null
@@ -14285,7 +14418,8 @@
       const authors = [...elements(text, 'author')].map((e) => unescapeXml(e.body))
       for (const { tag, body } of elements(text, 'comment')) {
         const a = attrs(tag)
-        sheet.comment(a.ref, textOf(body), { author: authors[Number(a.authorId)] })
+        spend(budget)
+        sheet.comment(placeOf(a.ref, sheet.name), textOf(body), { author: authors[Number(a.authorId)] })
       }
     }
 
@@ -14308,6 +14442,8 @@
       let edge = ''
       let started = false
       let last = -1
+      let stored = 0
+      let spread = 0
       for await (const piece of entry.stream({ maxBytes: options.maxSheetBytes ?? MAX_SHEET_BYTES })) {
         const text = decoder.decode(piece, { stream: true })
         const seam = edge + text
@@ -14330,9 +14466,12 @@
             const values = []
             if (body) {
               parseCells(body, sheet.name, context, (col, value) => {
+                stored++
                 values[col] = value && typeof value === 'object' && 'error' in value ? value.error : value
               })
             }
+            spread += values.length
+            checkSpread(spread, stored, options.maxCells)
             for (let c = 0; c < values.length; c++) values[c] ??= null
             yield { index: last, values }
           }
@@ -14353,14 +14492,21 @@
     })
     // CSV (RFC 4180) parsing and writing.
 
+    const { checkSpread } = __req("excel/src/limits.js");
+
+    // Rows as objects have every column of the header, also where a line has
+    // none: up to this many values are fine for any file.
+    const MAX_FILLED = 1_000_000
+
     // Values starting with these are run as formulas by spreadsheet apps.
     const FORMULA_START = /^[=+\-@\t\r]/
 
     // text -> rows. With header: true (default), rows are objects keyed by
     // the first line. delimiter is detected (comma, semicolon, tab, pipe)
     // unless given. types: true turns numbers, booleans and empty strings
-    // into numbers, booleans and null.
-    function parseCsv(text, { header = true, delimiter, types = false, trim = false, skipEmpty = true, columns } = {}) {
+    // into numbers, booleans and null. maxCells: how many values the objects
+    // may have when most lines are much shorter than the header.
+    function parseCsv(text, { header = true, delimiter, types = false, trim = false, skipEmpty = true, columns, maxCells = MAX_FILLED } = {}) {
       let src = String(text)
       if (src.charCodeAt(0) === 0xfeff) src = src.slice(1)
       const d = delimiter ?? detectDelimiter(src)
@@ -14377,7 +14523,7 @@
       }
       const pushRow = () => {
         pushField()
-        rows.push(row)
+        if (!(skipEmpty && row.length === 1 && row[0] === '')) rows.push(row)
         row = []
       }
       while (i < n) {
@@ -14417,17 +14563,21 @@
       }
       if (field !== '' || quoted || row.length) pushRow()
 
-      let list = skipEmpty ? rows.filter((r) => !(r.length === 1 && r[0] === '')) : rows
-      if (types) list = list.map((r) => r.map(convert))
+      const list = types ? rows.map((r) => r.map(convert)) : rows
       if (!header && !columns) return list
       const keys = columns ?? list.shift()?.map((k, idx) => String(k ?? '').trim() || `column${idx + 1}`) ?? []
+      checkSpread(
+        keys.length * list.length,
+        list.reduce((n, r) => n + r.length, 0),
+        maxCells,
+      )
       return list.map((r) => Object.fromEntries(keys.map((k, idx) => [k, r[idx] ?? (types ? null : '')])))
     }
 
     function convert(v) {
       if (v === '') return null
       if (/^(true|false)$/i.test(v)) return v.toLowerCase() === 'true'
-      if (/^-?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(v) && !/^-?0\d/.test(v)) return Number(v)
+      if (/^-?(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(v) && !/^-?0\d/.test(v)) return Number(v)
       return v
     }
 
@@ -14467,9 +14617,9 @@
       const list = [...rows]
       let cols = columns?.map((c) => (typeof c === 'string' ? { key: c, header: c } : { header: c.key, ...c }))
       if (!cols && list.length && !Array.isArray(list[0])) {
-        const keys = []
-        for (const r of list) for (const k of Object.keys(r)) if (!keys.includes(k)) keys.push(k)
-        cols = keys.map((k) => ({ key: k, header: k }))
+        const keys = new Set()
+        for (const r of list) for (const k of Object.keys(r)) keys.add(k)
+        cols = Array.from(keys, (k) => ({ key: k, header: k }))
       }
       const cell = (v) => {
         if (v == null) return ''
@@ -14521,6 +14671,7 @@
     const { readXlsx } = __req("excel/src/readXlsx.js");
     const { parseCsv, toCsv } = __req("excel/src/csv.js");
     const { loadSource } = __req("excel/src/source.js");
+    const { MAX_CELLS } = __req("excel/src/limits.js");
 
     const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -14627,7 +14778,7 @@
       toCsv(options = {}) {
         const sheet = this.sheet(options.sheet ?? 0)
         if (!sheet) throw new Error('No such sheet')
-        return toCsv(sheet.toArrays(), { ...options, header: false })
+        return toCsv(sheet.toArrays({ maxCells: options.maxCells }), { ...options, header: false })
       }
     }
 
@@ -14656,7 +14807,13 @@
         const wb = new Workbook()
         const sheet = wb.addSheet(options.sheetName ?? 'Sheet1', { autoFilter: false, freeze: false })
         const rows = parseCsv(new TextDecoder().decode(bytes), { header: false, types: options.types ?? true, delimiter: options.delimiter })
-        rows.forEach((r) => sheet.addRow(r))
+        const limit = options.maxCells ?? MAX_CELLS
+        let cells = 0
+        for (const r of rows) {
+          cells += r.length
+          if (cells > limit) throw new Error(`This file has more than ${limit} cells. Pass { maxCells } to read more.`)
+          sheet.addRow(r)
+        }
         return wb
       }
       return readXlsx(bytes, Workbook, options)
@@ -14721,14 +14878,14 @@
       const wb = await readWorkbook(source, { ...options, raw, styles: false })
       const s = wb.sheet(sheet)
       if (!s) throw new Error(`No sheet "${sheet}" in this workbook (${wb.sheets.map((x) => x.name).join(', ')})`)
-      return s.toObjects({ headerRow })
+      return s.toObjects({ headerRow, maxCells: options.maxCells })
     }
 
     function columnsFor(rows) {
       if (!rows.length || Array.isArray(rows[0])) return undefined
-      const keys = []
-      for (const r of rows.slice(0, 1000)) for (const k of Object.keys(r)) if (!keys.includes(k)) keys.push(k)
-      return keys.map((k) => ({ header: humanize(k), key: k }))
+      const keys = new Set()
+      for (const r of rows.slice(0, 1000)) for (const k of Object.keys(r)) keys.add(k)
+      return Array.from(keys, (k) => ({ header: humanize(k), key: k }))
     }
 
     function humanize(key) {
@@ -15152,7 +15309,7 @@
       const bytes = await loadSource(source, options.basePath, options.remote)
       if (isCsv || !(bytes[0] === 0x50 && bytes[1] === 0x4b)) {
         if (bytes[0] === 0xd0 && bytes[1] === 0xcf) throw new Error('This is an old .xls file. Save it as .xlsx (or .csv) first.')
-        yield* parseCsv(new TextDecoder().decode(bytes), { header: headerRow !== false, types: options.types ?? true, delimiter: options.delimiter })
+        yield* parseCsv(new TextDecoder().decode(bytes), { header: headerRow !== false, types: options.types ?? true, delimiter: options.delimiter, maxCells: options.maxCells })
         return
       }
       let header = null

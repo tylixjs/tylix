@@ -260,6 +260,7 @@ pub(super) async fn login(
         visit.record("login.failed", account, Some("password")).await;
         return error(StatusCode::UNAUTHORIZED, "Invalid email or password.");
     };
+    state.throttle.succeed(&state.store, &email, &info.ip).await?;
     if !users::is_verified(&user) {
         return Ok(reply(
             StatusCode::FORBIDDEN,
@@ -270,7 +271,6 @@ pub(super) async fn login(
             Vec::new(),
         ));
     }
-    state.throttle.succeed(&state.store, &email, &info.ip).await?;
     let id = users::id_of(&user);
     // Old-format or weaker hashes are upgraded while we have the password.
     if stored.as_deref().is_some_and(tylix_auth::password::needs_rehash) {

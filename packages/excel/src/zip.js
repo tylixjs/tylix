@@ -195,6 +195,8 @@ export function readZip(bytes, limits = {}) {
   let p = view.getUint32(eocd + 16, true)
   const entries = new Map()
   for (let i = 0; i < count; i++) {
+    // Positions come from the file, so they can point outside it.
+    if (p + 46 > bytes.length) throw new Error('Corrupt ZIP directory')
     if (view.getUint32(p, true) !== 0x02014b50) throw new Error('Corrupt ZIP directory')
     const method = view.getUint16(p + 10, true)
     const compSize = view.getUint32(p + 20, true)
@@ -205,6 +207,7 @@ export function readZip(bytes, limits = {}) {
     const local = view.getUint32(p + 42, true)
     const name = decoder.decode(bytes.subarray(p + 46, p + 46 + nameLen))
     p += 46 + nameLen + extraLen + commentLen
+    if (local + 30 > bytes.length) throw new Error('Corrupt ZIP directory')
     const localNameLen = view.getUint16(local + 26, true)
     const localExtra = view.getUint16(local + 28, true)
     const start = local + 30 + localNameLen + localExtra

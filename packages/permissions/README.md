@@ -236,6 +236,10 @@ const denied = await permissions.guardRequest(user, 'posts.create')
 if (denied) return denied
 ```
 
+A requirement that asks for nothing, such as `{ roles: 'admin' }` instead of
+`{ role: 'admin' }` or `{ permission: undefined }`, throws a `TypeError`
+when the route is defined. Anyone who is signed in would pass it.
+
 It answers `401` without a user and `403 { error, required }` when the
 check fails. Options: `user(req)`, `team(req)`, `resource(req)`,
 `message`, `onDenied(req, res)`.
@@ -271,6 +275,11 @@ processes, pass a shared `cache` (Tylix's `cache`, or any
 `get/set(key, value, ttlSeconds)/forget` wrapper over Redis) and every
 process sees a change on its next check. `permissions.flush()` drops
 everything after editing the store directly.
+
+Without a shared cache, up to 10,000 snapshots are kept; the oldest make
+room for new ones. Changes to one user, or to roles, made at the same
+moment in one process are applied one after the other. The ORM store
+writes each change in a transaction.
 
 ## In a Tylix app
 

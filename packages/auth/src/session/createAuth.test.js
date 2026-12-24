@@ -236,6 +236,51 @@ async function adapterContract(name, makeAdapter) {
 
 adapterContract('memoryAdapter', () => memoryAdapter())
 
+// A key-value store that answers later, like one over the network.
+function remoteStore() {
+  const data = new Map()
+  const later = () => new Promise((resolve) => setTimeout(resolve, Math.random() * 3))
+  return {
+    async get(key) { await later(); return data.get(key) ?? null },
+    async set(key, value) { await later(); data.set(key, value) },
+    async delete(key) { await later(); data.delete(key) },
+  }
+}
+
+test('keyValueAdapter: sign-ins at the same moment all end with "sign out everywhere"', async () => {
+  const store = remoteStore()
+  // Two adapters over one store, as when createAuth() is called twice.
+  const adapters = [keyValueAdapter(store), keyValueAdapter(store)]
+  const session = (id) => ({ id, userId: 7, tokenHash: `hash-${id}`, expiresAt: Date.now() + 60_000 })
+  await Promise.all(['a', 'b', 'c', 'd'].map((id, i) => adapters[i % 2].create(session(id))))
+  assert.deepEqual((await adapters[0].listByUser(7)).map((s) => s.id).sort(), ['a', 'b', 'c', 'd'])
+  assert.equal(await adapters[1].deleteByUser(7), 4)
+  for (const id of ['a', 'b', 'c', 'd']) assert.equal(await adapters[0].get(id), null)
+})
+
+test('keyValueAdapter: a refresh can not bring back a session that was signed out, or rotate twice', async () => {
+  const adapter = keyValueAdapter(remoteStore())
+  for (let i = 0; i < 20; i++) {
+    const id = `s${i}`
+    await adapter.create({ id, userId: 7, tokenHash: 'one', expiresAt: Date.now() + 60_000 })
+    const rotated = await Promise.all([adapter.update(id, { tokenHash: 'two' }, { expectTokenHash: 'one' }), adapter.update(id, { tokenHash: 'three' }, { expectTokenHash: 'one' })])
+    assert.equal(rotated.filter(Boolean).length, 1)
+    await Promise.all([adapter.update(id, { lastUsedAt: 1 }), adapter.deleteByUser(7), adapter.update(id, { lastUsedAt: 2 })])
+    assert.equal(await adapter.get(id), null)
+  }
+})
+
+test('keyValueAdapter: a failing store does not block the next change', async () => {
+  const store = remoteStore()
+  const adapter = keyValueAdapter(store)
+  const { set } = store
+  store.set = async () => { throw new Error('store down') }
+  await assert.rejects(adapter.create({ id: 'x', userId: 7, tokenHash: 'h', expiresAt: Date.now() + 60_000 }), /store down/)
+  store.set = set
+  await adapter.create({ id: 'y', userId: 7, tokenHash: 'h', expiresAt: Date.now() + 60_000 })
+  assert.deepEqual((await adapter.listByUser(7)).map((s) => s.id), ['y'])
+})
+
 adapterContract('keyValueAdapter', () => {
   const map = new Map()
   return keyValueAdapter({

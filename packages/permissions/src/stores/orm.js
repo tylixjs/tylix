@@ -47,6 +47,12 @@ export function ormStore({ Model, tables = {} } = {}) {
   )
 
   const run = (sql, params) => Model.getAdapter().run(sql, params)
+  // A list is replaced by deleting and inserting: all of it or nothing, and
+  // nobody reads it halfway (a role without the denies it had).
+  const together = (work) => {
+    const adapter = Model.getAdapter()
+    return typeof adapter.transaction === 'function' ? adapter.transaction(work) : work()
+  }
   const subjectWhere = (M, ref) => M.where('subject_type', ref.type).where('subject_id', String(ref.id))
   const iso = (value) => (value ? new Date(value).toISOString() : null)
 
@@ -78,26 +84,32 @@ export function ormStore({ Model, tables = {} } = {}) {
     },
 
     async deletePermission(name) {
-      await run(`DELETE FROM ${t.permissions} WHERE name = ?`, [name])
-      await run(`DELETE FROM ${t.roleHasPermissions} WHERE permission = ? OR permission = ?`, [name, `!${name}`])
-      await run(`DELETE FROM ${t.modelHasPermissions} WHERE permission = ?`, [name])
+      await together(async () => {
+        await run(`DELETE FROM ${t.permissions} WHERE name = ?`, [name])
+        await run(`DELETE FROM ${t.roleHasPermissions} WHERE permission = ? OR permission = ?`, [name, `!${name}`])
+        await run(`DELETE FROM ${t.modelHasPermissions} WHERE permission = ?`, [name])
+      })
     },
 
     async saveRole({ name, description = null, permissions = [], inherits = [] }) {
-      const existing = await Role.where('name', name).first()
-      if (!existing) await Role.create({ name, description })
-      else if (description !== existing.description) await Role.update(existing.id, { description })
-      await run(`DELETE FROM ${t.roleHasPermissions} WHERE role = ?`, [name])
-      for (const permission of new Set(permissions)) await RolePermission.create({ role: name, permission })
-      await run(`DELETE FROM ${t.roleInherits} WHERE role = ?`, [name])
-      for (const parent of new Set(inherits)) await RoleInherit.create({ role: name, parent })
+      await together(async () => {
+        const existing = await Role.where('name', name).first()
+        if (!existing) await Role.create({ name, description })
+        else if (description !== existing.description) await Role.update(existing.id, { description })
+        await run(`DELETE FROM ${t.roleHasPermissions} WHERE role = ?`, [name])
+        for (const permission of new Set(permissions)) await RolePermission.create({ role: name, permission })
+        await run(`DELETE FROM ${t.roleInherits} WHERE role = ?`, [name])
+        for (const parent of new Set(inherits)) await RoleInherit.create({ role: name, parent })
+      })
     },
 
     async deleteRole(name) {
-      await run(`DELETE FROM ${t.roles} WHERE name = ?`, [name])
-      await run(`DELETE FROM ${t.roleHasPermissions} WHERE role = ?`, [name])
-      await run(`DELETE FROM ${t.roleInherits} WHERE role = ? OR parent = ?`, [name, name])
-      await run(`DELETE FROM ${t.modelHasRoles} WHERE role = ?`, [name])
+      await together(async () => {
+        await run(`DELETE FROM ${t.roles} WHERE name = ?`, [name])
+        await run(`DELETE FROM ${t.roleHasPermissions} WHERE role = ?`, [name])
+        await run(`DELETE FROM ${t.roleInherits} WHERE role = ? OR parent = ?`, [name, name])
+        await run(`DELETE FROM ${t.modelHasRoles} WHERE role = ?`, [name])
+      })
     },
 
     async getAssignments(ref) {
@@ -114,22 +126,24 @@ export function ormStore({ Model, tables = {} } = {}) {
     },
 
     async setAssignments(ref, { roles = [], permissions = [] }) {
-      const id = String(ref.id)
-      await run(`DELETE FROM ${t.modelHasRoles} WHERE subject_type = ? AND subject_id = ?`, [ref.type, id])
-      for (const r of roles) {
-        await SubjectRole.create({ subject_type: ref.type, subject_id: id, role: r.name, team: r.team ?? null, expires_at: iso(r.expiresAt) })
-      }
-      await run(`DELETE FROM ${t.modelHasPermissions} WHERE subject_type = ? AND subject_id = ?`, [ref.type, id])
-      for (const p of permissions) {
-        await SubjectPermission.create({
-          subject_type: ref.type,
-          subject_id: id,
-          permission: p.name,
-          effect: p.effect === 'deny' ? 'deny' : 'allow',
-          team: p.team ?? null,
-          expires_at: iso(p.expiresAt),
-        })
-      }
+      await together(async () => {
+        const id = String(ref.id)
+        await run(`DELETE FROM ${t.modelHasRoles} WHERE subject_type = ? AND subject_id = ?`, [ref.type, id])
+        for (const r of roles) {
+          await SubjectRole.create({ subject_type: ref.type, subject_id: id, role: r.name, team: r.team ?? null, expires_at: iso(r.expiresAt) })
+        }
+        await run(`DELETE FROM ${t.modelHasPermissions} WHERE subject_type = ? AND subject_id = ?`, [ref.type, id])
+        for (const p of permissions) {
+          await SubjectPermission.create({
+            subject_type: ref.type,
+            subject_id: id,
+            permission: p.name,
+            effect: p.effect === 'deny' ? 'deny' : 'allow',
+            team: p.team ?? null,
+            expires_at: iso(p.expiresAt),
+          })
+        }
+      })
     },
 
     async subjectsWithRole(name) {

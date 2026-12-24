@@ -12,6 +12,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 
 	"go.tylix.dev/clock"
@@ -88,24 +90,130 @@ func (h hashed) check(ctx context.Context, s *store.Store, identifier string) (V
 	return Verdict{false, retry}, nil
 }
 
-func (h hashed) peek(ctx context.Context, s *store.Store, identifier string) (Verdict, error) {
+// left is how many are left in this window, and the seconds until it ends.
+func (h hashed) left(ctx context.Context, s *store.Store, identifier string) (left, retry int64, err error) {
 	key, retry := h.slot(identifier)
 	v, _, err := s.Get(ctx, key)
 	if err != nil {
-		return Verdict{}, err
+		return 0, 0, err
 	}
 	count, _ := db.Int64(v)
-	if count < h.max {
-		return Verdict{Allowed: true}, nil
+	return h.max - count, retry, nil
+}
+
+// openAttemptTTL is how long an attempt that nobody answered keeps its place.
+const openAttemptTTL = 30 * time.Second
+
+// attemptKeys are the counters an attempt counts for: account+IP, account
+// and IP.
+type attemptKeys [3]string
+
+type attempt struct {
+	keys attemptKeys
+	end  time.Time
+}
+
+// reading is a check that is reading the counters now. stale is set when a
+// failure was counted meanwhile.
+type reading struct {
+	keys  attemptKeys
+	stale bool
+}
+
+// openAttempts are attempts that were let through and whose password is
+// still being checked. Failures are only counted afterwards, so without
+// these a burst of guesses sent at the same moment would all see the count
+// from before the burst.
+type openAttempts struct {
+	mu      sync.Mutex
+	open    []*attempt // oldest first
+	byKey   map[string]int
+	reading map[*reading]struct{}
+}
+
+func (o *openAttempts) closeAt(i int) {
+	for _, key := range o.open[i].keys {
+		if o.byKey[key]--; o.byKey[key] <= 0 {
+			delete(o.byKey, key)
+		}
 	}
-	return Verdict{false, retry}, nil
+	o.open = slices.Delete(o.open, i, i+1)
+}
+
+// settle gives the place of an answered attempt back.
+func (o *openAttempts) settle(keys attemptKeys, failed bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if i := slices.IndexFunc(o.open, func(a *attempt) bool { return a.keys[0] == keys[0] }); i >= 0 {
+		o.closeAt(i)
+	}
+	if !failed {
+		return
+	}
+	for r := range o.reading {
+		for i := range keys {
+			if r.keys[i] == keys[i] {
+				r.stale = true
+			}
+		}
+	}
+}
+
+// admit gives an attempt a place if there is one left for each of its
+// counters, and says how many seconds to wait otherwise. again means the
+// counters must be read again.
+func (o *openAttempts) admit(r *reading, left, retry [3]int64) (wait int64, again bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if r.stale {
+		r.stale = false
+		return 0, true
+	}
+	now := clock.Now()
+	for len(o.open) > 0 && !o.open[0].end.After(now) {
+		o.closeAt(0)
+	}
+	for i, key := range r.keys {
+		if left[i] <= 0 {
+			wait = max(wait, retry[i])
+		} else if left[i] <= int64(o.byKey[key]) {
+			wait = max(wait, 1)
+		}
+	}
+	if wait == 0 {
+		o.open = append(o.open, &attempt{r.keys, now.Add(openAttemptTTL)})
+		for _, key := range r.keys {
+			o.byKey[key]++
+		}
+	}
+	return wait, false
+}
+
+func (o *openAttempts) startReading(keys attemptKeys) *reading {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	r := &reading{keys: keys}
+	o.reading[r] = struct{}{}
+	return r
+}
+
+func (o *openAttempts) stopReading(r *reading) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.reading, r)
 }
 
 // LoginThrottle is brute-force protection for logins that can't be turned
 // into a way to lock someone else out: 5 failures per account+IP in 15
 // minutes, 50 per account and 100 per IP in an hour.
+//
+// Guesses sent at the same moment don't get past the limits: an attempt
+// takes up a place from Check until Fail or Succeed. Create one throttle
+// and keep it: each server process has its own places, and the failures
+// are counted in the store.
 type LoginThrottle struct {
 	pair, account, ip hashed
+	attempts          openAttempts
 }
 
 // NewLoginThrottle is createLoginThrottle({ name }) ("login" in the
@@ -115,6 +223,10 @@ func NewLoginThrottle(name string) *LoginThrottle {
 		pair:    hashed{name + ":pair", 5, 15 * 60_000},
 		account: hashed{name + ":account", 50, 3_600_000},
 		ip:      hashed{name + ":ip", 100, 3_600_000},
+		attempts: openAttempts{
+			byKey:   map[string]int{},
+			reading: map[*reading]struct{}{},
+		},
 	}
 }
 
@@ -122,27 +234,36 @@ func pairKey(identifier, ip string) string {
 	return jsstr.Lower(jsstr.Trim(identifier)) + "|" + ip
 }
 
-// Check is asked before the password is checked.
+func keysOf(identifier, ip string) attemptKeys {
+	return attemptKeys{"pair:" + pairKey(identifier, ip), "account:" + jsstr.Lower(jsstr.Trim(identifier)), "ip:" + ip}
+}
+
+// Check is asked before the password is checked. Answer each allowed
+// attempt with Fail or Succeed.
 func (t *LoginThrottle) Check(ctx context.Context, s *store.Store, identifier, ip string) (Verdict, error) {
-	out := Verdict{Allowed: true}
-	for _, c := range []struct {
-		h  hashed
-		id string
-	}{{t.pair, pairKey(identifier, ip)}, {t.account, identifier}, {t.ip, ip}} {
-		v, err := c.h.peek(ctx, s, c.id)
-		if err != nil {
-			return Verdict{}, err
+	r := t.attempts.startReading(keysOf(identifier, ip))
+	defer t.attempts.stopReading(r)
+	for {
+		var left, retry [3]int64
+		for i, c := range []struct {
+			h  hashed
+			id string
+		}{{t.pair, pairKey(identifier, ip)}, {t.account, identifier}, {t.ip, ip}} {
+			var err error
+			if left[i], retry[i], err = c.h.left(ctx, s, c.id); err != nil {
+				return Verdict{}, err
+			}
 		}
-		if !v.Allowed {
-			out.Allowed = false
-			out.RetryAfter = max(out.RetryAfter, v.RetryAfter)
+		wait, again := t.attempts.admit(r, left, retry)
+		if !again {
+			return Verdict{Allowed: wait == 0, RetryAfter: wait}, nil
 		}
 	}
-	return out, nil
 }
 
 // Fail counts a wrong password (or an unknown account).
 func (t *LoginThrottle) Fail(ctx context.Context, s *store.Store, identifier, ip string) error {
+	defer t.attempts.settle(keysOf(identifier, ip), true)
 	if _, err := t.pair.check(ctx, s, pairKey(identifier, ip)); err != nil {
 		return err
 	}
@@ -153,8 +274,9 @@ func (t *LoginThrottle) Fail(ctx context.Context, s *store.Store, identifier, ip
 	return err
 }
 
-// Succeed clears this account+IP's failures after a successful login.
+// Succeed clears this account+IP's failures after the right password.
 func (t *LoginThrottle) Succeed(ctx context.Context, s *store.Store, identifier, ip string) error {
+	defer t.attempts.settle(keysOf(identifier, ip), false)
 	key, _ := t.pair.slot(pairKey(identifier, ip))
 	return s.Delete(ctx, key)
 }

@@ -90,6 +90,46 @@ export function createRateLimiter({ name, max, window, store = createMemoryCount
   }
 }
 
+// Attempts that were let through and whose password is still being checked.
+// Failures are only counted afterwards, so without these a burst of guesses
+// sent at the same moment would all see the count from before the burst.
+// One that is never answered (the login crashed) is forgotten after a while.
+function createOpenAttempts(ttlMs = 30_000) {
+  const open = new Set() // oldest first
+  const byKey = new Map() // key -> Set of attempts
+  const close = (attempt) => {
+    open.delete(attempt)
+    for (const key of attempt.keys) {
+      const attempts = byKey.get(key)
+      attempts?.delete(attempt)
+      if (attempts?.size === 0) byKey.delete(key)
+    }
+  }
+  return {
+    count(key) {
+      const now = Date.now()
+      for (const attempt of open) {
+        if (attempt.expiresAt > now) break
+        close(attempt)
+      }
+      return byKey.get(key)?.size ?? 0
+    },
+    add(keys) {
+      const attempt = { keys, expiresAt: Date.now() + ttlMs }
+      open.add(attempt)
+      for (const key of keys) {
+        if (!byKey.has(key)) byKey.set(key, new Set())
+        byKey.get(key).add(attempt)
+      }
+    },
+    /** Closes the oldest attempt under `key`. */
+    settle(key) {
+      const [attempt] = byKey.get(key) ?? []
+      if (attempt) close(attempt)
+    },
+  }
+}
+
 /**
  * Brute-force protection for logins (and 2FA codes) that can't be turned
  * into a way to lock someone else out:
@@ -101,29 +141,63 @@ export function createRateLimiter({ name, max, window, store = createMemoryCount
  * Only failures count, and only check() is needed before the password is
  * verified. A victim logging in from their own IP is blocked only if
  * someone fails 50 times on their account within the hour, from many IPs.
+ *
+ * Guesses sent at the same moment don't get past the limits: an attempt
+ * takes up a place from check() until fail() or succeed(). Create one
+ * throttle and keep it, since the places are kept in it (so each server
+ * process has its own; the failures are counted in the store).
  */
 export function createLoginThrottle({ store = createMemoryCounterStore(), name = 'login', limits = {} } = {}) {
   const pair = createRateLimiter({ name: `${name}:pair`, store, max: limits.pair?.max ?? 5, window: limits.pair?.window ?? '15m' })
   const account = createRateLimiter({ name: `${name}:account`, store, max: limits.account?.max ?? 50, window: limits.account?.window ?? '1h' })
   const ip = createRateLimiter({ name: `${name}:ip`, store, max: limits.ip?.max ?? 100, window: limits.ip?.window ?? '1h' })
+  const attempts = createOpenAttempts()
+  const reading = new Set() // checks that are reading the counters now
 
-  const pairKey = (identifier, address) => `${String(identifier ?? '').trim().toLowerCase()}|${address}`
+  const normal = (identifier) => String(identifier ?? '').trim().toLowerCase()
+  const pairKey = (identifier, address) => `${normal(identifier)}|${address}`
+  const keysOf = (identifier, address) => [`pair:${pairKey(identifier, address)}`, `account:${normal(identifier)}`, `ip:${address}`]
 
   return {
     /** Call before checking the password. */
     async check({ identifier, ip: address = 'unknown' }) {
-      const results = await Promise.all([pair.peek(pairKey(identifier, address)), account.peek(identifier), ip.peek(address)])
-      const blocked = results.filter((r) => !r.allowed)
-      if (blocked.length === 0) return { allowed: true, retryAfterSeconds: 0 }
-      return { allowed: false, retryAfterSeconds: Math.max(...blocked.map((r) => r.retryAfterSeconds)) }
+      const keys = keysOf(identifier, address)
+      const read = { keys, stale: false }
+      reading.add(read)
+      try {
+        let results
+        do {
+          read.stale = false
+          results = await Promise.all([pair.peek(pairKey(identifier, address)), account.peek(identifier), ip.peek(address)])
+        } while (read.stale) // a failure was counted meanwhile
+        const waits = results.flatMap((r, i) => {
+          if (!r.allowed) return [r.retryAfterSeconds]
+          return r.remaining > attempts.count(keys[i]) ? [] : [1]
+        })
+        if (waits.length > 0) return { allowed: false, retryAfterSeconds: Math.max(...waits) }
+        attempts.add(keys)
+        return { allowed: true, retryAfterSeconds: 0 }
+      } finally {
+        reading.delete(read)
+      }
     },
     /** Call after a wrong password (or unknown account). */
     async fail({ identifier, ip: address = 'unknown' }) {
-      await Promise.all([pair.check(pairKey(identifier, address)), account.check(identifier), ip.check(address)])
+      const keys = keysOf(identifier, address)
+      try {
+        await Promise.all([pair.check(pairKey(identifier, address)), account.check(identifier), ip.check(address)])
+      } finally {
+        attempts.settle(keys[0])
+        for (const read of reading) if (read.keys.some((key) => keys.includes(key))) read.stale = true
+      }
     },
-    /** Call after a successful login: clears this account+IP's failures. */
+    /** Call after the right password: clears this account+IP's failures. */
     async succeed({ identifier, ip: address = 'unknown' }) {
-      await pair.reset(pairKey(identifier, address))
+      try {
+        await pair.reset(pairKey(identifier, address))
+      } finally {
+        attempts.settle(keysOf(identifier, address)[0])
+      }
     },
   }
 }

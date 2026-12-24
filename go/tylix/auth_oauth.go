@@ -263,7 +263,13 @@ func safeRedirectPath(value, fallback string) string {
 			return fallback
 		}
 	}
-	return normalizeURLPath(value)
+	path := normalizeURLPath(value)
+	// "/..//evil.example" is only "//evil.example" once its dots are
+	// resolved, and a browser reads that as another site.
+	if strings.HasPrefix(path, "//") {
+		return fallback
+	}
+	return path
 }
 
 // normalizeURLPath is the WHATWG URL parser on a path-absolute input

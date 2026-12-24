@@ -62,6 +62,13 @@ function makeRef(subject, defaultType) {
   return null
 }
 
+// Snapshots kept in this process. A team can come from the request, so
+// made-up ones must not fill the memory.
+const MAX_ENTRIES = 10_000
+
+// read(key) -> { value, mark }; write(key, value, mark) keeps the value
+// unless something changed since that read: what was loaded from the store
+// before a permission was revoked must not come back after it.
 function makeCache({ cache, ttl }) {
   // Shared cache (Tylix's cache, Redis, ...): get(key), set(key, value,
   // ttlSeconds), forget(key) or delete(key). Changes are seen by every
@@ -69,47 +76,70 @@ function makeCache({ cache, ttl }) {
   if (cache) {
     const forget = (cache.forget ?? cache.delete)?.bind(cache)
     const VERSION = 'tylix-permissions:version'
-    let current = 'v0'
-    const version = async () => {
-      current = (await cache.get(VERSION)) ?? 'v0'
-      return current
-    }
+    const version = async () => (await cache.get(VERSION)) ?? 'v0'
     return {
       // Every read checks the version first, so a change made by another
       // process is seen on the next check.
-      async get(key) {
-        return cache.get(`tylix-permissions:${await version()}:${key}`)
+      async read(key) {
+        const mark = await version()
+        return { value: await cache.get(`tylix-permissions:${mark}:${key}`), mark }
       },
-      async set(key, value) {
-        await cache.set(`tylix-permissions:${current}:${key}`, value, ttl)
+      async write(key, value, mark) {
+        await cache.set(`tylix-permissions:${mark}:${key}`, value, ttl)
       },
       async bump() {
-        if (forget) await forget(`tylix-permissions:${current}:catalog`)
-        current = `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
-        await cache.set(VERSION, current, null)
+        if (forget) await forget(`tylix-permissions:${await version()}:catalog`)
+        await cache.set(VERSION, `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, null)
       },
     }
   }
   // In-process: entries live `ttl` seconds, so in a multi-process deploy
   // another worker's change is seen within that window. Pass a shared
   // cache to make it immediate.
-  const entries = new Map()
+  const entries = new Map() // oldest first
+  let changes = 0
   return {
-    async get(key) {
+    async read(key) {
       const hit = entries.get(key)
-      if (!hit) return undefined
-      if (hit.until < Date.now()) {
-        entries.delete(key)
-        return undefined
-      }
-      return hit.value
+      if (hit && hit.until >= Date.now()) return { value: hit.value, mark: changes }
+      if (hit) entries.delete(key)
+      return { value: undefined, mark: changes }
     },
-    async set(key, value) {
-      if (ttl > 0) entries.set(key, { value, until: Date.now() + ttl * 1000 })
+    async write(key, value, mark) {
+      if (!(ttl > 0) || mark !== changes) return
+      entries.delete(key)
+      while (entries.size >= MAX_ENTRIES) entries.delete(entries.keys().next().value)
+      entries.set(key, { value, until: Date.now() + ttl * 1000 })
     },
     async bump() {
+      changes++
       entries.clear()
     },
+  }
+}
+
+// One change per key at a time. A change reads what is stored, alters it
+// and writes it back, so of two at once the later one would undo the other
+// (a role just revoked comes back). Nobody waits forever: a change inside
+// a database transaction can hold up the one it is waiting for.
+function makeTurns(patienceMs = 10_000) {
+  const last = new Map()
+  return async (key, change) => {
+    const before = last.get(key)
+    let done
+    const mine = new Promise((resolve) => (done = resolve))
+    last.set(key, mine)
+    try {
+      if (before) {
+        let timer
+        await Promise.race([before, new Promise((resolve) => (timer = setTimeout(resolve, patienceMs)))])
+        clearTimeout(timer)
+      }
+      return await change()
+    } finally {
+      done()
+      if (last.get(key) === mine) last.delete(key)
+    }
   }
 }
 
@@ -140,11 +170,11 @@ export function createPermissions(options = {}) {
 
   // ── Catalog ────────────────────────────────────────────────────────
 
-  async function catalog() {
-    const hit = await cache.get('catalog')
-    if (hit) return hit
+  // From the store. What is changed starts from this and not from the
+  // cache, which may not have another process's change yet.
+  async function loadCatalog() {
     const raw = await store.loadCatalog()
-    const value = {
+    return {
       permissions: raw.permissions.map((p) => ({ name: p.name, description: p.description ?? null })),
       roles: raw.roles.map((r) => ({
         name: r.name,
@@ -153,7 +183,13 @@ export function createPermissions(options = {}) {
         inherits: uniq(r.inherits ?? []),
       })),
     }
-    await cache.set('catalog', value)
+  }
+
+  async function catalog() {
+    const { value: hit, mark } = await cache.read('catalog')
+    if (hit) return hit
+    const value = await loadCatalog()
+    await cache.write('catalog', value, mark)
     return value
   }
 
@@ -161,19 +197,27 @@ export function createPermissions(options = {}) {
     await cache.bump()
   }
 
+  const inTurn = makeTurns()
+
   async function findRole(name) {
     return (await catalog()).roles.find((r) => r.name === name) ?? null
   }
 
-  async function requireRole(name) {
-    const role = await findRole(name)
+  function requireRole(name, cat) {
+    const role = cat.roles.find((r) => r.name === name)
     if (!role) throw new PermissionError(`There is no role named "${name}". Create it first: permissions.createRole("${name}").`, 'ROLE_DOES_NOT_EXIST')
     return role
   }
 
-  async function checkGrantable(names) {
-    if (!strict) return
-    const known = new Set((await catalog()).permissions.map((p) => p.name))
+  async function requireRoles(names) {
+    if (names.length === 0) return
+    const cat = await loadCatalog()
+    for (const name of names) requireRole(name, cat)
+  }
+
+  async function checkGrantable(names, cat) {
+    if (!strict || names.length === 0) return
+    const known = new Set((cat ?? (await loadCatalog())).permissions.map((p) => p.name))
     for (const raw of names) {
       const name = raw.startsWith('!') ? raw.slice(1) : raw
       if (!isPattern(name) && !known.has(name)) {
@@ -218,22 +262,32 @@ export function createPermissions(options = {}) {
   }
 
   async function deletePermission(name) {
-    await store.deletePermission(name)
+    await inTurn('catalog', () => store.deletePermission(name))
     await changed()
   }
 
-  async function saveRole(name, { description, permissions, inherits }, { create }) {
+  async function deleteRole(name) {
+    await inTurn('catalog', () => store.deleteRole(name))
+    await changed()
+  }
+
+  // Creates or changes a role. `change` is what to set, or a function that
+  // gets the role as it is now.
+  const saveRole = (name, change, mode) => inTurn('catalog', () => writeRole(name, change, mode))
+
+  async function writeRole(name, change, { create }) {
     const clean = assertName(name, 'role')
-    const existing = await findRole(clean)
+    const cat = await loadCatalog()
+    const existing = cat.roles.find((r) => r.name === clean)
     if (create && existing) throw new PermissionError(`A role named "${clean}" already exists.`, 'ROLE_ALREADY_EXISTS')
-    if (!create && !existing) await requireRole(clean)
+    if (!create) requireRole(clean, cat)
+    const { description, permissions, inherits } = typeof change === 'function' ? change(existing) : change
     const perms = permissions === undefined ? existing?.permissions ?? [] : uniq(list(permissions).map((p) => assertName(p)))
     const parents = inherits === undefined ? existing?.inherits ?? [] : uniq(list(inherits).map((r) => assertName(r, 'role')))
-    await checkGrantable(perms)
-    const cat = await catalog()
+    await checkGrantable(perms, cat)
     for (const parent of parents) {
       if (parent === clean) throw new PermissionError(`Role "${clean}" cannot inherit itself.`, 'ROLE_CYCLE')
-      if (!cat.roles.some((r) => r.name === parent)) await requireRole(parent)
+      requireRole(parent, cat)
       if (expandRoles([parent], cat.roles).includes(clean)) {
         throw new PermissionError(`Role "${clean}" cannot inherit "${parent}": "${parent}" already inherits "${clean}".`, 'ROLE_CYCLE')
       }
@@ -258,8 +312,8 @@ export function createPermissions(options = {}) {
   async function access(subject, { team = null } = {}) {
     const r = makeRef(subject, subjectType)
     if (!r) return { roles: [], permissions: [], denied: [], superAdmin: false }
-    const key = `access:${r.type}:${r.id}:${team ?? ''}`
-    const hit = await cache.get(key)
+    const key = `access:${JSON.stringify([r.type, r.id, team == null ? null : String(team)])}`
+    const { value: hit, mark } = await cache.read(key)
     if (hit) return hit
 
     const now = Date.now()
@@ -286,15 +340,16 @@ export function createPermissions(options = {}) {
     const expiries = [...assigned.roles, ...assigned.permissions]
       .map((e) => (e.expiresAt ? new Date(e.expiresAt).getTime() : Infinity))
       .filter((at) => at > now)
-    if (!expiries.some((at) => at - now < ttl * 1000)) await cache.set(key, snapshot)
+    if (!expiries.some((at) => at - now < ttl * 1000)) await cache.write(key, snapshot, mark)
     return snapshot
   }
 
   async function update(subject, change) {
     const r = ref(subject)
-    const current = await store.getAssignments(r)
-    const next = change({ roles: current.roles, permissions: current.permissions })
-    await store.setAssignments(r, next)
+    await inTurn(JSON.stringify([r.type, r.id]), async () => {
+      const current = await store.getAssignments(r)
+      await store.setAssignments(r, change({ roles: current.roles, permissions: current.permissions }))
+    })
     await changed()
   }
 
@@ -343,7 +398,7 @@ export function createPermissions(options = {}) {
     const api = {
       async assignRole(roles, opts = {}) {
         const names = list(roles)
-        for (const name of names) await requireRole(name)
+        await requireRoles(names)
         const { team } = scope(opts)
         await update(subject, ({ roles: current, permissions }) => ({
           roles: [
@@ -365,7 +420,7 @@ export function createPermissions(options = {}) {
       },
       async syncRoles(roles, opts = {}) {
         const names = uniq(list(roles))
-        for (const name of names) await requireRole(name)
+        await requireRoles(names)
         const { team } = scope(opts)
         await update(subject, ({ roles: current, permissions }) => ({
           roles: [...current.filter((x) => !sameScope(x, team)), ...names.map((name) => ({ name, team, expiresAt: opts.expiresAt ?? null }))],
@@ -485,8 +540,11 @@ export function createPermissions(options = {}) {
     if (prune) {
       const keepRoles = new Set(roles.map((r) => r.name))
       const keepPerms = new Set(wantedPerms.map((p) => p.name))
-      for (const r of (await catalog()).roles) if (!keepRoles.has(r.name)) await store.deleteRole(r.name)
-      for (const p of (await catalog()).permissions) if (!keepPerms.has(p.name)) await store.deletePermission(p.name)
+      await inTurn('catalog', async () => {
+        const { roles: stored, permissions: names } = await loadCatalog()
+        for (const r of stored) if (!keepRoles.has(r.name)) await store.deleteRole(r.name)
+        for (const p of names) if (!keepPerms.has(p.name)) await store.deletePermission(p.name)
+      })
       await changed()
     }
     return catalog()
@@ -504,12 +562,11 @@ export function createPermissions(options = {}) {
     },
     deletePermission,
     createRole: (name, opts = {}) => saveRole(name, opts, { create: true }),
-    findOrCreateRole: async (name, opts = {}) => (await findRole(name)) ?? saveRole(name, opts, { create: true }),
+    findOrCreateRole: async (name, opts = {}) =>
+      (await findRole(name)) ??
+      inTurn('catalog', async () => (await loadCatalog()).roles.find((r) => r.name === name) ?? writeRole(name, opts, { create: true })),
     updateRole: (name, opts = {}) => saveRole(name, opts, { create: false }),
-    deleteRole: async (name) => {
-      await store.deleteRole(name)
-      await changed()
-    },
+    deleteRole,
     findRole,
     roles: async () => (await catalog()).roles,
     listPermissions: async () => (await catalog()).permissions,
@@ -519,19 +576,16 @@ export function createPermissions(options = {}) {
     role(name) {
       const api = {
         give: async (perms) => {
-          const role = await requireRole(name)
-          await saveRole(name, { permissions: [...role.permissions, ...list(perms)] }, { create: false })
+          await saveRole(name, (role) => ({ permissions: [...role.permissions, ...list(perms)] }), { create: false })
           return api
         },
         deny: async (perms) => {
-          const role = await requireRole(name)
-          await saveRole(name, { permissions: [...role.permissions, ...list(perms).map((p) => `!${p.replace(/^!/, '')}`)] }, { create: false })
+          await saveRole(name, (role) => ({ permissions: [...role.permissions, ...list(perms).map((p) => `!${p.replace(/^!/, '')}`)] }), { create: false })
           return api
         },
         revoke: async (perms) => {
-          const role = await requireRole(name)
           const drop = new Set(list(perms).flatMap((p) => [p, `!${p}`]))
-          await saveRole(name, { permissions: role.permissions.filter((p) => !drop.has(p)) }, { create: false })
+          await saveRole(name, (role) => ({ permissions: role.permissions.filter((p) => !drop.has(p)) }), { create: false })
           return api
         },
         sync: async (perms) => {
@@ -539,14 +593,12 @@ export function createPermissions(options = {}) {
           return api
         },
         inherit: async (parents) => {
-          const role = await requireRole(name)
-          await saveRole(name, { inherits: [...role.inherits, ...list(parents)] }, { create: false })
+          await saveRole(name, (role) => ({ inherits: [...role.inherits, ...list(parents)] }), { create: false })
           return api
         },
         disinherit: async (parents) => {
-          const role = await requireRole(name)
           const drop = new Set(list(parents))
-          await saveRole(name, { inherits: role.inherits.filter((p) => !drop.has(p)) }, { create: false })
+          await saveRole(name, (role) => ({ inherits: role.inherits.filter((p) => !drop.has(p)) }), { create: false })
           return api
         },
         get: () => findRole(name),

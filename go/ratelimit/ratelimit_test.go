@@ -2,6 +2,8 @@ package ratelimit
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,65 @@ func TestThrottleBlocksAfterFiveFailures(t *testing.T) {
 	_ = th.Succeed(ctx, s, "ann@x.io", "1.2.3.4")
 	if v, _ := th.Check(ctx, s, "ann@x.io", "1.2.3.4"); !v.Allowed {
 		t.Error("success clears the pair")
+	}
+}
+
+func TestThrottleHoldsForGuessesAtTheSameMoment(t *testing.T) {
+	ctx := context.Background()
+	s := store.Memory("t:")
+	th := NewLoginThrottle("login")
+	var checked atomic.Int64
+	var wg sync.WaitGroup
+	for range 200 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if v, _ := th.Check(ctx, s, "ann@x.io", "1.2.3.4"); !v.Allowed {
+				return
+			}
+			checked.Add(1)
+			time.Sleep(5 * time.Millisecond) // the password hash
+			_ = th.Fail(ctx, s, "ann@x.io", "1.2.3.4")
+		}()
+	}
+	wg.Wait()
+	if n := checked.Load(); n != 5 {
+		t.Errorf("%d passwords were checked, want 5", n)
+	}
+	if o := &th.attempts; len(o.open) != 0 || len(o.byKey) != 0 || len(o.reading) != 0 {
+		t.Errorf("places left behind: %d, %v, %d", len(o.open), o.byKey, len(o.reading))
+	}
+}
+
+func TestThrottleForgetsUnansweredAttempts(t *testing.T) {
+	ctx := context.Background()
+	s := store.Memory("t:")
+	th := NewLoginThrottle("login")
+	check := func() Verdict {
+		v, err := th.Check(ctx, s, "ann@x.io", "ip")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	for range 5 {
+		if !check().Allowed {
+			t.Fatal("blocked too early")
+		}
+	}
+	if v := check(); v.Allowed || v.RetryAfter != 1 {
+		t.Errorf("%+v", v)
+	}
+	// The right password gives its place back.
+	_ = th.Succeed(ctx, s, "ann@x.io", "ip")
+	if !check().Allowed {
+		t.Error("success gives the place back")
+	}
+	for _, a := range th.attempts.open {
+		a.end = time.Time{}
+	}
+	if !check().Allowed || len(th.attempts.open) != 1 {
+		t.Error("old attempts are forgotten")
 	}
 }
 

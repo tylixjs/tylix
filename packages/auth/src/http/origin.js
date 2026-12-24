@@ -52,7 +52,7 @@ export function isCrossSiteRequest(input, { trustedOrigins = [], trustProxy = fa
 /**
  * Only allows relative, same-site paths as redirect targets: "/dashboard?x=1"
  * yes; "https://evil.example", "//evil.example", "/\\evil.example",
- * "javascript:..." no. Use it for every ?next= / returnTo value.
+ * "/..//evil.example", "javascript:..." no. Use it for every ?next= / returnTo value.
  */
 export function safeRedirectPath(value, fallback = '/') {
   if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return fallback
@@ -61,6 +61,9 @@ export function safeRedirectPath(value, fallback = '/') {
   try {
     const url = new URL(value, 'http://localhost')
     if (url.origin !== 'http://localhost') return fallback
+    // "/..//evil.example" is only "//evil.example" once its dots are
+    // resolved, and a browser reads that as another site.
+    if (url.pathname.startsWith('//')) return fallback
     return url.pathname + url.search + url.hash
   } catch {
     return fallback

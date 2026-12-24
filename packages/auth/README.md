@@ -200,7 +200,7 @@ createAuth({
   shortSessionTtl: '1d',    // signIn(req, id, { persistent: false }): browser-session cookies
   idleTimeout: '14d',
   rotationGrace: '30s',
-  trustProxy: false,        // believe X-Forwarded-* only behind your own proxy
+  trustProxy: false,        // true behind your own proxy, 2 behind two of them (see below)
   trustedOrigins: [],       // other origins allowed to write with cookies
   cookies: { refreshPath: '/api/auth', sameSite: 'lax', domain: undefined },
   claims: (session) => ({ role: 'admin' }),           // extra access-token claims
@@ -208,6 +208,12 @@ createAuth({
   onEvent: (event) => audit.log(event),               // session.created / refreshed / revoked / reuse_detected / ...
 })
 ```
+
+Set `trustProxy` only behind a proxy you control: it makes `@tylix/auth`
+believe the `X-Forwarded-*` headers. The client's IP is then the last
+address in `X-Forwarded-For`, the one your proxy added; the ones before it
+are whatever the client sent. If requests pass several proxies of yours,
+give their number, for example `2` for Cloudflare in front of nginx.
 
 `auth.getSession(request)` checks revocation by default (one lookup by
 primary key). In edge middleware that can't reach the database, pass
@@ -335,6 +341,9 @@ Apple. Others are one row in the controller's `OAUTH_PROVIDERS` table.
 - `createSealer({ secret })` gives you `seal()` and `unseal()` for
   encrypted, purpose-bound values that can expire.
 - `createRateLimiter` and `createLoginThrottle` work over any counter store.
+  Create the login throttle once, outside the request handler: it also
+  counts the attempts whose password is still being checked, so guesses
+  sent at the same moment don't get past the limit.
 - `checkPasswordStrength(password, { userInputs, breached })` checks a
   new password.
 - `isCrossSiteRequest(request)` and `safeRedirectPath(next)` are

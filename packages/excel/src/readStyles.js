@@ -3,6 +3,10 @@
 
 import { attrs } from './refs.js'
 import { isDateFormat } from './styles.js'
+import { elements, first, firstElement, firstTag, tags } from './xml.js'
+
+// Excel stops at about 65,000 cell formats.
+const MAX_STYLES = 100_000
 
 // Formats Excel knows by number and doesn't write out.
 const BUILTIN = {
@@ -21,7 +25,7 @@ const INDEXED = [...BASIC, ...BASIC,
 // The theme's twelve colours, in the order cells number them.
 function themeColors(xml) {
   const color = (name) => {
-    const body = new RegExp(`<a:${name}>([\\s\\S]*?)</a:${name}>`).exec(xml)?.[1] ?? ''
+    const body = first(xml, `a:${name}`) ?? ''
     return (/srgbClr val="([0-9A-Fa-f]{6})"/.exec(body) ?? /lastClr="([0-9A-Fa-f]{6})"/.exec(body))?.[1]
   }
   return ['lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'].map(color)
@@ -56,16 +60,20 @@ export function parseStyles(xml, themeXml, { values = false } = {}) {
     return `#${tinted(hex, Number(a.tint ?? 0)).toLowerCase()}`
   }
   const list = (name, item) => {
-    const body = new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`).exec(xml)?.[1] ?? ''
-    return [...body.matchAll(new RegExp(`<${item}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${item}>)`, 'g'))].map((m) => ({ a: attrs(m[1]), body: m[2] ?? '' }))
+    const out = []
+    for (const { tag, body } of elements(first(xml, name) ?? '', item)) {
+      if (out.length === MAX_STYLES) throw new Error(`Damaged .xlsx: more than ${MAX_STYLES} ${name}`)
+      out.push({ a: attrs(tag), body })
+    }
+    return out
   }
-  const has = (body, tag) => new RegExp(`<${tag}(?:\\s[^>]*)?/?>`).test(body) && !new RegExp(`<${tag}\\s[^>]*val="(?:0|false|none)"`).test(body)
-  const value = (body, tag) => new RegExp(`<${tag}\\b[^>]*\\bval="([^"]*)"`).exec(body)?.[1]
+  const value = (body, tag) => attrs(firstTag(body, tag) ?? '').val
+  const has = (body, tag) => firstTag(body, tag) !== undefined && !['0', 'false', 'none'].includes(value(body, tag))
 
   const formats = new Map(Object.entries(BUILTIN).map(([id, code]) => [Number(id), code]))
-  for (const m of xml.matchAll(/<numFmts\b[^>]*>([\s\S]*?)<\/numFmts>/g)) {
-    for (const f of m[1].matchAll(/<numFmt\b[^>]*>/g)) {
-      const a = attrs(f[0])
+  for (const { body } of elements(xml, 'numFmts')) {
+    for (const tag of tags(body, 'numFmt')) {
+      const a = attrs(tag)
       formats.set(Number(a.numFmtId), a.formatCode)
     }
   }
@@ -80,19 +88,19 @@ export function parseStyles(xml, themeXml, { values = false } = {}) {
     bold: has(body, 'b'),
     italic: has(body, 'i'),
     strike: has(body, 'strike'),
-    underline: has(body, 'u') ? (/<u\s[^>]*val="double/.test(body) ? 'double' : true) : false,
+    underline: has(body, 'u') ? (value(body, 'u')?.startsWith('double') ? 'double' : true) : false,
     superscript: value(body, 'vertAlign') === 'superscript',
     subscript: value(body, 'vertAlign') === 'subscript',
-    color: color(/<color\b[^>]*>/.exec(body)?.[0]),
+    color: color(firstTag(body, 'color')),
   }))
   const normal = fonts[0] ?? { font: 'Calibri', size: 11 }
-  const fills = list('fills', 'fill').map(({ body }) => (/patternType="solid"/.test(body) ? color(/<fgColor\b[^>]*>/.exec(body)?.[0]) : undefined))
+  const fills = list('fills', 'fill').map(({ body }) => (/patternType="solid"/.test(body) ? color(firstTag(body, 'fgColor')) : undefined))
   const borders = list('borders', 'border').map(({ body }) => {
     const sides = {}
     for (const side of ['top', 'right', 'bottom', 'left']) {
-      const m = new RegExp(`<${side}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${side}>)`).exec(body)
-      const style = m && attrs(m[1]).style
-      if (style && style !== 'none') sides[side] = { style, color: color(/<color\b[^>]*>/.exec(m[2] ?? '')?.[0]) ?? '#000000' }
+      const line = firstElement(body, side)
+      const style = line && attrs(line.tag).style
+      if (style && style !== 'none') sides[side] = { style, color: color(firstTag(line.body, 'color')) ?? '#000000' }
     }
     return Object.keys(sides).length ? sides : undefined
   })
@@ -111,7 +119,7 @@ export function parseStyles(xml, themeXml, { values = false } = {}) {
     const border = borders[Number(a.borderId ?? 0)]
     if (border) style.border = border
     if (id && formats.has(id)) style.format = formats.get(id)
-    const align = attrs(/<alignment\b[^>]*>/.exec(body)?.[0] ?? '')
+    const align = attrs(firstTag(body, 'alignment') ?? '')
     if (align.horizontal && align.horizontal !== 'general') style.align = align.horizontal
     if (align.vertical && align.vertical !== 'bottom') style.valign = align.vertical === 'center' ? 'middle' : align.vertical
     if (align.wrapText === '1' || align.wrapText === 'true') style.wrap = true
@@ -119,7 +127,7 @@ export function parseStyles(xml, themeXml, { values = false } = {}) {
     const turn = Number(align.textRotation ?? 0)
     if (turn) style.rotate = turn > 90 && turn <= 180 ? 90 - turn : turn
     if (align.shrinkToFit === '1') style.shrink = true
-    const protection = attrs(/<protection\b[^>]*>/.exec(body)?.[0] ?? '')
+    const protection = attrs(firstTag(body, 'protection') ?? '')
     if (protection.locked === '0' || protection.locked === 'false') style.locked = false
     if (protection.hidden === '1' || protection.hidden === 'true') style.hidden = true
     return { date: isDateFormat(id, custom(id)), style: index > 0 && Object.keys(style).length ? style : null }

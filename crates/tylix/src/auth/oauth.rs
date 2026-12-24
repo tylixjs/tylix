@@ -233,7 +233,9 @@ pub(crate) fn safe_redirect_path(value: &str, fallback: &str) -> String {
         return fallback.to_string();
     };
     match base.join(value) {
-        Ok(url) if url.origin() == base.origin() => {
+        // "/..//evil.example" is only "//evil.example" once its dots are
+        // resolved, and a browser reads that as another site.
+        Ok(url) if url.origin() == base.origin() && !url.path().starts_with("//") => {
             let mut out = url.path().to_string();
             if let Some(q) = url.query() {
                 out.push('?');
@@ -452,6 +454,7 @@ mod tests {
     fn redirect_paths_stay_on_site() {
         assert_eq!(safe_redirect_path("/dashboard?x=1#y", "/"), "/dashboard?x=1#y");
         assert_eq!(safe_redirect_path("/a/../b c", "/"), "/b%20c");
+        assert_eq!(safe_redirect_path("/a/../b//c", "/"), "/b//c");
         for bad in [
             "https://evil.example",
             "//evil.example",
@@ -459,6 +462,12 @@ mod tests {
             "javascript:alert(1)",
             "",
             "/\nx",
+            "/..//evil.example",
+            "/.//evil.example",
+            "/a/..//evil.example",
+            "/%2e%2e//evil.example",
+            "/.\\/evil.example",
+            "/..\\\\evil.example",
         ] {
             assert_eq!(safe_redirect_path(bad, "/"), "/", "{bad:?}");
         }

@@ -66,8 +66,12 @@ export interface CreateAuthOptions {
   idleTimeout?: Duration
   /** How long a just-rotated refresh token still works (parallel tabs). Default "30s". */
   rotationGrace?: Duration
-  /** Believe X-Forwarded-* headers. Only behind a proxy you control. */
-  trustProxy?: boolean
+  /**
+   * Believe X-Forwarded-* headers. Only behind a proxy you control. The
+   * client's IP is the last address in X-Forwarded-For; behind several
+   * proxies of your own, give their number (Cloudflare and nginx: 2).
+   */
+  trustProxy?: boolean | number
   /** Other origins allowed to make cookie-authenticated writes. */
   trustedOrigins?: string[]
   /** getSession() looks the session up, so revocation is immediate. Default true. */
@@ -148,7 +152,7 @@ export interface Auth {
   tokens: TokenSigner
   sealer: Sealer
   adapter: SessionAdapter
-  options: { accessTokenTtl: number; refreshPath: string; trustProxy: boolean; trustedOrigins: string[] }
+  options: { accessTokenTtl: number; refreshPath: string; trustProxy: boolean | number; trustedOrigins: string[] }
 }
 
 export declare function createAuth(options: CreateAuthOptions): Auth
@@ -227,11 +231,11 @@ export declare function expireCookie(name: string, options?: CookieOptions): str
 
 export declare function applyCookies<T extends ResponseLike>(target: T, cookies: string | string[]): T
 export declare function cookieHeaders(cookies: string[], init?: HeadersInit): Headers
-export declare function getClientIp(request: RequestLike, options?: { trustProxy?: boolean }): string
+export declare function getClientIp(request: RequestLike, options?: { trustProxy?: boolean | number }): string
 export declare function getCookie(request: RequestLike, name: string): string | null
 export declare function getHeader(request: RequestLike, name: string): string | null
-export declare function isSecureRequest(request: RequestLike, options?: { trustProxy?: boolean }): boolean
-export declare function isCrossSiteRequest(request: RequestLike, options?: { trustedOrigins?: string[]; trustProxy?: boolean; allowSafeMethods?: boolean }): boolean
+export declare function isSecureRequest(request: RequestLike, options?: { trustProxy?: boolean | number }): boolean
+export declare function isCrossSiteRequest(request: RequestLike, options?: { trustedOrigins?: string[]; trustProxy?: boolean | number; allowSafeMethods?: boolean }): boolean
 export declare function safeRedirectPath(value: unknown, fallback?: string): string
 
 // --- rate limits & passwords -------------------------------------------------
@@ -252,7 +256,9 @@ export interface RateLimiter {
   reset(identifier: string): Promise<void>
 }
 export declare function createRateLimiter(options: { name: string; max: number; window: Duration; store?: CounterStore }): RateLimiter
+/** Create one and keep it: attempts that are still being checked are counted in it. */
 export interface LoginThrottle {
+  /** Before the password is checked. Answer each allowed attempt with fail() or succeed(). */
   check(attempt: { identifier: string; ip?: string }): Promise<{ allowed: boolean; retryAfterSeconds: number }>
   fail(attempt: { identifier: string; ip?: string }): Promise<void>
   succeed(attempt: { identifier: string; ip?: string }): Promise<void>
@@ -351,7 +357,7 @@ export declare function createPasskeys(options: {
   origins: string[]
   /** Makes each challenge work once. */
   store?: CounterStore
-  trustProxy?: boolean
+  trustProxy?: boolean | number
 }): Passkeys
 
 // --- sign-in links -------------------------------------------------------------
@@ -399,7 +405,7 @@ export declare function createTwoFactor(options: {
   store: CounterStore
   /** The app's name in the authenticator app. */
   issuer?: string
-  trustProxy?: boolean
+  trustProxy?: boolean | number
 }): TwoFactorSignIn
 
 // --- account activity ------------------------------------------------------------
@@ -423,7 +429,7 @@ export declare function createActivity(options: {
   onEvent?: (event: ActivityEvent) => void
   /** Older events are deleted now and then. Default 180; 0 keeps them. */
   keepDays?: number
-  trustProxy?: boolean
+  trustProxy?: boolean | number
 }): Activity
 
 // --- OAuth -------------------------------------------------------------------
@@ -487,7 +493,7 @@ export interface OAuth {
   start(provider: OAuthProvider, request: RequestLike | null, options?: { returnTo?: string; scopes?: string[]; params?: Record<string, string> }): Promise<{ url: string; cookies: string[] }>
   callback(provider: OAuthProvider, request: RequestLike): Promise<{ profile: OAuthProfile; tokens: Record<string, any>; returnTo: string; cookies: string[] }>
 }
-export declare function createOAuth(options: { sealer: Sealer; trustProxy?: boolean; cookieName?: string; fetch?: typeof fetch }): OAuth
+export declare function createOAuth(options: { sealer: Sealer; trustProxy?: boolean | number; cookieName?: string; fetch?: typeof fetch }): OAuth
 
 // --- routes ------------------------------------------------------------------
 

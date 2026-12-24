@@ -202,8 +202,13 @@ export declare class Worksheet<Row = any> {
   unprotect(): this
   addTable(options?: TableOptions): this
   addImage(source: Source, options?: { at?: Address; width?: number; height?: number; offsetX?: number; offsetY?: number }): this
-  toArrays(options?: { skipEmpty?: boolean }): CellValue[][]
-  toObjects<T = Record<string, any>>(options?: { headerRow?: number; keys?: string[]; skipEmpty?: boolean }): T[]
+  /**
+   * Every row gets a value for every column. When that is far more than the
+   * sheet holds (one cell far to the right), it is refused above `maxCells`
+   * values (default 5,000,000).
+   */
+  toArrays(options?: { skipEmpty?: boolean; maxCells?: number }): CellValue[][]
+  toObjects<T = Record<string, any>>(options?: { headerRow?: number; keys?: string[]; skipEmpty?: boolean; maxCells?: number }): T[]
 }
 
 export interface WorkbookOptions {
@@ -273,6 +278,11 @@ export interface CsvParseOptions {
   types?: boolean
   trim?: boolean
   skipEmpty?: boolean
+  /**
+   * Rows as objects have every column of the header. When most lines are far
+   * shorter than the header, more values than this are refused (default 1,000,000).
+   */
+  maxCells?: number
 }
 
 export interface CsvWriteOptions {
@@ -364,7 +374,10 @@ export interface ReadLimits {
   maxBytes?: number
   /** What one part (one sheet's XML) may unzip to (default 100 MB). */
   maxPartBytes?: number
-  /** Cells kept across the sheets read (default 5,000,000). */
+  /**
+   * Cells kept across the sheets read (default 5,000,000). Also how many
+   * values the rows may have when they are far more than the cells in the file.
+   */
   maxCells?: number
   /** Which http(s) URLs a source may load from (default: public addresses only, 20 MB). */
   remote?: boolean | RemoteOptions

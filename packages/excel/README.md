@@ -313,11 +313,18 @@ server's memory (a 1 MB `.xlsx` can unzip to gigabytes):
 |---|---|---|
 | `maxBytes` | 200 MB | what all parts may unzip to together |
 | `maxPartBytes` | 100 MB | what one part (one sheet) may unzip to |
-| `maxCells` | 5,000,000 | cells kept across the sheets read |
+| `maxCells` | 5,000,000 | cells kept across the sheets read (`.xlsx` and `.csv`) |
 | `maxSheetBytes` | 2 GB | what the sheet may unzip to in `readRows`, which doesn't keep it |
 
 Over a limit, `readWorkbook` and `fromXlsx` fail with a message that names
 it. Raise a limit for files you trust: `fromXlsx(bytes, { maxCells: 20_000_000 })`.
+
+`maxCells` also covers what the rows become. Each row has a value for every
+column, so a single cell in the last column makes 3,000 short rows 49
+million values. `fromXlsx`, `readRows`, `toArrays` and `toObjects` refuse
+that when it is more than `maxCells` and over 20 times what the file holds.
+`parseCsv` does the same for lines that are much shorter than the header,
+from 1,000,000 values.
 
 Sources and images given as `http(s)` URLs load from public addresses
 only (private, loopback and cloud-metadata addresses are refused, after

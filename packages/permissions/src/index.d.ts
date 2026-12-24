@@ -99,6 +99,7 @@ export interface PermissionsOptions {
   defaultRoles?: string[]
 }
 
+/** An object without a usable key throws a TypeError: everyone would pass it. */
 export type HttpRequirement =
   | string
   | string[]
