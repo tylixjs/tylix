@@ -37,16 +37,17 @@ Security fixes. Upgrade all packages, crates and modules together.
   such as `</script><img onerror=…>` in JSON-LD, or in a `<noscript>`, ran as
   script. A `style:color="{{ … }}"` could also add other CSS properties.
   Everywhere else, and in the browser, text was escaped already.
-- **`@tylix/core`, Rust and Go: one bad connection could stop the channel
-  server**, or a handler that failed could. It needed no sign-in. Such a client
-  now loses its own connection.
+- **`@tylix/core`: one bad connection could stop the channel server**, and so
+  could a handler that failed. It needed no sign-in. Such a client now loses its
+  own connection. On Rust and Go the server went on, but a client whose handler
+  failed stayed on the channel's list for good.
 - **`@tylix/shared`: the check of an email address could take seconds or
   minutes** for a long made-up address, on sign-up too (45 seconds for 80 KB).
   It accepts the same addresses as before.
 - **`@tylix/orm`, SQLite: an object as the first value of a statement was taken
   for its named parameters**, which moved the other values one place. A body
-  field that is an object, where the app expects text, could change what a query
-  finds.
+  field that is an object, where the app expects text, could put another field's
+  text in a column such as `role`.
 - **`@tylix/orm`, MongoDB: an object from a JSON body worked as a query
   operator in `find()`, `update()`, `delete()`, `updateWhere()` and
   `hasMany()`**, so `User.find(req.body.id)` with `{ "$gt": 0 }` gave the first
