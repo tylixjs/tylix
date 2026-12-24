@@ -83,7 +83,7 @@ async function activate(context) {
     vscode.commands.registerCommand('tylix.languageTools', pickLanguageTool),
     vscode.commands.registerCommand('tylix.indexProject', () => indexProject().then(explorer.refresh)),
     // Trust changes which compiler the server may load.
-    vscode.workspace.onDidGrantWorkspaceTrust(() => restart()),
+    vscode.workspace.onDidGrantWorkspaceTrust(() => client && restart()),
     vscode.workspace.onDidChangeWorkspaceFolders(() => lookForApps().then(explorer.refresh)),
     configs,
     configs.onDidCreate(lookForApps),
@@ -92,7 +92,19 @@ async function activate(context) {
     watcher.onDidCreate(explorer.refresh),
     watcher.onDidDelete(explorer.refresh),
   )
-  await Promise.all([restart(), lookForApps()])
+  // VS Code also starts the extension for a .cns file (Common Sense), which
+  // needs no language server: outside an app, that waits for a .tyx file.
+  const open = (id) => vscode.workspace.textDocuments.some((d) => d.languageId === id)
+  const app = lookForApps()
+  if (open('cns') && !open('tyx') && !(await app)) {
+    context.subscriptions.push(
+      vscode.workspace.onDidOpenTextDocument((d) => {
+        if (d.languageId === 'tyx' && !client) restart().then(explorer.refresh)
+      }),
+    )
+  } else {
+    await Promise.all([restart(), app])
+  }
   explorer.refresh()
   suggestLanguageTools(context, inTylixApp)
   return { client: () => client, loadGraph, explorer: explorer.provider }

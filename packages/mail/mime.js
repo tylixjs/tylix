@@ -33,7 +33,10 @@ export function parseAddress(input, label = 'address') {
     name = input.name ?? ''
     address = input.address ?? input.email
   } else if (typeof input === 'string') {
-    const m = /^\s*(.*?)\s*<([^<>]+)>\s*$/.exec(input)
+    // The name starts and ends on a non-blank (or is empty), so the blanks
+    // around it can be read in only one way. With \s*(.*?)\s*< a long run
+    // of blanks took cubic time.
+    const m = /^\s*(?!\s)((?:.*?\S)??)\s*<([^<>]+)>\s*$/.exec(input)
     if (m) {
       name = m[1].replace(/^"(.*)"$/, '$1')
       address = m[2]
@@ -121,7 +124,9 @@ export function htmlToText(html) {
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, '&')
-    .replace(/[ \t]+\n/g, '\n')
+    // Only from the start of a run of blanks: trying every blank in it takes
+    // quadratic time.
+    .replace(/(?<![ \t])[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }

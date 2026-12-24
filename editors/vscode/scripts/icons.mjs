@@ -6,6 +6,7 @@
 //   icons/tyx.svg              .tyx file icon on dark themes (also the
 //   icons/tyx-light.svg        language icon, shown by any icon theme
 //                              without its own) and on light themes
+//   icons/cns.svg, cns-light.svg   the same for .cns (Common Sense)
 //   icons/theme/*.svg          the "Tylix Icons" file icon theme
 //   icons/tylix-icon-theme.json
 //
@@ -150,6 +151,17 @@ for (const [name, file] of Object.entries(LOGO_FILES)) {
   }
 }
 
+// Common Sense (.cns), a language this extension highlights. Its logo is a
+// navy brain with CS cut out and cyan circuits, which blur at 16 px: the icon
+// is the brain, in the navy on light themes and the cyan on dark ones.
+const CNS_NAVY = '#001845'
+const CNS_CYAN = '#01CBFB'
+const cnsLogo = fs.readFileSync(path.join(LOGOS, 'common-sense.svg'), 'utf8').replace(/^<svg[^>]*>|<\/svg>\s*$/g, '')
+const cns = (color) => `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="-1 -1 26 26">${cnsLogo.replace(CNS_NAVY, color)}</svg>\n`
+write(path.join(ICONS, 'cns.svg'), cns(CNS_CYAN))
+write(path.join(ICONS, 'cns-light.svg'), cns(CNS_NAVY))
+twin('cns', cns(CNS_CYAN), cns(CNS_NAVY))
+
 // ------------------------------------------------- other languages
 // The files of a language, with the colour and mark of its folder
 // (FOLDER_KINDS): on a tile like the badges above.
@@ -218,6 +230,7 @@ const fileExtensions = {
   'component.ts': 'angular', 'component.html': 'angular',
   go: 'go',
   rs: 'rust',
+  cns: 'cns', csbc: 'cns',
   json: 'json', jsonc: 'json',
   css: 'css', scss: 'css',
   html: 'html', htm: 'html',
@@ -243,6 +256,7 @@ const fileNames = {
   'go.work': 'go',
   'Cargo.toml': 'rust',
   'Cargo.lock': 'rust',
+  'common.toml': 'cns',
   Dockerfile: 'docker',
   Containerfile: 'docker',
   '.dockerignore': 'docker',
@@ -278,13 +292,13 @@ const theme = {
   folderNamesExpanded,
   fileExtensions,
   fileNames,
-  languageIds: { tyx: 'tyx' },
+  languageIds: { tyx: 'tyx', cns: 'cns' },
   light: {
     folderNames: lighten(folderNames),
     folderNamesExpanded: lighten(folderNamesExpanded),
     fileExtensions: lighten(fileExtensions),
     fileNames: lighten(fileNames),
-    languageIds: { tyx: 'tyx-light' },
+    languageIds: { tyx: 'tyx-light', cns: 'cns-light' },
   },
 }
 write(path.join(ICONS, 'tylix-icon-theme.json'), `${JSON.stringify(theme, null, 2)}\n`)

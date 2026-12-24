@@ -2,7 +2,7 @@
   "name": "tyx-language",
   "displayName": "Tylix (.tyx) — Language, Themes & Icons",
   "description": "Tylix .tyx support: highlighting, live errors and type checking, completion with types, HTML and CSS help, formatting, rename, references, quick fixes, a project view that links pages to their API routes, Tylix Dark/Light themes and file icons.",
-  "version": "2.9.0",
+  "version": "2.10.0",
   "private": true,
   "publisher": "tylix",
   "license": "MIT",
@@ -66,6 +66,21 @@
           "light": "./icons/tyx-light.svg",
           "dark": "./icons/tyx.svg"
         }
+      },
+      {
+        "id": "cns",
+        "aliases": [
+          "Common Sense",
+          "cns"
+        ],
+        "extensions": [
+          ".cns"
+        ],
+        "configuration": "./cns-language-configuration.json",
+        "icon": {
+          "light": "./icons/cns-light.svg",
+          "dark": "./icons/cns.svg"
+        }
       }
     ],
     "grammars": [
@@ -78,6 +93,11 @@
           "meta.style.tylix": "css",
           "meta.embedded.expression.tylix": "javascript"
         }
+      },
+      {
+        "language": "cns",
+        "scopeName": "source.cns",
+        "path": "./syntaxes/cns.tmLanguage.json"
       }
     ],
     "snippets": [

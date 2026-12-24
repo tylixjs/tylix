@@ -67,6 +67,18 @@ const checks = {
     assert.equal(document.getText(), before)
   },
 
+  async 'a .cns file is Common Sense, and Toggle Line Comment knows it'({ root }) {
+    const file = vscode.Uri.file(path.join(root, 'main.cns'))
+    await vscode.workspace.fs.writeFile(file, Buffer.from('fn main() {}\n'))
+    const cns = await vscode.workspace.openTextDocument(file)
+    assert.equal(cns.languageId, 'cns')
+    await vscode.window.showTextDocument(cns)
+    await vscode.commands.executeCommand('editor.action.commentLine')
+    assert.equal(cns.getText(), '// fn main() {}\n')
+    await vscode.commands.executeCommand('undo')
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
+  },
+
   async 'the view lists the app and links routes to their callers'({ api }) {
     const groups = await api.explorer.getChildren()
     assert.deepEqual(groups.map((g) => g.label), ['Pages', 'Components', 'API routes', 'Language tools'])

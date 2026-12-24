@@ -18,6 +18,22 @@ test('addresses: plain, named, objects; invalid ones throw', () => {
   assert.throws(() => parseAddress('a@b.co\r\nBcc: evil@x.co'), /line breaks/)
 })
 
+test('long runs of blanks take linear time', () => {
+  // These took from seconds to hours; now a few milliseconds each. The limit
+  // is far above that, for slow machines.
+  const blanks = ' '.repeat(50_000)
+  const started = performance.now()
+  for (const input of [`${blanks}x`, `a${blanks}x`, `${'a '.repeat(50_000)}x`, `<a@b.co>${blanks}x`]) {
+    assert.throws(() => parseAddress(input), /not an email address/)
+  }
+  assert.equal(htmlToText(`<p>a${blanks}b</p>`), `a${blanks}b`)
+  assert.ok(performance.now() - started < 1000)
+
+  assert.deepEqual(parseAddress(`${blanks}Ada  Lovelace${blanks}<ada@b.co>${blanks}`), { name: 'Ada  Lovelace', address: 'ada@b.co' })
+  assert.deepEqual(parseAddress('  <ada@b.co>'), { name: '', address: 'ada@b.co' })
+  assert.equal(htmlToText('<p>a \t </p><p>b</p>'), 'a\nb')
+})
+
 test('header injection through subject or custom headers is refused', () => {
   const base = { from: 'a@b.co', to: 'c@d.co' }
   assert.throws(() => normalizeMessage({ ...base, subject: 'Hi\r\nBcc: x@y.co' }), /line breaks/)
