@@ -61,6 +61,8 @@ and modules together.
 - **`tylix routes:types` never ended**, so `routes:types --check` held up a CI
   job until its time limit.
 - **Links in account emails had no address** when `APP_URL` was there but empty.
+- **A server render that took too long was logged with the wrong time**, such as
+  "timed out after 1ms". It names the limit now.
 - **The `.tyx` starter's login page said "Invalid email or password" to someone
   who still had to verify their email address.**
 

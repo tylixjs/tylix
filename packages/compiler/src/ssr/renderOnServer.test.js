@@ -1385,6 +1385,20 @@ template
   assert.equal(slow.rendered, false)
   assert.match(slow.error.message, /longer than 50 ms/)
 
+  // Stopped while the page's own code runs: the limit is named here too.
+  const b = await build(`page Busy
+
+const answer = (() => {
+  while true {}
+})()
+
+template
+  <p>{{ answer }}</p>
+`, { props: {}, layout: null })
+  const busy = await renderPageOnServer({ html: b.html, url: '/', load: apiLoader(), readAsset: b.readAsset, timeoutMs: 150, logger: quiet })
+  assert.equal(busy.rendered, false)
+  assert.match(busy.error.message, /longer than 150 ms/)
+
   const notAPage = await renderPageOnServer({ html: '<!DOCTYPE html><p>hi</p>', url: '/', load: apiLoader(), readAsset: t.readAsset })
   assert.equal(notAPage.rendered, false)
   assert.equal(readPageDocument('<p>hi</p>'), null)

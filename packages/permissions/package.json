@@ -1,6 +1,6 @@
 {
   "name": "@tylix/permissions",
-  "version": "3.3.1",
+  "version": "3.3.2",
   "description": "Roles and permissions for any JavaScript app: wildcards, role inheritance, denies, teams, expiring grants, resource rules, a browser snapshot, HTTP guards, and React, Vue, Svelte and Angular helpers. No dependencies.",
   "license": "MIT",
   "author": "Mbiyrukzz",
@@ -97,6 +97,6 @@
     }
   },
   "devDependencies": {
-    "@tylix/orm": "^3.3.1"
+    "@tylix/orm": "^3.3.2"
   }
 }

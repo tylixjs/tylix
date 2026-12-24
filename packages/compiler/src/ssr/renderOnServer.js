@@ -444,6 +444,7 @@ export async function renderPageOnServer({
   }
   const started = Date.now()
   const left = () => Math.max(1, timeoutMs - (Date.now() - started))
+  const tookTooLong = () => new Error(`The server render took longer than ${timeoutMs} ms.`)
   let env = null
   let timer = null
   let result = null
@@ -463,7 +464,7 @@ export async function renderPageOnServer({
     }
     const script = scriptFor(page.code, page.src ?? 'page.js')
     const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`The server render took longer than ${timeoutMs} ms.`)), left())
+      timer = setTimeout(() => reject(tookTooLong()), left())
     })
     timeout.catch(() => {})
 
@@ -547,7 +548,10 @@ export async function renderPageOnServer({
     }
     const rest = html.slice(page.end)
     return { rendered: true, html: out + rest, mode, ...(streamed ? { rest } : {}) }
-  } catch (err) {
+  } catch (thrown) {
+    // Stopped while a script ran: Node names the time that was left, not the
+    // limit.
+    const err = thrown?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT' ? tookTooLong() : thrown
     const failed = { rendered: false, error: err, quiet: Boolean(err && err.quiet) }
     // A `required` load answered 4xx/5xx (nothing was sent): answer with the
     // app's error page for this status, as abort(status, message) would.
